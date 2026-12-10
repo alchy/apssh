@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>apssh – návrh v8</title>
-<meta name="claude:search" content="Návrh apssh v8 (Autumn Partials SSH) polopatě v obrázcích: jedna aplikace apssh pro macOS a Windows v režimu volající nebo přijímající, identita počítače v čipu, registrace prvního počítače přes e-mail a QR, přidání dalšího počítače s porovnáním otisku, dva faktory počítač + telefon (TOTP) všude, schválení každého spojení u počítače nebo kódem z telefonu, vrstvy apssh protokolu a SSH, průchod sítěmi přes 443, služba před přihlášením, most (obrazovka, ovládání, zvuk, schránka), šifrované disky Google Disk a ithaca-drive s obaleným hlavním klíčem, milníky M1–M4.">
+<title>apssh – návrh v9</title>
+<meta name="claude:search" content="Návrh apssh v9 (Autumn Partials SSH) polopatě v obrázcích: dvě vrstvy – obecný apssh protokol v ithaca-lib s jednoduchým API pro Python i C++ (použitelný i pro chat) a aplikace apssh nad ním; škálovatelný relay s Redisem; jedna aplikace apssh pro macOS a Windows v režimu volající nebo přijímající, identita počítače v čipu, registrace prvního počítače přes e-mail a QR, přidání dalšího počítače s porovnáním otisku, dva faktory počítač + telefon (TOTP) všude, schválení každého spojení u počítače nebo kódem z telefonu, vrstvy apssh protokolu a SSH, průchod sítěmi přes 443, služba před přihlášením, most (obrazovka, ovládání, zvuk, schránka), šifrované disky Google Disk a ithaca-drive s obaleným hlavním klíčem, milníky M1–M4.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
@@ -32,7 +32,7 @@ p{margin:0 0 12px;max-width:75ch}
 .feat li::before{content:"✓";position:absolute;left:0;color:var(--lime);font-weight:700}
 .feat b{color:var(--lime)}
 .eyebrow{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#a9d3bf;margin-bottom:10px}
-.toc{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-top:22px}
+.toc{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-top:22px}
 @media(max-width:900px){.toc{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .toc a{display:block;padding:10px 12px;border:1px solid #2c6b5c;border-radius:10px;color:var(--lime);text-decoration:none;font-size:14px;font-weight:600;line-height:1.25}
 .toc a b{display:block;font:700 22px "Inter Tight",sans-serif;margin-bottom:2px}
@@ -66,20 +66,24 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <body>
 <header class="band top">
 <div class="wrap">
-<p class="eyebrow">Návrh v8 · 2026-12-10 · apssh = Autumn Partials SSH · polopatě v obrázcích</p>
+<p class="eyebrow">Návrh v9 · 2026-12-10 · apssh = Autumn Partials SSH · polopatě v obrázcích</p>
 <h1>apssh: tvé počítače propojené bezpečně, z domova i odkudkoli</h1>
 <ul class="feat">
+<li><b>Dvě vrstvy</b> – obecný apssh protokol (i pro chat) a aplikace nad ním</li>
+<li><b>Jednoduché API</b> – pár srozumitelných tříd, z Pythonu i C++</li>
 <li><b>Jedna aplikace</b> na Macu i PC – každý počítač umí volat i přijímat</li>
 <li><b>Každé spojení schválíš</b> – kliknutím u počítače, nebo kódem z telefonu</li>
 <li><b>Dva faktory všude</b> – tvůj počítač (identita v čipu) + tvůj telefon (TOTP)</li>
 <li><b>Shell</b> – zsh na Macu, PowerShell na PC; funguje i s ssh, git a VS Code</li>
 <li><b>Vzdálená plocha</b> s ovládáním, zvukem a schránkou</li>
+<li><b>Vestavěný chat</b> – volitelný; skrytý, nebo svítí pro tvá zařízení či přátele</li>
 <li><b>Šifrované disky</b> – Google Disk a ithaca-drive jako svazek / jednotka</li>
 <li><b>Doma i odkudkoli</b> – napřímo v LAN, jinak přes tvůj server na portu 443</li>
-<li><b>Server nic nečte</b> – jen spojuje šifrované proudy a hlídá kódy z telefonu</li>
+<li><b>Server nic nečte</b> – jen spojuje šifrované proudy; škáluje (N uzlů + Redis)</li>
 <li><b>I před přihlášením</b> – po restartu, na zamčené obrazovce i v UAC</li>
 </ul>
 <nav class="toc" aria-label="Části">
+<a href="#c0"><b>0</b>Dvě vrstvy a API</a>
 <a href="#c1"><b>1</b>Co to je</a>
 <a href="#c2"><b>2</b>Identita, registrace, 2FA</a>
 <a href="#c3"><b>3</b>Spojení a schválení</a>
@@ -89,6 +93,40 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 </nav>
 </div>
 </header>
+
+<!-- ======== 0 ======== -->
+<section class="band part alt" id="c0"><div class="wrap">
+<p class="pn">Část 0</p>
+<h2>Dvě nezávislé vrstvy: protokol a aplikace</h2>
+<p><b>apssh protokol</b> je obecný framework v <code>ithaca-lib</code>: registrace ke službě, identita, zařízení a kontakty, žádosti a 2FA, spojení a kanály, zprávy i offline, sdílená tajemství a transport. <b>Aplikace</b> nad ním vidí jen jednoduché API. Aplikace apssh má dva moduly: <b>vzdálený přístup</b> (jen tvá zařízení) a <b>vestavěný chat</b> (tvá zařízení a přátelé) – oba stojí na stejném API.</p>
+<figure><div class="draw scroll"><svg id="f_stack" role="img" aria-label="Vrstvy: nahoře aplikace apssh, chat a další; pod nimi jednoduché API; pod ním apssh protokol s moduly; dole ithaca-lib a OS; vpravo vrstvy modelu OSI"></svg></div>
+<figcaption>SSH je kanálová vrstva protokolu pro všechny aplikace. Aplikace nevidí síť, kryptografii ani server – jen uživatele, zařízení, kontakty, žádosti, spojení, toky a zprávy.</figcaption></figure>
+
+<h3>API polopatě – stejné v Pythonu i C++</h3>
+<figure><div class="draw scroll"><svg id="f_api" role="img" aria-label="Šest kroků API: otevřít klienta, zaregistrovat se, poslat zprávu, přijímat události, rozhodnout o žádosti, spojit se a otevřít tok"></svg></div>
+<figcaption>Jednoduché API (pár tříd: <code>Client</code>, <code>Registration</code>, <code>DevicePairing</code>, <code>Contact</code>, <code>Request</code>, <code>Connection</code>, <code>Stream</code>, <code>Message</code>, <code>Secret</code>) je overlay nad pokročilým. C++: chyby hodnotou, události frontou; Python: výjimky, sync i asyncio. Falešná služba v procesu – vše jde vyzkoušet bez serveru a bez čipu.</figcaption></figure>
+<div class="scroll" style="margin-top:10px"><table>
+<thead><tr><th>Třída</th><th>K čemu</th><th>Hlavní metody</th></tr></thead>
+<tbody id="t_api"></tbody></table></div>
+
+<h3>Bezpečnost si volí aplikace</h3>
+<p>Co je vždy zapnuté, nejde vypnout: <b>identita zařízení v čipu, šifrování od konce ke konci, podepsaný seznam zařízení</b> – server nikdy nevidí obsah. Ostatní vrstvy si vybere vývojář aplikace profilem; uživatel smí jen zpřísnit a služba může vyžadovat minimum.</p>
+<div class="scroll"><table>
+<thead><tr><th>Vrstva</th><th>strict</th><th>standard</th><th>minimal</th></tr></thead>
+<tbody>
+<tr><td>2FA (TOTP) při registraci</td><td>ano</td><td>ano</td><td>ne – jen e-mail</td></tr>
+<tr><td>porovnání otisku při přidání zařízení</td><td>ano</td><td>ano</td><td>ano</td></tr>
+<tr><td>2FA při přidání zařízení</td><td>ano</td><td>ano</td><td>ne</td></tr>
+<tr><td>schválení příchozího spojení</td><td>vždy (u cíle nebo 2FA)</td><td>jen nové protějšky</td><td>ne</td></tr>
+<tr><td>2FA při spojení</td><td>když nikdo není / vždy</td><td>ne</td><td>ne</td></tr>
+<tr><td>2FA pro sdílená tajemství</td><td>ano, offline 12 h</td><td>ano, offline 30 dní</td><td>ne</td></tr>
+<tr><td>použití</td><td>apssh – vzdálený přístup</td><td>vestavěný chat</td><td>testy, uzavřená LAN</td></tr>
+</tbody></table></div>
+
+<h3>Server, který roste: N uzlů a Redis</h3>
+<figure><div class="draw scroll"><svg id="f_scale" role="img" aria-label="Škálování: zařízení přes nginx na několik bezstavových uzlů apssh-relay; všechny sdílí Redis s perzistencí na disk; uzly si předávají žádosti přes pub/sub"></svg></div>
+<figcaption>Uzly <code>apssh-relay</code> jsou z <code>ithaca-lib</code> (stejná implementace jako klient) a nedrží žádný stav – ten je v Redisu: trvalý registr (uživatelé, zařízení, kontakty, obalená tajemství) s AOF + RDB na disk, přítomnost a umístění spojení, schránka zpráv (Streams, TTL 30 dní), 5minutová okna a žádosti s TTL. Po restartu se Redis načte z disku.</figcaption></figure>
+</div></section>
 
 <!-- ======== 1 ======== -->
 <section class="band part" id="c1"><div class="wrap">
@@ -155,9 +193,14 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <!-- ======== 4 ======== -->
 <section class="band part alt" id="c4"><div class="wrap">
 <p class="pn">Část 4</p>
-<h2>Most: obrazovka, ovládání, zvuk, schránka</h2>
+<h2>Most a vestavěný chat</h2>
+<h3 style="margin-top:4px">Most: obrazovka, ovládání, zvuk, schránka</h3>
 <figure><div class="draw scroll"><svg id="f_bridge" role="img" aria-label="Most: každá strana má lokální politiku co dovolí a co si bere; obraz a zvuk z PC na Mac, myš a klávesnice z Macu do PC, schránka oběma směry; indikátor a nouzová brzda"></svg></div>
 <figcaption>Hodnoty politiky: povolit · zeptat se · zakázat; výchozí obrazovka, zvuk a ovládání „zeptat se“, schránka „zakázat“. Protějšek tvou politiku nezmění. V MVP jde obraz přes TCP v SSH; potom vlastní UDP protokol <b>apssh media</b> (cíl pod 30 ms v LAN). Mapování kláves (Cmd ↔ Ctrl, rozložení) – sekce v Nastavení, zatím placeholder.</figcaption></figure>
+
+<h3>Vestavěný chat – zapneš, když chceš, a vybereš, komu svítíš</h3>
+<figure><div class="draw scroll"><svg id="f_chat" role="img" aria-label="Chat: ve výchozím stavu vypnutý; skrytý režim přijímá zprávy, ale nikdo tě nevidí online; svícení pro má zařízení nebo pro přátele; přidání přítele přes pozvánku a kód bezpečnosti; zprávy dojdou i offline; přítel z chatu se nedostane ke vzdálenému přístupu"></svg></div>
+<figcaption>Chat používá jen veřejné API protokolu (zprávy, kontakty, žádosti). Online stav je soukromý i na serveru: služba řekne „je online“ jen tomu, komu jsi to dovolil – pro ostatní vypadáš stejně jako vypnutý.</figcaption></figure>
 </div></section>
 
 <!-- ======== 5 ======== -->
@@ -209,7 +252,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <tr><td>Pravidla serveru</td><td>Ověřit síťová pravidla hostitele: UDP port (apssh media), volání access-manager, SMTP.</td></tr>
 <tr><td>access-manager</td><td>Doplnit samoobslužnou registraci s e-mailem a stránkou s QR (kap. 5.3 specu) a účel ověření „connect“ / „vault“.</td></tr>
 </tbody></table>
-<p class="note" style="margin-top:14px">Spec: <code>docs/spec/design.md</code> (platný stav) · <code>docs/spec/decisions.md</code> (deník rozhodnutí) · <code>docs/spec/deferred.md</code> (odložené) · starší verze v <code>docs/archive/</code>. Zástupná jména: <code>relay.example.org</code> = tvůj server. Licence Apache-2.0.</p>
+<p class="note" style="margin-top:14px">Spec: <code>docs/spec/design.md</code> (platný stav v9: část A protokol, B aplikace apssh, C chat jako příklad, D realizace) · <code>docs/spec/decisions.md</code> (deník rozhodnutí) · <code>docs/spec/deferred.md</code> (odložené) · starší verze v <code>docs/archive/</code>. Zástupná jména: <code>relay.example.org</code> = tvůj server. Licence Apache-2.0.</p>
 </div></section>
 
 <script>
@@ -238,10 +281,49 @@ const btn=(x,y,t,go)=>`<rect x="${x}" y="${y}" width="${t.length*7.4+20}" height
 const ok=(x,y)=>tx(x,y,'✓',V('l1'),26,700,'middle'), no=(x,y)=>tx(x,y,'✗',RED,26,700,'middle');
 const arrow=(x1,y1,x2,y2,c,l,ly)=>`<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${c||'currentColor'}" stroke-width="2.2" fill="none" marker-end="url(#ar)"/>${l?tx((x1+x2)/2,ly??Math.min(y1,y2)-7,l,c||'currentColor',12,600,'middle'):''}`;
 const pipe=(x1,x2,y,col,label)=>`<rect x="${x1}" y="${y}" width="${x2-x1}" height="28" rx="14" fill="${col}" fill-opacity=".16" stroke="${col}" stroke-width="2"/>${tx((x1+x2)/2,y+18.5,label,col,13,600,'middle')}`;
-const term=(x,y,w,h,lines)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="#0f1715"/>`+lines.map((l,i)=>`<text x="${x+12}" y="${y+24+i*20}" font-size="12.5" font-family="JetBrains Mono,monospace" fill="${l[1]||'#d6e4de'}" style="stroke:none" ${l[2]?'font-weight="700"':''}>${esc(l[0])}</text>`).join('');
+const term=(x,y,w,h,lines)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="#0f1715"/>`+lines.map((l,i)=>`<text x="${x+12}" y="${y+24+i*20}" font-size="12.5" font-family="JetBrains Mono,monospace" fill="${l[1]||'#d6e4de'}" style="stroke:none;white-space:pre" xml:space="preserve" ${l[2]?'font-weight="700"':''}>${esc(l[0])}</text>`).join('');
 
 /* ---------- mřížka panelů ---------- */
 const grid=(id,panels,cols)=>{cols=cols||3;const W=1200/cols,H=262;let s=defs;panels.forEach((p,i)=>{const px=(i%cols)*W,py=Math.floor(i/cols)*(H+10);s+=`<g transform="translate(${px+5} ${py+5})"><rect width="${W-10}" height="${H}" rx="12" fill="${V('bg')}" stroke="${V('rule')}"/>${tx(16,28,p[0],'currentColor',15,700)}${p[2]}${tx(16,H-38,p[1][0],MUTE)}${p[1][1]?tx(16,H-19,p[1][1],MUTE):''}</g>`});const rows=Math.ceil(panels.length/cols);const el=document.getElementById(id);el.setAttribute('viewBox',`0 0 1200 ${rows*(H+10)}`);el.innerHTML=s};
+
+/* ===== 0a · vrstvy ===== */
+{const el=document.getElementById('f_stack');let w=defs;
+const band=(y,h,fill,stroke,title,tc)=>`<rect x="20" y="${y}" width="880" height="${h}" rx="12" fill="${fill}" stroke="${stroke}"/>`+tx(38,y+26,title,tc||'currentColor',15,700);
+const chipx=(x,y,t,c,f)=>`<rect x="${x}" y="${y}" width="${t.length*7.1+22}" height="28" rx="8" fill="${f||V('bg')}" stroke="${c}"/>`+tx(x+11,y+19,t,c,12.5,600);
+w+=band(14,82,V('app'),MAC,'VRSTVA B – aplikace',MAC)+chipx(40,52,'apssh · vzdálený přístup (shell, plocha, disky)',MAC)+chipx(420,52,'apssh · vestavěný chat',MAC)+chipx(620,52,'další aplikace …',MAC);
+w+=`<rect x="20" y="106" width="880" height="40" rx="10" fill="#00463c"/><text x="460" y="131" text-anchor="middle" font-size="14" font-weight="700" fill="#e6f5c8" style="stroke:none">jednoduché API · Client · Registration · Contact · Request · Connection · Stream · Message · Secret</text>`;
+w+=band(156,152,V('lib'),PC,'VRSTVA A – apssh protokol (framework v ithaca-lib)',PC);
+[['služba a registrace',40,192],['identita v čipu',220,192],['zařízení a kontakty',370,192],['žádosti a 2FA',540,192],['zprávy a schránka',680,192],['spojení a kanály (SSH)',40,232],['sdílená tajemství',240,232],['šifra od konce ke konci',400,232],['transport 443 / napřímo',590,232]].forEach(([t,x,y])=>{w+=chipx(x,y,t,PC)});
+w+=tx(40,290,'+ server protokolu: apssh-relay z téže knihovny',MUTE,12.5);
+w+=band(318,62,V('tp'),V('rule'),'ithaca-lib: net · crypto · tunnel · kv · … · OS a HW');
+w+=tx(38,370,'macOS, Windows · Linux (server) · iOS, Android později',MUTE,12);
+[['7 aplikační','B',14,82],['5–6 relační, prezentační','A',156,152],['4 transportní','tunnel, net',318,62]].forEach(([n,m,y,h])=>{w+=`<rect x="930" y="${y}" width="250" height="${h}" rx="10" fill="${V('panel')}" stroke="${V('rule')}"/>`+tx(946,y+26,'OSI '+n,'currentColor',13,700)+tx(946,y+46,'→ '+m,MUTE,12.5)});
+el.setAttribute('viewBox','0 0 1200 392');el.innerHTML=w;}
+
+/* ===== 0b · API ===== */
+const code=(lines)=>term(16,46,358,148,lines.map(l=>[l[0],l[1]||'#d6e4de',l[2]]));
+grid('f_api',[
+['1 · Otevři klienta a zvol bezpečnost',['Identitu i službu najde sám. Ty řekneš, jaká jsi','aplikace a jaké vrstvy bezpečnosti chceš.'],code([['import apssh','#b8e986'],['client = apssh.Client.open('],['    app="chat",'],['    security=apssh.Security.standard())','#ffd479'],['# strict · standard · minimal · custom','#7f938c']])],
+['2 · Zaregistruj se',['E-mail, kód 7319, QR do telefonu,','do 5 minut dokončit kódem z telefonu.'],code([['reg = client.register('],['    email="j@example.org")'],['print(reg.code)   # 7319','#ffd479'],['reg.complete(totp="482913")']])],
+['3 · Pošli zprávu',['Doručí se, i když Petr není online –','služba ji podrží šifrovanou.'],code([['petr = client.contacts.get('],['    "petr@example.org")'],['petr.send("Ahoj!")'],['# všechna Petrova zařízení','#7f938c']])],
+['4 · Přijímej události',['Zprávy, žádosti, spojení – jedna smyčka.','Python sync i async, C++ nextEvent().'],code([['for event in client.events():'],['  match event:'],['    case MessageReceived(message=m):'],['      print(m.sender, m.text)'],['      m.ack()']])],
+['5 · Rozhodni o žádosti',['Mechanismus (kód, 2FA) dělá protokol,','o politice rozhoduješ ty.'],code([['case RequestReceived(request=r):'],['  r.ask_user()     # panel','#7f938c'],['  # r.approve() / r.deny()','#7f938c'],['  # r.require_2fa()  # TOTP','#7f938c']])],
+['6 · Spoj se a otevři tok',['Napřímo, přes službu i přes proxy –','cestu vybere framework sám.'],code([['conn = client.connect('],['    "mac@jindrich")'],['shell = conn.open_stream('],['    "apssh.shell")'],['shell.write(b"ls\\n")']])]
+]);
+document.getElementById('t_api').innerHTML=[['Security','volba vrstev bezpečnosti (vývojář)','strict(), standard(), minimal(), custom(…)'],['Client','vstupní bod: zařízení, služba, aplikace','open, register, connect, listen, events, close'],['Registration','registrace uživatele (e-mail, QR, 5 min)','code, complete(totp), cancel'],['DevicePairing','přidání dalšího zařízení','fingerprint, confirm, reject'],['Device','zařízení uživatele','name, fingerprint, online, remove'],['Contact','kontakt (jiný uživatel)','address, safety_code, verify, send, connect'],['Request','příchozí žádost','code, who, purpose, approve, deny, require_2fa, ask_user'],['Connection','spojení s jiným zařízením','open_stream, open_datagram, path, close'],['Stream','spolehlivý tok dat','write, read, close'],['Message','zpráva (i offline)','sender, text / data, ack'],['Secret','sdílené tajemství uživatele','key, locked, unlock(totp)']].map(r=>`<tr><td><code>${r[0]}</code></td><td>${esc(r[1])}</td><td><code>${esc(r[2])}</code></td></tr>`).join('');
+
+/* ===== 0c · škálování ===== */
+{const el=document.getElementById('f_scale');let w=defs;
+w+=laptop(20,50,NB,'notebook')+mon(20,170,MAC,'Mac')+laptop(20,290,PC,'PC');
+w+=`<rect x="190" y="150" width="130" height="80" rx="10" fill="${V('tp')}" stroke="${V('rule')}"/>`+tx(255,182,'nginx',  'currentColor',14,700,'middle')+tx(255,202,'TLS :443, vyvažování',MUTE,11,0,'middle');
+w+=`<path d="M104 74C150 74 160 170 186 176M104 196H186M104 314C150 314 160 214 186 206" stroke="${V('l2')}" stroke-width="2.4" fill="none" marker-end="url(#ar)"/>`;
+[[60,'uzel 1'],[170,'uzel 2'],[280,'uzel 3']].forEach(([y,n])=>{w+=`<rect x="400" y="${y}" width="190" height="70" rx="10" fill="${V('lib')}" stroke="${PC}"/>`+tx(495,y+28,'apssh-relay · '+n,PC,13,700,'middle')+tx(495,y+48,'bez stavu, z ithaca-lib',MUTE,11.5,0,'middle');w+=`<path d="M322 190L396 ${y+35}" stroke="${V('l2')}" stroke-width="2" marker-end="url(#ar)"/>`});
+w+=`<path d="M600 95C640 95 640 205 600 205M600 205C640 205 640 315 600 315" stroke="${V('l3')}" stroke-width="2" stroke-dasharray="5 4" fill="none"/>`+tx(640,372,'pub/sub mezi uzly: „zařízení X drží řídicí spojení u mě“',V('l3'),12,600,'middle');
+w+=`<rect x="760" y="110" width="220" height="170" rx="14" fill="${V('app')}" stroke="${MAC}" stroke-width="2"/>`+tx(870,140,'Redis',MAC,18,700,'middle')+tx(870,162,'jediná databáze',MUTE,12,0,'middle');
+['registr: uživatelé, zařízení','přítomnost, umístění spojení','schránka zpráv (TTL)','okna a žádosti (TTL)'].forEach((t,i)=>{w+=tx(780,188+i*20,'· '+t,'currentColor',12)});
+w+=`<path d="M592 95L756 160M592 205L756 195M592 315L756 235" stroke="${MAC}" stroke-width="2" marker-end="url(#ar)"/>`;
+w+=`<ellipse cx="1090" cy="160" rx="50" ry="12" fill="${V('panel')}" stroke="${MUTE}" stroke-width="2"/><path d="M1040 160V226A50 12 0 0 0 1140 226V160" fill="${V('panel')}" stroke="${MUTE}" stroke-width="2"/><ellipse cx="1090" cy="160" rx="50" ry="12" fill="${V('panel')}" stroke="${MUTE}" stroke-width="2"/>`+tx(1090,196,'disk',MUTE,13,700,'middle')+tx(1090,214,'AOF + RDB',MUTE,11.5,0,'middle')+`<path d="M982 195H1036" stroke="${MUTE}" stroke-width="2" marker-end="url(#ar)" marker-start="url(#ar)"/>`+tx(1090,262,'po restartu',MUTE,11.5,0,'middle')+tx(1090,278,'se načte',MUTE,11.5,0,'middle');
+el.setAttribute('viewBox','0 0 1200 388');el.innerHTML=w;}
 
 /* ===== 1 · co to je ===== */
 grid('f_what',[
@@ -346,6 +428,19 @@ b+=`<line x1="374" y1="236" x2="826" y2="236" stroke="${V('l2')}" stroke-width="
 b+=tx(600,282,'na PC svítí „Mac ovládá tuto obrazovku“',MUTE,12,0,'middle')+tx(600,302,'pohyb myši na PC ovládání hned přeruší (nouzová brzda)',RED,12,600,'middle');
 el.setAttribute('viewBox','0 0 1200 370');el.innerHTML=b;}
 
+/* ===== 4b · chat ===== */
+const dot=(x,y,c)=>`<circle cx="${x}" cy="${y}" r="7" fill="${c}"/>`;
+const bubble=(x,y,w,t,mine)=>`<rect x="${x}" y="${y}" width="${w}" height="26" rx="12" fill="${mine?V('lib'):V('panel')}" stroke="${mine?PC:V('rule')}"/>`+tx(x+12,y+17,t,mine?PC:'currentColor',12.5);
+const sw=(x,y,on,lab)=>`<rect x="${x}" y="${y}" width="40" height="20" rx="10" fill="${on?'#00463c':V('rule')}"/><circle cx="${on?x+29:x+11}" cy="${y+10}" r="8" fill="${V('bg')}"/>`+tx(x+50,y+15,lab,on?'currentColor':MUTE,12.5,on?600:0);
+grid('f_chat',[
+['1 · Ve výchozím stavu vypnutý',['Chat je v aplikaci, ale zapneš ho, až budeš chtít.','Vzdálený přístup funguje i bez něj.'],`<rect x="40" y="58" width="310" height="120" rx="10" fill="${V('bg')}" stroke="${V('rule')}" stroke-width="2"/>`+tx(58,84,'Nastavení → Chat','currentColor',13,700)+sw(58,100,0,'chat vypnutý')+tx(58,150,'zapnutím se objeví záložka Chat',MUTE,12)],
+['2 · Skrytý',['Zprávy přijímáš i posíláš,','ale nikdo nevidí, že jsi online.'],mon(40,66,MAC,'ty')+dot(126,72,MUTE)+tx(150,78,'pro ostatní: offline',MUTE,12.5)+bubble(150,100,200,'Ahoj, máš chvilku?')+bubble(190,134,160,'Jasně!',1)],
+['3 · Svítí – komu chceš',['Jen tvým zařízením, nebo přátelům','(všem kontaktům či vybraným).'],[['jen moje zařízení',0],['přátelé – všichni',1],['přátelé – vybraní',0]].map(([t,on],i)=>`<circle cx="60" cy="${82+i*36}" r="8" fill="none" stroke="${on?'#00463c':MUTE}" stroke-width="2"/>${on?`<circle cx="60" cy="${82+i*36}" r="4" fill="#00463c"/>`:''}`+tx(78,87+i*36,t,on?'currentColor':MUTE,13,on?600:0)).join('')+dot(300,118,V('l1'))+tx(316,123,'online',V('l1'),12.5,600)],
+['4 · Přidání přítele',['Pozvánka adresou nebo QR,','pak porovnáte kód bezpečnosti.'],`<rect x="30" y="58" width="200" height="56" rx="10" fill="${V('bg')}" stroke="${V('rule')}" stroke-width="2"/>`+tx(44,80,'Pozvat přítele',MUTE,12)+tx(44,102,'petr@example.org','currentColor',13,600)+qr(256,56,70,'currentColor')+tx(195,150,'kód bezpečnosti',MUTE,12,0,'middle')+tx(195,174,'52 914 · 07 336 · 81 205',V('libk'),15,700,'middle')],
+['5 · Zprávy dojdou i offline',['Služba zprávu podrží zašifrovanou','a doručí na všechna zařízení přítele.'],laptop(20,80,NB,'ty')+arrow(106,104,150,104,V('l2'))+server(156,76,MUTE,'schránka')+arrow(258,104,300,92,V('l2'))+mon(300,60,PC)+laptop(300,130,PC)],
+['6 · Přítel ≠ přístup k počítači',['Přítel z chatu se ke shellu, ploše','ani diskům nedostane.'],laptop(30,76,PC,'Petr')+bubble(126,64,110,'zpráva ✓',1)+tx(180,124,'shell / plocha',MUTE,12.5,600,'middle')+no(180,152)+mon(270,70,MAC,'tvůj Mac')]
+]);
+
 /* ===== 5a · klíče ===== */
 grid('f_keys',[
 ['1 · Jeden hlavní klíč',['Náhodný klíč (256 bitů) – zamyká data na discích.','Musí ho mít všechny tvé počítače.'],key(150,115,G,2.2)+tx(195,170,'hlavní klíč',G,14,700,'middle')],
@@ -373,16 +468,16 @@ w+=`<rect x="10" y="10" width="560" height="330" rx="14" fill="${V('app')}"/>`+t
 w+=`<rect x="28" y="244" width="524" height="80" rx="9" fill="${V('lib')}" stroke="${PC}"/>`+tx(42,266,'ithaca-lib – naše knihovna',PC,14,700)+tx(42,286,'net · tunnel · crypto · secure · ssh · bridge · screen · video · input',MUTE,12)+tx(42,304,'clipboard · audio · term · process · desktop · fsmount · clouddrive · gui',MUTE,12);
 w+=`<rect x="630" y="10" width="560" height="330" rx="14" fill="${V('tp')}"/>`+tx(648,38,'Tvůj server (relay.example.org)','currentColor',16,700);
 w+=`<rect x="648" y="56" width="524" height="40" rx="9" fill="${V('bg')}" stroke="${V('rule')}"/>`+tx(662,81,'nginx – TLS :443 (nouzově :80)','currentColor',13,700);
-[['apssh-relay','spojuje šifrované proudy · registrace · krabičky · schvalovací stránka',114],['access-manager','tvůj účet: TOTP v telefonu · vrací jen „ano / ne“',184],['ithaca-drive','úložiště šifrovaných souborů · kvóty, koš, verze',254]].forEach(([n,d,y])=>{w+=`<rect x="648" y="${y}" width="524" height="56" rx="9" fill="${V('bg')}" stroke="${V('rule')}"/>`+tx(662,y+24,n,'currentColor',14,700)+tx(662,y+43,d,MUTE,12)});
+[['apssh-relay ×N + Redis','server protokolu z ithaca-lib · bezstavové uzly · stav v Redisu',114],['access-manager','tvůj účet: TOTP v telefonu · vrací jen „ano / ne“',184],['ithaca-drive','úložiště šifrovaných souborů · kvóty, koš, verze',254]].forEach(([n,d,y])=>{w+=`<rect x="648" y="${y}" width="524" height="56" rx="9" fill="${V('bg')}" stroke="${V('rule')}"/>`+tx(662,y+24,n,'currentColor',14,700)+tx(662,y+43,d,MUTE,12)});
 w+=`<path d="M572 200H626" stroke="${V('l2')}" stroke-width="3" marker-end="url(#ar)" marker-start="url(#ar)"/>`+tx(599,192,'443',V('l2'),12,700,'middle');
 el.setAttribute('viewBox','0 0 1200 350');el.innerHTML=w;}
 
 /* ===== tabulky ===== */
-const lib=[['net','sítě, rozhraní, TCP/UDP, změny sítě','BSD sockety · Winsock'],['tunnel','cesty k serveru přes 443/80, proxy, obnova spojení','CFNetwork · WinHTTP'],['crypto','šifry, identita v čipu, offload do HW','CryptoKit, Secure Enclave · CNG, TPM; mbedTLS'],['secure','apssh protokol a obal relay','nad crypto'],['ssh','SSH server i klient','libssh'],['bridge','most: proudy, politika, apssh media','–'],['screen · video','snímání a HW kódování obrazu','ScreenCaptureKit, VideoToolbox · Graphics.Capture, Media Foundation'],['input · clipboard','myš, klávesy, schránka','CGEvent · SendInput'],['audio (rozšíření)','systémový zvuk, Opus','process tap / ScreenCaptureKit · WASAPI loopback'],['term','emulátor terminálu pro přepis','libvterm'],['process (rozšíření)','shell v pty, skupiny procesů','openpty · ConPTY, Job Objects'],['desktop','lišta, panel, klíčenka, služba','AppKit · Shell_NotifyIcon, DPAPI'],['fsmount · clouddrive','disky jako svazek / jednotka, Google, ithaca-drive','File Provider · WinFsp / ProjFS']];
+const lib=[['apssh (nová, vrstva A)','protokol: služba, identita, žádosti, spojení, zprávy, tajemství; jednoduché API pro C++ a Python','C API + Python balíček'],['kv','klient Redisu pro server protokolu','hiredis'],['net','sítě, rozhraní, TCP/UDP, změny sítě','BSD sockety · Winsock'],['tunnel','cesty k serveru přes 443/80, proxy, obnova spojení','CFNetwork · WinHTTP'],['crypto','šifry, identita v čipu, offload do HW','CryptoKit, Secure Enclave · CNG, TPM; mbedTLS'],['secure','apssh protokol a obal relay','nad crypto'],['ssh','SSH server i klient','libssh'],['bridge','most: proudy, politika, apssh media','–'],['screen · video','snímání a HW kódování obrazu','ScreenCaptureKit, VideoToolbox · Graphics.Capture, Media Foundation'],['input · clipboard','myš, klávesy, schránka','CGEvent · SendInput'],['audio (rozšíření)','systémový zvuk, Opus','process tap / ScreenCaptureKit · WASAPI loopback'],['term','emulátor terminálu pro přepis','libvterm'],['process (rozšíření)','shell v pty, skupiny procesů','openpty · ConPTY, Job Objects'],['desktop','lišta, panel, klíčenka, služba','AppKit · Shell_NotifyIcon, DPAPI'],['fsmount · clouddrive','disky jako svazek / jednotka, Google, ithaca-drive','File Provider · WinFsp / ProjFS']];
 document.getElementById('t_lib').innerHTML=lib.map(r=>`<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
-const ms=[['M1 · MVP','Mac ↔ PC v LAN i odkudkoli',['apssh na macOS a Windows, oba režimy','identita v čipu, registrace (e-mail, QR), přidání počítače','schválení kliknutím a kódem z telefonu (2FA, ATAP)','shell, sftp, přepis relace','vzdálená plocha s ovládáním (TCP)','napřímo :2022 a přes server 443, firemní proxy','server: apssh-relay, access-manager']],['M2 · Most a služba','i před přihlášením, rychle',['apssh-svc a agenti (přihlášení, zámek, UAC)','zvuk a schránka','apssh media přes UDP (pod 30 ms v LAN)','další cesty: HTTP/2–3, :80','mapování kláves']],['M3 · Disky','šifrované, 2FA',['trezor (Cryptomator), hlavní klíč v krabičkách','krabička až po kódu z telefonu, offline 12 h','vytištěný obnovovací klíč','Google Disk (svazek / G:)','ithaca-drive (svazek / I:)']],['M4 · Posílení','',['passkey v telefonu místo TOTP (fáze 2)','hole punching (napřímo přes NAT)']]];
+const ms=[['M1 · MVP','Mac ↔ PC v LAN i odkudkoli',['protokol + jednoduché API (C++, Python)','relay z ithaca-lib s Redisem','apssh na macOS a Windows, oba režimy','identita v čipu, registrace (e-mail, QR), přidání počítače','schválení kliknutím a kódem z telefonu (2FA, ATAP)','shell, sftp, přepis relace','vzdálená plocha s ovládáním (TCP)','napřímo :2022 a přes server 443, firemní proxy','access-manager']],['M2 · Most a služba','i před přihlášením, rychle',['zprávy a schránka (offline)','apssh-svc a agenti (přihlášení, zámek, UAC)','zvuk a schránka','apssh media přes UDP (pod 30 ms v LAN)','další cesty: HTTP/2–3, :80','mapování kláves']],['M3 · Disky, kontakty, chat','šifrované, 2FA',['vestavěný chat (volby svícení)','kontakty 1:1 (přátelé)','sdílená tajemství uživatele','trezor (Cryptomator), hlavní klíč v krabičkách','krabička až po kódu z telefonu, offline 12 h','vytištěný obnovovací klíč','Google Disk (svazek / G:)','ithaca-drive (svazek / I:)']],['M4 · Posílení','',['passkey v telefonu místo TOTP (fáze 2)','hole punching (napřímo přes NAT)']]];
 document.getElementById('ms').innerHTML=ms.map(m=>`<div class="card"><span class="tag">${esc(m[0])}</span><h3>${esc(m[1])}</h3><ul>${m[2].map(i=>`<li>${esc(i)}</li>`).join('')}</ul></div>`).join('');
-const spk=[['S1','schválení uvnitř přihlášení (klik i kód) u ssh, git, VS Code','M1'],['S4','libssh + mbedTLS: server s tunely, agentem, sftp','M1'],['S6','apssh protokol: C++ ↔ relay (zlaté vektory)','M1'],['S7','WebSocket přes nginx, dlouhá spojení','M1'],['S9','Windows: libssh + PowerShell přes ConPTY','M1'],['S10','Windows: okno ithaca-lib, panel nad vším, SmartScreen','M1'],['S11','identita v čipu, offload krypta, Touch ID / Windows Hello','M1'],['S14','vstup: Zpřístupnění, UIPI, rozložení kláves','M1'],['S17','průchod sítěmi: proxy s NTLM/Kerberos, inspekce TLS','M1'],['S20','identita v čipu a apssh protokol (Noise vs. TLS)','M1'],['S2','panel a ikona vedle SDL','M1'],['S3','podpis aplikace a oprávnění macOS','M1'],['S5','relace nedědí oprávnění aplikace','M1'],['S13','obraz: latence (TCP, pak apssh media)','M1–M2'],['S15','zvuk: loopback, Opus, synchronizace','M2'],['S16','služba: přihlašovací obrazovka, Winlogon, UAC','M2'],['S12','jednotka na Windows: WinFsp / ProjFS / Cloud Files','M3'],['S18','Google Disk: File Provider, G:, OAuth','M3'],['S19','ithaca-drive REST přes 443 a proxy','M3'],['S8','hole punching','M4']];
+const spk=[['S1','schválení uvnitř přihlášení (klik i kód) u ssh, git, VS Code','M1'],['S4','libssh + mbedTLS: server s tunely, agentem, sftp','M1'],['S6','apssh protokol: C++ ↔ relay (zlaté vektory)','M1'],['S7','WebSocket přes nginx, dlouhá spojení','M1'],['S9','Windows: libssh + PowerShell přes ConPTY','M1'],['S10','Windows: okno ithaca-lib, panel nad vším, SmartScreen','M1'],['S11','identita v čipu, offload krypta, Touch ID / Windows Hello','M1'],['S14','vstup: Zpřístupnění, UIPI, rozložení kláves','M1'],['S17','průchod sítěmi: proxy s NTLM/Kerberos, inspekce TLS','M1'],['S20','identita v čipu a apssh protokol (Noise vs. TLS)','M1'],['S2','panel a ikona vedle SDL','M1'],['S3','podpis aplikace a oprávnění macOS','M1'],['S5','relace nedědí oprávnění aplikace','M1'],['S13','obraz: latence (TCP, pak apssh media)','M1–M2'],['S15','zvuk: loopback, Opus, synchronizace','M2'],['S16','služba: přihlašovací obrazovka, Winlogon, UAC','M2'],['S12','jednotka na Windows: WinFsp / ProjFS / Cloud Files','M3'],['S18','Google Disk: File Provider, G:, OAuth','M3'],['S19','ithaca-drive REST přes 443 a proxy','M3'],['S21','škálování relay: Redis cluster, pub/sub, směrování, AOF','M1'],['S22','API na referenčním chatu','M1'],['S23','vazba do Pythonu: nanobind vs. cffi, asyncio','M1'],['S8','hole punching','M4']];
 document.getElementById('t_spk').innerHTML=spk.map(r=>`<tr><td>${r[0]}</td><td>${esc(r[1])}</td><td>${r[2]}</td></tr>`).join('');
 }
 </script>

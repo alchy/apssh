@@ -77,3 +77,34 @@ je v [design.md](design.md); starší znění návrhu v `docs/archive/`.
   vydá obalenou kopii až po TOTP, hlavní klíč jen v paměti, offline doba 12 h), odebrání počítače.
   S: TOTP nešifruje klíče (6 číslic, mění se, symetrické tajemství), jen hlídá bránu; tajemství TOTP
   se na počítače nekopíruje.
+
+## Dvě vrstvy (v9)
+
+- U: návrh rozdělen na **dvě nezávislé vrstvy**: **apssh protokol** (framework v `ithaca-lib`,
+  obecný – použitelný např. i pro chat) a **aplikace** nad ním (apssh = vzdálený přístup).
+- U: identita uživatele vázaná na **e-mail nebo unikátní id** při registraci; **registrace ke službě
+  je součástí protokolového frameworku**; protokol má jasné API oddělující ho od ostatních komponent.
+- U: framework se jmenuje **apssh protokol**, aplikace **apssh**.
+- U: **SSH zůstává vrstvou protokolu** (kanálová vrstva pro všechny aplikace).
+- U: protokol umí **asynchronní zprávy se schránkou** na službě.
+- U: **jedna služba**, adresy `uživatel@služba` (federace později).
+- U: komunikace **vlastní zařízení + kontakty 1:1**; skupiny později.
+- U: telefony (iOS, Android) **navrhnout teď, stavět později**.
+- U: **server protokolu z `ithaca-lib`** (C++), ne zvlášť v Pythonu.
+- U: schválení: **mechanismus v protokolu, politika v aplikaci**.
+- U: `apssh-relay` **škálovatelný**: bezstavové uzly + **Redis** – **jediná databáze** i pro trvalý
+  registr (perzistence AOF + RDB, po restartu se načte). S: registr `appendfsync always`, zbytek
+  `everysec`; směrování mezi uzly přes pub/sub; klient Redisu v `ithaca-lib` (`kv`, hiredis).
+- U: **API jednoduché i pro juniora**: overlay nad složitými vrstvami, jasně pojmenované metody,
+  třídy pro konkrétní operace, **stejně snadno z Pythonu i C++**. S: dvě patra API (jednoduché nad
+  pokročilým), C API pod C++, Python balíček nad C API (nanobind / cffi – S23), falešná služba
+  v procesu pro vyzkoušení bez serveru.
+- U: **chat vestavěný v aplikaci apssh** pro Mac a PC; uživatel ho povolí, nebo ne, a zvolí
+  svícení (skrytý, pro má zařízení, pro přátele). S: výchozí vypnuto; přítomnost je soukromá
+  i na úrovni protokolu (služba sdělí online jen povoleným); kontakt z chatu nemá přístup ke
+  vzdálenému přístupu.
+- U: **aplikace (vývojář) si volí vrstvy bezpečnosti**, např. zda chce 2FA s OTP. S: bezpečnostní
+  profily `strict` / `standard` / `minimal` / `custom`; vždy zapnutá spodní hranice (identita
+  v čipu, šifrování od konce ke konci, podepsaný seznam zařízení); služba může vyžadovat minimum;
+  uživatel může jen zpřísnit. apssh vzdálený přístup = `strict`, chat = `standard`.
+

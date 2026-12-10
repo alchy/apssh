@@ -16,3 +16,8 @@ v [design.md](design.md), deník rozhodnutí v [decisions.md](decisions.md).
 | **apssh media (UDP)** | po MVP (M2); MVP jede přes TCP v mostě | rozhodnuto: vlastní tenký protokol, FEC, šifrování jako WireGuard |
 | **ATAP fáze 2 (passkey)** | po MVP (M4) | WebAuthn passkey registrovaný na počítačích, podpis výzvy |
 | **Přenos klíčů přes USB / QR** | ne odložené – jen **volitelná** cesta | výchozí je obřad přidání počítače s porovnáním otisku |
+| **Federace služeb** (`jindrich@a` ↔ `petr@b`) | jedna služba stačí | adresy už mají tvar `uživatel@služba`, aby federace nezměnila protokol |
+| **Skupiny** (skupinové konverzace) | 1:1 kontakty stačí | MLS (RFC 9420) |
+| **Dopředná bezpečnost zpráv ve schránce** | šifrování na statický klíč zařízení stačí pro start | double ratchet (jako Signal) pro chat |
+| **Telefony (iOS, Android)** | navrženo, staví se s chatovou aplikací | adaptéry `ithaca-lib`, probouzení přes push Apple / Google (jen „probuď se“, bez obsahu) |
+| **Chat na telefonech** | chat je vestavěný v apssh pro Mac a PC (část C); telefony později | stejné API, adaptéry iOS / Android |
