@@ -161,7 +161,7 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 | `bridge` (nová) | multiplex „apssh bridge“ uvnitř SSH subsystému: proudy, priority, řízení toku, obousměrné otevírání, výměna nabídek a politik (kap. 6.7.2) | – (vlastní) |
 | `video_port` / `video` (nová) | HW kódování a dekódování H.264/HEVC, adaptivní tok | VideoToolbox · Media Foundation · záloha openh264 |
 | `input_port` / `input` (nová) | vkládání myši a klávesnice, převod rozložení, nouzová brzda | CGEvent (macOS) · `SendInput` (Windows) |
-| `audio` (rozšíření) | snímání systémového zvuku (loopback), Opus kódování/dekódování, adaptivní buffer, hodiny pro synchronizaci s obrazem | ScreenCaptureKit (macOS) · WASAPI loopback (Windows) · libopus |
+| `audio` (rozšíření stávající, miniaudio) | výstup a nahrávání už má; přibude snímání systémového zvuku (loopback), Opus kódování/dekódování, adaptivní buffer, hodiny pro synchronizaci s obrazem | WASAPI loopback přes miniaudio (Windows) · Core Audio process tap / ScreenCaptureKit (macOS) · libopus |
 | `clipboard_port` / `clipboard` (nová) | čtení/zápis schránky, sledování změn, citlivé položky | NSPasteboard · Win32 clipboard |
 | `fsmount_port` / `fsmount` (nová) | připojení vzdálených složek do systému (písmeno disku, svazek), obsluha operací | FSKit / WebDAV (macOS) · WinFsp / ProjFS / WebDAV (Windows) |
 | `gui` (rozšíření) | běh smyčky při skrytém okně, rozsahy písma Mono (rámečky, bloky, braille) | SDL, ObjC++ |
@@ -594,13 +594,21 @@ UDP.**
 
 Požadavek uživatele: když jde přenášet zvuk, přenáší se i zvuk. Jde to bez ovladače:
 
-- **Snímání systémového zvuku** (co počítač právě hraje): macOS **ScreenCaptureKit** (zvuk
-  systému, macOS 13+, stejné oprávnění Nahrávání obrazovky; zvuk vlastní aplikace se vynechá),
-  Windows **WASAPI loopback** (výchozí výstupní zařízení, bez oprávnění navíc).
+- **Co už `ithaca-lib` má** (`audio_port` / `audio` nad miniaudio; `midi` nad RtMidi):
+  výstup (`makeOutput`, prokládané stereo float32) a nahrávání (`makeCapture`, `IAudioCapture`,
+  `ICaptureSink` na zvukovém vlákně, RT-SAFE). macOS (Core Audio) ověřený, Windows (WASAPI) obsluhuje
+  miniaudio stejným kódem, ale **zatím neověřený** – ověří spike S15.
+- **Snímání systémového zvuku** (co počítač právě hraje) = rozšíření `audio`:
+  - Windows: **WASAPI loopback** – miniaudio ho umí (`ma_device_type_loopback`), stačí přidat
+    volbu do `CaptureSpec` (bez oprávnění navíc);
+  - macOS: miniaudio loopback na Core Audio neumí → nový adaptér snímání: **Core Audio process tap**
+    (`AudioHardwareCreateProcessTap`, macOS 14.2+, umí vynechat vlastní proces) nebo
+    **ScreenCaptureKit** (zvuk systému, macOS 13+, oprávnění Nahrávání obrazovky). Výběr ve S15.
+  - Obojí vrací data přes stávající `ICaptureSink`, aplikace se nemění.
 - **Kodek Opus** (libopus, BSD-3): rámce 10 ms (volitelně 5 ms), 48 kHz stereo, 64–128 kb/s,
   in-band FEC a DTX (ticho se neposílá). Proud `audio` v „apssh media“ (UDP, kap. 6.7.3) s vyšší
   prioritou než obraz; záloha proudem v mostu přes TCP.
-- **Přehrávání** na straně, která se dívá: komponenta `audio` z `ithaca-lib` (výstup už existuje);
+- **Přehrávání** na straně, která se dívá: stávající `audio::makeOutput` z `ithaca-lib`;
   malý vyrovnávací buffer (20–40 ms, adaptivní), synchronizace s obrazem podle časových značek
   (zvuk je hodiny, obraz se k němu přizpůsobí).
 - **Politika:** příchozí „zvuk mého počítače smí slyšet protějšek“ (výchozí *zeptat se* spolu
@@ -1015,6 +1023,10 @@ apssh/
 - **Push služba:** typ (návrh ntfy na vlastním serveru).
 - **Linux a Android** později: porty `ithaca-lib` jsou připravené, chybí adaptéry. Telefon jako
   přijímající má malý smysl (shell, sftp) a OS omezuje běh na pozadí.
+- **MIDI přes most?** `ithaca-lib` má MIDI vstup (RtMidi), výstup ne a Windows (WinMM) nemá
+  virtuální porty. Posílat MIDI z klaviatury u jednoho počítače do aplikace na druhém by chtělo
+  MIDI výstup / virtuální port v knihovně (macOS CoreMIDI umí, Windows přes Windows MIDI Services).
+  Chceme jako službu mostu?
 - **Mikrofon k protějšku:** vyžaduje virtuální zvukové zařízení (ovladač) na druhé straně – chceme?
 - **Mapování kláves** (placeholder v Nastavení): výchozí profily Mac ↔ PC, co se zachytává,
   fyzické kódy vs. znaky, české rozložení.
