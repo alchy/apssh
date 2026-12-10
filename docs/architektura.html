@@ -100,7 +100,7 @@ td:first-child{font-weight:600;white-space:nowrap}
 <h1>apssh: aplikace řeší princip, síť a protokol nese ithaca-lib</h1>
 <p class="lead">SSH server pro Mac, ke kterému se nikdo nepřipojí bez schválení u obrazovky. Návrh v3 (2026-12-10): jeden proces, SSH přes libssh a mbedTLS uvnitř nových komponent <code>ithaca-lib</code>, aplikace jen rozhoduje a zobrazuje.</p>
 <nav class="nav" aria-label="Oddíly">
-<a href="#vrstvy">Vrstvy</a><a href="#prihlaseni">Přihlášení</a><a href="#vlakna">Vlákna</a><a href="#spusteni">Spuštění</a><a href="#okna">Rozvržení</a><a href="#nastaveni">Nastavení</a><a href="#obrazovka">Obrazovka</a><a href="#zavislosti">Závislosti</a><a href="#pravidla">Pravidla ithaca-lib</a>
+<a href="#vrstvy">Vrstvy</a><a href="#prihlaseni">Přihlášení</a><a href="#vlakna">Vlákna</a><a href="#spusteni">Spuštění</a><a href="#okna">Rozvržení</a><a href="#nastaveni">Nastavení</a><a href="#obrazovka">Obrazovka</a><a href="#relay">Odkudkoli</a><a href="#zavislosti">Závislosti</a><a href="#pravidla">Pravidla ithaca-lib</a>
 </nav>
 <figure id="vrstvy">
 <div class="draw scroll"><svg id="layers" role="img" aria-label="Čtyři vrstvy: apssh volá jen ithaca-lib, ithaca-lib jediná sahá na cizí knihovny a systém macOS"></svg></div>
@@ -257,6 +257,17 @@ j@mac ~ % <span class="in">htop</span>
 <figure>
 <div class="draw scroll"><svg id="screen" role="img" aria-label="Prohlížeč klienta přes SSH tunel na virtuální cíl apssh, TLS a HTTP v procesu, snímky z ScreenCaptureKit jako MJPEG"></svg></div>
 <figcaption>Klient: <code>ssh mac apssh-view</code> vypíše adresu s tokenem, <code>ssh -L 8443:apssh:443 mac</code> otevře tunel. Stačí schválené spojení a zaškrtávátko v profilu; první fáze jen sledování.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band" id="relay">
+<div class="wrap">
+<h2>Odkudkoli: Mac i zařízení se připojují ven na tvůj server, ten vidí jen šifru</h2>
+<p>Mac za NATem drží odchozí spojení na prostředníka v kontejneru na <code>mail.autumnpartials.com</code>; telefon nebo PC se připojí tamtéž. Vnitřní SSH je šifrované od konce ke konci a navíc obalené symetrickým klíčem zařízení, který apssh exportuje. Předání klíče je na tobě, vždy mimo prostředníka, třeba na USB.</p>
+<figure>
+<div class="draw scroll"><svg id="relayfig" role="img" aria-label="Telefon a Mac se připojují ven na kontejner na serveru; vnitřní SSH obalené klíčem zařízení prochází kontejnerem jako šifrovaný proud"></svg></div>
+<figcaption>Kontejner: obyčejný OpenSSH s omezenými klíči (Mac smí jen otevřít tunel, zařízení jen do něj vstoupit) a push služba. Vidí čas, délku, objem a IP zařízení, nic z obsahu. Schválení: fáze 1 kód z notifikace opsaný do terminálu, fáze 2 šifrovaná notifikace a podepsané Povolit.</figcaption>
 </figure>
 </div>
 </section>
@@ -424,6 +435,21 @@ const deps=[
  ['desktop','lib, nová','core, log','—','AppKit, UserNotifications, ServiceManagement, Security, IOKit','lišta, panel, klíčenka, instance'],
  ['gui +','lib, rozšíření','stávající','ImGui, SDL3','—','skryté okno, písmo']];
 const kind=v=>v.startsWith('app')?'app':v.includes('nová')?'new':'lib';
+/* relay */
+const R=document.getElementById('relayfig');
+let r=defs;
+r+=box(20,90,230,80,'Telefon / PC','apssh-connect, klíč zařízení',V('bg'),V('rule'));
+r+=`<rect x="440" y="40" width="320" height="200" rx="14" fill="${V('tp')}" stroke="${V('rule')}"/><text x="600" y="66" text-anchor="middle" font-size="15" font-weight="600" fill="currentColor">kontejner na serveru</text><text x="600" y="84" text-anchor="middle" font-size="12" fill="${V('mute')}">mail.autumnpartials.com</text>`;
+r+=box(460,100,135,60,'OpenSSH','jen přeposílá',V('bg'),V('rule'))+box(605,100,135,60,'push','fáze 1: kód',V('bg'),V('rule'));
+r+=box(950,90,230,80,'Mac (apssh)','odchozí tunel, ověří klíč',V('app'),V('appk'),V('appk'));
+r+=`<line x1="252" y1="118" x2="456" y2="118" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/><text x="354" y="108" text-anchor="middle" font-size="12.5" fill="currentColor">ven: ssh -J</text>`;
+r+=`<line x1="946" y1="118" x2="744" y2="118" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/><text x="845" y="108" text-anchor="middle" font-size="12.5" fill="currentColor">ven: reverzní tunel</text>`;
+r+=`<path d="M135 172 C135 290 1065 290 1065 172" fill="none" stroke="${V('libk')}" stroke-width="3"/><text x="600" y="276" text-anchor="middle" font-size="13" font-weight="600" fill="${V('libk')}">obal Noise PSK + vnitřní SSH: od konce ke konci</text>`;
+r+=`<path d="M672 98 C672 40 1000 30 1060 86" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="4 4" marker-start="url(#ar)"/><text x="900" y="40" font-size="12" fill="currentColor">žádost o schválení</text>`;
+r+=`<path d="M135 88 C150 20 560 20 640 96" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="4 4" marker-start="url(#ar)"/><text x="240" y="36" font-size="12" fill="currentColor">notifikace s kódem</text>`;
+r+=`<text x="135" y="200" text-anchor="middle" font-size="12" fill="${V('mute')}">klíč nahraný z USB</text>`;
+R.setAttribute('viewBox','0 0 1200 300');R.innerHTML=r;
+
 /* pravidla */
 const A=document.getElementById('anat');
 let a=defs;
