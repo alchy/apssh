@@ -4,7 +4,9 @@
 (režim **volající** nebo **přijímající**), prostředník `apssh-relay` (kontejner, implementace
 libovolná, návrh Python), protokol obalu **apssh protokol**. Platformy aplikace: **macOS a Windows**.
 
-Stav: návrh v5 k finálnímu schválení, 2026-12-10. v4 = koncept uživatele se dvěma variantami
+Stav: návrh v6 k finálnímu schválení, 2026-12-10. v6 = **transparentní most mezi dvěma systémy**
+(obrazovka s ovládáním, schránka, mapování souborů, obousměrně podle lokální politiky, kap. 6.7).
+Předchozí: v4 = koncept uživatele se dvěma variantami
 spojení mimo LAN (direct device2device a device2relay, kap. 6.10). v5 = **jedna symetrická aplikace
 `apssh-connect`** (volající / přijímající) místo dvojice „server pro Mac + klient“, platformy macOS
 a Windows, relace v nativním shellu (zsh / PowerShell).
@@ -24,7 +26,9 @@ v zsh (jako v Terminálu), na PC v PowerShellu. Jde o protokol, ne o shell:
 - přijaté spojení je v GUI **vidět, včetně přepisu terminálu (vstup i výstup)**;
 - SSH server umí **běžné věci jako obecně používaný SSH server** (shell, příkazy, tunely,
   sftp/scp, …);
-- přes SSH jde **sledovat obrazovku přijímajícího počítače** v prohlížeči;
+- aplikace je **transparentní most mezi dvěma systémy**: po navázání kanálu jde (obousměrně)
+  přenášet obrazovku včetně ovládání myší a klávesnicí, schránku a mapovat souborový systém – co
+  z toho smí, určuje **lokální politika** každé strany (kap. 6.7);
 - mimo domácí síť **dvě varianty** (kap. 6.10): **direct** – zařízení se připojí na Mac napřímo
   obalené apssh protokolem s klíčem, který si zařízení a Mac předají mezi sebou; **device2relay** –
   přes vlastního prostředníka `apssh-relay`, který obsah nikdy nevidí;
@@ -48,7 +52,8 @@ Výsledkem je jedna malá aplikace `apssh-connect` pro macOS (`apssh-connect.app
   u funkcí z kap. 6.4 (výhrada: VS Code potřebuje delší časový limit spojení, kap. 6.2).
 
 **Necíle (teď ne)**
-- Psaní do relace z GUI; ovládání Macu myší a klávesnicí (obrazovka je v první fázi jen sledování).
+- Psaní do textové relace z okna přepisu (přepis je jen ke čtení; ovládání jde přes most).
+- Ovládání přihlašovací a zamčené obrazovky a dialogů UAC (vyžaduje službu, kap. 12).
 - Přihlášení heslem; jiný uživatel než ten, pod kterým aplikace běží; profily jiných uživatelů
   (profily podle klíče = možné pozdější rozšíření).
 - X11, `ssh -w`, certifikáty OpenSSH. **Linux a Android** – zatím jen macOS a Windows (rozhodnutí
@@ -56,6 +61,9 @@ Výsledkem je jedna malá aplikace `apssh-connect` pro macOS (`apssh-connect.app
 - Běh bez GUI (bez aplikace neběží server – neměl by kdo schvalovat).
 
 **Antycíle (selhání, i kdyby to „fungovalo“)**
+- Služba mostu (obrazovka, ovládání, schránka, složky) běží, aniž by ji lokální politika dané
+  strany povolila; mapovaná složka zpřístupní cokoli mimo nabídnuté složky.
+- Vzdálené ovládání nejde lokálně okamžitě přerušit; sdílení probíhá bez viditelného indikátoru.
 - Neschválené spojení cokoli způsobí (kanál, tunel, `tcpip-forward`, agent, sftp).
 - Po změně sítě platí byť na okamžik stará síť.
 - GUI zamrzne kvůli síti nebo protokolu (vlákno GUI nikdy nečeká – pravidlo `ithaca-lib`).
@@ -150,6 +158,11 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 | `desktop` | ikonka v liště (stavy, blikání, menu), nativní plovoucí panel (všechny plochy), oznámení, `requestUserAttention`, spouštění po přihlášení, aktivní uživatel konzole, App Nap a zákaz uspání, klíčenka (podpis nastavení, ACL), ověření podpisu kódu, zámek jediné instance | AppKit, UserNotifications, ServiceManagement, Security, IOKit |
 | `secure` | apssh protokol a obal relay: Noise s předsdíleným klíčem (PSK) a prologem s id, rámce, odvozené podklíče, šifrování malých zpráv | mbedTLS |
 | `push` | port pro push služby: odeslání žádosti, příjem odpovědi; adaptér ntfy (HTTPS klient z `web`) | mbedTLS přes `web` |
+| `bridge` (nová) | multiplex „apssh bridge“ uvnitř SSH subsystému: proudy, priority, řízení toku, obousměrné otevírání, výměna nabídek a politik (kap. 6.7.2) | – (vlastní) |
+| `video_port` / `video` (nová) | HW kódování a dekódování H.264/HEVC, adaptivní tok | VideoToolbox · Media Foundation · záloha openh264 |
+| `input_port` / `input` (nová) | vkládání myši a klávesnice, převod rozložení, nouzová brzda | CGEvent (macOS) · `SendInput` (Windows) |
+| `clipboard_port` / `clipboard` (nová) | čtení/zápis schránky, sledování změn, citlivé položky | NSPasteboard · Win32 clipboard |
+| `fsmount_port` / `fsmount` (nová) | připojení vzdálených složek do systému (písmeno disku, svazek), obsluha operací | FSKit / WebDAV (macOS) · WinFsp / ProjFS / WebDAV (Windows) |
 | `gui` (rozšíření) | běh smyčky při skrytém okně, rozsahy písma Mono (rámečky, bloky, braille) | SDL, ObjC++ |
 
 `desktop` nezávisí na `gui` (okno vytahuje aplikace přes zpětná volání).
@@ -204,6 +217,8 @@ nikdy nejde obsah relací (přepisy, data kanálů), jen metadata (kdo, odkud, j
 | libssh | LGPL-2.1 | SSH protokol (server) | adaptér `ssh` |
 | mbedTLS | Apache-2.0 | kryptografie pro libssh, TLS pro `web`, X.509 pro `pki` | adaptéry `ssh`, `web`, `pki` |
 | libvterm | MIT | emulace terminálu | adaptér `term` |
+| openh264 (záloha) | BSD-2 | softwarový H.264 bez HW kodéru | adaptér `video` |
+| WinFsp (kandidát, S12) | GPLv3 + výjimka FLOSS / komerční | disk v uživatelském prostoru na Windows | adaptér `fsmount` |
 | stávající | – | ImGui, SDL3, nlohmann/json, doctest, písma | jejich adaptéry |
 
 Zápis do `3rd-party/VERSIONS.md` (verze, původ, licence, co je zkopírováno, otisk). Otisky kopií
@@ -298,8 +313,8 @@ každou komponentu z kap. 5.3; komponenta bez nich není hotová.
    certifikát (≤ 825 dní, automatická obnova); klíč pro podpis nastavení v klíčence (ACL jen apssh-connect).
 2. Import povolených klíčů z `~/.ssh/authorized_keys` (klíče s volbami se neimportují, GUI řekne
    proč) nebo vložení ručně; podporované i FIDO klíče (`sk-ssh-ed25519`).
-3. Přehled oprávnění macOS se stavem a tlačítkem do Nastavení systému: Nahrávání obrazovky (jen
-   pro sledování obrazovky), Místní síť, Plný přístup k disku (volitelně), Oznámení.
+3. Přehled oprávnění macOS se stavem a tlačítkem do Nastavení systému: Nahrávání obrazovky (most:
+   obrazovka), Zpřístupnění (most: ovládání), Souborový systém FSKit (most: složky), Místní síť, Plný přístup k disku (volitelně), Oznámení.
 4. Spouštění po přihlášení (výchozí vypnuto).
 5. Důvěryhodné sítě: označit aktuální, případně ručně přidat další (kap. 6.3).
 
@@ -394,7 +409,7 @@ Rozhodnutí uživatele: profil se zaškrtávátky, výchozí a jediný je účet
 │  [x] Dynamický tunel -D (SOCKS)                       │
 │  [ ] Vzdálené tunely -R                               │
 │  [ ] Předání agenta  -A                               │
-│  [ ] Sledování obrazovky                              │
+│  [ ] Most: obrazovka, ovládání, schránka, složky (6.7)│
 │  [ ] Ukládat přepisy relací na disk                   │
 │ Povolené klíče       macbook (SHA256:ab…)  [+ přidat] │
 │ Čas na schválení     60 s                             │
@@ -402,6 +417,18 @@ Rozhodnutí uživatele: profil se zaškrtávátky, výchozí a jediný je účet
 ```
 
 Co profil nepovoluje, `ssh` odmítne jako OpenSSH s vypnutou volbou (`administratively prohibited`).
+
+Politika mostu (kap. 6.7) je vázaná na protějšek a nastavuje se lokálně na každé straně:
+
+```
+┌ Politika mostu: protějšek „notebook“ ──────────────────────┐
+│ Příchozí (co dovolím)           Odchozí (co si beru)        │
+│  Obrazovka  [zeptat se]          Obrazovka  [na pokyn]      │
+│  Ovládání   [zeptat se]          Schránka   [oba směry]     │
+│  Schránka   [zakázat]            Složky  Z: ← „Projekty“    │
+│  Složky     ~/Projekty  čtení i zápis   [+ přidat]          │
+└─────────────────────────────────────────────────────────────┘
+```
 
 ### 6.6 GUI
 
@@ -448,23 +475,152 @@ Co profil nepovoluje, `ssh` odmítne jako OpenSSH s vypnutou volbou (`administra
 - **Zařízení**: klíče zařízení (apssh protokol), přidat / importovat / exportovat / odvolat, cesta
   (direct, relay), poslední použití (kap. 6.11).
 - **Relay**: adresa `apssh-relay`, klíč Macu (vrstva 1), stav řídicího spojení, push profil.
+- **Nastavení → Mapování kláves** (placeholder, kap. 6.7.4).
 - **Nastavení**: naslouchání, port SSH, port apssh protokolu a odkud přijímat, localhost, webové rozhraní, displej, klíč hostitele (otisk,
   `known_hosts`, přegenerovat s varováním), certifikát CA (otisk, stáhnout), oprávnění macOS se
   stavem, spouštění po přihlášení.
 
-### 6.7 Webové rozhraní a sledování obrazovky
+### 6.7 Most mezi systémy: obrazovka, vstup, schránka, soubory
 
-- **Emulovaný loopback bez bindu** (rozhodnutí uživatele): tunel na virtuální cíl `apssh` obslouží
-  aplikace v procesu (`ssh` virtuální cíl → `web` nad kanálem): `ssh -L 8443:apssh:443 mac` →
-  `https://localhost:8443`. Žádný port na Macu; skutečné porty localhostu se nezastíní.
-- **Přístup** (rozhodnutí uživatele: nic navíc na Macu): schválené spojení + zaškrtávátko v profilu;
-  přenáší se celá obrazovka. Proti stránkám v prohlížeči klienta: kontrola `Host`/`Origin` a token
-  vázaný na spojení (`ssh mac apssh-view` vypíše URL s tokenem → cookie `HttpOnly; Secure;
-  SameSite=Strict`).
-- **Snímání:** `screen` v procesu aplikace (oprávnění Nahrávání obrazovky má jen aplikace; relace ho
-  nedědí díky zřeknutí odpovědnosti – spike S5, jinak samostatný pomocný proces). Zmenšený JPEG,
-  jen když se někdo dívá; do prohlížeče MJPEG.
-- **V GUI:** kanál „obrazovka“ u spojení, ukončit; indikátor sdílení v liště i v okně.
+Požadavek uživatele (2026-12-10): **`apssh-connect` je transparentní most mezi dvěma systémy.** Když
+je kanál navázaný (SSH uvnitř apssh protokolu, schválené spojení), je **jen na politice**, co jedna
+strana vidí a smí na druhé: plnohodnotný přenos obrazovky včetně ovládání myší a klávesnicí,
+schránka a mapování souborového systému – a to **oběma směry**. **Politika i mapování se nastavují
+lokálně** na každém počítači.
+
+#### 6.7.1 Princip
+
+- **Role „volající / přijímající“ platí jen pro navázání spojení** (kdo koho volá, kdo schvaluje).
+  Po navázání je most symetrický: každá strana může nabídnout i použít každou službu.
+- **Dvě lokální politiky, obě musí souhlasit:**
+  - **co dovolím protějšku** (příchozí): vidět moji obrazovku, ovládat ji, číst/zapisovat moji
+    schránku, mapovat moje složky (které, jen čtení / čtení i zápis);
+  - **co si od protějšku beru** (odchozí): zobrazit jeho obrazovku, synchronizovat schránku,
+    kam si jeho složky mapuju (písmeno disku na Windows, přípojný bod / Finder na macOS).
+  Služba poběží, jen když ji jedna strana nabízí a druhá ji chce. Protějšek politiku druhé strany
+  nemůže změnit, jen vidí výsledek („PC nesdílí obrazovku“).
+- **Hodnoty politiky:** *povolit* · *zeptat se* (panel jako u schválení, platí do konce spojení) ·
+  *zakázat*. Politika se váže na protějšek (klíč zařízení / klíč SSH), s výchozí politikou pro
+  nové protějšky.
+- **Výchozí (rozhodnutí stavitele, bezpečné):** příchozí – obrazovka *zeptat se*, ovládání *zeptat
+  se*, schránka *zakázat*, složky *žádné*; odchozí – vše, co protějšek nabídne, jen na pokyn
+  uživatele (nic se nemapuje samo). Volající tím, že volá, nic neodkrývá.
+- **Viditelnost:** každá aktivní služba je vidět na obou stranách – ikona v liště / oznamovací
+  oblasti (sdílím obrazovku, někdo ovládá, mapované složky), jedním klikem jde ukončit.
+  Ovládání má „nouzovou brzdu“: klávesová zkratka a pohyb myši na lokální straně ho přeruší.
+
+#### 6.7.2 Kanál mostu
+
+- Uvnitř SSH se most otevírá jako **subsystém `apssh-bridge@autumnpartials.com`** (tak jako sftp).
+  Uvnitř běží vlastní **multiplex „apssh bridge“** (rámce s id proudu, prioritou a řízením toku),
+  ve kterém **může otevírat proudy kterákoli strana** – tím je most obousměrný, i když SSH kanál
+  otevřel volající (libssh obecné kanály ze serveru ke klientovi neumí, subsystém ano).
+- Proudy: `control` (nabídky a politika, schvalování „zeptat se“), `screen` (video), `input`,
+  `clipboard`, `fs` (operace souborového systému). Priorita: input > control > clipboard > screen >
+  fs, aby velký přenos souborů nezdržel myš.
+- Formát v `docs/protocols/apssh-bridge.md` s číslem verze. Shell, `exec`, tunely a sftp zůstávají
+  běžné SSH kanály (kap. 6.4).
+- Obraz a vstup s extrémně nízkou latencí jdou **mimo TCP** – samostatný kanál „apssh media“ přes
+  UDP (kap. 6.7.3); multiplex v SSH je pro ně jen záloha, když UDP neprojde.
+
+#### 6.7.3 Přenos obrazu s extrémně nízkou latencí – „apssh media“
+
+**Proč ne TCP:** TCP (SSH, WebSocket přes relay) při ztrátě jediného paketu zdrží všechno za ním
+(head-of-line blocking) – obraz „zamrzne“ o desítky až stovky ms. Hry a vzdálené plochy s nejnižší
+latencí (Parsec, Moonlight/Sunshine, Steam Remote Play) proto posílají video přes **UDP s FEC a bez
+opakování**. RDP má také UDP transport.
+
+| Možnost | Latence (LAN, sklo–sklo) | Pro | Proti |
+|---|---|---|---|
+| Video v SSH/TCP (bridge) | 30–60 ms, při ztrátě skoky | nic navíc | head-of-line blocking |
+| WebRTC (RTP/SRTP, ICE) | 40–100 ms | NAT, řízení toku, standard | obří knihovna (libwebrtc), jitter buffer přidává zpoždění, DTLS mimo náš krypto port |
+| QUIC datagramy (RFC 9221, Media over QUIC) | ~UDP | standardní řízení toku, migrace spojení, hole punching | knihovny (msquic, ngtcp2) chtějí TLS 1.3 z OpenSSL/quictls/Schannel – mimo mbedTLS a port `crypto` |
+| **Vlastní tenký UDP protokol** (jako Parsec, Moonlight) | **15–30 ms** | plná kontrola nad latencí, jen náš port `crypto`, malý | řízení toku a FEC děláme sami |
+
+**Návrh (rozhodnutí stavitele, k potvrzení uživatelem): vlastní tenký protokol „apssh media“ nad
+UDP.**
+
+- **Klíče a šifrování jako WireGuard:** klíče média se odvodí (HKDF) z handshaku apssh protokolu
+  téhož spojení; každý datagram = id kanálu + 64bit čítač (explicitní nonce) + ChaCha20-Poly1305
+  (nebo AES-GCM s HW akcelerací přes `crypto`). Okno proti přehrání. Nic nového do `3rd-party`.
+- **Navázání:** přes řídicí proud mostu (TCP) si strany vymění UDP adresy a tokeny; direct = UDP na
+  port apssh protokolu (2022/UDP); přes relay = `apssh-relay` přeposílá šifrované datagramy
+  (UDP port relay, TURN-podobně, obsah nevidí); s hole punchingem (6.10.4) přímo.
+- **Video:** rámec rozdělený na pakety pod MTU, **FEC Reed-Solomon** (např. 10–20 % parity podle
+  ztrátovosti), **bez opakování**; při ztrátě, kterou FEC nespraví, přijímač požádá o obnovu a
+  kodér pošle **intra refresh** (postupné obnovení) místo celého klíčového snímku.
+- **Kodér v režimu nejnižší latence:** bez B-snímků, jeden snímek ve frontě, CBR s VBV ≈ 1 snímek,
+  řezy (slices) odesílané hned, VideoToolbox `RealTime` + low-latency rate control, Media Foundation
+  low-latency; cesta bez kopírování (GPU plocha → kodér). 60 nebo 120 snímků/s.
+- **Vstup (myš, klávesy):** malé datagramy s pořadovým číslem a redundancí (každý paket nese i
+  poslední 2–3 události) – žádné čekání na opakování; kurzor se kreslí lokálně a pozice se posílá
+  zvlášť.
+- **Řízení toku:** podle zpoždění (jako GCC/BBR): roste-li zpoždění, sníží se tok kodéru dřív, než
+  vzniknou ztráty. Cíl v LAN: od pohybu myši po změnu obrazu **pod 30 ms** při 60 snímcích/s.
+- **Záloha:** když UDP neprojde (firewall, relay jen přes WebSocket), jde obraz proudem `screen`
+  v mostu přes TCP – funguje, jen s vyšší a kolísavou latencí; GUI to ukáže.
+- Formát v `docs/protocols/apssh-media.md`; implementace v komponentě `bridge` (+ `video`, `crypto`).
+- Spike S13 změří rozpočet latence (snímání, kódování, síť, dekódování, zobrazení) v LAN a přes
+  relay a porovná s QUIC datagramy.
+
+#### 6.7.4 Obrazovka a ovládání
+
+- **Snímání:** `screen` (ScreenCaptureKit / Windows.Graphics.Capture), jen změněné oblasti, kurzor
+  zvlášť; výběr displeje a jejich uspořádání.
+- **Kódování v HW** (overlay nad HW, kap. 5.3): nová komponenta `video` – H.264 / HEVC přes
+  VideoToolbox (macOS) a Media Foundation (Windows), dekódování stejně; softwarová záloha (např.
+  openh264, BSD) pro stroje bez HW kodéru. Adaptivní datový tok a snímková frekvence podle linky
+  (LAN vs. relay).
+- **Vstup:** nová komponenta `input` – vkládání myši (pohyb, tlačítka, kolečko) a klávesnice
+  (fyzické kódy kláves + Unicode text, převod rozložení mezi macOS a Windows: Cmd ↔ Ctrl volitelně).
+  macOS CGEvent (oprávnění **Zpřístupnění**), Windows `SendInput`.
+- **Mapování kláves – sekce v Nastavení (požadavek uživatele: důležité, zatím placeholder).**
+  Mezi macOS a Windows se liší modifikátory (Cmd / Ctrl / Win / Option / Alt), rozložení
+  (CZ/US, fyzické vs. znakové), zkratky systému (Cmd+Tab, Alt+Tab, Ctrl+Alt+Del, Mission Control)
+  a klávesy bez protějšku. Sekce bude mít profily mapování podle protějšku (např. „Mac → PC“),
+  tabulku přemapování, volbu „posílat fyzické kódy / znaky“ a co zachytávat. **Obsah a výchozí
+  hodnoty se upřesní** (kap. 12); `input` od začátku nese fyzický kód klávesy i znak, aby
+  mapování šlo doplnit bez změny protokolu.
+- **Prohlížeč na druhé straně:** okno `apssh-connect` s plátnem (`view`), škálování, celá obrazovka,
+  přepínání displejů, zachycení klávesových zkratek systému (volitelně).
+- **Meze OS:** Windows UIPI – do oken spuštěných jako správce aplikace bez správce neklikne; dialog
+  UAC a zamčená obrazovka (zabezpečená plocha) nejdou ovládat bez služby (kap. 12). macOS –
+  přihlašovací okno a zamčená obrazovka bez služby/agenta nejdou.
+
+#### 6.7.5 Schránka
+
+- Nová komponenta `clipboard`: text, RTF/HTML, obrázky; soubory ze schránky jako odkazy do
+  mapovaného `fs` (kopírování až při vložení).
+- Směr podle politik (jen k protějšku / jen od něj / oba), synchronizace při změně, strop velikosti.
+- Hesla ze správců hesel: položky označené jako citlivé (macOS `org.nspasteboard.ConcealedType`,
+  Windows `ExcludeClipboardContentFromMonitorProcessing`) se **nepřenášejí**.
+
+#### 6.7.6 Souborový systém – mapování
+
+- **Nabídka (příchozí politika):** seznam sdílených složek – cesta, jméno pro protějšek, jen čtení /
+  čtení i zápis. Nic mimo nabídnuté složky (kontrola cest proti `..`, symlinkům a junction).
+- **Mapování (odchozí, lokálně):** složku protějšku si uživatel připojí – Windows jako **písmeno
+  disku** (`Z:`) nebo složku, macOS jako svazek ve Finderu (`/Volumes/<jméno>`). Obousměrně: Mac
+  si mapuje složky PC a zároveň PC složky Macu, každý podle svých politik.
+- **Protokol:** proud `fs` nese operace (open, read, write, stat, list, rename, delete, lock) –
+  sémanticky jako sftp v3 + zámky; obsluhu i klienta dělá `ithaca-lib`.
+- **Připojení do systému – nová komponenta `fsmount`** (port + adaptéry), bez vlastního ovladače
+  jádra, pokud to jde:
+  - macOS: **FSKit** (souborové systémy v uživatelském prostoru, macOS 15.4+), záloha: místní
+    WebDAV server v procesu + vestavěný klient Finderu;
+  - Windows: **WinFsp** (uživatelský FS jako disk, licence GPLv3 s výjimkou pro FLOSS / komerční –
+    ověřit) nebo **ProjFS**; záloha: WebDAV + vestavěný redirektor (`net use Z:`; pozor na strop 50 MB
+    na soubor a výkon).
+  - Spike S12 vybere adaptéry podle výkonu, licence a chování Finderu/Průzkumníka (náhledy,
+    indexace, zamykání Office souborů).
+- Odpojení spojení → svazek se odpojí (otevřené soubory dostanou chybu, ne zamrznutí).
+
+#### 6.7.7 Webové rozhraní (dřív 6.7)
+
+Sledování obrazovky v prohlížeči přes `ssh -L 8443:apssh:443` (emulovaný loopback, `web`, MJPEG)
+bylo rozhodnutí uživatele pro „jen sledování“. Nativní most ho nahrazuje; **otevřená otázka**
+(kap. 12): ponechat jako volitelný pohled bez instalace aplikace (např. z cizího počítače s `ssh`),
+nebo `web`/`pki`/MJPEG z první fáze vypustit. Do rozhodnutí zůstává popsané, ale mimo etapy M1–M3.
 
 ### 6.8 Jediná instance
 
@@ -751,6 +907,9 @@ apssh/
 | S6 | apssh protokol: C (mbedTLS, `secure`) ↔ Python (`noiseprotocol`) si rozumí včetně prologu | opravit podle zlatých vektorů |
 | S7 | WebSocket přes nginx: dlouhé spojení, keepalive, `limit_req` | upravit nastavení nginx |
 | S11 | Offload krypta: PSA ovladač mbedTLS nad CryptoKit a CNG, klíč hostitele v Secure Enclave / TPM | zůstat u softwarového mbedTLS |
+| S12 | Mapování složek: FSKit vs. WebDAV (macOS), WinFsp vs. ProjFS vs. WebDAV (Windows) – výkon, licence, Finder/Průzkumník, zámky Office | WebDAV na obou |
+| S13 | Obrazovka přes most: HW kódování, latence LAN vs. relay, vstup myši pod 50 ms v LAN | snížit rozlišení / snímky, později QUIC |
+| S14 | Vkládání vstupu: oprávnění Zpřístupnění (macOS), UIPI a zabezpečená plocha (Windows), převod rozložení kláves | omezit na neadministrátorská okna |
 | S9 | Windows: libssh + mbedTLS server s PowerShell relací přes ConPTY, sftp nad cestami Windows | doplnit adaptér / ruční obsluha kanálu |
 | S10 | Windows: okno `ithaca-lib` (`gui`/`view`) na Windows, manifest UTF-8 v `ithaca_add_executable` (zatím chybí), panel nad vším z aplikace na pozadí, ikona v oznamovací oblasti vedle SDL, podpis a SmartScreen | toast s akcí místo panelu |
 | S8 | (později) Hole punching z mobilní sítě a cizí Wi-Fi na domácí Mac, IPv4 i IPv6 | zůstat u device2relay |
@@ -787,6 +946,9 @@ apssh/
 - `ithaca-lib` je naše: změny, opravy a nové funkce jsou povolené; je to overlay nad HW, takže
   kryptografie a síť se mohou přesunout do HW / OS (port `crypto`, adaptéry `net`).
 - Grafika: `ithaca-lib` (`view`, `gui`).
+- **Transparentní most mezi dvěma systémy:** po navázání kanálu obrazovka s ovládáním myší
+  a klávesnicí, schránka a mapování souborového systému, obousměrně; co smí, rozhoduje jen
+  politika, nastavovaná lokálně na každé straně (mění necíl „obrazovka jen sledování“).
 - `apssh-relay` = kontejner s libovolnou implementací (návrh Python).
 - Dvě varianty mimo LAN: **direct (device2device)** – zařízení a Mac si mezi sebou předají jen
   klíč zařízení, vrstva relay se nepoužije; **device2relay** – navíc klíče relay (vrstva 1).
@@ -802,6 +964,12 @@ apssh/
 - Ručně přidaná síť bez MAC brány = „jen podle rozsahu“, s nabídkou připnout bránu při prvním
   připojení.
 - Výchozí obrazovka: hlavní displej.
+- Most jako SSH subsystém `apssh-bridge@autumnpartials.com` s vlastním multiplexem (obousměrné
+  proudy bez obecných kanálů ze serveru v libssh); hodnoty politiky povolit / zeptat se / zakázat;
+  bezpečné výchozí (obrazovka a ovládání *zeptat se*, schránka a složky vypnuto); nouzová brzda.
+- Webové rozhraní (dřív 6.7) je mimo etapy M1–M3, dokud se nerozhodne (kap. 12).
+- Obraz a vstup s nízkou latencí: vlastní UDP protokol „apssh media“ (WireGuard-style šifrování
+  klíči z apssh protokolu, FEC, bez opakování, intra refresh), TCP jako záloha (kap. 6.7.3).
 - Varianta direct na **samostatném portu** (výchozí 2022) místo rozpoznávání protokolu na :22;
   příjem výchozí jen z důvěryhodných sítí.
 - Prolog apssh protokolu nese id zařízení v otevřené podobě (Mac podle něj vybere PSK); relay
@@ -820,5 +988,14 @@ apssh/
 - **Push služba:** typ (návrh ntfy na vlastním serveru).
 - **Linux a Android** později: porty `ithaca-lib` jsou připravené, chybí adaptéry. Telefon jako
   přijímající má malý smysl (shell, sftp) a OS omezuje běh na pozadí.
-- **Windows bez přihlášení:** přijímající režim běží jen v přihlášené relaci uživatele (ne jako
-  služba), stejně jako na Macu – stačí?
+- **Mapování kláves** (placeholder v Nastavení): výchozí profily Mac ↔ PC, co se zachytává,
+  fyzické kódy vs. znaky, české rozložení.
+- **Protokol obrazu:** potvrdit vlastní UDP „apssh media“ (návrh), nebo QUIC datagramy / WebRTC?
+  Relay pak potřebuje i UDP port.
+- **Webové rozhraní obrazovky** (prohlížeč přes `ssh -L`): ponechat jako pohled bez aplikace,
+  nebo vypustit `web`/`pki`/MJPEG? Návrh: vypustit z první fáze.
+- **Licence WinFsp** pro mapování disků na Windows (GPLv3 s výjimkou) vs. ProjFS / WebDAV (S12).
+- **Přihlašovací a zamčená obrazovka, UAC:** přijímající režim běží jen v přihlášené relaci
+  uživatele (ne jako služba), stejně jako na Macu. Pro most to znamená: zamčenou obrazovku, UAC
+  (zabezpečená plocha) a okna správce nejde ovládat. Stačí, nebo přidat pomocnou službu (Windows
+  služba v relaci SYSTEM / macOS LaunchDaemon)? Služba výrazně zvyšuje dopad napadení.
