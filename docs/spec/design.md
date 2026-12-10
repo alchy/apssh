@@ -1,10 +1,10 @@
-# apssh – návrh (v9, platný stav)
+# apssh – návrh (v10, platný stav)
 
 **apssh = Autumn Partials SSH.** Tento soubor popisuje jen **platný stav** návrhu. Proč je co tak,
 je v [decisions.md](decisions.md), co je záměrně odložené, v [deferred.md](deferred.md); starší
 verze v `docs/archive/`; přehledová stránka v obrázcích je [`docs/architektura.html`](../architektura.html).
 
-Stav: v9 k finálnímu schválení, 2026-12-10.
+Stav: v10 k finálnímu schválení, 2026-12-10. Část A je plachta: vodorovně vrstvy L0–L6, svisle řezy R1–R8, matice A10.
 
 ## 0. Dvě nezávislé vrstvy
 
@@ -25,7 +25,7 @@ Stav: v9 k finálnímu schválení, 2026-12-10.
 
 - **Vrstva A – apssh protokol** je obecný framework pro bezpečnou komunikaci mezi zařízeními
   registrovanými u služby: identita, registrace, párování, 2FA, spojení, kanály, zprávy. Je celý
-  v `ithaca-lib` (klient i server) a aplikacím se ukazuje **jen přes API** (kap. A10).
+  v `ithaca-lib` (klient i server) a aplikacím se ukazuje **jen přes API** (kap. A8, vrstva L6).
 - **Vrstva B – aplikace** používají jen API. Aplikace **apssh** pro Mac a PC obsahuje dva moduly:
   **vzdálený přístup** (shell, plocha, disky – jen vlastní zařízení) a **vestavěný chat** (vlastní
   zařízení a přátelé – kontakty); chat si uživatel zapne, nebo ne, a zvolí, jak „svítí“ (část C).
@@ -37,299 +37,253 @@ Stav: v9 k finálnímu schválení, 2026-12-10.
 
 # Část A – apssh protokol (framework)
 
-## A1. Principy
+## A0. Principy a jak číst tuto část
 
 - **Transparentní API:** aplikace nevidí síť, kryptografii, server ani transport; vidí uživatele,
   zařízení, kontakty, žádosti, spojení, kanály a zprávy.
 - **Server nikdy nevidí obsah** spojení, zpráv ani tajemství – jen metadata (kdo, kdy, objem).
-- **Dva faktory všude, kde se rozhoduje o důvěře:** zařízení (identita v čipu) + telefon (TOTP,
-  později passkey).
-- **Navrženo i pro telefony** (iOS, Android) – žádné předpoklady desktopu v protokolu, úsporné
-  držení spojení, probouzení; první implementace macOS a Windows (klient) a Linux (server).
-- **Aplikace jsou oddělené:** každá má identifikátor (`apssh`, `chat`, …); kanály, zprávy, politiky
-  a tajemství jsou v jmenném prostoru aplikace.
+- **Dva faktory tam, kde se rozhoduje o důvěře:** zařízení (identita v čipu) + telefon (TOTP,
+  později passkey); kolik vrstev bezpečnosti, volí aplikace (L6, bezpečnostní profily).
+- **Navrženo i pro telefony** (iOS, Android); první implementace macOS a Windows (klient), Linux
+  (server).
+- **Aplikace jsou oddělené** jmenným prostorem (`apssh`, `chat`, …) – kanály, zprávy, politiky,
+  tajemství.
 - SSH je **kanálová vrstva protokolu** (multiplex kanálů RFC 4254) pro všechny aplikace.
 
-## A2. Služba, identita, adresy
+**Spec jako plachta ve dvou směrech:**
 
-- **Služba** = nasazení serveru protokolu (realm, např. `example.org`); dnes jedna, adresy jsou ale
-  od začátku ve tvaru **`uživatel@služba`**, aby šla později přidat federace bez změny protokolu.
-- **Výběr služby při nastavení:** adresa `apssh-relay` je v průvodci **předvyplněná** výchozí službou
-  zabudovanou v aplikaci (skutečná adresa v neveřejné konfiguraci sestavení) a **lze ji změnit** na
-  vlastní server. Při zadání se služba ověří (verze protokolu, realm, otisk certifikátu k potvrzení).
-  Změna služby později = nová registrace (účet patří ke službě); místní kontakty (A12) zůstávají.
-- **Uživatel** = účet u služby, svázaný při registraci s **e-mailovou adresou nebo unikátním id**
-  (služba přidělí neměnné interní id `u_…`; e-mail je přihlašovací jméno a dá se změnit).
-  Druhý faktor uživatele: TOTP v `access-manager`.
-- **Zařízení** = počítač nebo telefon uživatele s **identitou v čipu**: pár klíčů P-256, soukromý
-  klíč v Secure Enclave / TPM (na telefonu Secure Enclave / StrongBox), nikdy ho neopustí. Id
-  zařízení = otisk veřejného klíče. N zařízení = N identit.
-- **Uživatelský klíč identity** = podpisový klíč uživatele, sdílený mezi jeho **počítači** jako
-  sdílené tajemství (A8: obalený pro každý počítač, chráněný 2FA, zálohovaný obnovovacím klíčem).
-  Podepisuje **seznam zařízení** uživatele; jeho otisk je **kód bezpečnosti** uživatele (A4) – přidáním
-  zařízení se nemění.
-- **Počítač vs. telefon:** počítač (Mac, PC) je **hlavní zařízení** – drží uživatelský klíč, smí
-  potvrzovat a odvolávat zařízení. Telefon je **vedlejší zařízení**: přidá se jen potvrzením na
-  počítači (uživatel tedy musí mít spárovaný aspoň jeden počítač), sám zařízení nepotvrzuje,
-  uživatelský klíč nedrží a dostane jen tajemství aplikací, které na něm běží (např. chat, ne trezor
-  apssh). Ukradený odemčený telefon má sice oba faktory (aplikaci i autentikátor), ale vlastní
-  zařízení si přes něj nepřidá a ke vzdálenému přístupu ani diskům se nedostane; chat v něm je
-  čitelný, dokud ho uživatel z počítače neodvolá (chrání zámek telefonu / biometrie).
-- **Kontakt** = jiný uživatel téže služby, se kterým je navázaná vzájemná důvěra (kap. A4).
-- **Kdo se smí registrovat:** kdokoli (otevřená registrace), rozsah se nepředpokládá velký.
-  Ochrana: ověření e-mailu, limity registrací a pozvánek (na IP a účet), volba „nepřijímat
-  pozvánky“, služba na dotaz po adrese odpovídá stejně pro existující i neexistující účet
-  (nejde zjišťovat, kdo je registrovaný). **Smazání účtu** uživatelem smaže registr, schránku,
-  obalená tajemství a data na ithaca-drive; logy metadat se drží 30 dní.
-- **Přítomnost (online) je soukromá:** služba sdělí „je online“ jen tomu, komu to uživatel dovolil
-  (*nikomu* / *jen mým zařízením* / *kontaktům* / *vybraným kontaktům*), a to pro každou aplikaci
-  zvlášť. Bez dovolení se nedá zjistit ani dotazem na adresu – služba odpovídá stejně pro
-  „offline“ i „skrytý“.
-- **Podepsaný seznam zařízení:** zařízení uživatele podepisují seznam jeho zařízení; server ho jen
-  uchovává a rozesílá – přidat zařízení sám nemůže.
+- **vodorovně – vrstvy L0–L6** (kap. A1–A8): co vrstva dělá, její rozhraní a pravidla; tak je
+  rozdělená i codebase;
+- **svisle – řezy R1–R8** (kap. A9): funkce, které procházejí vrstvami (registrace, přidání
+  zařízení, spojení, zprávy …) – postup a kdo v které vrstvě co dělá;
+- **matice vrstvy × řezy** (kap. A10) – průsečík na jedné stránce.
 
-## A3. Registrace ke službě (součást frameworku)
+## A1. Vrstvy a pravidla codebase
 
-**První zařízení = registrace uživatele:**
+```
+ L6  fasáda / API     Client, Registration, Contact, Request …; bezpečnostní profily; C API, Python
+ ──────────────────────────────────────────────────────────────────────────────────────────────
+ L5  service          rozhovor se službou: registrace, 2FA, přítomnost, schránka, pozvánky, registr
+ L4  identity         zařízení, uživatelský klíč, podepsané seznamy, kontakty, kódy, tajemství
+ L3  session          SSH kanály (libssh), schválení v přihlášení, datagramy (apssh media)
+ L2  secure           obal relay, apssh obal, párovací výměna, klíče médií a zpráv – jen kryptografie
+ L1  transport        trubka bajtů: napřímo, WebSocket 443, CONNECT, :80; rámce, keepalive, obnova
+ ──────────────────────────────────────────────────────────────────────────────────────────────
+ L0  platforma        net · crypto (čip, offload) · discovery · kv (server) · systémová proxy
+```
 
-1. Aplikace zavolá registraci s **e-mailem** (nebo zvoleným id); zobrazí **kód registrace** (`7319`).
-2. Služba (`access-manager`) pošle na e-mail **odkaz** (jednorázový, krátká platnost).
-3. Odkaz otevře stránku služby; ta ukáže kód registrace k porovnání a teprve po kliknutí (POST –
-   poštovní skenery odkazy otevírají) **QR pro spárování** autentikátoru (TOTP).
-4. Uživatel QR naskenuje do autentikátoru v telefonu.
-5. Od spárování se musí **do 5 minut připojit první zařízení** (dokončí registraci TOTP kódem
-   a odešle identitu); jinak se spárování i rozpracovaná registrace zneplatní.
-6. **Spárovaný QR je dál nepřístupný** (párovací token `access-manager` zaniká prvním přihlášením).
-7. Aplikace vytvoří **uživatelský klíč identity** a ukáže k vytištění **obnovovací klíč** a **10
-   záložních kódů** (jednorázové náhrady TOTP). **Ztratí-li uživatel telefon i záložní kódy, přístup
-   k účtu ztratí** (rozhodnutí uživatele) – účet nejde obnovit ani správcem.
+Pravidla (podmínka „hotovo“ každé vrstvy):
 
-**Další zařízení (jeden obřad):** nové zařízení vytvoří identitu a ukáže **otisk** → přihlásí se
-(TOTP) → na **počítači**, který už je registrovaný, se ukáže žádost s otiskem → uživatel otisky
-porovná a potvrdí → počítač zapíše nové zařízení do seznamu podepsaného **uživatelským klíčem**
-a doručí mu (zprávou, kap. A7) sdílená tajemství zamčená pro jeho identitu (počítači i uživatelský
-klíč, telefonu jen tajemství jeho aplikací). Porovnání otisku brání podstrčení klíče napadeným serverem. USB / QR
-export a import zůstává volitelný.
+1. **Každá vrstva = samostatná komponenta** `ithaca::apssh::<vrstva>` s vlastním portem, falešnou
+   implementací, testy a stránkou `docs/api/`. Závislost **jen o vrstvu níž**, hlídá lint
+   `layers.json`. Aplikace smí používat **jen L6**.
+2. **L2, L4 a kodeky L5 jsou bez I/O** („sans-I/O“): čisté stavové automaty – dostanou bajty
+   / zprávu, vrátí bajty / událost; žádné sockety, vlákna, hodiny (čas se předává). Stejný kód
+   v klientu i na serveru, testy bez sítě, snadný fuzzing, volatelné z Pythonu v testech.
+3. **Síť a vlákna mají jen L1 a L6.** L6 má jedno vlákno služby se smyčkou (`tasks::Service`);
+   pod ní nikdo nevytváří vlastní vlákna.
+4. **Server = jiné složení stejných vrstev:** `apssh-relay` = L1 + L2 (obal relay) + L5 (serverová
+   role) + `kv`. Žádná logika protokolu není dvakrát.
+5. **Schémata a verze:** každá vrstva má vlastní číslo verze a vyjednává ho; formáty na drátě
+   v `docs/protocols/` (CBOR, generované kodeky); změna L5 nesahá na L2.
+6. **Aplikace mimo protokol:** most, obrazovka, vstup, schránka, disky jsou platformní komponenty
+   `ithaca-lib`, ale **nepatří do `ithaca::apssh`**; aplikace (vzdálený přístup, chat) žijí v repu
+   aplikace.
+7. **Volby sestavení:** `ITHACA_LIB_WITH_APSSH` (celé), server bez GUI a médií, chat bez mostu
+   a disků.
+8. **Rozpočet velikosti:** vrstva do ~5 000 řádků; když přeroste, dělá dvě věci.
+9. **Testy ve třech patrech:** jednotkové (sans-I/O jádra, zlaté vektory), shodové (C++ = Python),
+   celé spojení (L6 proti falešné službě v procesu a proti relay s Redisem v kontejneru).
 
-**Odebrání zařízení:** z kteréhokoli registrovaného zařízení nebo na stránce služby (TOTP) →
-podepsaný seznam bez něj, jeho obalené kopie tajemství se smažou, nabídne se rotace.
+---
 
-**Žádné registrované zařízení po ruce** (všechna ztracená): nové zařízení se přidá na **stránce
-služby** – přihlášení e-mailem + TOTP, porovnání otisku nového zařízení, potvrzení; staré se tamtéž
-odvolají. Sdílená tajemství (A8) včetně uživatelského klíče mu nemá kdo obalit → obnoví se jen
-z **vytištěného obnovovacího klíče** (pak se pro přátele nic nemění); bez něj vznikne **nový
-uživatelský klíč** (přátelé uvidí změnu kódu bezpečnosti, A4) a data jsou ztracená (poctivě v GUI). U profilu `strict` je tato cesta volba služby
-(lze vypnout – pak jen přes stávající zařízení).
+# Vodorovně – vrstvy
 
-Samoobslužná registrace s e-mailem a stránka s QR se doplní do `access-manager` (naše komponenta).
+## A2. L0 – platforma (`ithaca-lib`)
 
-## A4. Kontakty (1:1)
+| Komponenta | Dává vrstvám nad sebou | Adaptéry |
+|---|---|---|
+| `net` | rozhraní, adresy, identita sítě, změny sítě, TCP/UDP | BSD sockety · Winsock |
+| `crypto` | AEAD, ECDH P-256, X25519, Ed25519, HKDF, AES-KW/SIV, scrypt; **identita v čipu** (P-256, Secure Enclave / TPM / StrongBox); offload do HW / OS | mbedTLS (PSA) · CryptoKit · CNG |
+| `discovery` | ohlášení a hledání v LAN (DNS-SD / mDNS, UDP multicast) | Bonjour · DnsService (Windows) |
+| `kv` | klient Redisu (jen server) | hiredis |
+| systémová proxy | nastavení proxy, PAC/WPAD, ověření přes OS (NTLM/Kerberos) | CFNetwork · WinHTTP/SSPI |
 
-- Uživatel může navázat důvěru s jiným uživatelem téže služby: **pozvánka** (adresa
-  `petr@example.org` nebo QR / odkaz) → druhá strana přijme → **porovnání otisků uživatelů** (kód
-  bezpečnosti, jako u Signalu) – osobně, QR nebo jiným kanálem.
-- Kontakt zná podepsaný seznam zařízení druhého uživatele; spojení i zprávy jdou na všechna jeho
-  zařízení.
-- **Kód bezpečnosti = otisk uživatelského klíče identity** (A2) – přidáním nebo odebráním zařízení
-  se nemění.
-- **Přítel přidá zařízení** (seznam podepsaný jeho uživatelským klíčem) → aplikace ho **přijme sama
-  a upozorní** („Petr přidal zařízení *notebook*“) – rozhodnutí uživatele.
-- **Přítel má nový uživatelský klíč** (obnova bez obnovovacího klíče) → **varování** „Petrův kód
-  bezpečnosti se změnil“, zprávy k němu stojí, dokud se kód znovu neověří (nebo „důvěřovat i tak“).
-  Napadený server tak nemůže tiše podstrčit cizí zařízení ani klíč.
-- Které aplikace smí kontakt používat (např. chat ano, apssh ne), rozhoduje politika aplikace.
-- Skupiny později (MLS, RFC 9420) – viz [deferred.md](deferred.md).
+`ithaca-lib` je overlay nad HW a OS – kryptografie a síť se mohou přesunout do čipu / systému bez
+změny vrstev nad ní.
 
-## A5. Žádosti a schválení (mechanismus v protokolu, politika v aplikaci)
+## A3. L1 – transport (`apssh::transport`)
 
-- Každé příchozí spojení, nové zařízení i nový kontakt je **žádost**: kód žádosti (`4821`, stejný
-  vidí obě strany), kdo (uživatel, zařízení, otisk), odkud, která aplikace, účel.
-- Protokol žádost předá **aplikaci přes API** a ta podle své politiky odpoví:
-  *povolit* · *zeptat se uživatele* (lokálně, panel) · *vyžádat 2FA* · *zamítnout*.
-- **2FA přes službu:** druhou stranu protokol požádá o **TOTP** (uvnitř přihlášení, např. v
-  terminálu) a ověří ho řídicím spojením u `access-manager` (`authenticate(user, {"totp": …},
-  purpose)` → verdikt). Alternativa: schvalovací stránka služby (kód žádosti, TOTP, Povolit – POST).
-  Limit 5 min; 3 špatné kódy → zamítnuto a blokace 15 min.
-- **TOTP nic nešifruje** (6 číslic, mění se, symetrické tajemství) – **otevírá bránu** u strany,
-  která něco drží; tajemství TOTP drží jen `access-manager`, na zařízení se nekopíruje. Bez spojení
-  se službou zbývá lokální schválení.
-- **ATAP** („Povolit apssh-relay Access Token Approval“) = volba zařízení, zda smí schválení přijít
-  přes službu (2FA); výchozí vypnuto.
-- **Fáze 2:** passkey (WebAuthn) v telefonu podepíše výzvu a cíl ji ověří sám.
-
-### A5.1 Bezpečnostní profily – volí vývojář aplikace
-
-Požadavek uživatele (2026-12-10): **aplikace si vybere, které vrstvy bezpečnosti zapne** – např.
-zda chce 2FA s OTP, nebo ne. Rozhoduje vývojář aplikace při `Client.open(...)`.
-
-**Vždy zapnuté (spodní hranice protokolu, nejde vypnout):** identita zařízení v čipu, šifrování od
-konce ke konci (apssh obal), podepsaný seznam zařízení, server nevidí obsah.
-
-**Volitelné vrstvy:**
-
-| Vrstva | `strict` | `standard` | `minimal` |
-|---|---|---|---|
-| 2FA (TOTP) při registraci uživatele | ano | ano | ne – jen ověření e-mailu |
-| přidání zařízení: porovnání otisku na stávajícím zařízení | ano | ano | ano |
-| 2FA při přidání zařízení | ano | ano | ne |
-| schválení příchozího spojení | vždy (u cíle nebo 2FA) | jen od nových protějšků | ne |
-| 2FA při spojení | když u cíle nikdo není (ATAP) / vždy | ne | ne |
-| 2FA pro sdílená tajemství (vydání kopie) | ano, offline 12 h | ano, offline 30 dní | ne |
-| přítomnost (online) | podle uživatele | podle uživatele | podle uživatele |
-| typické použití | apssh – vzdálený přístup | chat | testy, uzavřená LAN |
-
-- Profil jde i poskládat po vrstvách (`Security.custom(...)`); jména vrstev jsou v API výčtem.
-- **Služba může nastavit minimum** (realm): když správce vyžaduje 2FA při registraci, aplikace
-  s `minimal` dostane srozumitelnou chybu („služba vyžaduje 2FA – použij `standard` nebo vyšší“).
-- Uživatel může v aplikaci profil **zpřísnit**, ne povolit méně, než zvolil vývojář.
-- Aplikace apssh: vzdálený přístup `strict`, vestavěný chat `standard`.
-
-## A6. Spojení a kanály
-
-- **Spojení** mezi dvěma zařízeními (vlastními nebo kontaktu) pro určitou aplikaci:
-  `connect(peer, app)`; příjem `listen(app)` → žádost (A5) → spojení.
-- **Obálky:**
-  ```
-  přes službu:  zařízení ══ obal relay ══► apssh-relay ◄══ obal relay ══ zařízení
-                   └──── apssh obal (od konce ke konci, identity zařízení) ──────┘
-                   └──── SSH (kanály, přihlášení identitou, schválení) ──────────┘
-  napřímo:      zařízení ══ apssh obal ══════════════════════════════════════► zařízení
-                   └──── SSH ───────────────────────────────────────────────────┘
-  ```
-  - **obal relay** – kdo smí na službu (identita zařízení);
-  - **apssh obal** – šifra od konce ke konci mezi zařízeními; prolog `apssh/1` + id zařízení;
-    neznámá / odvolaná identita → zavřít bez odpovědi. Spojení identity v čipu s Noise (X25519)
-    rozhodne stavitel spikem S20 (Noise XX s klíčem podepsaným čipem, nebo TLS 1.3 s klíčem v čipu);
-  - **SSH** – kanálová vrstva pro všechny aplikace: přihlášení identitou zařízení
-    (`ecdsa-sha2-nistp256`), schválení uvnitř přihlášení (keyboard-interactive), multiplex kanálů.
-- **Kanály** (API): **proud** (spolehlivý, uspořádaný – SSH kanál), **datagram** (nespolehlivý,
-  pro obraz a zvuk – apssh media přes UDP, záloha proud), **požadavek/odpověď**. Typ kanálu je
-  ve jmenném prostoru aplikace (`apssh.shell`, `apssh.bridge`, `chat.messages`, …); standardní SSH
-  kanály (`session`, `direct-tcpip`, sftp) zůstávají pro aplikace, které je chtějí (apssh).
-- **apssh media** (datagramy): vlastní tenký UDP protokol – šifrování jako WireGuard klíči
-  odvozenými z apssh obalu, FEC Reed-Solomon, bez opakování, řízení toku podle zpoždění; přes
-  službu UDP port, záloha proud.
-
-## A7. Zprávy a schránka
-
-- **Asynchronní zprávy** pro případ, kdy druhá strana není online: `send(peer, app, data)`.
-- Odesílatel zprávu zašifruje **pro každé cílové zařízení zvlášť** (ECDH P-256 + HKDF + AES-GCM na
-  identitu zařízení) a podepíše identitou svého zařízení; služba ji drží ve **schránce** zařízení
-  (nevidí obsah) a doručí, až se připojí; potvrzení doručení; TTL (výchozí 30 dní) a strop velikosti.
-- Použití: chat; v apssh žádosti o přidání zařízení, doručení obalených tajemství, upozornění.
-- Poctivě: šifrování na statický klíč zařízení nemá **dopřednou bezpečnost** – kompromitace klíče
-  zařízení by odhalila zprávy ve schránce; pro chat později double ratchet (deferred).
-- Velká data (soubory) zprávy nenesou – aplikace použije vlastní úložiště (apssh: ithaca-drive).
-
-## A8. Sdílená tajemství uživatele
-
-- Uživatel má tajemství sdílená mezi svými zařízeními (např. hlavní klíč trezoru apssh, záloha
-  historie chatu). Každé je **obalené pro identitu každého zařízení** (ECDH P-256 + HKDF +
-  AES-256-GCM); obalené kopie drží služba (nerozbalí je).
-- **Čip nikdy neopustí soukromý klíč zařízení** – tajemství si zařízení ze své obalené kopie rozbalí
-  do paměti.
-- **2FA pro tajemství:** služba obalenou kopii vydá až po TOTP; zařízení drží tajemství v paměti,
-  zapečetěné čipem nejvýš po offline dobu (výchozí 12 h), pak znovu TOTP.
-- API: `secret(app, jméno)` → klíč; aplikace z něj odvozuje vlastní klíče.
-- **Obnova:** vytištěný obnovovací klíč pro tajemství, kde to aplikace chce (apssh trezor)
-  a pro **uživatelský klíč identity** (protokol).
-- **Tajemství podle aplikace a třídy zařízení:** telefon dostane jen tajemství aplikací, které na
-  něm běží; uživatelský klíč identity jen počítače.
-
-## A9. Transport a průchod sítěmi
+**Co dělá:** spolehlivou trubku bajtů (`Link`) a nespolehlivou (`DatagramLink`) k protějšku nebo ke
+službě; nic neví o identitě ani obsahu.
 
 | # | Cesta | Kdy |
 |---|---|---|
 | 1 | napřímo TCP (+ UDP) na port protokolu (výchozí 2022) | LAN, VPN, přesměrovaný port |
 | 2 | služba: WebSocket přes TLS :443 | běžné sítě |
-| 3 | služba přes HTTP proxy: `CONNECT :443` (systémová proxy, ověření přes OS) | firemní sítě |
+| 3 | služba přes HTTP proxy: `CONNECT :443` | firemní sítě |
 | 4 | tunel v HTTP/2–3 (RFC 8441, MASQUE) | po MVP |
 | 5 | :80 – WebSocket bez TLS nebo dlouhé dotazování | poslední záloha, po MVP |
 | 6 | hole punching (napřímo přes NAT, s pádem na službu) | M4 |
 
-Zkouší se souběžně, drží se první funkční. **Inspekce TLS po cestě nevadí** (vnější TLS jen
-dopravní obal, systémová důvěra, bez pinování; důvěra stojí na identitách uvnitř). Provoz je
-skutečné HTTPS/WebSocket, nic se nepřestrojuje. Malé rámce, keepalive, obnova relace. Zařízení drží
-s jednou službou **řídicí spojení** (žádosti, zprávy, přítomnost); telefony úsporně (probouzení
-push od Apple / Google až s telefony – nese jen „probuď se“, bez obsahu).
+- Zkouší souběžně, drží první funkční, na pozadí hledá lepší (`Dialer`); `Listener` pro port 2022.
+- **Inspekce TLS po cestě nevadí:** vnější TLS je jen dopravní obal, systémová důvěra, bez
+  pinování; důvěra stojí na identitách v L2. Skutečné HTTPS / WebSocket, nic se nepřestrojuje.
+- Malé rámce, keepalive, obnova relace po výpadku (token relace předává L2).
+- Formát `docs/protocols/apssh-tunnel.md`.
 
-## A12. Místní síť: hledání a párování v LAN
+## A4. L2 – secure (`apssh::secure`, sans-I/O)
 
-Požadavek uživatele (2026-12-10), hlavně pro chat: zařízení ve stejné LAN se **najdou** a spárují.
+**Co dělá:** všechny kryptografické konstrukce protokolu na jednom místě (snadné posouzení
+a fuzzing); nic jiného.
 
-- **Hledání:** zařízení se ohlásí v LAN přes **DNS-SD / mDNS** (služba `_apssh._tcp`; macOS Bonjour,
-  Windows 10+ systémové API), záloha **UDP multicast**. Komponenta `ithaca-lib` `discovery`.
-- **Viditelnost jen na pokyn (rozhodnutí uživatele):** pro nové párování je zařízení vidět jen po
-  „Hledat v okolí“ / „Být vidět“ a **jen 2 minuty**; ohlášení nese dočasný náhodný identifikátor
-  a jméno, které uživatel zvolil – žádný otisk ani adresu účtu.
-- **Párování s krátkým kódem:** vybereš protějšek → zařízení si vymění klíče (ECDH; nejdřív závazek
-  ke klíči, pak jeho odhalení – útočník v LAN si nemůže klíč „dopočítat“ ke kódu) → **obě ukážou
-  stejný kód** (6 číslic nebo 4 emoji, odvozený z výměny) → porovnáte a potvrdíte na obou.
-  Jiný kód = někdo uprostřed → zrušit. (Princip jako číselné porovnání u Bluetooth / ZRTP.)
-- **Výsledek:** stejný účet → přidání **vlastního zařízení** (kód nahrazuje porovnání otisku, 2FA
-  podle profilu); jiný uživatel → **přítel (kontakt)**.
-- **Místní režim bez služby (rozhodnutí uživatele):** párování a chat fungují i **bez účtu
-  a bez internetu** – identita = jen klíč zařízení v čipu, kontakt platí místně a spojení jde přímo
-  v LAN (port 2022). 2FA v místním režimu není (není kdo by ověřil TOTP). Když se obě strany
-  později registrují u služby, kontakt se **povýší** (obě zařízení podepíšou vazbu místní identity
-  na účet) a funguje i mimo LAN.
-- **Kdo smí místní režim:** jen aplikace s profilem, který to dovolí – vestavěný chat (`standard`)
-  ano; vzdálený přístup apssh (`strict`) vyžaduje účet u služby (2FA).
-- **Spárovaná zařízení se pak najdou sama:** ohlašují se **měnícím se identifikátorem** (odvozeným
-  ze sdíleného tajemství páru a času), který poznají jen spárované protějšky – kdo je v síti, nejde
-  sledovat; spojení v LAN jde napřímo, bez serveru.
-- **Meze (poctivě):** sítě s izolací klientů (hotely, hostovská Wi-Fi) multicast nepustí – pak
-  párování QR kódem nebo přes službu; firewall Windows se při prvním ohlášení zeptá (instalátor
-  přidá pravidlo). Spike S24.
+- **Obal relay** – kdo smí na službu: handshake s identitou zařízení (vůči `apssh-relay`).
+- **apssh obal** – šifra od konce ke konci mezi dvěma zařízeními; prolog `apssh/1` + id zařízení;
+  neznámá / odvolaná identita (rozhodne L4) → zavřít bez odpovědi. Spojení identity v čipu
+  s Noise (X25519) rozhodne stavitel spikem S20 (Noise XX s klíčem podepsaným čipem, nebo TLS 1.3
+  s klíčem v čipu).
+- **Párovací výměna v LAN** – výměna klíčů se závazkem a krátkým kódem (6 číslic / 4 emoji).
+- **Obálky zpráv** – šifrování pro každé cílové zařízení (ECDH P-256 + HKDF + AES-GCM) a podpis
+  identitou odesílajícího zařízení.
+- **Obalení tajemství** – pro identitu zařízení (ECDH P-256 + HKDF + AES-256-GCM).
+- **Klíče médií** – HKDF z apssh obalu pro datagramy L3 (explicitní nonce, okno proti přehrání).
+- Formát `docs/protocols/apssh-protocol.md`; zlaté vektory; **fuzzing je podmínka vydání**.
 
-## A10. API – jednoduché pro každého, i z Pythonu
+## A5. L3 – session (`apssh::session`)
 
-Požadavek uživatele (2026-12-10): API musí být **jednoduché a vstřícné i pro juniora**, má být
-**overlay nad složitými vrstvami** (transport, kryptografie, SSH, služba, Redis), s **jasně
-pojmenovanými metodami** a **třídami pro konkrétní operace**, a musí jít **stejně snadno použít
-z Pythonu i z C++**.
+**Co dělá:** kanály nad zabezpečenou trubkou.
 
-### A10.1 Dvě patra API
+- **SSH** (libssh nad mbedTLS) uvnitř apssh obalu: přihlášení identitou zařízení
+  (`ecdsa-sha2-nistp256`), **háček schválení uvnitř přihlášení** (keyboard-interactive – čeká na
+  rozhodnutí z L6), multiplex kanálů.
+- **Kanály:** proud (SSH kanál), požadavek/odpověď, **datagram** (apssh media: tenký UDP protokol
+  – FEC Reed-Solomon, bez opakování, řízení toku podle zpoždění; záloha proud). Typ kanálu je ve
+  jmenném prostoru aplikace (`apssh.shell`, `chat.messages`, …); standardní SSH kanály
+  (`session`, `direct-tcpip`, sftp) zůstávají pro aplikace, které je chtějí.
+- Formát `docs/protocols/apssh-media.md`.
 
-- **Jednoduché API** (výchozí): pár tříd, rozumné výchozí hodnoty, žádné pojmy jako „Noise“,
-  „kanál SSH“ nebo „žebříček transportů“ – ty řeší framework sám (overlay).
-- **Pokročilé API** (pro ty, kdo to potřebují): volby transportu, vlastní typy kanálů, datagramy,
-  jemná politika, diagnostika cesty. Je to stejná knihovna – jednoduché API je nad ním postavené.
+## A6. L4 – identity (`apssh::identity`, sans-I/O)
 
-### A10.2 Třídy jednoduchého API
+**Co dělá:** komu se věří. Žádná síť – úložiště přes port `IdentityStore`.
+
+- **Zařízení:** identita v čipu (L0), id = otisk veřejného klíče; **třída zařízení**: počítač
+  (hlavní – drží uživatelský klíč, potvrzuje a odvolává zařízení) / telefon (vedlejší – přidá se jen
+  potvrzením na počítači, sám nepotvrzuje, dostane jen tajemství svých aplikací).
+- **Uživatelský klíč identity:** podpisový klíč uživatele (sdílené tajemství jen na počítačích);
+  podepisuje **seznam zařízení**; jeho otisk = **kód bezpečnosti** (přidáním zařízení se nemění).
+- **Kontakty:** uživatelský klíč přítele + jeho podepsaný seznam; pravidla: podepsané nové
+  zařízení přítele → přijmout + upozornit; nový uživatelský klíč přítele → varování, zprávy stojí
+  do nového ověření.
+- **Sdílená tajemství:** obalené kopie pro každé zařízení (konstrukce v L2), jmenný prostor podle
+  aplikace, třída zařízení, offline doba (výchozí 12 h, `standard` 30 dní); **obnovovací klíč**
+  (tajemství aplikací + uživatelský klíč).
+- **Místní identity** (místní režim bez služby): kontakt platí místně; povýšení na účet = vazba
+  podepsaná oběma zařízeními.
+- Formát `docs/protocols/apssh-registry.md` (seznamy, obalená tajemství).
+
+## A7. L5 – service (`apssh::service`)
+
+**Co dělá:** rozhovor zařízení se službou po **řídicím spojení** (jedno na zařízení) a serverová
+role téže logiky.
+
+- **Služba a adresy:** realm (např. `example.org`), adresy `uživatel@služba` (federace později).
+  Adresa `apssh-relay` je v aplikaci **předvyplněná a lze ji změnit**; služba se při zadání ověří
+  (verze, realm, otisk certifikátu). Změna služby = nová registrace; místní kontakty zůstávají.
+- **Uživatel** = účet svázaný s **e-mailem nebo unikátním id** (neměnné interní `u_…`); druhý faktor
+  TOTP v `access-manager`. **Registrace otevřená všem** (rozsah se nepředpokládá velký): ověření
+  e-mailu, limity registrací a pozvánek, služba neprozradí existenci účtu, smazání účtu smaže
+  registr, schránku, obalená tajemství i data na ithaca-drive; logy metadat 30 dní.
+- **2FA:** ověření TOTP u `access-manager` (`authenticate(user, {"totp": …}, purpose)` → verdikt),
+  10 záložních kódů; ztráta telefonu i kódů = ztráta přístupu. TOTP **nic nešifruje** – otevírá
+  bránu; tajemství TOTP se na zařízení nekopíruje.
+- **Přítomnost (soukromá):** online jen tomu, komu uživatel dovolil, pro každou aplikaci zvlášť;
+  „offline“ a „skrytý“ vypadají stejně.
+- **Schránka zpráv:** TTL 30 dní, strop velikosti, potvrzení doručení; zprávy bez dopředné
+  bezpečnosti (poctivě; double ratchet později). Velká data ne – aplikace má vlastní úložiště.
+- **Registr:** podepsané seznamy zařízení, obalená tajemství (vydání až po 2FA podle profilu),
+  pozvánky a kontakty.
+- **Žádosti přes službu (ATAP):** žádost o 2FA ke spojení předaná cílovému zařízení; schvalovací
+  a registrační stránky služby (POST, kód žádosti); limit 5 min, 3 špatné kódy → blokace 15 min.
+- **Serverová role – `apssh-relay`:** z `ithaca-lib` (C++, Linux, kontejner); **bezstavové uzly**
+  za nginx, veškerý stav v **Redisu** (jediná databáze): trvalý registr s AOF + RDB
+  (`appendfsync always`), dočasné s TTL (přítomnost, umístění řídicích spojení, okna registrace,
+  žádosti, limity), schránka (Streams), směrování mezi uzly přes pub/sub (druhá noha spojení na
+  uzel prvního s jednorázovým tokenem); Redis cluster nebo replika + Sentinel. Media relay (UDP)
+  samostatně. `access-manager` (Python, kontejner) – relay je jeho aplikace s klíčem aplikace.
+  Vše za nginx (TLS :443, nouzově :80), kontejnery podle `CONTAINER-RULEZ` (mimo repo).
+- Formát `docs/protocols/apssh-messages.md`, `apssh-registry.md`.
+
+## A8. L6 – fasáda a API (`apssh`)
+
+**Co dělá:** jediné, co vidí aplikace. Skládá L1–L5, drží vlákno služby, frontu událostí, politiku
+aplikace.
+
+### A8.1 Bezpečnostní profily – volí vývojář aplikace
+
+**Vždy zapnuté (spodní hranice, nejde vypnout):** identita zařízení v čipu, šifrování od konce ke
+konci, podepsaný seznam zařízení, server nevidí obsah.
+
+| Vrstva | `strict` | `standard` | `minimal` |
+|---|---|---|---|
+| 2FA (TOTP) při registraci uživatele | ano | ano | ne – jen ověření e-mailu |
+| přidání zařízení: porovnání otisku na počítači | ano | ano | ano |
+| 2FA při přidání zařízení | ano | ano | ne |
+| schválení příchozího spojení | vždy (u cíle nebo 2FA) | jen od nových protějšků | ne |
+| 2FA při spojení | když u cíle nikdo není (ATAP) / vždy | ne | ne |
+| 2FA pro sdílená tajemství | ano, offline 12 h | ano, offline 30 dní | ne |
+| místní režim bez služby | ne | ano | ano |
+| typické použití | apssh – vzdálený přístup | chat | testy, uzavřená LAN |
+
+Profil jde poskládat i po vrstvách (`Security.custom(...)`); služba může vyžadovat minimum;
+uživatel smí profil jen zpřísnit.
+
+### A8.2 Žádosti a politika
+
+Každé příchozí spojení, nové zařízení i nový kontakt je **žádost** (kód `4821`, kdo, odkud, která
+aplikace, účel). L6 ji doručí aplikaci jako událost a aplikace odpoví: *povolit* · *zeptat se
+uživatele* · *vyžádat 2FA* · *zamítnout*. Mechanismus (kód, háček v přihlášení L3, ověření 2FA
+v L5) je v protokolu, rozhodnutí v aplikaci. **ATAP** = volba zařízení, zda smí 2FA přijít přes
+službu (výchozí vypnuto). Fáze 2: passkey (WebAuthn) v telefonu.
+
+### A8.3 Dvě patra API a třídy
+
+- **Jednoduché API** (výchozí) nad **pokročilým** (volby transportu, vlastní kanály, datagramy,
+  diagnostika cesty).
 
 | Třída | K čemu | Hlavní metody / vlastnosti |
 |---|---|---|
-| `Security` | volba vrstev bezpečnosti (A5.1) | `Security.strict()`, `.standard()`, `.minimal()`, `.custom(...)` |
-| `Client` | vstupní bod: zařízení, služba, aplikace | `Client.open(app=…)`, `.registered`, `.register(email)`, `.devices`, `.contacts`, `.connect(cíl)`, `.listen()`, `.events()`, `.close()` |
-| `Registration` | registrace uživatele (e-mail, QR, 5 min) | `.code`, `.expires_at`, `.complete(totp)`, `.cancel()` |
-| `DevicePairing` | přidání dalšího zařízení | `.fingerprint`, `.wait_for_confirmation()` / na stávajícím: `.confirm()`, `.reject()` |
-| `Device` | jedno zařízení uživatele | `.name`, `.fingerprint`, `.online`, `.remove()` |
-| `Nearby` | hledání a párování v LAN (A12) | `client.nearby.start()`, `.found`, `.pair(zařízení)` → `NearbyPairing` (`.code`, `.confirm()`, `.reject()`), `.stop()` |
-| `Contact` | kontakt (jiný uživatel) | `.address`, `.safety_code`, `.verify()`, `.send(text/data)`, `.connect()`, `.remove()` |
-| `Request` | příchozí žádost (spojení, zařízení, kontakt) | `.code`, `.who`, `.purpose`, `.approve()`, `.deny()`, `.require_2fa()`, `.ask_user()` |
-| `Connection` | spojení s jiným zařízením | `.open_stream(název)`, `.open_datagram(název)`, `.path` (napřímo / služba / proxy), `.close()` |
-| `Stream` | spolehlivý tok dat | `.write(data)`, `.read()`, `.close()` |
-| `Message` | zpráva (i offline doručená) | `.sender`, `.data` / `.text`, `.sent_at`, `.ack()` |
-| `Secret` | sdílené tajemství uživatele | `Client.secret(název)` → `.key`, `.locked`, `.unlock(totp)` |
+| `Security` | volba vrstev bezpečnosti | `Security.strict()`, `.standard()`, `.minimal()`, `.custom(...)` |
+| `Client` | vstupní bod | `Client.open(app=…, security=…)`, `.registered`, `.register(email)`, `.devices`, `.contacts`, `.nearby`, `.connect(cíl)`, `.listen()`, `.events()`, `.secret(název)`, `.close()` |
+| `Registration` | registrace uživatele | `.code`, `.expires_at`, `.complete(totp)`, `.backup_codes`, `.recovery_key`, `.cancel()` |
+| `DevicePairing` | přidání zařízení | `.fingerprint`, `.wait_for_confirmation()`; na počítači `.confirm()`, `.reject()` |
+| `Device` | zařízení uživatele | `.name`, `.kind` (počítač / telefon), `.fingerprint`, `.online`, `.remove()` |
+| `Nearby` | hledání a párování v LAN | `.start()`, `.found`, `.pair(zařízení)` → `NearbyPairing` (`.code`, `.confirm()`, `.reject()`), `.stop()` |
+| `Contact` | přítel | `.address`, `.safety_code`, `.verify()`, `.send(…)`, `.connect()`, `.remove()` |
+| `Request` | příchozí žádost | `.code`, `.who`, `.purpose`, `.approve()`, `.deny()`, `.require_2fa()`, `.ask_user()` |
+| `Connection` | spojení | `.open_stream(název)`, `.open_datagram(název)`, `.path`, `.close()` |
+| `Stream` | spolehlivý tok | `.write(data)`, `.read()`, `.close()` |
+| `Message` | zpráva (i offline) | `.sender`, `.text` / `.data`, `.sent_at`, `.ack()` |
+| `Secret` | sdílené tajemství | `.key`, `.locked`, `.unlock(totp)` |
 
-Události (`client.events()`): `NearbyFound`, `MessageReceived`, `RequestReceived`, `ConnectionOpened`,
-`ConnectionClosed`, `DeviceAdded`, `ContactChanged`, `PresenceChanged`, `RegistrationExpired`.
+Události: `NearbyFound`, `MessageReceived`, `RequestReceived`, `ConnectionOpened`,
+`ConnectionClosed`, `DeviceAdded`, `ContactChanged`, `SafetyCodeChanged`, `PresenceChanged`,
+`RegistrationExpired`.
 
-### A10.3 Ukázky
+### A8.4 Ukázky
 
 Python (chat):
 
 ```python
 import apssh
 
-client = apssh.Client.open(app="chat",                # identita zařízení z čipu, služba z nastavení
+client = apssh.Client.open(app="chat",
                            security=apssh.Security.standard())   # vrstvy bezpečnosti volí vývojář
 
 if not client.registered:
     reg = client.register(email="jindrich@example.org")
     print("Kód registrace:", reg.code)                # porovnej se stránkou z e-mailu, naskenuj QR
     reg.complete(totp=input("Kód z telefonu: "))      # do 5 minut
+    print(reg.recovery_key, reg.backup_codes)         # vytisknout
 
 petr = client.contacts.get("petr@example.org")
 petr.send("Ahoj!")                                    # doručí se, i když Petr není online
@@ -354,55 +308,122 @@ if (!client) { log(client.error()); return; }        // chyby hodnotou (Result),
 
 auto conn = client->connect("mac@jindrich");          // schválení a 2FA řeší framework
 auto shell = conn->openStream("apssh.shell");
-shell->write("ls
-");
+shell->write("ls\n");
 
 while (auto event = client->nextEvent()) {            // z vlákna aplikace, nikdy neblokuje GUI
     if (auto* data = event->as<apssh::StreamData>()) print(data->bytes);
 }
 ```
 
-### A10.4 Jazyky a pravidla
+### A8.5 Jazyky a pravidla API
 
-- **Jádro v C++** (`ithaca-lib`, komponenta `apssh`), pod ním **ploché C API** `apssh_c.h`
-  (C11, neprůhledné ukazatele, kódy chyb) – stabilní rozhraní pro další jazyky.
-- **Python:** balíček `apssh` (pip) nad C API – stejné třídy a jména jako v C++ (v `snake_case`),
-  chyby jako výjimky (`apssh.ApprovalDenied`, `apssh.NotRegistered` …), synchronní i `asyncio`
-  varianta událostí, typové anotace. Vazba: nanobind nebo cffi – rozhodne spike S23.
-- **C++:** chyby hodnotou (`Result<T>`), události frontou (`nextEvent()`), žádná zpětná volání ze
-  služby do aplikace, nic neblokuje vlákno GUI – podle pravidel `ithaca-lib`.
-- **Jména:** anglicky, celá slova, sloveso pro akci (`connect`, `send`, `approve`), podstatné jméno
-  pro třídu; jedna třída = jedna operace nebo věc; žádné zkratky (`Registration`, ne `Reg`).
-- **Pro začátečníky:** návod „za 10 minut“ v `docs/api/apssh.md` (Python i C++), ukázky se
-  spouštějí jako testy; **falešná služba v procesu** (`apssh.testing.FakeService` /
-  `apssh::testing::FakeService`) – vše jde vyzkoušet bez serveru a bez čipu; srozumitelné chybové
-  hlášky s radou („Zařízení není registrované – zavolej `client.register(email)`“).
-- Formáty na drátě v `docs/protocols/` s číslem verze: `apssh-protocol.md`, `apssh-tunnel.md`,
-  `apssh-media.md`, `apssh-messages.md`, `apssh-registry.md`.
+- **Jádro C++** (`ithaca::apssh`), pod ním **ploché C API** `apssh_c.h` (C11, neprůhledné ukazatele,
+  kódy chyb) – stabilní rozhraní (semver, stabilní ABI).
+- **Python:** balíček `apssh` nad C API, stejné třídy v `snake_case`, výjimky
+  (`apssh.ApprovalDenied`, `apssh.NotRegistered` …), sync i `asyncio`, typové anotace (S23).
+- **C++:** `Result<T>`, události frontou, žádná zpětná volání ze služby do aplikace, nic neblokuje GUI.
+- **Jména:** anglicky, celá slova, sloveso pro akci, podstatné jméno pro třídu; jedna třída = jedna
+  věc nebo operace.
+- **Pro začátečníky:** návod „za 10 minut“ (`docs/api/apssh.md`, Python i C++), ukázky jako testy,
+  **falešná služba v procesu** (`apssh.testing.FakeService`), chybové hlášky s radou.
 
-## A11. Služba (server protokolu)
+---
 
-- **`apssh-relay`** je server protokolu, postavený z **`ithaca-lib`** (stejná implementace jako
-  klient, C++ na Linuxu, kontejner): obal relay, spojování proudů, řídicí spojení, schránka zpráv,
-  registrace a seznamy zařízení, obalená tajemství, žádosti 2FA, schvalovací a registrační stránky.
-- **Škálovatelnost:** relay uzly jsou **bezstavové**, běží jich N za nginx / vyvažovačem; veškerý
-  stav je v **Redisu** (jediná databáze):
-  - *trvalé:* uživatelé, zařízení, podepsané seznamy, kontakty, obalená tajemství – Redis
-    s perzistencí na disk (**AOF + RDB**, po restartu se načte); pro registr `appendfsync always`
-    (zapisuje se málo), pro zbytek `everysec` (při pádu nejvýš 1 s zápisů);
-  - *dočasné s TTL:* přítomnost a umístění řídicích spojení (který uzel drží které zařízení),
-    5minutové okno registrace, čekající žádosti a schválení, limity;
-  - *schránka:* Redis Streams na zařízení, TTL 30 dní, strop velikosti;
-  - *směrování mezi uzly:* Redis pub/sub – žádost přijde na uzel A, cílové zařízení drží řídicí
-    spojení na uzlu B → A pošle pozvánku přes pub/sub, B ji předá, druhá noha spojení se připojí na
-    uzel A s jednorázovým tokenem (vyvažovač ho směruje), A proudy spojí.
-  - Redis jako cluster (škálování) nebo s replikou a Sentinelem (dostupnost); klient Redisu
-    v `ithaca-lib` přes port `kv` (adaptér hiredis).
-- **Media relay** (UDP pro apssh media) jako samostatně škálované uzly, přidělované při navázání.
-- **`access-manager`** – identita uživatele a TOTP (Python, kontejner); relay je jeho aplikace
-  s klíčem aplikace, autorizaci rozhoduje relay.
-- Vše za hostitelským nginx (TLS :443, nouzově :80), kontejnery podle pravidel hostitele
-  `CONTAINER-RULEZ` (mimo repo); v dokumentaci zástupná jména (`relay.example.org`).
+# Svisle – řezy (funkce přes vrstvy)
+
+## A9. Řezy R1–R8
+
+### R1 – Registrace uživatele (první zařízení)
+
+1. Aplikace zavolá registraci s **e-mailem** (nebo id) a ukáže **kód registrace** (`7319`).
+2. `access-manager` pošle na e-mail **jednorázový odkaz**.
+3. Stránka služby ukáže kód k porovnání; po kliknutí (POST) **QR** pro autentikátor (TOTP).
+4. Uživatel QR naskenuje.
+5. **Do 5 minut** dokončí registraci první zařízení (TOTP + identita); jinak se vše zneplatní.
+6. Spárovaný QR je dál nepřístupný.
+7. Zařízení vytvoří **uživatelský klíč identity**; k vytištění **obnovovací klíč a 10 záložních kódů**.
+
+Vrstvy: L6 `Registration` · L5 registrace, e-mail, 5min okno, 2FA · L4 uživatelský klíč, první
+seznam zařízení · L2 obal relay · L1 cesta ke službě · L0 identita v čipu.
+
+### R2 – Přidání dalšího zařízení
+
+Nové zařízení vytvoří identitu a ukáže **otisk** → přihlásí se (TOTP) → na **počítači** žádost
+s otiskem → porovnání a potvrzení → počítač zapíše zařízení do seznamu podepsaného **uživatelským
+klíčem** a doručí mu zprávou zamčená tajemství (počítači i uživatelský klíč, telefonu jen tajemství
+jeho aplikací). Telefon se přidá jen přes počítač. USB / QR jako volitelná cesta.
+
+Vrstvy: L6 `DevicePairing` · L5 2FA, doručení přes schránku, rozeslání seznamu · L4 třída
+zařízení, podpis seznamu, výběr tajemství · L2 obálky a obalení tajemství · L0 čip.
+
+### R3 – Odebrání, ztráta, obnova
+
+- **Odebrání** z počítače nebo na stránce služby (TOTP) → seznam bez něj, smazání jeho kopií
+  tajemství, nabídka rotace.
+- **Žádné zařízení po ruce:** přidání na stránce služby (e-mail + TOTP + otisk); tajemství
+  i uživatelský klíč jen z **obnovovacího klíče** (pak se pro přátele nic nemění); bez něj nový
+  uživatelský klíč (přátelé uvidí změnu kódu) a ztracená data. U `strict` volba služby.
+- **Ztráta telefonu:** záložní kódy; bez telefonu i kódů přístup ztracen.
+
+Vrstvy: L6 `Device.remove()` · L5 stránky, 2FA, rozeslání · L4 seznam, rotace, obnova z papíru.
+
+### R4 – Spojení a schválení
+
+`connect(peer, app)` → L1 vybere cestu → L2 apssh obal (identita z L4) → L3 SSH přihlášení →
+**háček schválení**: L6 doručí aplikaci `Request` → podle politiky panel / 2FA (TOTP v přihlášení,
+ověří L5 u `access-manager`; nebo schvalovací stránka) → kanály.
+
+Vrstvy: L6 politika, `Request`, `Connection` · L5 2FA a ATAP · L4 je volající registrovaný
+a neodvolaný? · L3 SSH, háček · L2 apssh obal · L1 cesta (napřímo / 443 / proxy).
+
+### R5 – Zprávy (i offline)
+
+`send(peer, app, data)` → L4 seznam zařízení příjemce (i ostatních vlastních) → L2 obálka pro každé
+zařízení + podpis → L5 schránka (TTL 30 dní) → doručení při připojení, potvrzení. Online
+konverzace kanálem L3.
+
+Vrstvy: L6 `Message`, `Contact.send` · L5 schránka · L4 komu · L2 obálky · L1 řídicí spojení.
+
+### R6 – Sdílená tajemství
+
+`secret(app, jméno)` → L4: je v paměti a v offline době? → jinak L5 vydá obalenou kopii až po 2FA
+→ L2 rozbalí (čip v L0) → klíč do paměti. Nové tajemství: obalit pro všechna zařízení dané třídy.
+
+Vrstvy: L6 `Secret` · L5 vydání po 2FA · L4 výběr zařízení, offline doba, obnova · L2 obalení.
+
+### R7 – Kontakty (přátelé)
+
+Pozvánka adresou / QR → přijetí → **porovnání kódu bezpečnosti** (otisk uživatelského klíče) →
+kontakt. Nové podepsané zařízení přítele → přijmout + upozornit; nový uživatelský klíč přítele →
+varování, zprávy stojí. Které aplikace smí kontakt používat, rozhoduje aplikace (chat ano,
+vzdálený přístup ne). Skupiny později.
+
+Vrstvy: L6 `Contact`, `SafetyCodeChanged` · L5 pozvánky, rozeslání seznamů · L4 pravidla důvěry.
+
+### R8 – Místní síť: hledání a párování (hlavně chat)
+
+„Hledat v okolí“ (jen na pokyn, **2 minuty**) → L0 `discovery` (DNS-SD / mDNS, UDP multicast;
+ohlášení jen dočasné id a jméno) → výběr → L2 párovací výměna se závazkem → **stejný kód** na obou →
+potvrzení → stejný účet = vlastní zařízení, jiný = přítel. **Místní režim bez služby:** párování
+a chat i bez účtu a internetu, kontakt platí místně, po registraci se povýší (vlastní zařízení
+v místním režimu – otevřená otázka O1). Spárovaní se pak najdou podle **měnícího se
+identifikátoru**. Meze: izolace klientů (hotely), firewall (S24). Vzdálený přístup (`strict`)
+místní režim nepoužívá.
+
+Vrstvy: L6 `Nearby` · L4 místní identity, povýšení · L2 párovací výměna, měnící se id · L1 napřímo
+v LAN · L0 `discovery`.
+
+## A10. Matice vrstvy × řezy
+
+| | R1 registrace | R2 zařízení | R3 ztráta | R4 spojení | R5 zprávy | R6 tajemství | R7 přátelé | R8 LAN |
+|---|---|---|---|---|---|---|---|---|
+| **L6 API** | `Registration` | `DevicePairing` | `Device.remove` | `Request`, `Connection` | `Message` | `Secret` | `Contact` | `Nearby` |
+| **L5 service** | e-mail, QR, 5 min, 2FA | 2FA, doručení | stránky, 2FA | 2FA, ATAP | schránka | vydání po 2FA | pozvánky | – |
+| **L4 identity** | uživatelský klíč | podpis seznamu, třída | rotace, obnova | registrován? | komu | výběr, offline | pravidla důvěry | místní identity |
+| **L3 session** | – | – | – | SSH, háček | živý kanál | – | – | – |
+| **L2 secure** | obal relay | obálky | – | apssh obal | obálky, podpis | obalení | – | párovací výměna |
+| **L1 transport** | ke službě | ke službě | ke službě | napřímo / 443 / proxy | řídicí spojení | ke službě | ke službě | napřímo v LAN |
+| **L0 platforma** | čip | čip | – | čip | – | čip | – | discovery |
 
 ---
 
@@ -419,7 +440,7 @@ while (auto event = client->nextEvent()) {            // z vlákna aplikace, nik
   pokud to politika výslovně nepovolí – výchozí ne).
 - **Vestavěný chat** (část C) – volitelný, výchozí vypnutý.
 
-## B2. Politika schválení (nad A5)
+## B2. Politika schválení (nad A8.2, řez R4)
 
 - Každé příchozí spojení: **zeptat se u počítače** (panel: kód, zařízení, odkud, 60 s; Povolit jen
   klikem; „Zamítnout a blokovat 15 min“) – a když tam nikdo není (zámek, před přihlášením, 30 s bez
@@ -462,10 +483,10 @@ oblasti. Záložky: Spojení (kanály, **přepis** přes `term` s maskováním p
 Profil, Zařízení, Most, Disky, **Chat** (je-li zapnutý), Sítě, Služba (stav, ATAP), Nastavení (port, odkud přijímat, mapování
 kláves – placeholder, displej, oprávnění OS).
 
-## B6. Disky (nad A8)
+## B6. Disky (nad řezem R6)
 
 - **Trezor** ve formátu Cryptomator (obsah AES-256-GCM, jména AES-SIV); hlavní klíč = sdílené
-  tajemství uživatele `secret("apssh", "vault")` (A8): obalené pro každé zařízení, služba ho vydá po
+  tajemství uživatele `secret("apssh", "vault")` (R6): obalené pro každé zařízení, služba ho vydá po
   TOTP, v paměti, offline 12 h; vytištěný obnovovací klíč.
 - **Google Disk** – svazek (File Provider) / jednotka G: (`fsmount` / Cloud Files, S18); každé
   zařízení mluví s Googlem přímo (OAuth PKCE, token jen na zařízení); vlastní projekt Google Cloud.
@@ -489,20 +510,20 @@ API vrstvy A je obecné – používá jen veřejné API, nic zvláštního.
 | **zapnuto – svítí pro mé zařízení** | online mě vidí jen má vlastní zařízení |
 | **zapnuto – svítí pro přátele** | online mě vidí kontakty (volitelně jen vybraní) |
 
-- **S kým:** vlastní zařízení (poznámky a soubory mezi Macem a PC) a **přátelé = kontakty** (A4) –
+- **S kým:** vlastní zařízení (poznámky a soubory mezi Macem a PC) a **přátelé = kontakty** (R7) –
   pozvánka adresou `petr@example.org` nebo QR, porovnání kódu bezpečnosti, nebo **„Přidat přítele
-  v okolí“** v LAN (A12) – i bez účtu a bez internetu (místní režim).
-- **Jak:** `send(peer, "chat", zpráva)` (A7) – doručí se na všechna zařízení příjemce i na ostatní
+  v okolí“** v LAN (R8) – i bez účtu a bez internetu (místní režim).
+- **Jak:** `send(peer, "chat", zpráva)` (R5) – doručí se na všechna zařízení příjemce i na ostatní
   zařízení odesílatele, i offline; kdo je zrovna online, ten si píše živě kanálem `chat.messages`
-  (A6). Přílohy přes ithaca-drive / disky (odkaz, šifrované).
-- **Politika (A5):** nový kontakt → *zeptat se* + porovnání kódu bezpečnosti; zprávy od kontaktu →
+  (L3). Přílohy přes ithaca-drive / disky (odkaz, šifrované).
+- **Politika (A8.2):** nový kontakt → *zeptat se* + porovnání kódu bezpečnosti; zprávy od kontaktu →
   *povolit*; od neznámých → nic (pozvánku lze přijmout, nebo zahodit; volitelně „nepřijímat
   pozvánky“).
 - **Oddělení od vzdáleného přístupu:** kontakt z chatu se **nedostane** ke shellu, ploše ani diskům –
   vzdálený přístup dál jen pro vlastní zařízení (politika apssh, kap. B1).
 - **Okno:** záložka / panel Chat (konverzace, kontakty, stav svícení); ikona v liště ukazuje
   nepřečtené zprávy jen když je chat zapnutý.
-- **Historie:** v zařízení šifrovaná; záloha přes `secret("chat", "history")` (A8).
+- **Historie:** v zařízení šifrovaná; záloha přes `secret("chat", "history")` (R6).
 - Telefony později (chatová aplikace pro iOS / Android nad stejným API). Co chatu v protokolu
   zatím chybí (deferred): skupiny (MLS), dopředná bezpečnost zpráv (double ratchet), push pro
   probouzení telefonů.
@@ -511,25 +532,25 @@ API vrstvy A je obecné – používá jen veřejné API, nic zvláštního.
 
 # Část D – realizace
 
-## D1. ithaca-lib
+## D1. ithaca-lib – komponenty podle vrstev
 
-| Komponenta | Vrstva | Co dá | Adaptéry |
+| Vrstva | Komponenta | Co dá | Pod ní |
 |---|---|---|---|
-| `apssh` | A (nová) | protokol: služba, identita, žádosti, spojení, kanály, zprávy, tajemství; API A10; klient i server | nad `secure`, `ssh`, `tunnel`, `crypto`, `kv` |
-| `secure` | A | apssh obal, obal relay | nad `crypto` |
-| `ssh` | A | SSH server i klient bez vlastní politiky | libssh nad mbedTLS |
-| `tunnel` | A | transport 443/80, proxy, obnova relace | WinHTTP · CFNetwork; serverová strana pro relay |
-| `crypto` | A | AEAD, ECDH P-256, X25519, Ed25519, HKDF, AES-KW/SIV, scrypt, identita v čipu | mbedTLS (PSA) · CryptoKit, Secure Enclave · CNG, TPM |
-| `kv` | A (server) | klient Redisu pro relay | hiredis |
-| `net` | A | sítě, rozhraní, TCP/UDP | BSD · Winsock |
-| `discovery` | A | hledání v LAN (DNS-SD / mDNS, UDP multicast), měnící se identifikátory | dns_sd (Bonjour) · DnsServiceBrowse / Register (Windows) |
-| `bridge`, `screen`, `video`, `input`, `clipboard`, `audio` | B | most | viz B3 |
-| `term`, `process`, `desktop`, `fsmount`, `clouddrive`, `gui` | B | přepis, shell, lišta, služba, disky, okno | viz B4–B6 |
+| L6 | `ithaca::apssh` (fasáda) | jednoduché API, profily, politika, vlákno služby, C API, Python | L1–L5 |
+| L5 | `ithaca::apssh::service` | registrace, 2FA, přítomnost, schránka, registr, ATAP; klientská i serverová role | L4, L2, L1, `kv` (server) |
+| L4 | `ithaca::apssh::identity` (sans-I/O) | zařízení, uživatelský klíč, seznamy, kontakty, tajemství, místní identity | L2, `crypto` |
+| L3 | `ithaca::apssh::session` | SSH kanály, háček schválení, datagramy (apssh media) | `ssh` (libssh), L2, L1 |
+| L2 | `ithaca::apssh::secure` (sans-I/O) | obal relay, apssh obal, párovací výměna, obálky, obalení, klíče médií | `crypto` |
+| L1 | `ithaca::apssh::transport` | žebříček cest, rámce, keepalive, obnova | `net`, `crypto` (TLS), systémová proxy |
+| L0 | `net`, `crypto`, `discovery`, `kv`, `ssh` | platforma a cizí knihovny za adaptéry | OS, HW, 3rd-party |
 
-`ithaca-lib` je overlay nad HW a OS (offload kryptografie a sítě do čipu / OS bez změny aplikace);
-změny a nové funkce knihovny jsou povolené. Pravidla stavby knihovny platí (port + adaptér, vrstvy
-jen dolů, dokumentace a formáty s verzí, GUI nikdy nečeká, agent = jeden úkol, do `main` jen
-koordinátor).
+Aplikační komponenty (`ithaca-lib`, ale **mimo** `ithaca::apssh`): `bridge`, `screen`, `video`,
+`input`, `clipboard`, `audio` (most, B3); `term`, `process`, `desktop`, `fsmount`, `clouddrive`,
+`gui` (přepis, shell, lišta a služba, disky, okno; B4–B6).
+
+`ithaca-lib` je overlay nad HW a OS; změny a nové funkce knihovny jsou povolené. Pravidla codebase
+jsou v kap. A1; obecná pravidla knihovny platí (port + adaptér, vrstvy jen dolů, dokumentace
+a formáty s verzí, GUI nikdy nečeká, agent = jeden úkol, do `main` jen koordinátor).
 
 ## D2. Repozitář a sestavení
 
@@ -560,8 +581,8 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
   žádosti a 2FA, spojení a kanály (SSH), transport napřímo a 443 + proxy, relay z `ithaca-lib`
   s Redisem; vrstva B: apssh na macOS a Windows, shell, sftp, přepis, vzdálená plocha (TCP).
 - **M2:** apssh-svc a agenti (před přihlášením, UAC), zvuk, schránka, apssh media (UDP), další cesty
-  transportu, zprávy a schránka (A7), mapování kláves.
-- **M3:** sdílená tajemství (A8) a disky (trezor, Google Disk, ithaca-drive); kontakty (A4)
+  transportu, zprávy a schránka (R5), mapování kláves.
+- **M3:** sdílená tajemství (R6) a disky (trezor, Google Disk, ithaca-drive); kontakty (R7)
   a **vestavěný chat** (vlastní zařízení a přátelé, volby svícení), **hledání a párování v LAN,
   místní režim bez služby**.
 - **M4:** passkey (fáze 2), hole punching, škálování relay na víc uzlů v provozu (S21 ověřeno už v M1).

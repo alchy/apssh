@@ -125,3 +125,12 @@ je v [design.md](design.md); starší znění návrhu v `docs/archive/`.
   jen potvrzením na počítači, sám nepotvrzuje, nedrží uživatelský klíč, dostane jen tajemství
   svých aplikací).
 
+## Vrstvy codebase (v10)
+
+- U: spec jako **plachta ve dvou směrech**: vodorovně vrstvy L0–L6, svisle řezy R1–R8, matice.
+- S (přijato uživatelem): protokol rozdělen na L1 transport, L2 secure, L3 session, L4 identity,
+  L5 service, L6 fasáda nad L0 platformou; závislost jen o vrstvu níž, aplikace jen na L6; L2, L4
+  a kodeky L5 bez I/O (sans-I/O); síť a vlákna jen v L1 a L6; server = jiné složení stejných
+  vrstev; verze a schémata po vrstvách; aplikační komponenty mimo `ithaca::apssh`; rozpočet
+  velikosti vrstvy; testy ve třech patrech.
+
