@@ -179,6 +179,7 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 | `input_port` / `input` (nová) | vkládání myši a klávesnice, převod rozložení, nouzová brzda | CGEvent (macOS) · `SendInput` (Windows) |
 | `audio` (rozšíření stávající, miniaudio) | výstup a nahrávání už má; přibude snímání systémového zvuku (loopback), Opus kódování/dekódování, adaptivní buffer, hodiny pro synchronizaci s obrazem | WASAPI loopback přes miniaudio (Windows) · Core Audio process tap / ScreenCaptureKit (macOS) · libopus |
 | `clipboard_port` / `clipboard` (nová) | čtení/zápis schránky, sledování změn, citlivé položky | NSPasteboard · Win32 clipboard |
+| `clouddrive_port` / `clouddrive` (nová) | cloudový disk: Google Drive API v3 (OAuth PKCE, výpis, čtení po rozsazích, obnovitelné nahrávání, změny, mezipaměť); obecný port pro další úložiště | NSURLSession · WinHTTP; macOS File Provider; Windows přes `fsmount` / Cloud Files |
 | `fsmount_port` / `fsmount` (nová) | připojení vzdálených složek do systému (písmeno disku, svazek), obsluha operací | FSKit / WebDAV (macOS) · WinFsp / ProjFS / WebDAV (Windows) |
 | `gui` (rozšíření) | běh smyčky při skrytém okně, rozsahy písma Mono (rámečky, bloky, braille) | SDL, ObjC++ |
 
@@ -1014,6 +1015,53 @@ proto se `apssh-connect` dělí na tři části s oddělenými právy:
 - Spike S16: snímání a vstup na ploše Winlogon a v UAC, macOS přihlašovací okno (ScreenCaptureKit
   a CGEvent v LoginWindow kontextu), předávání spojení služba → agent.
 
+### 6.15 Google Disk sdílený mezi registrovanými počítači
+
+Požadavek uživatele (2026-12-10): součástí aplikace je možnost připojit **Google Disk** a sdílet
+ho mezi registrovanými počítači – na Macu jako **svazek** ve Finderu, na PC jako **jednotku**
+(písmeno disku). Rozhodnutí uživatele: **každý počítač se ke Googlu připojuje přímo**.
+
+- **Princip:** každý počítač mluví s Google Drive API (v3) sám – data tečou přímo Google ↔
+  počítač, ne přes relay ani přes most. **Sdílí se jen nastavení** (účet Google, vybrané složky /
+  sdílené disky, jméno svazku a písmeno jednotky, velikost mezipaměti, složky „vždy offline“):
+  uloží se k registraci uživatele na `apssh-relay` (šifrované klíčem uživatele, relay ho nečte)
+  a nový registrovaný počítač ho převezme – zbývá jen přihlásit se ke Googlu.
+- **Přihlášení ke Googlu (OAuth 2.0 pro desktopové aplikace, RFC 8252):** systémový prohlížeč,
+  PKCE, přesměrování na loopback. Proběhne **na každém počítači zvlášť**; obnovovací token
+  **nikdy neopustí zařízení** (klíčenka / DPAPI přes `crypto`, je-li k dispozici, zabalený
+  klíčem v Secure Enclave / TPM). Relay tokeny ani data nikdy nemá. Odpojení v Nastavení token
+  smaže a odvolá u Googlu.
+- **Připojení do systému:**
+  - macOS: **File Provider** (rámec Apple pro cloudové disky – Finder ukazuje stav souborů,
+    stahování na vyžádání, odstranění z mezipaměti); svazek v postranním panelu Finderu;
+  - Windows: **jednotka `G:`** (volitelné písmeno) – virtuální disk přes adaptér `fsmount`
+    (výběr ze S12: WinFsp / ProjFS) s vlastní mezipamětí, nebo Cloud Files API (zástupné soubory
+    jako OneDrive) ve složce + písmeno jednotky namapované na tu složku. Vybere spike S18.
+- **Nová komponenta `ithaca-lib` – `clouddrive`** (port + adaptér Google Drive): výpis, čtení po
+  rozsazích, nahrávání (obnovitelné), přejmenování, koš, změny přes `changes.list` (dotazování
+  každých 30–60 s; push kanály Googlu by chtěly veřejný HTTPS koncový bod), mezipaměť na disku
+  s limitem; HTTPS přes systémový klient (NSURLSession / WinHTTP – overlay nad OS) nebo `tunnel`.
+  Port je obecný, aby šlo později přidat OneDrive / Dropbox.
+- **Sémantika Google Disku, kterou je potřeba přeložit:** dvě položky stejného jména v jedné složce
+  (přípona „(2)“), dokumenty Google (Dokumenty, Tabulky…) nejsou soubory → zástupce `.gdoc` /
+  `.gsheet`, který otevře prohlížeč (volitelně export do Office / PDF jen pro čtení); sdílené disky;
+  zkratky (shortcuts); koš místo smazání; Google nemá zámky souborů → při souběžné změně se uloží
+  obě verze („… (konflikt z PC)“).
+- **Offline:** stahování na vyžádání, složky „vždy offline“, nahrávání ve frontě, když není síť;
+  stav (synchronizováno / čeká / chyba) ve Finderu, Průzkumníku i v okně aplikace.
+- **Google a oprávnění aplikace (ověřit, S18):** rozsah `drive` (celý disk) je u Googlu
+  „omezený“ (restricted) – veřejná aplikace by potřebovala ověření Googlem a bezpečnostní
+  posouzení. Pro vlastní použití stačí **vlastní projekt Google Cloud** ve stavu *In production*
+  (neověřená aplikace: varovná obrazovka při přihlášení, limit 100 uživatelů). Ve stavu *Testing*
+  obnovovací tokeny **po 7 dnech vyprší** – nepoužívat. ID klienta desktopové aplikace není
+  tajemství; uloží se do sdíleného nastavení.
+- **Politika:** Google Disk je služba každého počítače zvlášť, ne služba mostu; na každém počítači
+  jde vypnout nebo omezit na vybrané složky. Přes most (kap. 6.7) ho lze navíc nabídnout jako
+  běžnou sdílenou složku počítači, který se ke Googlu přihlásit nemá (pozdější volba).
+- Spike S18: OAuth a stav projektu Google (In production, limit tokenů), File Provider na macOS,
+  jednotka G: na Windows (WinFsp / ProjFS / Cloud Files + písmeno), výkon a chování dokumentů
+  Google, konflikty.
+
 ## 7. Sestavení
 
 ```
@@ -1064,6 +1112,7 @@ apssh/
 | S6 | apssh protokol: C (mbedTLS, `secure`) ↔ Python (`noiseprotocol`) si rozumí včetně prologu | opravit podle zlatých vektorů |
 | S7 | WebSocket přes nginx: dlouhé spojení, keepalive, `limit_req` | upravit nastavení nginx |
 | S11 | Offload krypta: PSA ovladač mbedTLS nad CryptoKit a CNG, klíč hostitele v Secure Enclave / TPM | zůstat u softwarového mbedTLS |
+| S18 | Google Disk: OAuth a stav projektu (In production, platnost tokenů), File Provider na macOS, jednotka G: na Windows, dokumenty Google, konflikty, výkon | jen jednotka přes fsmount s vlastní mezipamětí |
 | S17 | Průchod sítěmi: CONNECT přes firemní proxy s NTLM/Kerberos, proxy s inspekcí TLS, WebSocket přes HTTP/2 (RFC 8441), MASQUE CONNECT-UDP, dlouhé dotazování na :80, latence každé cesty | zůstat u WebSocketu přes 443 a CONNECT |
 | S16 | Služba a agenti: snímání a vstup na ploše Winlogon / v UAC, macOS přihlašovací okno, předání spojení služba → agent | bez zamčené obrazovky, jen UAC v odemčené relaci |
 | S15 | Zvuk: snímání systémového zvuku (ScreenCaptureKit, WASAPI loopback), Opus 10 ms, synchronizace s obrazem, celková latence | vyšší buffer / jen bez synchronizace |
@@ -1141,6 +1190,9 @@ apssh/
     výchozí vypnuto (kap. 6.10.3);
   - hole punching po M3 spolu s apssh media;
   - mikrofon k protějšku odložen.
+  - **Google Disk** (požadavek uživatele): připojení jako svazek (Mac) / jednotka (PC), sdílené
+    nastavení mezi registrovanými počítači, **každý počítač se ke Googlu připojuje přímo**, token
+    nikdy neopustí zařízení (kap. 6.15).
   - **průchod omezenými sítěmi**: obě nohy k relay přes 443 (nouzově 80) – WebSocket, CONNECT
     přes HTTP proxy, tunel v HTTP/2 a HTTP/3, dlouhé dotazování (kap. 6.10.5).
 - Zvuk se přenáší s obrazem (rozhodnutí uživatele): systémový zvuk bez ovladače, Opus v apssh
@@ -1165,5 +1217,8 @@ apssh/
 - **Relay a NET-2 v `CONTAINER-RULEZ`:** relay volá `access-manager` (127.0.0.1 za proxy), volitelně
   odesílá upozornění e-mailem přes SMTP hostitele
   a kvůli apssh media potřebuje UDP port – ověřit proti pravidlům hostitele.
+
+- **Google Disk – čí projekt Google Cloud:** vlastní projekt uživatele (In production, neověřený,
+  varovná obrazovka) vs. ověřená aplikace (posouzení Googlem). Návrh: vlastní projekt.
 
 Rozhodnuté otázky z v6 jsou v kap. 10 (v7).

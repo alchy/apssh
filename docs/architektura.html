@@ -222,6 +222,17 @@ ul{padding-left:1.2em;margin:0}li{margin-bottom:6px}
 <figcaption>Subsystém SSH <code>apssh-bridge@autumnpartials.com</code> s vlastním multiplexem: proudy otevírá kterákoli strana, priorita vstup &gt; řízení &gt; schránka &gt; obrazovka &gt; soubory. Každá aktivní služba má indikátor na obou stranách a jde jedním klikem ukončit; ovládání přeruší lokální pohyb myši nebo zkratka. <b>Obraz, zvuk a vstup jdou mimo TCP</b> – kanál „apssh media“ přes UDP (šifrování jako WireGuard klíči z apssh protokolu, FEC, bez opakování, intra refresh); cíl pod 30 ms v LAN, záloha přes most v TCP.</figcaption>
 </figure>
 
+<h3 style="margin-top:30px">Google Disk sdílený mezi registrovanými počítači</h3>
+<p>Google Disk se připojí jako <b>svazek</b> ve Finderu (Mac) nebo <b>jednotka G:</b> (PC). Každý počítač mluví s Googlem <b>přímo</b> – data nejdou přes relay ani přes most. Mezi registrovanými počítači se sdílí jen <b>nastavení</b> (účet, složky, písmeno / svazek, offline složky); nový počítač ho převezme a zbývá jen přihlásit se ke Googlu. Obnovovací token nikdy neopustí zařízení.</p>
+<div class="scroll"><table class="mx">
+<thead><tr><th>Co</th><th>Mac</th><th>PC (Windows)</th></tr></thead>
+<tbody>
+<tr><td>Připojení</td><td>File Provider – svazek ve Finderu, stahování na vyžádání</td><td>jednotka G: přes fsmount (WinFsp / ProjFS) nebo Cloud Files + písmeno – spike S18</td></tr>
+<tr><td>Přihlášení</td><td colspan="2">OAuth v systémovém prohlížeči (PKCE, loopback) na každém počítači; token v klíčence / DPAPI</td></tr>
+<tr><td>Sdílené nastavení</td><td colspan="2">u registrace na apssh-relay, šifrované klíčem uživatele – relay ho nečte, tokeny ani data nemá</td></tr>
+<tr><td>Dokumenty Google</td><td colspan="2">zástupce .gdoc / .gsheet otevře prohlížeč; konflikt = obě verze („… (konflikt z PC)“)</td></tr>
+</tbody></table></div>
+
 <div class="grid2" style="margin-top:30px">
 <div>
 <h3>Vlákna v apssh-connect: GUI nikdy nečeká</h3>
@@ -609,6 +620,7 @@ key: <span class="mask">base64(32 bajtů)</span>       <span class="dim"># nebo 
 <tr><td>Mapování kláves</td><td>Placeholder v Nastavení: profily podle protějšku, Cmd ↔ Ctrl, rozložení CZ/US, zachytávání systémových zkratek, fyzické kódy vs. znaky.</td></tr>
 <tr><td>ATAP fáze 2</td><td>Čím podepsat schválení, aby ho relay nezfalšoval: passkey / WebAuthn na telefonu, podpisový klíč uživatele registrovaný na zařízení.</td></tr>
 <tr><td>Relay a NET-2</td><td>Relay volá access-manager (127.0.0.1 za proxy), volitelně posílá upozornění e-mailem a potřebuje UDP port pro apssh media – ověřit proti CONTAINER-RULEZ.</td></tr>
+<tr><td>Google Disk – projekt</td><td>Vlastní projekt Google Cloud ve stavu In production (neověřená aplikace, varovná obrazovka; ve stavu Testing tokeny vyprší po 7 dnech) vs. ověřená aplikace. Návrh: vlastní projekt.</td></tr>
 <tr><td>Linux a Android</td><td>Později; porty ithaca-lib připravené, chybí adaptéry.</td></tr>
 <tr><td>PXY-3 u relay</td><td>Za pasta vypadá každý místní peer jako adresa hostitele; IP slouží jen pro metadata a omezování, přístup rozhoduje klíč.</td></tr>
 <tr><td>Schválení návrhu</td><td>Po schválení: plán stavby (rozdělený na ithaca-lib, apssh-connect, relay) a start spiky.</td></tr>
@@ -643,7 +655,7 @@ const appA=[['Schvalování','kód, odpočet, fronta, blokace'],['Kontext uživa
 const appB=[['Most a politika','co dovolím, co si beru'],['Historie, nastavení','modely, podpis, výstraha'],['GUI stránky','okno, panel, stavy ikonky'],['Provoz','jedna instance, log apssh.*']];
 s+=row(appA,24,68,V('bg'),V('appk'),V('appk'))+row(appB,104,68,V('bg'),V('appk'),V('appk'));
 const libA=[['net · tunnel','sítě; 443/80, proxy'],['ssh','server i klient, pravidla'],['secure · crypto','Noise; HW/OS krypto'],['bridge','most: multiplex proudů'],['term','emulátor, TerminalView']];
-const libB=[['process +','pty / ConPTY, skupiny'],['screen · video','snímání, HW kodek'],['input · clipboard','myš, klávesy, schránka'],['fsmount','disk Z:, svazek'],['desktop','lišta, panel, služba']];
+const libB=[['process +','pty / ConPTY, skupiny'],['screen · video','snímání, HW kodek'],['input · clipboard','myš, klávesy, schránka'],['fsmount · clouddrive','disk Z:, Google Disk'],['desktop','lišta, panel, služba']];
 const libC=[['core · log','chyby, logger'],['view · gui +','widgety, plátno, okno'],['tasks','služby, úlohy'],['io','soubory'],['testkit','testy bez okna']];
 s+=row(libA,216,66,V('new'),V('libk'))+row(libB,292,66,V('new'),V('libk'))+row(libC,372,66,V('bg'),V('rule'));
 s+=`<text x="${X0+XW}" y="450" text-anchor="end" font-size="12" fill="${V('mute')}">stávající komponenty</text>`;
@@ -719,6 +731,7 @@ const deps=[
  ['input','lib, nová','core, log','—','CGEvent · SendInput','vkládání myši a kláves, nouzová brzda'],
  ['audio +','lib, rozšíření','stávající (miniaudio: výstup, nahrávání)','miniaudio, libopus','WASAPI loopback · Core Audio process tap / ScreenCaptureKit','+ systémový zvuk (loopback), Opus, synchronizace s obrazem'],
  ['clipboard','lib, nová','core, log','—','NSPasteboard · Win32 clipboard','schránka, citlivé položky ne'],
+ ['clouddrive','lib, nová','core, log, tasks, crypto, fsmount','—','NSURLSession, File Provider · WinHTTP, Cloud Files','Google Disk jako svazek / jednotka; OAuth, mezipaměť, změny'],
  ['fsmount','lib, nová','core, log, tasks','WinFsp (kandidát)','FSKit · ProjFS · WebDAV','mapování složek protějšku (Z:, svazek)'],
  ['net','lib, nová','core, log, tasks','—','BSD sockety, SystemConfiguration · Winsock, IP Helper','rozhraní, identita sítě, TCP'],
  ['ssh','lib, nová','core, log, tasks, net, process','libssh, mbedTLS','—','SSH server i klient, pravidla v datech'],
@@ -902,6 +915,7 @@ K.setAttribute('viewBox','0 0 1200 410');K.innerHTML=k;}
 ['Přenos obrazu','vlastní UDP „apssh media“ (návrh)','–','WebRTC (obří, jitter buffer), QUIC datagramy (msquic/ngtcp2 chtějí OpenSSL/Schannel), SSH/TCP (head-of-line)','15–30 ms v LAN jako Parsec/Moonlight; jen náš port crypto; FEC Reed-Solomon, řízení toku podle zpoždění','ithaca-lib bridge'],
 ['Zvuk','stávající audio (miniaudio) + libopus','MIT-0/Unlicense · BSD-3','AAC (latence), nekomprimované PCM (tok)','výstup a nahrávání už v ithaca-lib; loopback: Windows přes miniaudio, macOS process tap / ScreenCaptureKit; Opus 10 ms, in-band FEC','ithaca-lib audio'],
 ['Video (obrazovka)','VideoToolbox · Media Foundation','systém','FFmpeg (LGPL/GPL, velké), vlastní kodek','HW kódování H.264/HEVC s nízkou latencí; záloha openh264 (BSD-2) bez HW','ithaca-lib video'],
+['Google Disk','Google Drive API v3 · File Provider · fsmount','Google API · systém','Google Drive for desktop (cizí aplikace), rclone mount (MIT, potřebuje macFUSE / WinFsp)','vlastní napojení: sdílené nastavení mezi počítači, stejný most a politika; token jen na zařízení','ithaca-lib clouddrive'],
 ['Mapování složek','FSKit · WinFsp / ProjFS (S12)','systém · GPLv3+výjimka','macFUSE (kext), Dokany, WebDAV (záloha)','disk v uživatelském prostoru bez vlastního ovladače jádra; WebDAV jako nouzová cesta na obou','ithaca-lib fsmount'],
 ['Vstup a schránka','CGEvent, NSPasteboard · SendInput, Win32 clipboard','systém','–','jediná cesta bez ovladače; meze: Zpřístupnění (macOS), UIPI a zabezpečená plocha (Windows)','ithaca-lib input, clipboard'],
 ['Pseudoterminál Windows','ConPTY (systém)','–','winpty','ve Windows 10 1809+; PowerShell s barvami a velikostí okna','ithaca-lib process'],
@@ -909,7 +923,7 @@ K.setAttribute('viewBox','0 0 1200 410');K.innerHTML=k;}
 ['Schválení mimo zařízení','ATAP: relay + access-manager (TOTP)','vlastní','push (ntfy, Gotify), FCM, odkaz v e-mailu','naše komponenta; TOTP z běžného autentikátoru, verdikt bez session, realmy, skupiny; opt-in na zařízení (v7)','apssh-relay'],
 ['Testy','doctest · pytest','MIT','Catch2','doctest je v ithaca-lib; pytest pro relay, interop C++ ↔ relay','všude']];
 document.getElementById('libs').innerHTML=L.map(r=>`<tr>${r.map((x,i)=>`<td${i===1?' class="pick"':''}>${esc(x)}</td>`).join('')}</tr>`).join('');
-const S=[['S1','Schválení uvnitř přihlášení projde u ssh, BatchMode, git, VS Code','E4'],['S2','Panel a ikonka v liště vedle SDL, smyčka při skrytém okně','E2'],['S3','Oprávnění přežijí přeložení s místním certifikátem','E13'],['S4','libssh + mbedTLS z 3rd-party: tunely, agent, sftp','E3'],['S5','Relace nedědí oprávnění apssh-connect (zřeknutí odpovědnosti, macOS)','E2'],['S6','apssh protokol: C (mbedTLS) ↔ Python (noiseprotocol) si rozumí, včetně prologu s id','E7'],['S7','WebSocket přes nginx: dlouhé spojení, keepalive, limit_req','E8'],['S9','Windows: libssh server + PowerShell přes ConPTY, sftp nad cestami Windows','E2W'],['S10','Windows: okno ithaca-lib, manifest UTF-8, panel nad vším, ikona v oznamovací oblasti, SmartScreen','E2W'],['S11','Offload krypta: PSA ovladač mbedTLS nad CryptoKit a CNG, klíč hostitele v Secure Enclave / TPM','E7'],['S15','Zvuk: audio na Windows (WASAPI) ověřit, loopback přes miniaudio, macOS process tap vs. ScreenCaptureKit, Opus 10 ms, synchronizace','E20'],['S17','Průchod sítěmi: CONNECT přes proxy s NTLM/Kerberos, inspekce TLS, WebSocket přes HTTP/2, MASQUE, dlouhé dotazování na :80','E10'],['S16','Služba a agenti: snímání a vstup na ploše Winlogon / v UAC, macOS přihlašovací okno','E21'],['S12','Mapování složek: FSKit/WebDAV, WinFsp/ProjFS/WebDAV – výkon, licence, Finder a Průzkumník','E19'],['S13','apssh media: rozpočet latence (snímání, kódování, síť, dekódování), LAN vs. relay, srovnání s QUIC datagramy, cíl pod 30 ms','E17'],['S14','Vstup: Zpřístupnění, UIPI, zabezpečená plocha, rozložení kláves','E17'],['S8','(později) Hole punching z mobilní sítě a cizí Wi-Fi, IPv4 i IPv6','E14']];
+const S=[['S1','Schválení uvnitř přihlášení projde u ssh, BatchMode, git, VS Code','E4'],['S2','Panel a ikonka v liště vedle SDL, smyčka při skrytém okně','E2'],['S3','Oprávnění přežijí přeložení s místním certifikátem','E13'],['S4','libssh + mbedTLS z 3rd-party: tunely, agent, sftp','E3'],['S5','Relace nedědí oprávnění apssh-connect (zřeknutí odpovědnosti, macOS)','E2'],['S6','apssh protokol: C (mbedTLS) ↔ Python (noiseprotocol) si rozumí, včetně prologu s id','E7'],['S7','WebSocket přes nginx: dlouhé spojení, keepalive, limit_req','E8'],['S9','Windows: libssh server + PowerShell přes ConPTY, sftp nad cestami Windows','E2W'],['S10','Windows: okno ithaca-lib, manifest UTF-8, panel nad vším, ikona v oznamovací oblasti, SmartScreen','E2W'],['S11','Offload krypta: PSA ovladač mbedTLS nad CryptoKit a CNG, klíč hostitele v Secure Enclave / TPM','E7'],['S15','Zvuk: audio na Windows (WASAPI) ověřit, loopback přes miniaudio, macOS process tap vs. ScreenCaptureKit, Opus 10 ms, synchronizace','E20'],['S18','Google Disk: OAuth a stav projektu Google, File Provider, jednotka G:, dokumenty Google, konflikty','E22'],['S17','Průchod sítěmi: CONNECT přes proxy s NTLM/Kerberos, inspekce TLS, WebSocket přes HTTP/2, MASQUE, dlouhé dotazování na :80','E10'],['S16','Služba a agenti: snímání a vstup na ploše Winlogon / v UAC, macOS přihlašovací okno','E21'],['S12','Mapování složek: FSKit/WebDAV, WinFsp/ProjFS/WebDAV – výkon, licence, Finder a Průzkumník','E19'],['S13','apssh media: rozpočet latence (snímání, kódování, síť, dekódování), LAN vs. relay, srovnání s QUIC datagramy, cíl pod 30 ms','E17'],['S14','Vstup: Zpřístupnění, UIPI, zabezpečená plocha, rozložení kláves','E17'],['S8','(později) Hole punching z mobilní sítě a cizí Wi-Fi, IPv4 i IPv6','E14']];
 document.getElementById('spikes').innerHTML=S.map(r=>`<tr><td>${r[0]}</td><td>${esc(r[1])}</td><td>${r[2]}</td></tr>`).join('');}
 
 /* ---- rulez ---- */
@@ -952,8 +966,9 @@ const E=[
 ['E18','clipboard: schránka oběma směry','l',1,['E16'],'','text, obrázky, soubory jako odkazy, citlivé položky ne'],
 ['E19','fsmount: mapování složek (Z:, svazek)','l',3,['E16'],'','složky protějšku v Průzkumníku i Finderu, čtení i zápis'],
 ['E20','audio: zvuk protějšku (Opus, loopback)','l',2,['E17'],'','zvuk synchronní s obrazem, politika, ztlumení u protějšku'],
+['E22','clouddrive: Google Disk (svazek / G:)','l',3,['E19','E12'],'','OAuth na každém počítači, sdílené nastavení přes relay, svazek i jednotka'],
 ['E21','služba + agenti (zamčená obrazovka, UAC)','a',3,['E4W','E17'],'','most ovládá i zámek, UAC a okna správce; instalátor se správcem'],
-['E15','Podpis, balíček, vydání','a',1,['E12','E17','E18','E19','E20','E21'],'','podepsaná .app a .exe, oprávnění přežijí aktualizaci']];
+['E15','Podpis, balíček, vydání','a',1,['E12','E17','E18','E19','E20','E21','E22'],'','podepsaná .app a .exe, oprávnění přežijí aktualizaci']];
 const by={};E.forEach(e=>by[e[0]]={id:e[0],n:e[1],s:e[2],d:e[3],dep:e[4],st:e[5],done:e[6]});
 const st=id=>{const x=by[id];if(x.start!=null)return x.start;x.start=x.dep.length?Math.max(...x.dep.map(d=>st(d)+by[d].d)):0;return x.start};
 E.forEach(e=>st(e[0]));
