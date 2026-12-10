@@ -161,6 +161,7 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 | `bridge` (nová) | multiplex „apssh bridge“ uvnitř SSH subsystému: proudy, priority, řízení toku, obousměrné otevírání, výměna nabídek a politik (kap. 6.7.2) | – (vlastní) |
 | `video_port` / `video` (nová) | HW kódování a dekódování H.264/HEVC, adaptivní tok | VideoToolbox · Media Foundation · záloha openh264 |
 | `input_port` / `input` (nová) | vkládání myši a klávesnice, převod rozložení, nouzová brzda | CGEvent (macOS) · `SendInput` (Windows) |
+| `audio` (rozšíření) | snímání systémového zvuku (loopback), Opus kódování/dekódování, adaptivní buffer, hodiny pro synchronizaci s obrazem | ScreenCaptureKit (macOS) · WASAPI loopback (Windows) · libopus |
 | `clipboard_port` / `clipboard` (nová) | čtení/zápis schránky, sledování změn, citlivé položky | NSPasteboard · Win32 clipboard |
 | `fsmount_port` / `fsmount` (nová) | připojení vzdálených složek do systému (písmeno disku, svazek), obsluha operací | FSKit / WebDAV (macOS) · WinFsp / ProjFS / WebDAV (Windows) |
 | `gui` (rozšíření) | běh smyčky při skrytém okně, rozsahy písma Mono (rámečky, bloky, braille) | SDL, ObjC++ |
@@ -217,6 +218,7 @@ nikdy nejde obsah relací (přepisy, data kanálů), jen metadata (kdo, odkud, j
 | libssh | LGPL-2.1 | SSH protokol (server) | adaptér `ssh` |
 | mbedTLS | Apache-2.0 | kryptografie pro libssh, TLS pro `web`, X.509 pro `pki` | adaptéry `ssh`, `web`, `pki` |
 | libvterm | MIT | emulace terminálu | adaptér `term` |
+| libopus | BSD-3 | kodek zvuku s nízkou latencí a FEC | adaptér `audio` |
 | openh264 (záloha) | BSD-2 | softwarový H.264 bez HW kodéru | adaptér `video` |
 | WinFsp (kandidát, S12) | GPLv3 + výjimka FLOSS / komerční | disk v uživatelském prostoru na Windows | adaptér `fsmount` |
 | stávající | – | ImGui, SDL3, nlohmann/json, doctest, písma | jejich adaptéry |
@@ -426,6 +428,7 @@ Politika mostu (kap. 6.7) je vázaná na protějšek a nastavuje se lokálně na
 │  Obrazovka  [zeptat se]          Obrazovka  [na pokyn]      │
 │  Ovládání   [zeptat se]          Schránka   [oba směry]     │
 │  Schránka   [zakázat]            Složky  Z: ← „Projekty“    │
+│  Zvuk       [zeptat se]          Zvuk   [přehrávat]         │
 │  Složky     ~/Projekty  čtení i zápis   [+ přidat]          │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -587,7 +590,28 @@ UDP.**
   UAC a zamčená obrazovka (zabezpečená plocha) nejdou ovládat bez služby (kap. 12). macOS –
   přihlašovací okno a zamčená obrazovka bez služby/agenta nejdou.
 
-#### 6.7.5 Schránka
+#### 6.7.5 Zvuk
+
+Požadavek uživatele: když jde přenášet zvuk, přenáší se i zvuk. Jde to bez ovladače:
+
+- **Snímání systémového zvuku** (co počítač právě hraje): macOS **ScreenCaptureKit** (zvuk
+  systému, macOS 13+, stejné oprávnění Nahrávání obrazovky; zvuk vlastní aplikace se vynechá),
+  Windows **WASAPI loopback** (výchozí výstupní zařízení, bez oprávnění navíc).
+- **Kodek Opus** (libopus, BSD-3): rámce 10 ms (volitelně 5 ms), 48 kHz stereo, 64–128 kb/s,
+  in-band FEC a DTX (ticho se neposílá). Proud `audio` v „apssh media“ (UDP, kap. 6.7.3) s vyšší
+  prioritou než obraz; záloha proudem v mostu přes TCP.
+- **Přehrávání** na straně, která se dívá: komponenta `audio` z `ithaca-lib` (výstup už existuje);
+  malý vyrovnávací buffer (20–40 ms, adaptivní), synchronizace s obrazem podle časových značek
+  (zvuk je hodiny, obraz se k němu přizpůsobí).
+- **Politika:** příchozí „zvuk mého počítače smí slyšet protějšek“ (výchozí *zeptat se* spolu
+  s obrazovkou), odchozí „přehrávat zvuk protějšku“; volitelně ztlumit zvuk lokálně, když se
+  přenáší (aby nehrál na obou místech).
+- **Mikrofon opačným směrem** (mluvit do aplikací na druhém počítači) potřebuje na druhé straně
+  virtuální zvukové zařízení = ovladač (macOS AudioServerPlugIn, Windows ovladač zvuku) – zatím ne,
+  otevřená otázka (kap. 12).
+- Spike S15: latence a synchronizace zvuku s obrazem, snímání ScreenCaptureKit vs. WASAPI loopback.
+
+#### 6.7.6 Schránka
 
 - Nová komponenta `clipboard`: text, RTF/HTML, obrázky; soubory ze schránky jako odkazy do
   mapovaného `fs` (kopírování až při vložení).
@@ -595,7 +619,7 @@ UDP.**
 - Hesla ze správců hesel: položky označené jako citlivé (macOS `org.nspasteboard.ConcealedType`,
   Windows `ExcludeClipboardContentFromMonitorProcessing`) se **nepřenášejí**.
 
-#### 6.7.6 Souborový systém – mapování
+#### 6.7.7 Souborový systém – mapování
 
 - **Nabídka (příchozí politika):** seznam sdílených složek – cesta, jméno pro protějšek, jen čtení /
   čtení i zápis. Nic mimo nabídnuté složky (kontrola cest proti `..`, symlinkům a junction).
@@ -615,7 +639,7 @@ UDP.**
     indexace, zamykání Office souborů).
 - Odpojení spojení → svazek se odpojí (otevřené soubory dostanou chybu, ne zamrznutí).
 
-#### 6.7.7 Webové rozhraní (dřív 6.7)
+#### 6.7.8 Webové rozhraní (dřív 6.7)
 
 Sledování obrazovky v prohlížeči přes `ssh -L 8443:apssh:443` (emulovaný loopback, `web`, MJPEG)
 bylo rozhodnutí uživatele pro „jen sledování“. Nativní most ho nahrazuje; **otevřená otázka**
@@ -907,6 +931,7 @@ apssh/
 | S6 | apssh protokol: C (mbedTLS, `secure`) ↔ Python (`noiseprotocol`) si rozumí včetně prologu | opravit podle zlatých vektorů |
 | S7 | WebSocket přes nginx: dlouhé spojení, keepalive, `limit_req` | upravit nastavení nginx |
 | S11 | Offload krypta: PSA ovladač mbedTLS nad CryptoKit a CNG, klíč hostitele v Secure Enclave / TPM | zůstat u softwarového mbedTLS |
+| S15 | Zvuk: snímání systémového zvuku (ScreenCaptureKit, WASAPI loopback), Opus 10 ms, synchronizace s obrazem, celková latence | vyšší buffer / jen bez synchronizace |
 | S12 | Mapování složek: FSKit vs. WebDAV (macOS), WinFsp vs. ProjFS vs. WebDAV (Windows) – výkon, licence, Finder/Průzkumník, zámky Office | WebDAV na obou |
 | S13 | Obrazovka přes most: HW kódování, latence LAN vs. relay, vstup myši pod 50 ms v LAN | snížit rozlišení / snímky, později QUIC |
 | S14 | Vkládání vstupu: oprávnění Zpřístupnění (macOS), UIPI a zabezpečená plocha (Windows), převod rozložení kláves | omezit na neadministrátorská okna |
@@ -968,6 +993,8 @@ apssh/
   proudy bez obecných kanálů ze serveru v libssh); hodnoty politiky povolit / zeptat se / zakázat;
   bezpečné výchozí (obrazovka a ovládání *zeptat se*, schránka a složky vypnuto); nouzová brzda.
 - Webové rozhraní (dřív 6.7) je mimo etapy M1–M3, dokud se nerozhodne (kap. 12).
+- Zvuk se přenáší s obrazem (rozhodnutí uživatele): systémový zvuk bez ovladače, Opus v apssh
+  media, politika jako u obrazovky; mikrofon opačně zatím ne.
 - Obraz a vstup s nízkou latencí: vlastní UDP protokol „apssh media“ (WireGuard-style šifrování
   klíči z apssh protokolu, FEC, bez opakování, intra refresh), TCP jako záloha (kap. 6.7.3).
 - Varianta direct na **samostatném portu** (výchozí 2022) místo rozpoznávání protokolu na :22;
@@ -988,6 +1015,7 @@ apssh/
 - **Push služba:** typ (návrh ntfy na vlastním serveru).
 - **Linux a Android** později: porty `ithaca-lib` jsou připravené, chybí adaptéry. Telefon jako
   přijímající má malý smysl (shell, sftp) a OS omezuje běh na pozadí.
+- **Mikrofon k protějšku:** vyžaduje virtuální zvukové zařízení (ovladač) na druhé straně – chceme?
 - **Mapování kláves** (placeholder v Nastavení): výchozí profily Mac ↔ PC, co se zachytává,
   fyzické kódy vs. znaky, české rozložení.
 - **Protokol obrazu:** potvrdit vlastní UDP „apssh media“ (návrh), nebo QUIC datagramy / WebRTC?
