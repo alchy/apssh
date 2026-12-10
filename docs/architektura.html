@@ -230,7 +230,9 @@ ul{padding-left:1.2em;margin:0}li{margin-bottom:6px}
 <tr><td>Připojení</td><td>File Provider – svazek ve Finderu, stahování na vyžádání</td><td>jednotka G: přes fsmount (WinFsp / ProjFS) nebo Cloud Files + písmeno – spike S18</td></tr>
 <tr><td>Přihlášení</td><td colspan="2">OAuth v systémovém prohlížeči (PKCE, loopback) na každém počítači; token v klíčence / DPAPI</td></tr>
 <tr><td>Sdílené nastavení</td><td colspan="2">u registrace na apssh-relay, šifrované klíčem uživatele – relay ho nečte, tokeny ani data nemá</td></tr>
-<tr><td>Dokumenty Google</td><td colspan="2">zástupce .gdoc / .gsheet otevře prohlížeč; konflikt = obě verze („… (konflikt z PC)“)</td></tr>
+<tr><td>Šifrování</td><td colspan="2">trezor ve formátu <b>Cryptomator</b> (obsah AES-256-GCM, jména AES-SIV) – Google vidí jen šifru; jeden hlavní klíč uživatele obalený pro každý počítač (ECDH P-256 v Secure Enclave / TPM), kopie u registrace na relay (nerozbalí je); nový počítač potvrdíš na stávajícím; vytištěný obnovovací klíč</td></tr>
+<tr><td>Šifry</td><td colspan="2">žádná nová knihovna – vše v <code>crypto</code>: AES-GCM, HMAC, AES Key Wrap už jsou; doplní se AES-SIV (z CMAC + CTR v mbedTLS), scrypt (heslo pro aplikace Cryptomator) a ECDH P-256</td></tr>
+<tr><td>Dokumenty Google</td><td colspan="2">nešifrované dokumenty: zástupce .gdoc / .gsheet otevře prohlížeč; v trezoru Google neumí náhled ani hledání; konflikt = obě verze („… (konflikt z PC)“)</td></tr>
 </tbody></table></div>
 
 <div class="grid2" style="margin-top:30px">
@@ -742,7 +744,7 @@ const deps=[
  ['screen','lib, nová','core, log, tasks','—','ScreenCaptureKit · Windows.Graphics.Capture','snímky obrazovky'],
  ['desktop','lib, nová','core, log','—','AppKit, Security… · Shell_NotifyIcon, DPAPI, Authenticode','lišta, panel, klíčenka, instance'],
  ['secure','lib, nová','core, log, crypto','—','—','apssh protokol a obal relay (Noise PSK, prolog s id), podklíče'],
- ['crypto','lib, nová','core, log','mbedTLS (software, PSA)','CryptoKit, Secure Enclave · CNG, TPM','AEAD, X25519, Ed25519, HKDF; offload do HW/OS; PSA ovladač pro libssh'],
+ ['crypto','lib, nová','core, log','mbedTLS (software, PSA)','CryptoKit, Secure Enclave · CNG, TPM','AEAD, X25519, ECDH P-256, Ed25519, HKDF, AES-KW, AES-SIV, scrypt; offload do HW/OS; PSA ovladač pro libssh'],
  ['push','zatím ne','—','—','—','bez push (v7), schválení ATAP'],
  ['gui +','lib, rozšíření','stávající','ImGui, SDL3','—','skryté okno, písmo'],
  ['apssh-relay','kontejner','access-manager (klient Access.remote)','libovolné (návrh aiohttp, noiseprotocol)','Linux, rootless podman','proxy, klíče vrstvy 1, párování, ATAP'],

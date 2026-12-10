@@ -192,7 +192,7 @@ protokoly se tím nemění:
 
 | Komponenta | Port | Adaptéry |
 |---|---|---|
-| `crypto_port` / `crypto` (nová) | AEAD (ChaCha20-Poly1305, AES-GCM), X25519, Ed25519, SHA-2, HKDF, náhoda | software mbedTLS (výchozí, všude) · macOS CryptoKit / CommonCrypto / Secure Enclave pro klíče · Windows CNG (BCrypt, NCrypt, TPM pro klíče) · CPU instrukce (AES-NI, ARMv8 Crypto) uvnitř mbedTLS |
+| `crypto_port` / `crypto` (nová) | AEAD (ChaCha20-Poly1305, AES-GCM), X25519, **ECDH P-256** (klíče v Secure Enclave / TPM), Ed25519, SHA-2, HMAC, HKDF, **AES Key Wrap, AES-SIV, scrypt** (trezor Cryptomator), náhoda | software mbedTLS (výchozí, všude) · macOS CryptoKit / CommonCrypto / Secure Enclave pro klíče · Windows CNG (BCrypt, NCrypt, TPM pro klíče) · CPU instrukce (AES-NI, ARMv8 Crypto) uvnitř mbedTLS |
 | `net` | sockety, rozhraní, změny sítě | BSD/Winsock (výchozí) · Network.framework (macOS) · offloady síťové karty (checksum, TSO) jsou volba adaptéru, ne aplikace |
 
 - `secure` (apssh protokol, obal relay) volá **jen `crypto_port`**, ne mbedTLS přímo.
@@ -1058,6 +1058,28 @@ ho mezi registrovanými počítači – na Macu jako **svazek** ve Finderu, na P
 - **Politika:** Google Disk je služba každého počítače zvlášť, ne služba mostu; na každém počítači
   jde vypnout nebo omezit na vybrané složky. Přes most (kap. 6.7) ho lze navíc nabídnout jako
   běžnou sdílenou složku počítači, který se ke Googlu přihlásit nemá (pozdější volba).
+- **Šifrování dat na Google Disku (požadavek uživatele, rozhodnutí 2026-12-10):** data se na Disk
+  ukládají **zašifrovaná na straně počítače**, Google vidí jen šifru.
+  - **Formát kompatibilní s Cryptomatorem** (vault format 8): obsah AES-256-GCM po kouscích 32 KiB,
+    jména AES-SIV, `vault.cryptomator` podepsaný HMAC-SHA256, `masterkey.cryptomator` (klíče
+    obalené AES Key Wrap). Otevřený a auditovaný formát; data jdou otevřít i aplikacemi Cryptomator
+    (např. telefon) jako záchranná cesta nezávislá na `apssh-connect`.
+  - **Jeden hlavní klíč uživatele** (256 b) pro trezor, **obalený pro každý registrovaný počítač**:
+    každý počítač má vlastní pár klíčů **P-256** v Secure Enclave / TPM (ty X25519 neumí); hlavní klíč
+    se obalí ECDH (P-256) + HKDF + AES-256-GCM pro veřejný klíč počítače. Obalené kopie leží u
+    registrace na `apssh-relay` – relay je nerozbalí.
+  - **Nový počítač:** po registraci ho uživatel potvrdí na počítači, který klíč už má (porovná
+    otisk veřejného klíče nového počítače); ten hlavní klíč obalí pro nový počítač. Odebrání
+    počítače = smazání jeho obalené kopie (pro jistotu nabídnout rotaci hlavního klíče).
+  - **Obnova: vytištěný obnovovací klíč** při založení trezoru (formát obnovovacího klíče
+    Cryptomatoru – slova), jinak nic. Bez něj ztráta všech počítačů = ztráta dat (uvést v GUI).
+  - **Žádná nová knihovna** – vše přes `crypto` (mbedTLS, offload CryptoKit / CNG): AES-GCM,
+    HMAC-SHA256 a AES Key Wrap už jsou; **doplní se** AES-SIV (složené z AES-CMAC a AES-CTR, které
+    mbedTLS má), scrypt (jen kvůli heslu v `masterkey.cryptomator` pro aplikace Cryptomator)
+    a ECDH P-256 v portu (mbedTLS, CryptoKit i CNG ho mají).
+  - **Daň:** Google na zašifrovaných souborech neumí náhled, hledání ani Dokumenty Google; sdílení
+    s jinými uživateli Googlu nejde (nemají klíč). Šifrovat celý připojený disk, nebo jen složku
+    trezoru – volba (výchozí: trezor jako vybraná složka).
 - Spike S18: OAuth a stav projektu Google (In production, limit tokenů), File Provider na macOS,
   jednotka G: na Windows (WinFsp / ProjFS / Cloud Files + písmeno), výkon a chování dokumentů
   Google, konflikty.
@@ -1192,7 +1214,9 @@ apssh/
   - mikrofon k protějšku odložen.
   - **Google Disk** (požadavek uživatele): připojení jako svazek (Mac) / jednotka (PC), sdílené
     nastavení mezi registrovanými počítači, **každý počítač se ke Googlu připojuje přímo**, token
-    nikdy neopustí zařízení (kap. 6.15).
+    nikdy neopustí zařízení (kap. 6.15);
+  - **data na Google Disku šifrovaná** ve formátu Cryptomator, jeden hlavní klíč obalený pro
+    každý počítač (P-256 v Secure Enclave / TPM), vytištěný obnovovací klíč, bez nové knihovny.
   - **průchod omezenými sítěmi**: obě nohy k relay přes 443 (nouzově 80) – WebSocket, CONNECT
     přes HTTP proxy, tunel v HTTP/2 a HTTP/3, dlouhé dotazování (kap. 6.10.5).
 - Zvuk se přenáší s obrazem (rozhodnutí uživatele): systémový zvuk bez ovladače, Opus v apssh
