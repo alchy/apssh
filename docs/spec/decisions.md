@@ -1,0 +1,79 @@
+# apssh – deník rozhodnutí
+
+Rozhodnutí uživatele (U) a stavitele (S), všechna z 2026-12-10, v pořadí, jak padla. Platný stav
+je v [design.md](design.md); starší znění návrhu v `docs/archive/`.
+
+## Základ (v1–v3)
+
+- U: SSH server se schválením **každého** spojení v GUI, přepis relace vstup i výstup, celá
+  konfigurace v GUI, jediná instance, ikona v liště (bliká při připojení).
+- U: síť, protokol a OS patří do `ithaca-lib` (rozšiřuje se); aplikace řeší princip; logování přes
+  `ithaca::log`; cizí knihovny pevně v `3rd-party/`, build nic nestahuje.
+- U: SSH v `ithaca-lib` = libssh + mbedTLS (místo serveru v Go).
+- U: důvěryhodné sítě (lze přidat i síť, kde počítač ještě nebyl); IPv6 z prefixu důvěryhodné sítě;
+  odhalování zásahů do nastavení (podpis v klíčence); profil se zaškrtávátky.
+- S: klíče s volbami z `authorized_keys` se neimportují; maskování vstupu při vypnutém ECHO;
+  přepisy jen v paměti, pokud profil neřekne jinak.
+
+## Mimo LAN (v4)
+
+- U: koncept `apssh-concept`: tři vrstvy – obal relay, apssh protokol (od konce ke konci), SSH.
+- U: prostředník se jmenuje **`apssh-relay`** (ne router ani gateway – „brána“ je výchozí brána sítě).
+- U: dvě varianty: **direct (device2device)** a **device2relay**; relay nikdy nevidí obsah.
+- S: direct na samostatném portu **2022**; prolog s id zařízení.
+
+## Jedna aplikace (v5)
+
+- U: jedna symetrická aplikace s režimem **volající / přijímající**; funkce stejné na obou
+  platformách; relace v nativním shellu (zsh / PowerShell) – jde o protokol, ne o shell.
+- U: platformy **zatím jen macOS a Windows**.
+- U: `apssh-relay` = kontejner s libovolnou implementací (návrh Python).
+- U: grafika = `ithaca-lib` (`view`, `gui`); změny, opravy a nové funkce `ithaca-lib` jsou povolené.
+- U: `ithaca-lib` je overlay nad HW – kryptografie a síť se mohou přesunout do HW / OS.
+
+## Most (v6)
+
+- U: `apssh` je **transparentní most** mezi dvěma systémy: obrazovka s ovládáním, schránka, (soubory),
+  obousměrně; co smí, určuje **lokální politika** každé strany.
+- U: přenáší se i **zvuk**; mapování kláves – sekce v Nastavení, zatím placeholder.
+- U: MIDI přes most odloženo.
+
+## Otevřené otázky jedna po druhé (v7)
+
+- U: přenos obrazu, zvuku a vstupu = vlastní UDP **apssh media**.
+- U: webové rozhraní obrazovky vypuštěno z první fáze.
+- U: **služba hned** (zamčená obrazovka, UAC, okna správce).
+- U: jednotku na Windows vybere spike S12.
+- U: **obyčejné SSH na :22 zrušeno** – jediný vstup je apssh protokol; SSH zůstává jádrem uvnitř.
+- U: bez push; schválení **lokálně**, nebo **ATAP** přes relay – volba na zařízení, výchozí vypnuto.
+- U: ATAP ověřuje **`access-manager`** (TOTP); e-mail jen jako upozornění.
+- U: hole punching po relay, spolu s apssh media; mikrofon k protějšku odložen.
+- U: obě nohy k relay přes **443 (a 80)**; inspekce TLS po cestě nevadí; protokol v `ithaca-lib`.
+
+## Disky
+
+- U: **Google Disk** jako svazek (Mac) / jednotka (PC); **každý počítač se ke Googlu připojuje přímo**.
+- U: data na disku **šifrovaná**: hlavní klíč obalený pro každý počítač, **vytištěný obnovovací
+  klíč**, formát **Cryptomator**; žádná nová krypto knihovna (S: ECDH P-256 kvůli TPM / Secure Enclave).
+- U: přímé sdílení složek mezi počítači odloženo; přibývá **ithaca-drive** (úložiště na relay).
+
+## Zjednodušení (v8)
+
+- U: připojit jde i **po restartu před přihlášením** – služba zůstává.
+- U: **MVP = shell + vzdálená plocha v LAN i přes relay (443)**.
+- U: **jedna identita počítače** (P-256 v čipu) místo klíčů zařízení pro dvojice a souborů přes USB;
+  přidání počítače = registrace + potvrzení otisku na stávajícím počítači.
+- U: spojení identity v čipu s apssh protokolem rozhodne stavitel (spike S20).
+- U: aplikace se jmenuje **`apssh`** (služba `apssh-svc`).
+- U: plocha v MVP přes TCP v mostě, UDP apssh media až potom.
+- U: spec přepsán čistě do `design.md`, `decisions.md`, `deferred.md`.
+- U: v dokumentaci zástupná jména serveru (repo je veřejné).
+- U: licence **Apache-2.0**; Google Disk z vlastního projektu Google Cloud; ithaca-drive **vlastní
+  REST**; ATAP fáze 2 = **passkey** na telefonu.
+- U: registrace prvního počítače: e-mail → odkaz z `access-manager` → QR pro spárování na relay →
+  první počítač do 5 minut, jinak zneplatnit; spárovaný QR už nepřístupný.
+- U + S: **2FA všude** – počítač (identita v čipu) + telefon (TOTP ověřený jen v `access-manager`):
+  registrace, přidání počítače, **připojení (TOTP rovnou v přihlášení)**, **odemčení trezoru** (relay
+  vydá obalenou kopii až po TOTP, hlavní klíč jen v paměti, offline doba 12 h), odebrání počítače.
+  S: TOTP nešifruje klíče (6 číslic, mění se, symetrické tajemství), jen hlídá bránu; tajemství TOTP
+  se na počítače nekopíruje.

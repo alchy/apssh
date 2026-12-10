@@ -766,7 +766,7 @@ vrstvy relay a bez kontejneru (rozhodnutí uživatele 2026-12-10).
 
 #### 6.10.2 Varianta device2relay
 
-Mac je za NATem, cesta vede přes server uživatele (`mail.autumnpartials.com`); Mac i zařízení se
+Mac je za NATem, cesta vede přes server uživatele (`<server>`); Mac i zařízení se
 připojují **ven** na server, server jen spojuje: `Mac → apssh-relay ← telefon | PC`.
 
 **Princip (rozhodnutí uživatele): `apssh-relay` nikdy nevidí obsah komunikace, je jen proxy.**
@@ -810,7 +810,7 @@ používá).
 - **`access-manager`** (autentikátor a adresář skupin, TOTP, realmy podle FQDN): vrací **verdikt,
   ne session** (`authenticate(user, {"totp": kód}, purpose="atap")` → `ok` + skupiny); relay je
   v něm zaregistrovaná **aplikace s klíčem aplikace** (`Access.remote`, realm např.
-  `relay.autumnpartials.com`). Autorizaci (kdo smí schvalovat které zařízení) rozhoduje relay sám
+  `relay.example.org`). Autorizaci (kdo smí schvalovat které zařízení) rozhoduje relay sám
   podle párovací tabulky a skupin z verdiktu – `access-manager` ACL nedrží (jeho zásada).
 - **Registrace:** uživatel se zaregistruje v `access-manager` (spárování TOTP přes QR, párovací
   token platí do prvního přihlášení) a na stránkách `apssh-relay` (přihlášení TOTP) zaregistruje
@@ -963,7 +963,7 @@ Postup uživatele (2026-12-10), doplněný o krok na zařízení a o variantu di
 
 ### 6.13 Kontejner `apssh-relay` podle `CONTAINER-RULEZ`
 
-Pravidla hostitele: `/www/soc/repo/CONTAINER-RULEZ.md` na `mail.autumnpartials.com` (jiný projekt
+Pravidla hostitele: `CONTAINER-RULEZ.md (mimo repo)` na `<server>` (jiný projekt
 uživatele – jen číst, citovat ID). Služba `<s>` = `apssh-relay`.
 
 | Oblast | Jak je splněna |
