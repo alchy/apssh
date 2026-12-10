@@ -129,6 +129,8 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 | `process` (rozšíření) | spuštění s pty, **zřeknutí odpovědnosti za oprávnění macOS** (relace nedědí oprávnění aplikace), skupiny procesů a jejich ukončení s kontrolou času startu, přihlašovací shell uživatele, potomci bez zděděných fd | `posix_spawn`, `openpty`, `responsibility_spawnattrs_setdisclaim`, `getpwuid` |
 | `screen_port` / `screen` | výčet displejů, zmenšené snímky JPEG, stav oprávnění, (volitelně) vyloučení oken vlastní aplikace | ScreenCaptureKit, ImageIO (ObjC++) |
 | `desktop` | ikonka v liště (stavy, blikání, menu), nativní plovoucí panel (všechny plochy), oznámení, `requestUserAttention`, spouštění po přihlášení, aktivní uživatel konzole, App Nap a zákaz uspání, klíčenka (podpis nastavení, ACL), ověření podpisu kódu, zámek jediné instance | AppKit, UserNotifications, ServiceManagement, Security, IOKit |
+| `secure` | obal spojení s předsdíleným klíčem (Noise PSK), odvozené podklíče, šifrování malých zpráv | mbedTLS |
+| `push` | port pro push služby: odeslání žádosti, příjem odpovědi; adaptér ntfy (HTTPS klient z `web`) | mbedTLS přes `web` |
 | `gui` (rozšíření) | běh smyčky při skrytém okně, rozsahy písma Mono (rámečky, bloky, braille) | SDL, ObjC++ |
 
 `desktop` nezávisí na `gui` (okno vytahuje aplikace přes zpětná volání).
@@ -410,6 +412,63 @@ Rozhodnutí uživatele: odhalovat zásahy + dokumentovat. Nastavení podepsané 
 změna mimo GUI → výstraha. Ověření podpisu vlastního balíčku. Dokumentace: **schválení = plný
 přístup k účtu `j`**; ochrana zásah odhalí, nezastaví.
 
+### 6.10 Připojení odkudkoli přes vlastního prostředníka (relay)
+
+Požadavek uživatele (2026-12-10): Mac je za NATem, uživatel chce relace spouštět z telefonu nebo PC
+odkudkoli. Cesta vede přes jeho server (`mail.autumnpartials.com`); Mac i zařízení se připojují
+**ven** na server, server jen spojuje: `Mac → server ← telefon | PC`.
+
+```
+telefon/PC ─[obal PSK]─ vnější SSH ─► kontejner (OpenSSH) ◄─ vnější SSH ─[obal PSK]─ Mac (apssh)
+           └──────────── vnitřní SSH, šifrované od konce ke konci ─────────────┘
+```
+
+- **Prostředník** = kontejner na serveru s obyčejným OpenSSH, bez vlastního softwaru a bez klíčů
+  vnitřních spojení. Klíč Macu smí jen otevřít reverzní tunel (`restrict,port-forwarding,
+  permitlisten="localhost:2222"`), klíče zařízení jen do tunelu vstoupit
+  (`restrict,port-forwarding,permitopen="localhost:2222"`).
+- **apssh na Macu** drží trvalé odchozí spojení na prostředníka (role klienta v `ssh`) a obnovuje ho;
+  kanál z tunelu předá serverové části jako nové spojení. Pro apssh je prostředník další typ
+  důvěryhodné sítě; vše ostatní (klíč, profil, přepis, schválení) platí beze změny.
+- **Služba nevidí obsah** (požadavek uživatele): vnitřní SSH je šifrované od konce ke konci
+  (výměna klíčů curve25519 → symetrické klíče relace, forward secrecy). Navíc **obal se
+  symetrickým klíčem** (preference uživatele, kap. 6.11): kontejner nevidí ani SSH handshake
+  a bez klíče se nemůže vydávat za Mac. Zbývají metadata (čas, délka, objem, IP zařízení).
+- **Schválení push notifikací** (požadavek uživatele): push profil v Nastavení (jméno, typ, cílová
+  adresa, přístup, pro které sítě platí). Pro domácí síť dál panel na Macu, pro prostředníka push.
+  Push služba běží také v kontejneru na serveru (typ služby se ještě upřesní; návrh ntfy).
+  - **Fáze 1 (rozhodnutí uživatele: začít B):** notifikace bez tajemství („žádost o připojení,
+    kód 4821“); schválení = opsání kódu do terminálu, kde se apssh během přihlášení zeptá
+    (keyboard-interactive). Útočník potřebuje ukradený klíč zařízení i napadený kontejner.
+  - **Fáze 2 (A):** obsah notifikace šifrovaný klíčem zařízení (kap. 6.11), Povolit podepsané
+    podpisovým klíčem zařízení (WebCrypto, nevyjímatelný), Mac ověří připnutý veřejný klíč;
+    na zařízení malá webová aplikace (PWA). Kontejner pak nevidí ani nepodvrhne schválení.
+
+### 6.11 Export symetrických klíčů zařízení (obal spojení)
+
+Preference uživatele (2026-12-10): apssh umí **exportovat symetrické klíče**, které obalí komunikaci
+mezi zdrojem (zařízení) a cílem (Mac), takže prostředník nevidí nic než šifrovaný proud.
+
+- **Klíč na zařízení:** v GUI „Zařízení → Přidat zařízení“ vytvoří apssh pro každé zařízení vlastní
+  256bitový klíč (PSK) a id zařízení. **Export do souboru** (např. na USB disk), volitelně
+  zašifrovaného heslem; pro pohodlí i QR kód na obrazovce. Seznam zařízení, poslední použití,
+  **odvolání** jedním klikem (klíč přestane platit okamžitě).
+- **Předání klíče je na uživateli** (rozhodnutí uživatele 2026-12-10), vždy **mimo prostředníka**:
+  např. export na USB a nahrání do zařízení. apssh klíč nikdy neposílá sítí, přes prostředníka
+  ani push. `apssh-connect` klíč načte ze souboru (`apssh-connect import <soubor>`), uloží ho
+  s právy 0600 a soubor na USB nabídne smazat.
+- **Obal:** protokol Noise v režimu s předsdíleným klíčem (např. `Noise_NNpsk0_25519_ChaChaPoly_SHA256`):
+  PSK slouží jako vzájemné ověření, efemérní výměna klíčů dává forward secrecy i u obalu. Uvnitř
+  obalu běží nezměněné SSH. Bez PSK se nedá navázat ani vydávat za Mac.
+- **Odvozené podklíče** (HKDF) z jednoho PSK: obal tunelu, šifrování push notifikací (fáze 2),
+  párování podpisového klíče zařízení.
+- **Klient:** běžné SSH aplikace obal neumí. Na PC (macOS, Linux, Windows) malý program
+  `apssh-connect` jako `ProxyCommand` (`ssh -o ProxyCommand="apssh-connect domov %h" j@mac`);
+  na Androidu Termux s OpenSSH a `apssh-connect`. Program staví na `ithaca-lib`.
+- **Kde to žije:** mechanismus obalu (Noise nad mbedTLS: X25519, ChaCha20-Poly1305, SHA-256, HKDF)
+  je nová komponenta `ithaca-lib` `secure`; kdo má jaký klíč, export, odvolání a QR je princip
+  v `apssh`.
+
 ## 7. Sestavení
 
 ```
@@ -470,6 +529,10 @@ apssh/
   potvrzení a bez vyříznutí okna apssh.
 - Podpis místním certifikátem se zálohou Apple Development; důvěryhodné sítě, lze přidat i síť,
   na které Mac ještě nebyl; odhalování zásahů do nastavení; IPv6 z prefixu důvěryhodné sítě.
+
+- Připojení odkudkoli přes vlastního prostředníka (`Mac → server ← zařízení`), služby v kontejneru
+  nesmí vidět obsah; schválení push notifikací – fáze 1 kód v terminálu, fáze 2 šifrovaná
+  a podepsaná schválení; export symetrických klíčů zařízení, které obalí spojení.
 
 ## 11. Rozhodnutí stavitele (k připomínkám)
 
