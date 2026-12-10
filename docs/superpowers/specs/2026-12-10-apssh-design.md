@@ -76,7 +76,7 @@ Výsledkem je jedna malá aplikace `apssh-connect` pro macOS (`apssh-connect.app
   uživatele); CMake i porty `ithaca-lib` zůstávají multiplatformní.
 
 **Antycíle (selhání, i kdyby to „fungovalo“)**
-- Služba mostu (obrazovka, ovládání, schránka, složky) běží, aniž by ji lokální politika dané
+- Služba mostu (obrazovka, ovládání, zvuk, schránka) běží, aniž by ji lokální politika dané
   strany povolila; mapovaná složka zpřístupní cokoli mimo nabídnuté složky.
 - Vzdálené ovládání nejde lokálně okamžitě přerušit; sdílení probíhá bez viditelného indikátoru.
 - Neschválené spojení cokoli způsobí (kanál, tunel, `tcpip-forward`, agent, sftp).
@@ -180,7 +180,7 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 | `audio` (rozšíření stávající, miniaudio) | výstup a nahrávání už má; přibude snímání systémového zvuku (loopback), Opus kódování/dekódování, adaptivní buffer, hodiny pro synchronizaci s obrazem | WASAPI loopback přes miniaudio (Windows) · Core Audio process tap / ScreenCaptureKit (macOS) · libopus |
 | `clipboard_port` / `clipboard` (nová) | čtení/zápis schránky, sledování změn, citlivé položky | NSPasteboard · Win32 clipboard |
 | `clouddrive_port` / `clouddrive` (nová) | cloudový disk: Google Drive API v3 (OAuth PKCE, výpis, čtení po rozsazích, obnovitelné nahrávání, změny, mezipaměť); obecný port pro další úložiště | NSURLSession · WinHTTP; macOS File Provider; Windows přes `fsmount` / Cloud Files |
-| `fsmount_port` / `fsmount` (nová) | připojení vzdálených složek do systému (písmeno disku, svazek), obsluha operací | FSKit / WebDAV (macOS) · WinFsp / ProjFS / WebDAV (Windows) |
+| `fsmount_port` / `fsmount` (nová) | připojení Google Disku a ithaca-drive do systému (písmeno disku, svazek), obsluha operací; později i složky protějšku | FSKit / WebDAV (macOS) · WinFsp / ProjFS / WebDAV (Windows) |
 | `gui` (rozšíření) | běh smyčky při skrytém okně, rozsahy písma Mono (rámečky, bloky, braille) | SDL, ObjC++ |
 
 `desktop` nezávisí na `gui` (okno vytahuje aplikace přes zpětná volání).
@@ -332,7 +332,7 @@ každou komponentu z kap. 5.3; komponenta bez nich není hotová.
 2. Import povolených klíčů z `~/.ssh/authorized_keys` (klíče s volbami se neimportují, GUI řekne
    proč) nebo vložení ručně; podporované i FIDO klíče (`sk-ssh-ed25519`).
 3. Přehled oprávnění macOS se stavem a tlačítkem do Nastavení systému: Nahrávání obrazovky (most:
-   obrazovka), Zpřístupnění (most: ovládání), Souborový systém FSKit (most: složky), Místní síť, Plný přístup k disku (volitelně), Oznámení.
+   obrazovka), Zpřístupnění (most: ovládání), Souborový systém (Google Disk a ithaca-drive jako svazek), Místní síť, Plný přístup k disku (volitelně), Oznámení.
 4. Spouštění po přihlášení (výchozí vypnuto).
 5. Důvěryhodné sítě: označit aktuální, případně ručně přidat další (kap. 6.3).
 
@@ -434,7 +434,7 @@ Rozhodnutí uživatele: profil se zaškrtávátky, výchozí a jediný je účet
 │  [x] Dynamický tunel -D (SOCKS)                       │
 │  [ ] Vzdálené tunely -R                               │
 │  [ ] Předání agenta  -A                               │
-│  [ ] Most: obrazovka, ovládání, schránka, složky (6.7)│
+│  [ ] Most: obrazovka, ovládání, zvuk, schránka (6.7)  │
 │  [ ] Ukládat přepisy relací na disk                   │
 │ Povolené klíče       macbook (SHA256:ab…)  [+ přidat] │
 │ Čas na schválení     60 s                             │
@@ -450,9 +450,8 @@ Politika mostu (kap. 6.7) je vázaná na protějšek a nastavuje se lokálně na
 │ Příchozí (co dovolím)           Odchozí (co si beru)        │
 │  Obrazovka  [zeptat se]          Obrazovka  [na pokyn]      │
 │  Ovládání   [zeptat se]          Schránka   [oba směry]     │
-│  Schránka   [zakázat]            Složky  Z: ← „Projekty“    │
+│  Schránka   [zakázat]            Schránka  [oba směry]      │
 │  Zvuk       [zeptat se]          Zvuk   [přehrávat]         │
-│  Složky     ~/Projekty  čtení i zápis   [+ přidat]          │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -507,7 +506,7 @@ Politika mostu (kap. 6.7) je vázaná na protějšek a nastavuje se lokálně na
   `known_hosts`, přegenerovat s varováním), certifikát CA (otisk, stáhnout), oprávnění macOS se
   stavem, spouštění po přihlášení.
 
-### 6.7 Most mezi systémy: obrazovka, vstup, schránka, soubory
+### 6.7 Most mezi systémy: obrazovka, vstup, zvuk, schránka
 
 Požadavek uživatele (2026-12-10): **`apssh-connect` je transparentní most mezi dvěma systémy.** Když
 je kanál navázaný (SSH uvnitř apssh protokolu, schválené spojení), je **jen na politice**, co jedna
@@ -521,19 +520,19 @@ lokálně** na každém počítači.
   Po navázání je most symetrický: každá strana může nabídnout i použít každou službu.
 - **Dvě lokální politiky, obě musí souhlasit:**
   - **co dovolím protějšku** (příchozí): vidět moji obrazovku, ovládat ji, číst/zapisovat moji
-    schránku, mapovat moje složky (které, jen čtení / čtení i zápis);
+    schránku (mapování mých složek – odloženo, kap. 6.7.7);
   - **co si od protějšku beru** (odchozí): zobrazit jeho obrazovku, synchronizovat schránku,
-    kam si jeho složky mapuju (písmeno disku na Windows, přípojný bod / Finder na macOS).
+    přehrávat jeho zvuk.
   Služba poběží, jen když ji jedna strana nabízí a druhá ji chce. Protějšek politiku druhé strany
   nemůže změnit, jen vidí výsledek („PC nesdílí obrazovku“).
 - **Hodnoty politiky:** *povolit* · *zeptat se* (panel jako u schválení, platí do konce spojení) ·
   *zakázat*. Politika se váže na protějšek (klíč zařízení / klíč SSH), s výchozí politikou pro
   nové protějšky.
 - **Výchozí (rozhodnutí stavitele, bezpečné):** příchozí – obrazovka *zeptat se*, ovládání *zeptat
-  se*, schránka *zakázat*, složky *žádné*; odchozí – vše, co protějšek nabídne, jen na pokyn
+  se*, schránka *zakázat*; odchozí – vše, co protějšek nabídne, jen na pokyn
   uživatele (nic se nemapuje samo). Volající tím, že volá, nic neodkrývá.
 - **Viditelnost:** každá aktivní služba je vidět na obou stranách – ikona v liště / oznamovací
-  oblasti (sdílím obrazovku, někdo ovládá, mapované složky), jedním klikem jde ukončit.
+  oblasti (sdílím obrazovku, někdo ovládá), jedním klikem jde ukončit.
   Ovládání má „nouzovou brzdu“: klávesová zkratka a pohyb myši na lokální straně ho přeruší.
 
 #### 6.7.2 Kanál mostu
@@ -543,8 +542,8 @@ lokálně** na každém počítači.
   ve kterém **může otevírat proudy kterákoli strana** – tím je most obousměrný, i když SSH kanál
   otevřel volající (libssh obecné kanály ze serveru ke klientovi neumí, subsystém ano).
 - Proudy: `control` (nabídky a politika, schvalování „zeptat se“), `screen` (video), `input`,
-  `clipboard`, `fs` (operace souborového systému). Priorita: input > control > clipboard > screen >
-  fs, aby velký přenos souborů nezdržel myš.
+  `clipboard` (`fs` pro sdílení složek je odložené, kap. 6.7.7). Priorita: input > control > clipboard
+  > screen, aby velký přenos souborů nezdržel myš.
 - Formát v `docs/protocols/apssh-bridge.md` s číslem verze. Shell, `exec`, tunely a sftp zůstávají
   běžné SSH kanály (kap. 6.4).
 - Obraz a vstup s extrémně nízkou latencí jdou **mimo TCP** – samostatný kanál „apssh media“ přes
@@ -644,13 +643,19 @@ Požadavek uživatele: když jde přenášet zvuk, přenáší se i zvuk. Jde to
 
 #### 6.7.6 Schránka
 
-- Nová komponenta `clipboard`: text, RTF/HTML, obrázky; soubory ze schránky jako odkazy do
-  mapovaného `fs` (kopírování až při vložení).
+- Nová komponenta `clipboard`: text, RTF/HTML, obrázky; soubory ze schránky zatím ne (přišly by
+  s odloženým sdílením složek).
 - Směr podle politik (jen k protějšku / jen od něj / oba), synchronizace při změně, strop velikosti.
 - Hesla ze správců hesel: položky označené jako citlivé (macOS `org.nspasteboard.ConcealedType`,
   Windows `ExcludeClipboardContentFromMonitorProcessing`) se **nepřenášejí**.
 
-#### 6.7.7 Souborový systém – mapování
+#### 6.7.7 Souborový systém – mapování (odloženo)
+
+**Rozhodnutí uživatele 2026-12-10: přímé sdílení složek mezi počítači se pro začátek vypouští.**
+Soubory se sdílejí přes **Google Disk** (kap. 6.15) a **ithaca-drive** na relay (kap. 6.16).
+Návrh níže zůstává pro pozdější fázi; komponenta `fsmount` se staví i tak – potřebuje ji
+připojení Google Disku a ithaca-drive jako jednotky / svazku.
+
 
 - **Nabídka (příchozí politika):** seznam sdílených složek – cesta, jméno pro protějšek, jen čtení /
   čtení i zápis. Nic mimo nabídnuté složky (kontrola cest proti `..`, symlinkům a junction).
@@ -1056,8 +1061,7 @@ ho mezi registrovanými počítači – na Macu jako **svazek** ve Finderu, na P
   obnovovací tokeny **po 7 dnech vyprší** – nepoužívat. ID klienta desktopové aplikace není
   tajemství; uloží se do sdíleného nastavení.
 - **Politika:** Google Disk je služba každého počítače zvlášť, ne služba mostu; na každém počítači
-  jde vypnout nebo omezit na vybrané složky. Přes most (kap. 6.7) ho lze navíc nabídnout jako
-  běžnou sdílenou složku počítači, který se ke Googlu přihlásit nemá (pozdější volba).
+  jde vypnout nebo omezit na vybrané složky.
 - **Šifrování dat na Google Disku (požadavek uživatele, rozhodnutí 2026-12-10):** data se na Disk
   ukládají **zašifrovaná na straně počítače**, Google vidí jen šifru.
   - **Formát kompatibilní s Cryptomatorem** (vault format 8): obsah AES-256-GCM po kouscích 32 KiB,
@@ -1083,6 +1087,36 @@ ho mezi registrovanými počítači – na Macu jako **svazek** ve Finderu, na P
 - Spike S18: OAuth a stav projektu Google (In production, limit tokenů), File Provider na macOS,
   jednotka G: na Windows (WinFsp / ProjFS / Cloud Files + písmeno), výkon a chování dokumentů
   Google, konflikty.
+
+### 6.16 ithaca-drive – úložiště na relay
+
+Požadavek uživatele (2026-12-10): kromě Google Disku bude **ithaca-drive** – soubory se ukládají
+na vlastní server (`apssh-relay`) a připojí se stejně jako Google Disk: **svazek** na Macu,
+**jednotka** na PC.
+
+- **Stejné šifrování jako Google Disk:** trezor ve formátu Cryptomator se **stejným hlavním klíčem
+  uživatele** obaleným pro každý počítač (kap. 6.15). Server ukládá jen šifru, jména souborů
+  taky šifrovaná – zásada „relay nevidí obsah“ platí i pro úložiště. Trezor jde mezi Google
+  Diskem a ithaca-drive přesunout beze změny.
+- **Stejná komponenta:** `clouddrive` dostane druhý adaptér `ithaca-drive` (vedle Google); mezipaměť,
+  offline, fronta nahrávání, připojení přes File Provider / `fsmount` jsou společné.
+- **Server:** samostatný kontejner `ithaca-drive` vedle `apssh-relay` podle `CONTAINER-RULEZ`
+  (vlastní účet, datový mount, kvóta na uživatele); je to „hloupé“ úložiště bloků šifrovaných
+  souborů. Přístup přes nginx :443 a žebříček transportů (`tunnel`, kap. 6.10.5) – projde tam,
+  kudy projde relay.
+- **Ověření:** počítač se prokáže klíčem pro relay (vrstva 1) a registrací; uživatel = identita
+  z `access-manager`. Server zná jen, komu patří které šifrované bloky a kolik místa zabírají.
+- **Protokol:** malé REST API (výpis adresáře, čtení po rozsazích, obnovitelné nahrávání,
+  přejmenování, koš, změny od značky), popsané v `docs/protocols/ithaca-drive.md` s číslem verze;
+  implementace klienta v `ithaca-lib` (`clouddrive`), serveru libovolná (návrh Python).
+  Alternativa ke zvážení: WebDAV (hotové servery i klienti) – rozhodne spike S19.
+- **Verze a koš:** server drží koš a N posledních verzí souboru (šifrovaných), kvóta je počítá.
+- **Zálohy:** záloha datového mountu serveru je bezpečná i mimo server – obsahuje jen šifru;
+  obnova dat vyžaduje hlavní klíč (počítač nebo vytištěný obnovovací klíč).
+- **Synchronizace mezi počítači:** změny přes „změny od značky“ (dotazování), nebo upozornění
+  řídicím spojením relay, které už počítač drží – rychlejší než u Google Disku.
+- Spike S19: vlastní REST vs. WebDAV, výkon přes 443 a přes proxy, kvóty, chování svazku
+  a jednotky (stejné jako u Google Disku).
 
 ## 7. Sestavení
 
@@ -1134,6 +1168,7 @@ apssh/
 | S6 | apssh protokol: C (mbedTLS, `secure`) ↔ Python (`noiseprotocol`) si rozumí včetně prologu | opravit podle zlatých vektorů |
 | S7 | WebSocket přes nginx: dlouhé spojení, keepalive, `limit_req` | upravit nastavení nginx |
 | S11 | Offload krypta: PSA ovladač mbedTLS nad CryptoKit a CNG, klíč hostitele v Secure Enclave / TPM | zůstat u softwarového mbedTLS |
+| S19 | ithaca-drive: vlastní REST vs. WebDAV, výkon přes 443 a proxy, kvóty, verze, chování svazku a jednotky | WebDAV se stávajícím serverem |
 | S18 | Google Disk: OAuth a stav projektu (In production, platnost tokenů), File Provider na macOS, jednotka G: na Windows, dokumenty Google, konflikty, výkon | jen jednotka přes fsmount s vlastní mezipamětí |
 | S17 | Průchod sítěmi: CONNECT přes firemní proxy s NTLM/Kerberos, proxy s inspekcí TLS, WebSocket přes HTTP/2 (RFC 8441), MASQUE CONNECT-UDP, dlouhé dotazování na :80, latence každé cesty | zůstat u WebSocketu přes 443 a CONNECT |
 | S16 | Služba a agenti: snímání a vstup na ploše Winlogon / v UAC, macOS přihlašovací okno, předání spojení služba → agent | bez zamčené obrazovky, jen UAC v odemčené relaci |
@@ -1197,7 +1232,7 @@ apssh/
 - Výchozí obrazovka: hlavní displej.
 - Most jako SSH subsystém `apssh-bridge@autumnpartials.com` s vlastním multiplexem (obousměrné
   proudy bez obecných kanálů ze serveru v libssh); hodnoty politiky povolit / zeptat se / zakázat;
-  bezpečné výchozí (obrazovka a ovládání *zeptat se*, schránka a složky vypnuto); nouzová brzda.
+  bezpečné výchozí (obrazovka a ovládání *zeptat se*, schránka vypnuto); nouzová brzda.
 - Webové rozhraní (dřív 6.7) je mimo etapy M1–M3, dokud se nerozhodne (kap. 12).
 - MIDI přes most zatím odloženo.
 - **v7 – rozhodnutí k otevřeným otázkám (2026-12-10):**
@@ -1215,6 +1250,8 @@ apssh/
   - **Google Disk** (požadavek uživatele): připojení jako svazek (Mac) / jednotka (PC), sdílené
     nastavení mezi registrovanými počítači, **každý počítač se ke Googlu připojuje přímo**, token
     nikdy neopustí zařízení (kap. 6.15);
+  - **přímé sdílení složek mezi počítači odloženo** – soubory přes Google Disk a **ithaca-drive**
+    (úložiště na relay, stejné šifrování, kap. 6.16);
   - **data na Google Disku šifrovaná** ve formátu Cryptomator, jeden hlavní klíč obalený pro
     každý počítač (P-256 v Secure Enclave / TPM), vytištěný obnovovací klíč, bez nové knihovny.
   - **průchod omezenými sítěmi**: obě nohy k relay přes 443 (nouzově 80) – WebSocket, CONNECT
