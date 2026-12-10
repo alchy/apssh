@@ -32,7 +32,7 @@ p{margin:0 0 12px;max-width:75ch}
 .feat li::before{content:"✓";position:absolute;left:0;color:var(--lime);font-weight:700}
 .feat b{color:var(--lime)}
 .eyebrow{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#a9d3bf;margin-bottom:10px}
-.toc{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:8px;margin-top:22px}
+.toc{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:8px;margin-top:22px}
 @media(max-width:900px){.toc{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .toc a{display:block;padding:10px 12px;border:1px solid #2c6b5c;border-radius:10px;color:var(--lime);text-decoration:none;font-size:14px;font-weight:600;line-height:1.25}
 .toc a b{display:block;font:700 22px "Inter Tight",sans-serif;margin-bottom:2px}
@@ -88,6 +88,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <a href="#c2"><b>2</b>Identita, registrace, 2FA</a>
 <a href="#c3"><b>3</b>Spojení a schválení</a>
 <a href="#cS"><b>S</b>Scénáře</a>
+<a href="#cO"><b>?</b>Otevřené</a>
 <a href="#c4"><b>4</b>Most a chat</a>
 <a href="#c5"><b>5</b>Šifrované disky</a>
 <a href="#c6"><b>6</b>Pod kapotou a plán</a>
@@ -153,7 +154,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 
 <h3>První počítač: registrace přes e-mail a QR</h3>
 <figure><div class="draw scroll"><svg id="f_reg" role="img" aria-label="Registrace: apssh se zeptá na e-mail a ukáže kód 7319; přijde e-mail s odkazem; stránka relay ukáže kód a po kliknutí QR; telefon naskenuje QR do autentikátoru; do 5 minut se připojí první počítač; spárovaný QR už nejde znovu zobrazit"></svg></div>
-<figcaption>Tvůj účet žije v <code>access-manager</code> (TOTP v telefonu). Odkaz z e-mailu sám nic neukáže – QR se zobrazí až po kliknutí, protože poštovní skenery odkazy samy otevírají. Kód registrace 7319 porovnáš, aby párovací stránka patřila k tvé instalaci.</figcaption></figure>
+<figcaption>Tvůj účet žije v <code>access-manager</code> (TOTP v telefonu). Odkaz z e-mailu sám nic neukáže – QR se zobrazí až po kliknutí, protože poštovní skenery odkazy samy otevírají. Kód registrace 7319 porovnáš, aby párovací stránka patřila k tvé instalaci. Na konci vytiskneš <b>obnovovací klíč a 10 záložních kódů</b> – ztratíš-li telefon i kódy, přístup k účtu ztratíš. Registrace je otevřená všem (s limity proti zneužití).</figcaption></figure>
 
 <h3>Další počítač: potvrdíš ho na tom, který už máš</h3>
 <figure><div class="draw scroll"><svg id="f_add" role="img" aria-label="Přidání počítače: notebook vyrobí identitu a ukáže otisk; přihlásí se TOTP; Mac ukáže žádost se stejným otiskem; ty porovnáš a potvrdíš; Mac podepíše notebook a pošle mu zamčenou krabičku; relay sám nikoho přidat nemůže"></svg></div>
@@ -195,6 +196,22 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <figcaption>Proto má apssh tři části s různými právy: <b>služba</b> (síť, běží i bez přihlášení), <b>agent v relaci</b> (okno, politika, shell, most – tvá práva) a <b>agent plochy</b> (jen obraz a myš na přihlašovací obrazovce a v UAC). Služba je co nejmenší a protokol, který čte, se testuje fuzzingem.</figcaption></figure>
 </div></section>
 
+<!-- ======== otevrene ======== -->
+<section class="band part" id="cO"><div class="wrap">
+<p class="pn">Otevřené otázky</p>
+<h2>Co je ještě potřeba rozhodnout</h2>
+<div class="scroll"><table>
+<thead><tr><th>#</th><th>Otázka</th><th>Stav / návrh</th></tr></thead>
+<tbody>
+<tr><td>O1</td><td><b>Vlastní zařízení v místním režimu.</b> Bez účtu u služby neexistuje „stejný uživatel“ – v LAN bez služby jde spárovat jen přítele, ne vlastní zařízení.</td><td>otevřené: přijmout jako omezení, nebo „místní uživatel“ (uživatelský klíč bez služby, vlastní zařízení spárovaná kódem v LAN, při registraci se klíč připojí k účtu)</td></tr>
+<tr><td>O2</td><td><b>Mapování kláves</b> – obsah sekce v Nastavení.</td><td>placeholder</td></tr>
+<tr><td>O3</td><td><b>Identita v čipu a apssh obal</b> – Noise XX s klíčem podepsaným čipem, nebo TLS 1.3 s klíčem v čipu.</td><td>rozhodne stavitel (S20)</td></tr>
+<tr><td>O4</td><td><b>Síťová pravidla hostitele</b> pro relay (UDP, Redis, access-manager, SMTP).</td><td>ověřit proti CONTAINER-RULEZ</td></tr>
+<tr><td>O5</td><td><b>Doplnit do access-manager:</b> samoobslužná registrace s e-mailem, stránka s QR, záložní kódy, účely ověření.</td><td>k návrhu v repu access-manager</td></tr>
+<tr><td>O6</td><td><b>Algoritmus uživatelského klíče identity</b> (software): Ed25519, nebo P-256.</td><td>rozhodne stavitel</td></tr>
+</tbody></table></div>
+</div></section>
+
 <!-- ======== scenare ======== -->
 <section class="band part alt" id="cS"><div class="wrap">
 <p class="pn">Scénáře</p>
@@ -216,6 +233,12 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <figure><div class="draw scroll"><svg id="f_sG" role="img" aria-label="Scénář G: Ukradený notebook"></svg></div></figure>
 <h3>H · Přišel jsem o všechna zařízení</h3>
 <figure><div class="draw scroll"><svg id="f_sH" role="img" aria-label="Scénář H: Přišel jsem o všechna zařízení"></svg></div></figure>
+<h3>I · Přítel si přidal nové zařízení</h3>
+<figure><div class="draw scroll"><svg id="f_sI" role="img" aria-label="Scénář I: přítel přidal zařízení podepsané jeho uživatelským klíčem, aplikace ho přijme a upozorní; když má přítel nový uživatelský klíč, objeví se varování a kód se ověří znovu"></svg></div>
+<figcaption>Kód bezpečnosti je otisk <b>uživatelského klíče identity</b> přítele – ten podepisuje seznam jeho zařízení a drží ho jen jeho počítače. Přidáním zařízení se kód nemění.</figcaption></figure>
+<h3>J · Chat na telefonu</h3>
+<figure><div class="draw scroll"><svg id="f_sJ" role="img" aria-label="Scénář J: telefon se přidá jen potvrzením na počítači; telefon sám nepotvrzuje zařízení; ukradený telefon neotevře disky ani vzdálený přístup; odvoláš ho z počítače"></svg></div>
+<figcaption>Telefon je <b>vedlejší zařízení</b>: chat na něm funguje, ale bez spárovaného počítače se nepřidá a sám nikoho nepřidá. Telefony přijdou s chatovou aplikací později – návrh s nimi počítá už teď.</figcaption></figure>
 </div></section>
 
 <!-- ======== 4 ======== -->
@@ -273,13 +296,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <h3>Spiky – ověřit před stavbou</h3>
 <div class="scroll"><table><thead><tr><th>Spike</th><th>Otázka</th><th>Milník</th></tr></thead><tbody id="t_spk"></tbody></table></div>
 
-<h3>Otevřené</h3>
-<table><tbody>
-<tr><td>Mapování kláves</td><td>Obsah sekce v Nastavení (placeholder): profily Mac ↔ PC, Cmd ↔ Ctrl, rozložení, zachytávání zkratek.</td></tr>
-<tr><td>Identita a apssh protokol</td><td>Noise XX s klíčem podepsaným čipem, nebo TLS 1.3 s klíčem přímo v čipu – rozhodne stavitel (S20).</td></tr>
-<tr><td>Pravidla serveru</td><td>Ověřit síťová pravidla hostitele: UDP port (apssh media), volání access-manager, SMTP.</td></tr>
-<tr><td>access-manager</td><td>Doplnit samoobslužnou registraci s e-mailem a stránkou s QR (kap. 5.3 specu) a účel ověření „connect“ / „vault“.</td></tr>
-</tbody></table>
+
 <p class="note" style="margin-top:14px">Spec: <code>docs/spec/design.md</code> (platný stav v9: část A protokol, B aplikace apssh, C chat jako příklad, D realizace) · <code>docs/spec/decisions.md</code> (deník rozhodnutí) · <code>docs/spec/deferred.md</code> (odložené) · starší verze v <code>docs/archive/</code>. Zástupná jména: <code>relay.example.org</code> = tvůj server. Licence Apache-2.0.</p>
 </div></section>
 
@@ -416,6 +433,19 @@ g4('f_sH',[
 ['2 · Stránka služby',['E-mail + kód z telefonu, porovnáš','otisk a přidáš tento počítač.'],page(10,52,270,124,'relay…/devices',tx(24,92,'otisk 3F2A-91C0',NB,13,700)+`<rect x="24" y="102" width="110" height="22" rx="5" fill="${V('panel')}" stroke="${V('rule')}"/>`+tx(32,118,'TOTP 482913','currentColor',11.5)+btn(24,132,'Přidat počítač',1))],
 ['3 · Staré odvolej',['Ztracená zařízení odvoláš','na téže stránce.'],smallPanel(40,60,210,110,tx(56,86,'zařízení',MUTE,11.5)+tx(56,110,'nový Mac ✓','currentColor',13)+tx(56,132,'starý PC','currentColor',13)+`<path d="M54 128H122" stroke="${RED}" stroke-width="2.5"/>`+tx(56,154,'starý notebook','currentColor',13)+`<path d="M54 150H160" stroke="${RED}" stroke-width="2.5"/>`)],
 ['4 · Disky z papíru',['Krabičku pro nový počítač nemá kdo','zamknout → data odemkne obnovovací klíč.'],`<path d="M30 70h90l14 14v80h-104z" fill="${V('bg')}" stroke="currentColor" stroke-width="2"/>`+tx(80,100,'řeka · kotva',MUTE,11,0,'middle')+tx(80,118,'lampa · …',MUTE,11,0,'middle')+arrow(140,118,190,118,G)+key(206,118,G,1)]
+]);
+
+g4('f_sI',[
+['1 · Petr přidal notebook',['Jeho Mac notebook zapsal do seznamu','podepsaného Petrovým klíčem.'],mon(14,70,PC,'Petrův Mac')+arrow(100,96,170,96,PC)+laptop(180,76,PC,'nový notebook')+key(110,182,PC,.7)+tx(150,186,'podpis Petrovým klíčem',PC,11.5,600)],
+['2 · Tvoje aplikace ověří podpis',['Podpis sedí → zařízení přijme sama','a jen upozorní.'],smallPanel(14,62,262,92,tx(28,88,'Petr přidal zařízení',MUTE,12)+tx(28,114,'notebook',PC,14,700)+tx(28,138,'kód bezpečnosti beze změny',V('l1'),12,600))+ok(145,190)],
+['3 · Petr obnovil bez papíru',['Nový uživatelský klíč →','varování, zprávy stojí.'],smallPanel(14,62,262,92,tx(28,88,'⚠ Petrův kód bezpečnosti',RED,12.5,700)+tx(28,108,'se změnil',RED,12.5,700)+tx(28,136,'zprávy pozastaveny',MUTE,12))],
+['4 · Ověřte znovu',['Porovnáte nový kód (osobně, telefonem),','nebo „důvěřovat i tak“.'],tx(145,90,'71 408 · 26 915',V('libk'),17,700,'middle')+tx(145,116,'40 337 · 08 562',V('libk'),17,700,'middle')+btn(30,140,'Ověřeno',1)+btn(118,140,'Důvěřovat i tak')]
+]);
+g4('f_sJ',[
+['1 · Telefon jen přes počítač',['Telefon se přidá, jen když ho potvrdíš','na už spárovaném Macu nebo PC.'],phone(30,70,NB)+arrow(80,106,170,106,NB,'otisk ✓')+mon(184,74,MAC,'Mac')],
+['2 · Telefon nikoho nepřidá',['Nedrží uživatelský klíč –','nové zařízení potvrdí jen počítač.'],phone(40,70,NB)+tx(160,100,'potvrdit nové',MUTE,12.5,0,'middle')+tx(160,118,'zařízení',MUTE,12.5,0,'middle')+no(160,150)+key(214,108,MUTE,.7)+`<path d="M204 92L260 128" stroke="${RED}" stroke-width="3"/>`],
+['3 · Ukradený telefon',['Chat je čitelný, dokud ho neodvoláš;','disky a vzdálený přístup ne.'],phone(20,72,NB)+tx(120,90,'chat',V('l1'),13,700)+ok(170,96)+tx(120,130,'disky, shell',MUTE,13,700)+no(232,136)],
+['4 · Odvoláš z počítače',['Z Macu nebo PC (nebo stránka služby).','Telefon přestane dostávat zprávy hned.'],mon(14,70,MAC)+smallPanel(104,60,172,104,tx(116,84,'Zařízení',MUTE,11.5)+tx(116,110,'telefon','currentColor',13,600)+btn(116,124,'Odvolat'))]
 ]);
 
 /* ===== 1 · co to je ===== */

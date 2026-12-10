@@ -113,4 +113,15 @@ je v [design.md](design.md); starší znění návrhu v `docs/archive/`.
   pokyn, 2 minuty**. S: DNS-SD / mDNS + UDP multicast, párování krátkým kódem se závazkem
   (jako Bluetooth / ZRTP), měnící se identifikátory pro spárované, vzdálený přístup (`strict`)
   místní režim nepoužívá.
+- U: **registrace otevřená všem**, velký rozsah se nepředpokládá. S: ověření e-mailu, limity,
+  nejde zjišťovat existenci účtu, smazání účtu, logy 30 dní.
+- U: **záložní kódy** k TOTP; ztráta telefonu i kódů = ztráta přístupu k účtu.
+- U: **nové zařízení přítele**: uživatelský klíč identity (podepisuje seznam zařízení, kód
+  bezpečnosti = jeho otisk), podepsané zařízení se přijme samo s upozorněním; nový uživatelský klíč
+  = varování a nové ověření.
+- U: vlastní zařízení v místním režimu bez účtu – **otevřená otázka** (O1); samostatná sekce
+  Otevřené otázky.
+- U: **telefon pro chat jen s už spárovaným počítačem**. S: telefon = vedlejší zařízení (přidá se
+  jen potvrzením na počítači, sám nepotvrzuje, nedrží uživatelský klíč, dostane jen tajemství
+  svých aplikací).
 

@@ -64,7 +64,23 @@ Stav: v9 k finálnímu schválení, 2026-12-10.
 - **Zařízení** = počítač nebo telefon uživatele s **identitou v čipu**: pár klíčů P-256, soukromý
   klíč v Secure Enclave / TPM (na telefonu Secure Enclave / StrongBox), nikdy ho neopustí. Id
   zařízení = otisk veřejného klíče. N zařízení = N identit.
+- **Uživatelský klíč identity** = podpisový klíč uživatele, sdílený mezi jeho **počítači** jako
+  sdílené tajemství (A8: obalený pro každý počítač, chráněný 2FA, zálohovaný obnovovacím klíčem).
+  Podepisuje **seznam zařízení** uživatele; jeho otisk je **kód bezpečnosti** uživatele (A4) – přidáním
+  zařízení se nemění.
+- **Počítač vs. telefon:** počítač (Mac, PC) je **hlavní zařízení** – drží uživatelský klíč, smí
+  potvrzovat a odvolávat zařízení. Telefon je **vedlejší zařízení**: přidá se jen potvrzením na
+  počítači (uživatel tedy musí mít spárovaný aspoň jeden počítač), sám zařízení nepotvrzuje,
+  uživatelský klíč nedrží a dostane jen tajemství aplikací, které na něm běží (např. chat, ne trezor
+  apssh). Ukradený odemčený telefon má sice oba faktory (aplikaci i autentikátor), ale vlastní
+  zařízení si přes něj nepřidá a ke vzdálenému přístupu ani diskům se nedostane; chat v něm je
+  čitelný, dokud ho uživatel z počítače neodvolá (chrání zámek telefonu / biometrie).
 - **Kontakt** = jiný uživatel téže služby, se kterým je navázaná vzájemná důvěra (kap. A4).
+- **Kdo se smí registrovat:** kdokoli (otevřená registrace), rozsah se nepředpokládá velký.
+  Ochrana: ověření e-mailu, limity registrací a pozvánek (na IP a účet), volba „nepřijímat
+  pozvánky“, služba na dotaz po adrese odpovídá stejně pro existující i neexistující účet
+  (nejde zjišťovat, kdo je registrovaný). **Smazání účtu** uživatelem smaže registr, schránku,
+  obalená tajemství a data na ithaca-drive; logy metadat se drží 30 dní.
 - **Přítomnost (online) je soukromá:** služba sdělí „je online“ jen tomu, komu to uživatel dovolil
   (*nikomu* / *jen mým zařízením* / *kontaktům* / *vybraným kontaktům*), a to pro každou aplikaci
   zvlášť. Bez dovolení se nedá zjistit ani dotazem na adresu – služba odpovídá stejně pro
@@ -84,11 +100,15 @@ Stav: v9 k finálnímu schválení, 2026-12-10.
 5. Od spárování se musí **do 5 minut připojit první zařízení** (dokončí registraci TOTP kódem
    a odešle identitu); jinak se spárování i rozpracovaná registrace zneplatní.
 6. **Spárovaný QR je dál nepřístupný** (párovací token `access-manager` zaniká prvním přihlášením).
+7. Aplikace vytvoří **uživatelský klíč identity** a ukáže k vytištění **obnovovací klíč** a **10
+   záložních kódů** (jednorázové náhrady TOTP). **Ztratí-li uživatel telefon i záložní kódy, přístup
+   k účtu ztratí** (rozhodnutí uživatele) – účet nejde obnovit ani správcem.
 
 **Další zařízení (jeden obřad):** nové zařízení vytvoří identitu a ukáže **otisk** → přihlásí se
-(TOTP) → na zařízení, které už je registrované, se ukáže žádost s otiskem → uživatel otisky porovná
-a potvrdí → potvrzující zařízení nového **podepíše** a doručí mu (zprávou, kap. A7) sdílená tajemství
-zamčená pro jeho identitu. Porovnání otisku brání podstrčení klíče napadeným serverem. USB / QR
+(TOTP) → na **počítači**, který už je registrovaný, se ukáže žádost s otiskem → uživatel otisky
+porovná a potvrdí → počítač zapíše nové zařízení do seznamu podepsaného **uživatelským klíčem**
+a doručí mu (zprávou, kap. A7) sdílená tajemství zamčená pro jeho identitu (počítači i uživatelský
+klíč, telefonu jen tajemství jeho aplikací). Porovnání otisku brání podstrčení klíče napadeným serverem. USB / QR
 export a import zůstává volitelný.
 
 **Odebrání zařízení:** z kteréhokoli registrovaného zařízení nebo na stránce služby (TOTP) →
@@ -96,8 +116,9 @@ podepsaný seznam bez něj, jeho obalené kopie tajemství se smažou, nabídne 
 
 **Žádné registrované zařízení po ruce** (všechna ztracená): nové zařízení se přidá na **stránce
 služby** – přihlášení e-mailem + TOTP, porovnání otisku nového zařízení, potvrzení; staré se tamtéž
-odvolají. Sdílená tajemství (A8) mu nemá kdo obalit → obnoví se jen z **vytištěného obnovovacího
-klíče**; bez něj jsou data ztracená (poctivě v GUI). U profilu `strict` je tato cesta volba služby
+odvolají. Sdílená tajemství (A8) včetně uživatelského klíče mu nemá kdo obalit → obnoví se jen
+z **vytištěného obnovovacího klíče** (pak se pro přátele nic nemění); bez něj vznikne **nový
+uživatelský klíč** (přátelé uvidí změnu kódu bezpečnosti, A4) a data jsou ztracená (poctivě v GUI). U profilu `strict` je tato cesta volba služby
 (lze vypnout – pak jen přes stávající zařízení).
 
 Samoobslužná registrace s e-mailem a stránka s QR se doplní do `access-manager` (naše komponenta).
@@ -108,7 +129,14 @@ Samoobslužná registrace s e-mailem a stránka s QR se doplní do `access-manag
   `petr@example.org` nebo QR / odkaz) → druhá strana přijme → **porovnání otisků uživatelů** (kód
   bezpečnosti, jako u Signalu) – osobně, QR nebo jiným kanálem.
 - Kontakt zná podepsaný seznam zařízení druhého uživatele; spojení i zprávy jdou na všechna jeho
-  zařízení. Změna seznamu zařízení kontaktu se ukáže („Petr přidal zařízení“).
+  zařízení.
+- **Kód bezpečnosti = otisk uživatelského klíče identity** (A2) – přidáním nebo odebráním zařízení
+  se nemění.
+- **Přítel přidá zařízení** (seznam podepsaný jeho uživatelským klíčem) → aplikace ho **přijme sama
+  a upozorní** („Petr přidal zařízení *notebook*“) – rozhodnutí uživatele.
+- **Přítel má nový uživatelský klíč** (obnova bez obnovovacího klíče) → **varování** „Petrův kód
+  bezpečnosti se změnil“, zprávy k němu stojí, dokud se kód znovu neověří (nebo „důvěřovat i tak“).
+  Napadený server tak nemůže tiše podstrčit cizí zařízení ani klíč.
 - Které aplikace smí kontakt používat (např. chat ano, apssh ne), rozhoduje politika aplikace.
 - Skupiny později (MLS, RFC 9420) – viz [deferred.md](deferred.md).
 
@@ -203,7 +231,10 @@ konce ke konci (apssh obal), podepsaný seznam zařízení, server nevidí obsah
 - **2FA pro tajemství:** služba obalenou kopii vydá až po TOTP; zařízení drží tajemství v paměti,
   zapečetěné čipem nejvýš po offline dobu (výchozí 12 h), pak znovu TOTP.
 - API: `secret(app, jméno)` → klíč; aplikace z něj odvozuje vlastní klíče.
-- **Obnova:** vytištěný obnovovací klíč pro tajemství, kde to aplikace chce (apssh trezor).
+- **Obnova:** vytištěný obnovovací klíč pro tajemství, kde to aplikace chce (apssh trezor)
+  a pro **uživatelský klíč identity** (protokol).
+- **Tajemství podle aplikace a třídy zařízení:** telefon dostane jen tajemství aplikací, které na
+  něm běží; uživatelský klíč identity jen počítače.
 
 ## A9. Transport a průchod sítěmi
 
@@ -537,9 +568,17 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
 
 ## D5. Otevřené otázky
 
-- Mapování kláves – obsah sekce (placeholder).
-- Identita v čipu a apssh obal (S20).
-- Síťová pravidla hostitele pro relay (UDP, Redis, access-manager, SMTP).
-- Doplnit do `access-manager`: samoobslužná registrace s e-mailem, stránka s QR, účely ověření.
-- **Ztráta telefonu (TOTP):** jak obnovit druhý faktor – záložní kódy při registraci (vytisknout
-  spolu s obnovovacím klíčem), nebo nové spárování TOTP potvrzené z registrovaného zařízení?
+Viz samostatná sekce **Otevřené otázky** na konci dokumentu.
+
+---
+
+# Otevřené otázky
+
+| # | Otázka | Stav / návrh |
+|---|---|---|
+| O1 | **Vlastní zařízení v místním režimu:** bez účtu u služby neexistuje „stejný uživatel“, takže v LAN bez služby jde spárovat jen **přítele**, ne vlastní zařízení. | otevřené – možnosti: přijmout jako omezení; nebo „místní uživatel“ = uživatelský klíč vytvořený bez služby a spárování vlastních zařízení kódem v LAN, při registraci se klíč připojí k účtu |
+| O2 | **Mapování kláves** – obsah sekce v Nastavení. | placeholder |
+| O3 | **Identita v čipu a apssh obal** – Noise XX s klíčem podepsaným čipem, nebo TLS 1.3 s klíčem v čipu. | rozhodne stavitel (S20) |
+| O4 | **Síťová pravidla hostitele** pro relay (UDP, Redis, `access-manager`, SMTP). | ověřit proti `CONTAINER-RULEZ` |
+| O5 | **Doplnit do `access-manager`:** samoobslužná registrace s e-mailem, stránka s QR, záložní kódy, účely ověření. | k návrhu v repu `access-manager` |
+| O6 | **Algoritmus uživatelského klíče identity** (software, není v čipu): Ed25519, nebo P-256 kvůli jednotnosti. | rozhodne stavitel |
