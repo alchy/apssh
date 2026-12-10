@@ -134,3 +134,15 @@ je v [design.md](design.md); starší znění návrhu v `docs/archive/`.
   vrstev; verze a schémata po vrstvách; aplikační komponenty mimo `ithaca::apssh`; rozpočet
   velikosti vrstvy; testy ve třech patrech.
 
+## Co jinak (v11)
+
+- U: párování v LAN **standardní PAKE** (CPace / SPAKE2) místo vlastní konstrukce.
+- U: zprávy **MLS** (RFC 9420) přes **mlspp** místo vlastních obálek – dopředná bezpečnost, skupiny.
+  S: mlspp stojí na OpenSSL → spike S25 (vlastní poskytovatel kryptografie nad `crypto`, nebo
+  OpenMLS).
+- U: externí bezpečnostní posouzení – **rozhodnout později** (O7).
+- U: **model hrozeb** jako kapitola i obrázek.
+- U: **semver + stabilní C ABI od 1.0**.
+- U: Redis: **šifrované zálohy mimo server**, pravidla pro Redis Cluster (hash tag uživatele),
+  **odhad paměti a strop schránky**.
+

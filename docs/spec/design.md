@@ -66,7 +66,7 @@ Stav: v10 k finálnímu schválení, 2026-12-10. Část A je plachta: vodorovně
  L5  service          rozhovor se službou: registrace, 2FA, přítomnost, schránka, pozvánky, registr
  L4  identity         zařízení, uživatelský klíč, podepsané seznamy, kontakty, kódy, tajemství
  L3  session          SSH kanály (libssh), schválení v přihlášení, datagramy (apssh media)
- L2  secure           obal relay, apssh obal, párovací výměna, klíče médií a zpráv – jen kryptografie
+ L2  secure           obal relay, apssh obal, PAKE, MLS, obalení, klíče médií – jen kryptografie
  L1  transport        trubka bajtů: napřímo, WebSocket 443, CONNECT, :80; rámce, keepalive, obnova
  ──────────────────────────────────────────────────────────────────────────────────────────────
  L0  platforma        net · crypto (čip, offload) · discovery · kv (server) · systémová proxy
@@ -142,9 +142,18 @@ a fuzzing); nic jiného.
   neznámá / odvolaná identita (rozhodne L4) → zavřít bez odpovědi. Spojení identity v čipu
   s Noise (X25519) rozhodne stavitel spikem S20 (Noise XX s klíčem podepsaným čipem, nebo TLS 1.3
   s klíčem v čipu).
-- **Párovací výměna v LAN** – výměna klíčů se závazkem a krátkým kódem (6 číslic / 4 emoji).
-- **Obálky zpráv** – šifrování pro každé cílové zařízení (ECDH P-256 + HKDF + AES-GCM) a podpis
-  identitou odesílajícího zařízení.
+- **Párování v LAN krátkým kódem – standardní PAKE** (rozhodnutí uživatele): **CPace** (doporučení
+  CFRG), záloha **SPAKE2** (RFC 9382) – protokoly navržené pro „dvě zařízení + krátký kód“, s důkazy
+  bezpečnosti; ověření zlatými vektory z RFC. Pro uživatele stejné: oba vidí kód (6 číslic /
+  4 emoji), porovnají a potvrdí. Výběr mezi CPace a SPAKE2 ve spiku S24.
+- **Zprávy – MLS** (RFC 9420, rozhodnutí uživatele) místo vlastních obálek: standard IETF pro
+  šifrované zprávy mezi více zařízeními, s **dopřednou bezpečností** a obnovou po kompromitaci;
+  konverzace = skupina MLS (1:1 přítel = všechna zařízení obou; vlastní zařízení = skupina
+  uživatele); **skupiny přátel** pak jsou jen další použití (dřív odložené). Služba (L5) je
+  „delivery service“ MLS: schránka a úložiště key packages. Knihovna **mlspp** (Cisco, C++, BSD-2) –
+  **pozor:** její kryptografie stojí na OpenSSL; spike S25 rozhodne mezi vlastním poskytovatelem
+  kryptografie pro mlspp nad portem `crypto` (PSA, bez OpenSSL) a OpenMLS (Rust, MIT, vazba přes C).
+  Identita v MLS = identita zařízení podepsaná uživatelským klíčem (L4).
 - **Obalení tajemství** – pro identitu zařízení (ECDH P-256 + HKDF + AES-256-GCM).
 - **Klíče médií** – HKDF z apssh obalu pro datagramy L3 (explicitní nonce, okno proti přehrání).
 - Formát `docs/protocols/apssh-protocol.md`; zlaté vektory; **fuzzing je podmínka vydání**.
@@ -198,8 +207,8 @@ role téže logiky.
   bránu; tajemství TOTP se na zařízení nekopíruje.
 - **Přítomnost (soukromá):** online jen tomu, komu uživatel dovolil, pro každou aplikaci zvlášť;
   „offline“ a „skrytý“ vypadají stejně.
-- **Schránka zpráv:** TTL 30 dní, strop velikosti, potvrzení doručení; zprávy bez dopředné
-  bezpečnosti (poctivě; double ratchet později). Velká data ne – aplikace má vlastní úložiště.
+- **Schránka zpráv** (delivery service MLS): TTL 30 dní, strop velikosti, potvrzení doručení,
+  úložiště key packages MLS. Velká data ne – aplikace má vlastní úložiště.
 - **Registr:** podepsané seznamy zařízení, obalená tajemství (vydání až po 2FA podle profilu),
   pozvánky a kontakty.
 - **Žádosti přes službu (ATAP):** žádost o 2FA ke spojení předaná cílovému zařízení; schvalovací
@@ -209,7 +218,15 @@ role téže logiky.
   (`appendfsync always`), dočasné s TTL (přítomnost, umístění řídicích spojení, okna registrace,
   žádosti, limity), schránka (Streams), směrování mezi uzly přes pub/sub (druhá noha spojení na
   uzel prvního s jednorázovým tokenem); Redis cluster nebo replika + Sentinel. Media relay (UDP)
-  samostatně. `access-manager` (Python, kontejner) – relay je jeho aplikace s klíčem aplikace.
+  samostatně.
+- **Provoz Redisu (rozhodnutí uživatele):**
+  - **zálohy mimo server:** snímky RDB každou hodinu, 30 dní zpět, **šifrované** (obsahují e-maily
+    a veřejné klíče; tajemství jsou i tak jen obalená); pravidelná zkouška obnovy;
+  - **pravidla pro Redis Cluster:** klíče jednoho uživatele ve stejném slotu (hash tag `{u_…}`),
+    aby šly transakce nad registrem; schránka a přítomnost v samostatných klíčích;
+  - **paměť:** odhad registr ~ jednotky kB na uživatele, schránka až MB na zařízení (30 dní);
+    **strop schránky na zařízení** (nejstarší se zahodí s upozorněním odesílateli); `maxmemory`
+    s vyřazováním jen pro dočasná data (TTL), nikdy pro registr. `access-manager` (Python, kontejner) – relay je jeho aplikace s klíčem aplikace.
   Vše za nginx (TLS :443, nouzově :80), kontejnery podle `CONTAINER-RULEZ` (mimo repo).
 - Formát `docs/protocols/apssh-messages.md`, `apssh-registry.md`.
 
@@ -318,7 +335,12 @@ while (auto event = client->nextEvent()) {            // z vlákna aplikace, nik
 ### A8.5 Jazyky a pravidla API
 
 - **Jádro C++** (`ithaca::apssh`), pod ním **ploché C API** `apssh_c.h` (C11, neprůhledné ukazatele,
-  kódy chyb) – stabilní rozhraní (semver, stabilní ABI).
+  kódy chyb).
+- **Verzování (rozhodnutí uživatele):** do 1.0 se API smí měnit; **od 1.0 semver** – menší verze jen
+  přidávají, nekompatibilní změna = nová hlavní verze; **C API se stabilním ABI** (jen přibývají
+  funkce, struktury jen za neprůhledným ukazatelem), test kompatibility ABI v CI; zastaralé metody
+  s varováním aspoň jednu hlavní verzi. Protokol na drátě se verzuje zvlášť (vyjednávání po
+  vrstvách, A1).
 - **Python:** balíček `apssh` nad C API, stejné třídy v `snake_case`, výjimky
   (`apssh.ApprovalDenied`, `apssh.NotRegistered` …), sync i `asyncio`, typové anotace (S23).
 - **C++:** `Result<T>`, události frontou, žádná zpětná volání ze služby do aplikace, nic neblokuje GUI.
@@ -378,8 +400,9 @@ a neodvolaný? · L3 SSH, háček · L2 apssh obal · L1 cesta (napřímo / 443 
 
 ### R5 – Zprávy (i offline)
 
-`send(peer, app, data)` → L4 seznam zařízení příjemce (i ostatních vlastních) → L2 obálka pro každé
-zařízení + podpis → L5 schránka (TTL 30 dní) → doručení při připojení, potvrzení. Online
+`send(peer, app, data)` → L4 seznam zařízení příjemce (i ostatních vlastních) = členové skupiny MLS
+→ L2 MLS (šifrování, dopředná bezpečnost) → L5 schránka (TTL 30 dní) → doručení při připojení,
+potvrzení. Online
 konverzace kanálem L3.
 
 Vrstvy: L6 `Message`, `Contact.send` · L5 schránka · L4 komu · L2 obálky · L1 řídicí spojení.
@@ -403,7 +426,7 @@ Vrstvy: L6 `Contact`, `SafetyCodeChanged` · L5 pozvánky, rozeslání seznamů 
 ### R8 – Místní síť: hledání a párování (hlavně chat)
 
 „Hledat v okolí“ (jen na pokyn, **2 minuty**) → L0 `discovery` (DNS-SD / mDNS, UDP multicast;
-ohlášení jen dočasné id a jméno) → výběr → L2 párovací výměna se závazkem → **stejný kód** na obou →
+ohlášení jen dočasné id a jméno) → výběr → L2 párování přes **PAKE** (CPace / SPAKE2) → **stejný kód** na obou →
 potvrzení → stejný účet = vlastní zařízení, jiný = přítel. **Místní režim bez služby:** párování
 a chat i bez účtu a internetu, kontakt platí místně, po registraci se povýší (vlastní zařízení
 v místním režimu – otevřená otázka O1). Spárovaní se pak najdou podle **měnícího se
@@ -421,7 +444,7 @@ v LAN · L0 `discovery`.
 | **L5 service** | e-mail, QR, 5 min, 2FA | 2FA, doručení | stránky, 2FA | 2FA, ATAP | schránka | vydání po 2FA | pozvánky | – |
 | **L4 identity** | uživatelský klíč | podpis seznamu, třída | rotace, obnova | registrován? | komu | výběr, offline | pravidla důvěry | místní identity |
 | **L3 session** | – | – | – | SSH, háček | živý kanál | – | – | – |
-| **L2 secure** | obal relay | obálky | – | apssh obal | obálky, podpis | obalení | – | párovací výměna |
+| **L2 secure** | obal relay | MLS, obalení | – | apssh obal | MLS | obalení | – | PAKE |
 | **L1 transport** | ke službě | ke službě | ke službě | napřímo / 443 / proxy | řídicí spojení | ke službě | ke službě | napřímo v LAN |
 | **L0 platforma** | čip | čip | – | čip | – | čip | – | discovery |
 
@@ -573,7 +596,7 @@ S1 schválení uvnitř přihlášení (klik i TOTP) u ssh/git/VS Code · S4 libs
 na Windows · S11 identita v čipu, offload · S13 latence obrazu · S14 vstup · S15 zvuk · S16 služba
 a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v čipu a Noise vs. TLS ·
 **S21 škálování relay: Redis cluster, pub/sub mezi uzly, směrování druhé nohy, perzistence AOF** ·
-**S22 API vrstvy A na referenčním chatu (testovací aplikace v testech knihovny)** · **S23 vazba do Pythonu: nanobind vs. cffi nad C API, asyncio** · **S24 hledání v LAN: DNS-SD na macOS a Windows, multicast, izolace klientů, firewall, párování kódem** · S8 hole punching.
+**S22 API vrstvy A na referenčním chatu (testovací aplikace v testech knihovny)** · **S23 vazba do Pythonu: nanobind vs. cffi nad C API, asyncio** · **S24 hledání v LAN: DNS-SD na macOS a Windows, multicast, izolace klientů, firewall, PAKE (CPace vs. SPAKE2)** · **S25 MLS: mlspp nad `crypto` (bez OpenSSL) vs. OpenMLS** · S8 hole punching.
 
 ## D4. Milníky
 
@@ -593,6 +616,26 @@ Viz samostatná sekce **Otevřené otázky** na konci dokumentu.
 
 ---
 
+# Část E – model hrozeb
+
+Kdo může útočit, co vidí, co zmůže, co ho zastaví a co zbývá (rozhodnutí uživatele: jedna
+kapitola + obrázek na stránce).
+
+| Útočník | Co vidí | Co zmůže | Co ho zastaví | Zbytkové riziko |
+|---|---|---|---|---|
+| **Napadený relay** (apssh-relay + Redis) | metadata (kdo, kdy, IP, objem), e-maily, veřejné klíče, obalená tajemství, šifrované zprávy MLS | blokovat, zdržet, zahodit zprávy; nabízet staré seznamy | identita v čipu, šifra od konce ke konci, seznamy podepsané uživatelským klíčem, kódy bezpečnosti, MLS | s ukradeným zařízením může předstírat úspěšné 2FA (ATAP) → řeší passkey (fáze 2) |
+| **Napadený `access-manager`** | kdo a kdy se ověřoval | potvrdit falešné TOTP, zakládat účty | 2FA je jen brána; bez identity zařízení se nikam nedostane | totéž jako výše s ukradeným zařízením |
+| **Útočník v LAN** | šifrovaný provoz, ohlášení (dočasné id, jméno) | podvrhnout se do párování, rušit | PAKE s kódem na obou zařízeních, měnící se identifikátory | DoS v LAN |
+| **Pozorovatel sítě / inspekce TLS** | jméno relay (SNI), velikosti, časy | nic víc | dvě vnitřní šifry (obal relay, apssh obal) | analýza provozu (kdy a kolik) |
+| **Ukradený počítač** (vypnutý / zamčený) | nic | nic bez přihlášení do OS | šifrování disku OS (FileVault / BitLocker – doporučit), klíč v čipu, odvolání | – |
+| **Ukradený počítač** (přihlášený) | data relací a chatu v něm, tajemství v paměti (offline doba) | spojit se s vlastními zařízeními uživatele | schválení u cíle / 2FA (telefon nemá), odvolání, rotace hlavního klíče | data, která už byla v paměti |
+| **Ukradený telefon** (odemčený) | chat, TOTP | číst chat, potvrzovat 2FA | telefon nepřidá zařízení, nemá uživatelský klíč ani tajemství vzdáleného přístupu; odvolání z počítače | chat do odvolání |
+| **Ukradený telefon + počítač** | vše daného uživatele | vše, co uživatel | odvolání na stránce služby **záložním kódem** | do odvolání plný přístup |
+| **Malware v počítači** (práva uživatele) | vše, co uživatel | vše, co uživatel | mimo rozsah apssh (ochrana koncového zařízení) | plný přístup uživatele |
+| **Malware se správcem** | vše | vše včetně služby | mimo rozsah | – |
+| **Napadené úložiště** (Google, ithaca-drive) | šifru, počet a velikosti souborů | smazat, vrátit starou verzi | Cryptomator (obsah i jména), verze a koš | metadata velikostí |
+| **Zneužití registrace / spam** | – | zakládat účty, rozesílat pozvánky | limity, ověření e-mailu, „nepřijímat pozvánky“, nejde zjistit existenci účtu | otevřená registrace = stálá péče |
+
 # Otevřené otázky
 
 | # | Otázka | Stav / návrh |
@@ -603,3 +646,5 @@ Viz samostatná sekce **Otevřené otázky** na konci dokumentu.
 | O4 | **Síťová pravidla hostitele** pro relay (UDP, Redis, `access-manager`, SMTP). | ověřit proti `CONTAINER-RULEZ` |
 | O5 | **Doplnit do `access-manager`:** samoobslužná registrace s e-mailem, stránka s QR, záložní kódy, účely ověření. | k návrhu v repu `access-manager` |
 | O6 | **Algoritmus uživatelského klíče identity** (software, není v čipu): Ed25519, nebo P-256 kvůli jednotnosti. | rozhodne stavitel |
+| O7 | **Externí bezpečnostní posouzení** protokolu (L2, L4, MLS) a průběžný fuzzing (OSS-Fuzz / libFuzzer). | rozhodne se později, před vydáním |
+| O8 | **MLS knihovna:** mlspp s vlastním poskytovatelem kryptografie nad `crypto`, nebo OpenMLS (Rust). | spike S25 |

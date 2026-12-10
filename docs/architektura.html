@@ -32,7 +32,7 @@ p{margin:0 0 12px;max-width:75ch}
 .feat li::before{content:"✓";position:absolute;left:0;color:var(--lime);font-weight:700}
 .feat b{color:var(--lime)}
 .eyebrow{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#a9d3bf;margin-bottom:10px}
-.toc{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:8px;margin-top:22px}
+.toc{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:8px;margin-top:22px}
 @media(max-width:900px){.toc{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .toc a{display:block;padding:10px 12px;border:1px solid #2c6b5c;border-radius:10px;color:var(--lime);text-decoration:none;font-size:14px;font-weight:600;line-height:1.25}
 .toc a b{display:block;font:700 22px "Inter Tight",sans-serif;margin-bottom:2px}
@@ -93,6 +93,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <a href="#c2"><b>2</b>Identita, registrace, 2FA</a>
 <a href="#c3"><b>3</b>Spojení a schválení</a>
 <a href="#cS"><b>S</b>Scénáře</a>
+<a href="#cT"><b>!</b>Hrozby</a>
 <a href="#cO"><b>?</b>Otevřené</a>
 <a href="#c4"><b>4</b>Most a chat</a>
 <a href="#c5"><b>5</b>Šifrované disky</a>
@@ -126,7 +127,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 
 <h3>Najdou se v LAN – i bez internetu (hlavně pro chat)</h3>
 <figure><div class="draw scroll"><svg id="f_lan" role="img" aria-label="Párování v LAN: Hledat v okolí na 2 minuty; zařízení se najdou; obě ukážou stejný kód; potvrdíš a vznikne přítel nebo vlastní zařízení; funguje i bez služby v místním režimu; spárovaná zařízení se příště najdou sama podle měnícího se identifikátoru"></svg></div>
-<figcaption>Hledání přes DNS-SD / mDNS (Bonjour), záloha UDP multicast. Kód se odvodí z výměny klíčů (nejdřív závazek, pak odhalení) – útočník v síti by měl jiný kód. Sítě s izolací klientů (hotely) multicast nepustí – pak QR nebo přes službu. Vzdálený přístup (profil strict) místní režim nepoužívá, chat ano.</figcaption></figure>
+<figcaption>Hledání přes DNS-SD / mDNS (Bonjour), záloha UDP multicast. Kód vzniká standardním PAKE (CPace / SPAKE2) – útočník v síti by měl jiný kód. Sítě s izolací klientů (hotely) multicast nepustí – pak QR nebo přes službu. Vzdálený přístup (profil strict) místní režim nepoužívá, chat ano.</figcaption></figure>
 
 <h3>Bezpečnost si volí aplikace</h3>
 <p>Co je vždy zapnuté, nejde vypnout: <b>identita zařízení v čipu, šifrování od konce ke konci, podepsaný seznam zařízení</b> – server nikdy nevidí obsah. Ostatní vrstvy si vybere vývojář aplikace profilem; uživatel smí jen zpřísnit a služba může vyžadovat minimum.</p>
@@ -209,6 +210,29 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <figcaption>Proto má apssh tři části s různými právy: <b>služba</b> (síť, běží i bez přihlášení), <b>agent v relaci</b> (okno, politika, shell, most – tvá práva) a <b>agent plochy</b> (jen obraz a myš na přihlašovací obrazovce a v UAC). Služba je co nejmenší a protokol, který čte, se testuje fuzzingem.</figcaption></figure>
 </div></section>
 
+<!-- ======== hrozby ======== -->
+<section class="band part alt" id="cT"><div class="wrap">
+<p class="pn">Model hrozeb</p>
+<h2>Kdo může útočit – co zmůže a co ho zastaví</h2>
+<figure><div class="draw scroll"><svg id="f_threat" role="img" aria-label="Osm útočníků: napadený server, napadený access-manager, útočník v LAN, inspekce TLS, ukradený počítač, ukradený telefon, telefon i počítač naráz, napadené úložiště; u každého co zmůže a co ho zastaví"></svg></div>
+<figcaption>Zelená = co útočníka zastaví, korálová = co zmůže. Mimo rozsah apssh je malware v počítači (má práva uživatele, se správcem vše) – tam pomáhá jen ochrana koncového zařízení a šifrování disku OS.</figcaption></figure>
+<div class="scroll" style="margin-top:12px"><table>
+<thead><tr><th>Útočník</th><th>Co vidí</th><th>Co zmůže</th><th>Co ho zastaví</th><th>Zbytkové riziko</th></tr></thead>
+<tbody>
+<tr><td>Napadený server (relay + Redis)</td><td>metadata, e-maily, veřejné klíče, obalená tajemství, šifrované zprávy</td><td>blokovat, zdržet, zahodit; nabízet staré seznamy</td><td>identita v čipu, šifra od konce ke konci, podepsané seznamy, kódy bezpečnosti, MLS</td><td>s ukradeným zařízením předstírat 2FA → passkey (fáze 2)</td></tr>
+<tr><td>Napadený access-manager</td><td>kdo a kdy se ověřoval</td><td>potvrdit falešné TOTP, zakládat účty</td><td>2FA je jen brána – bez identity zařízení nic</td><td>jako výše</td></tr>
+<tr><td>Útočník v LAN</td><td>šifrovaný provoz, ohlášení</td><td>podvrhnout se do párování, rušit</td><td>PAKE s kódem na obou, měnící se id</td><td>rušení v LAN</td></tr>
+<tr><td>Pozorovatel / inspekce TLS</td><td>jméno serveru, velikosti, časy</td><td>nic víc</td><td>dvě vnitřní šifry</td><td>analýza provozu</td></tr>
+<tr><td>Ukradený počítač (zamčený)</td><td>nic</td><td>nic bez přihlášení</td><td>šifrování disku OS, klíč v čipu, odvolání</td><td>–</td></tr>
+<tr><td>Ukradený počítač (přihlášený)</td><td>data v něm, tajemství v paměti</td><td>spojit se s tvými zařízeními</td><td>schválení u cíle / 2FA, odvolání, rotace</td><td>co už bylo v paměti</td></tr>
+<tr><td>Ukradený telefon (odemčený)</td><td>chat, TOTP</td><td>číst chat, potvrzovat 2FA</td><td>nepřidá zařízení, nemá klíče počítačů; odvolání</td><td>chat do odvolání</td></tr>
+<tr><td>Telefon + počítač naráz</td><td>vše</td><td>vše jako ty</td><td>odvolání na stránce služby záložním kódem</td><td>do odvolání</td></tr>
+<tr><td>Napadené úložiště</td><td>šifru, velikosti souborů</td><td>smazat, vrátit verzi</td><td>Cryptomator, verze, koš</td><td>velikosti</td></tr>
+<tr><td>Spam, zneužití registrace</td><td>–</td><td>účty, pozvánky</td><td>limity, ověření e-mailu, „nepřijímat pozvánky“</td><td>stálá péče</td></tr>
+<tr><td>Malware v počítači</td><td>vše, co ty</td><td>vše, co ty (se správcem vše)</td><td>mimo rozsah apssh</td><td>plný přístup</td></tr>
+</tbody></table></div>
+</div></section>
+
 <!-- ======== otevrene ======== -->
 <section class="band part" id="cO"><div class="wrap">
 <p class="pn">Otevřené otázky</p>
@@ -221,6 +245,8 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <tr><td>O3</td><td><b>Identita v čipu a apssh obal</b> – Noise XX s klíčem podepsaným čipem, nebo TLS 1.3 s klíčem v čipu.</td><td>rozhodne stavitel (S20)</td></tr>
 <tr><td>O4</td><td><b>Síťová pravidla hostitele</b> pro relay (UDP, Redis, access-manager, SMTP).</td><td>ověřit proti CONTAINER-RULEZ</td></tr>
 <tr><td>O5</td><td><b>Doplnit do access-manager:</b> samoobslužná registrace s e-mailem, stránka s QR, záložní kódy, účely ověření.</td><td>k návrhu v repu access-manager</td></tr>
+<tr><td>O7</td><td><b>Externí bezpečnostní posouzení</b> protokolu (L2, L4, MLS) a průběžný fuzzing.</td><td>rozhodne se později, před vydáním</td></tr>
+<tr><td>O8</td><td><b>MLS knihovna:</b> mlspp s vlastním poskytovatelem kryptografie nad crypto (bez OpenSSL), nebo OpenMLS (Rust).</td><td>spike S25</td></tr>
 <tr><td>O6</td><td><b>Algoritmus uživatelského klíče identity</b> (software): Ed25519, nebo P-256.</td><td>rozhodne stavitel</td></tr>
 </tbody></table></div>
 </div></section>
@@ -360,14 +386,14 @@ el.setAttribute('viewBox','0 0 1200 392');el.innerHTML=w;}
 
 /* ===== 0a2 · vrstvy L0–L6 ===== */
 {const el=document.getElementById('f_l6');let w=defs;
-const L=[['L6','fasáda / API','Client, Registration, Contact, Request … · profily · C API, Python',V('app'),MAC,0],['L5','service','registrace, 2FA, přítomnost, schránka, registr, ATAP',V('lib'),PC,1],['L4','identity','zařízení, uživatelský klíč, seznamy, kontakty, tajemství',V('lib'),PC,1],['L3','session','SSH kanály, háček schválení, datagramy (apssh media)',V('lib'),PC,0],['L2','secure','obal relay, apssh obal, párování, obálky, obalení',V('lib'),PC,1],['L1','transport','napřímo, WebSocket 443, CONNECT, :80 · rámce, obnova',V('lib'),PC,0],['L0','platforma','net · crypto (čip) · discovery · kv · systémová proxy',V('tp'),MUTE,0]];
+const L=[['L6','fasáda / API','Client, Registration, Contact, Request … · profily · C API, Python',V('app'),MAC,0],['L5','service','registrace, 2FA, přítomnost, schránka, registr, ATAP',V('lib'),PC,1],['L4','identity','zařízení, uživatelský klíč, seznamy, kontakty, tajemství',V('lib'),PC,1],['L3','session','SSH kanály, háček schválení, datagramy (apssh media)',V('lib'),PC,0],['L2','secure','obal relay, apssh obal, PAKE, MLS, obalení',V('lib'),PC,1],['L1','transport','napřímo, WebSocket 443, CONNECT, :80 · rámce, obnova',V('lib'),PC,0],['L0','platforma','net · crypto (čip) · discovery · kv · systémová proxy',V('tp'),MUTE,0]];
 L.forEach(([id,n,d,f,c,pure],i)=>{const y=14+i*52;w+=`<rect x="20" y="${y}" width="700" height="42" rx="9" fill="${f}" stroke="${c}"/>`+tx(36,y+27,id,c,16,700)+tx(80,y+27,n,c,14,700)+tx(200,y+27,d,MUTE,12.5);if(pure)w+=`<rect x="630" y="${y+10}" width="80" height="22" rx="11" fill="${V('bg')}" stroke="${V('l1')}"/>`+tx(670,y+25,'bez I/O',V('l1'),11.5,700,'middle');if(i<6)w+=`<path d="M740 ${y+21}C760 ${y+21} 760 ${y+73} 740 ${y+73}" stroke="${MUTE}" stroke-width="1.6" fill="none" marker-end="url(#ar)"/>`});
 w+=tx(772,190,'volá jen',MUTE,12,600)+tx(772,206,'vrstvu níž',MUTE,12,600);
 const comp=(x,t,list,c)=>`<rect x="${x}" y="14" width="160" height="350" rx="12" fill="${V('panel')}" stroke="${c}" stroke-dasharray="5 4"/>`+tx(x+80,386,t,c,13.5,700,'middle')+L.map(([id],i)=>list.includes(id)?`<rect x="${x+20}" y="${14+i*52+8}" width="120" height="26" rx="7" fill="${V('bg')}" stroke="${c}"/>`+tx(x+80,14+i*52+26,id,c,13,700,'middle'):'').join('');
 w+=comp(860,'klient (Mac, PC)',['L6','L5','L4','L3','L2','L1','L0'],MAC)+comp(1030,'server (relay) + Redis',['L5','L2','L1','L0'],PC);
 el.setAttribute('viewBox','0 0 1200 398');el.innerHTML=w;}
 {const R=['R1 registrace','R2 zařízení','R3 ztráta','R4 spojení','R5 zprávy','R6 tajemství','R7 přátelé','R8 LAN'];
-const M=[['L6 API','Registration','DevicePairing','Device.remove','Request, Connection','Message','Secret','Contact','Nearby'],['L5 service','e-mail, QR, 5 min, 2FA','2FA, doručení','stránky, 2FA','2FA, ATAP','schránka','vydání po 2FA','pozvánky',''],['L4 identity','uživatelský klíč','podpis seznamu, třída','rotace, obnova','registrován?','komu','výběr, offline','pravidla důvěry','místní identity'],['L3 session','','','','SSH, háček','živý kanál','','',''],['L2 secure','obal relay','obálky','','apssh obal','obálky, podpis','obalení','','párovací výměna'],['L1 transport','ke službě','ke službě','ke službě','napřímo / 443 / proxy','řídicí spojení','ke službě','ke službě','napřímo v LAN'],['L0 platforma','čip','čip','','čip','','čip','','discovery']];
+const M=[['L6 API','Registration','DevicePairing','Device.remove','Request, Connection','Message','Secret','Contact','Nearby'],['L5 service','e-mail, QR, 5 min, 2FA','2FA, doručení','stránky, 2FA','2FA, ATAP','schránka','vydání po 2FA','pozvánky',''],['L4 identity','uživatelský klíč','podpis seznamu, třída','rotace, obnova','registrován?','komu','výběr, offline','pravidla důvěry','místní identity'],['L3 session','','','','SSH, háček','živý kanál','','',''],['L2 secure','obal relay','MLS, obalení','','apssh obal','MLS','obalení','','PAKE'],['L1 transport','ke službě','ke službě','ke službě','napřímo / 443 / proxy','řídicí spojení','ke službě','ke službě','napřímo v LAN'],['L0 platforma','čip','čip','','čip','','čip','','discovery']];
 document.getElementById('t_mx').innerHTML='<thead><tr><th>vrstva \\ funkce</th>'+R.map(x=>`<th>${esc(x)}</th>`).join('')+'</tr></thead><tbody>'+M.map((r,i)=>`<tr class="${i===0?'l6':''}"><td><b>${esc(r[0])}</b></td>${r.slice(1).map(c=>`<td class="${c?'f':'e'}">${c?esc(c):'–'}</td>`).join('')}</tr>`).join('')+'</tbody>';}
 
 /* ===== 0b · API ===== */
@@ -472,6 +498,19 @@ g4('f_sJ',[
 ['3 · Ukradený telefon',['Chat je čitelný, dokud ho neodvoláš;','disky a vzdálený přístup ne.'],phone(20,72,NB)+tx(120,90,'chat',V('l1'),13,700)+ok(170,96)+tx(120,130,'disky, shell',MUTE,13,700)+no(232,136)],
 ['4 · Odvoláš z počítače',['Z Macu nebo PC (nebo stránka služby).','Telefon přestane dostávat zprávy hned.'],mon(14,70,MAC)+smallPanel(104,60,172,104,tx(116,84,'Zařízení',MUTE,11.5)+tx(116,110,'telefon','currentColor',13,600)+btn(116,124,'Odvolat'))]
 ]);
+
+/* ===== hrozby ===== */
+const att=(icon,stop,can)=>icon+tx(16,200,'zmůže: '+can,RED,12,600)+tx(16,220,'zastaví: '+stop,V('l1'),12,600);
+grid('f_threat',[
+['Napadený server',['',''],att(server(100,56,MUTE,'relay + Redis'),'šifra, podpisy, čip','blokovat, zdržet')],
+['Napadený access-manager',['',''],att(server(100,56,MUTE,'access-manager'),'bez zařízení nic','falešné „TOTP ok“')],
+['Útočník v LAN',['',''],att(laptop(40,70,RED,'útočník')+arrow(126,94,176,94,RED)+tx(232,100,'482 913 ≠ 517 002',RED,12,700,'middle'),'PAKE + kód na obou','rušit')],
+['Inspekce TLS',['',''],att(`<rect x="60" y="60" width="170" height="70" rx="10" fill="${V('tp')}" stroke="${V('rule')}"/>`+tx(145,90,'proxy vidí',MUTE,12,0,'middle')+tx(145,114,'01101 1101 …',V('l2'),14,700,'middle'),'dvě vnitřní šifry','jen kdy a kolik')],
+['Ukradený počítač',['',''],att(laptop(100,60,NB,'zamčený')+tx(140,82,'🔒',MAC,16,0,'middle'),'zámek OS, schválení, 2FA','co bylo v paměti')],
+['Ukradený telefon',['',''],att(phone(120,52,NB,'482 913'),'nepřidá zařízení; odvolání','chat do odvolání')],
+['Telefon + počítač naráz',['',''],att(laptop(50,70,NB)+phone(170,60,NB),'odvolání záložním kódem','vše do odvolání')],
+['Napadené úložiště',['',''],att(`<rect x="70" y="60" width="150" height="70" rx="10" fill="${V('lib')}" stroke="${PC}"/>`+tx(145,90,'Google / drive',PC,12.5,700,'middle')+tx(145,112,'01101…',MUTE,12,0,'middle'),'Cryptomator, verze','smazat, vrátit verzi')]
+],4);
 
 /* ===== 1 · co to je ===== */
 grid('f_what',[
