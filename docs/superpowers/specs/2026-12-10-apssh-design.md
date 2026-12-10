@@ -475,12 +475,15 @@ mezi zdrojem (zařízení) a cílem (Mac), takže prostředník nevidí nic než
   obalu běží nezměněné SSH. Bez PSK se nedá navázat ani vydávat za Mac.
 - **Odvozené podklíče** (HKDF) z jednoho PSK: obal tunelu, šifrování push notifikací (fáze 2),
   párování podpisového klíče zařízení.
-- **Klient:** běžné SSH aplikace obal neumí. Na PC (macOS, Linux, Windows) malý program
-  `apssh-connect` (vrstvy 1 a 2, klíč kontejneru i klíč zařízení) jako `ProxyCommand` (`ssh -o ProxyCommand="apssh-connect domov %h" j@mac`);
-  na Androidu Termux s OpenSSH a `apssh-connect`. Program staví na `ithaca-lib`.
-- **Kde to žije:** mechanismus obalu (Noise nad mbedTLS: X25519, ChaCha20-Poly1305, SHA-256, HKDF)
-  je nová komponenta `ithaca-lib` `secure`; kdo má jaký klíč, export, odvolání a QR je princip
-  v `apssh`.
+- **Klient:** běžné SSH aplikace obal neumí. Malý program `apssh-connect` v **Pythonu** jako
+  `ProxyCommand` (`ssh -o ProxyCommand="apssh-connect domov" j@mac`); obsluhuje vrstvy 1 a 2.
+  Sdílí protokolový modul `relay/apssh_wire/` s kontejnerem, takže na straně serveru a klienta je
+  jedna implementace a apssh (C, `ithaca-lib` `secure`) se proti ní testuje (spike S6). Běží na
+  macOS, Linuxu, Windows i v Termuxu na Androidu; `ithaca-lib` se mimo macOS stavět nemusí.
+  (Rozhodnutí stavitele 2026-12-10.)
+- **Kde to žije:** na Macu je mechanismus obalu (Noise nad mbedTLS: X25519, ChaCha20-Poly1305,
+  SHA-256, HKDF) nová komponenta `ithaca-lib` `secure`; kdo má jaký klíč, export, odvolání a QR je
+  princip v `apssh`. Kontejner a `apssh-connect`: Python `noiseprotocol` nad `cryptography`.
 
 ### 6.12 Klíče pro spojení přes prostředníka – kdo co exportuje a importuje
 
