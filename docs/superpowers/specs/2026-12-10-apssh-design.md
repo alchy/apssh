@@ -4,7 +4,10 @@
 (režim **volající** nebo **přijímající**), prostředník `apssh-relay` (kontejner, implementace
 libovolná, návrh Python), protokol obalu **apssh protokol**. Platformy aplikace: **macOS a Windows**.
 
-Stav: návrh v6 k finálnímu schválení, 2026-12-10. v6 = **transparentní most mezi dvěma systémy**
+Stav: návrh v7 k finálnímu schválení, 2026-12-10. v7 = rozhodnutí k otevřeným otázkám (kap. 10):
+apssh media potvrzené, jen apssh protokol (bez :22), služba + agent pro zamčenou obrazovku a UAC,
+bez push – schválení lokálně nebo přes ATAP (apssh-relay + access-manager, TOTP), web/pki/push z první fáze pryč.
+v6 = **transparentní most mezi dvěma systémy**
 (obrazovka s ovládáním, schránka, mapování souborů, obousměrně podle lokální politiky, kap. 6.7).
 Předchozí: v4 = koncept uživatele se dvěma variantami
 spojení mimo LAN (direct device2device a device2relay, kap. 6.10). v5 = **jedna symetrická aplikace
@@ -43,24 +46,34 @@ Výsledkem je jedna malá aplikace `apssh-connect` pro macOS (`apssh-connect.app
 ## 2. Cíle, necíle, antycíle
 
 **Cíle**
-- Spojení odjinud než z důvěryhodné sítě, ke které je Mac připojený, se zahodí ještě před SSH.
+- Spojení bez platného klíče zařízení (apssh protokol) nebo z rozhraní mimo politiku „odkud
+  přijímat“ se zahodí ještě před SSH.
 - Žádné spojení se nedostane k shellu, příkazu, souborům, tunelu ani obrazovce, dokud ho uživatel
-  v GUI neschválí. Bez odpovědi do časového limitu se spojení zavře (výchozí = zamítnuto).
+  neschválí – **lokálně na zařízení**, nebo (jen je-li na zařízení zapnuté) přes **ATAP** na
+  `apssh-relay` (kap. 6.10.3). Bez odpovědi do časového limitu se spojení zavře (výchozí = zamítnuto).
 - V GUI je seznam živých spojení s kanály (terminál, příkaz, sftp, tunely, obrazovka); každou
   relaci jde rozbalit a vidět přepis. Spojení i kanál jde ukončit.
-- Klient (`ssh`, `scp`, `sftp`, `rsync`, `git`, VS Code Remote-SSH) nepozná rozdíl proti OpenSSH
-  u funkcí z kap. 6.4 (výhrada: VS Code potřebuje delší časový limit spojení, kap. 6.2).
+- Klient (`ssh`, `scp`, `sftp`, `rsync`, `git`, VS Code Remote-SSH) s `ProxyCommand apssh-connect
+  call …` nepozná rozdíl proti OpenSSH u funkcí z kap. 6.4 (výhrada: VS Code potřebuje delší
+  časový limit spojení, kap. 6.2).
 
 **Necíle (teď ne)**
 - **MIDI přes most** – odloženo (rozhodnutí uživatele 2026-12-10). Poznámka pro později:
   `ithaca-lib` má MIDI vstup (RtMidi), výstup ne a Windows WinMM nemá virtuální porty.
 - Psaní do textové relace z okna přepisu (přepis je jen ke čtení; ovládání jde přes most).
-- Ovládání přihlašovací a zamčené obrazovky a dialogů UAC (vyžaduje službu, kap. 12).
+- **Mikrofon k protějšku** – odloženo (rozhodnutí uživatele): potřebuje virtuální zvukové zařízení
+  (ovladač) na druhé straně.
+- **Webové rozhraní obrazovky** (prohlížeč přes `ssh -L`, `web`, `pki`, MJPEG) – vypuštěno z první
+  fáze (rozhodnutí uživatele); nahrazuje ho nativní most.
+- **Push notifikace** (ntfy apod.) – zatím ne (rozhodnutí uživatele); schvalování mimo zařízení
+  dělá ATAP (kap. 6.10.3).
+- **Obyčejné SSH bez apssh protokolu** (samostatný vstup na portu 22) – zrušeno (rozhodnutí
+  uživatele). **SSH zůstává jádrem řešení** (vrstva 3: přihlášení, schválení, shell, sftp, tunely,
+  most), jen vždy běží uvnitř apssh protokolu; běžné `ssh` přes `ProxyCommand apssh-connect`.
 - Přihlášení heslem; jiný uživatel než ten, pod kterým aplikace běží; profily jiných uživatelů
   (profily podle klíče = možné pozdější rozšíření).
 - X11, `ssh -w`, certifikáty OpenSSH. **Linux a Android** – zatím jen macOS a Windows (rozhodnutí
   uživatele); CMake i porty `ithaca-lib` zůstávají multiplatformní.
-- Běh bez GUI (bez aplikace neběží server – neměl by kdo schvalovat).
 
 **Antycíle (selhání, i kdyby to „fungovalo“)**
 - Služba mostu (obrazovka, ovládání, schránka, složky) běží, aniž by ji lokální politika dané
@@ -76,10 +89,10 @@ Výsledkem je jedna malá aplikace `apssh-connect` pro macOS (`apssh-connect.app
 ## 3. Omezení
 
 - macOS 26 (Apple Silicon) a Windows 11 (x64). Vestavěný OpenSSH (macOS i volitelná součást
-  Windows) se nepoužívá a nemění. Žádný root ani správce za běhu.
-- Port pod 1024 jde bez rootu otevřít **jen na všech adresách** (`0.0.0.0`, `[::]`); bind na
-  konkrétní adresu vrací EACCES – ověřeno na tomto Macu. Windows: bind portu 22 jde bez správce,
-  pokud ho nedrží služba OpenSSH Server; Defender Firewall potřebuje pravidlo (přidá instalátor).
+  Windows) se nepoužívá a nemění. **Instalace se správcem** (služba, kap. 6.14); síťová část běží
+  jako služba s nejmenšími nutnými právy, GUI a relace pod uživatelem.
+- Naslouchá se jen na portu apssh protokolu (výchozí 2022, vysoký); Defender Firewall potřebuje
+  pravidlo (přidá instalátor).
 - Repozitář `github.com/alchy/apssh` je **veřejný** – nic tajného do Gitu.
 - Pravidla `ithaca-lib` (rozhodnutí uživatele): vše, co sahá na OS, HW, síť a protokol, je
   abstrahované v `ithaca-lib`; porty a adaptéry; nejnižší vrstva v C (C11), výš C++20; cizí kód
@@ -152,14 +165,15 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 |---|---|---|
 | `net_port` / `net` | rozhraní a adresy IPv4/IPv6, identita sítě (MAC brány), upozornění na změnu sítě, naslouchání (wildcard / konkrétní adresy) a přijetí TCP s místní i vzdálenou adresou, normalizace adres (IPv4-mapped), test „adresa v prefixu“ | BSD sockety, `getifaddrs`, SystemConfiguration, směrovací tabulka |
 | `ssh_port` / `ssh` | SSH server (přijímající režim) i klient (volající režim, vlastní terminál); server **bez vlastní politiky**: klíče hostitele, handshake s termíny a stropy, ověření klíčem (ověřený podpis), pozdržení přihlášení (keyboard-interactive bez otázek s textem), kanály session (pty, shell, exec, env, signály, velikost okna se stropem), `direct-tcpip` (`-L`/`-D`), `tcpip-forward` (`-R`), agent, sftp s událostmi operací, explicitní seznam povolených požadavků, **virtuální cíle** (tunel na jméno jako `apssh-connect` obslouží aplikace v procesu). Rozhodnutí podle pravidel (povolené sítě, jméno, klíče, typy kanálů a požadavků) dělá `ssh` sám podle **pravidel v datech**, která mu aplikace pošle příkazem; jediné, na co čeká, je **schválení člověkem** – čekající žádost vystaví ve snímku stavu a odpověď dostane příkazem (kap. 5.5). | libssh (server API) nad mbedTLS |
-| `pki` | vlastní CA s kritickým omezením jmen a pathlen 0, vydání a obnova listového certifikátu, otisky, export | mbedTLS (X.509) |
-| `web` | TLS server nad libovolným proudem (i kanál SSH), malé HTTP, MJPEG (`multipart/x-mixed-replace`), pomůcky `Host`/`Origin`/cookie | mbedTLS (TLS), vlastní HTTP |
+| `pki` *(odloženo s webovým rozhraním)* | vlastní CA s kritickým omezením jmen a pathlen 0, vydání a obnova listového certifikátu, otisky, export | mbedTLS (X.509) |
+| `web` *(odloženo s webovým rozhraním)* | TLS server nad libovolným proudem (i kanál SSH), malé HTTP, MJPEG (`multipart/x-mixed-replace`), pomůcky `Host`/`Origin`/cookie | mbedTLS (TLS), vlastní HTTP |
 | `term` | emulátor terminálu: mřížka, scrollback, klíčové snímky pro přetáčení, pasivní (nic nevrací do pty); widget `TerminalView` ve `view` | libvterm |
 | `process` (rozšíření) | spuštění s pty, **zřeknutí odpovědnosti za oprávnění macOS** (relace nedědí oprávnění aplikace), skupiny procesů a jejich ukončení s kontrolou času startu, přihlašovací shell uživatele, potomci bez zděděných fd | `posix_spawn`, `openpty`, `responsibility_spawnattrs_setdisclaim`, `getpwuid` |
 | `screen_port` / `screen` | výčet displejů, zmenšené snímky JPEG, stav oprávnění, (volitelně) vyloučení oken vlastní aplikace | ScreenCaptureKit, ImageIO (ObjC++) |
 | `desktop` | ikonka v liště (stavy, blikání, menu), nativní plovoucí panel (všechny plochy), oznámení, `requestUserAttention`, spouštění po přihlášení, aktivní uživatel konzole, App Nap a zákaz uspání, klíčenka (podpis nastavení, ACL), ověření podpisu kódu, zámek jediné instance | AppKit, UserNotifications, ServiceManagement, Security, IOKit |
 | `secure` | apssh protokol a obal relay: Noise s předsdíleným klíčem (PSK) a prologem s id, rámce, odvozené podklíče, šifrování malých zpráv | mbedTLS |
-| `push` | port pro push služby: odeslání žádosti, příjem odpovědi; adaptér ntfy (HTTPS klient z `web`) | mbedTLS přes `web` |
+| `push` *(zatím ne – bez push)* | port pro push služby | – |
+| `tunnel` (nová) | žebříček transportů k relay (WebSocket/TLS, CONNECT přes systémovou proxy s ověřením OS, HTTP/2 a MASQUE, dlouhé dotazování na :80), rámování, keepalive, obnova relace, tolerance inspekce TLS (systémová důvěra, bez pinování) | WinHTTP/SSPI (Windows) · CFNetwork (macOS) pro proxy; TLS přes mbedTLS / systém |
 | `bridge` (nová) | multiplex „apssh bridge“ uvnitř SSH subsystému: proudy, priority, řízení toku, obousměrné otevírání, výměna nabídek a politik (kap. 6.7.2) | – (vlastní) |
 | `video_port` / `video` (nová) | HW kódování a dekódování H.264/HEVC, adaptivní tok | VideoToolbox · Media Foundation · záloha openh264 |
 | `input_port` / `input` (nová) | vkládání myši a klávesnice, převod rozložení, nouzová brzda | CGEvent (macOS) · `SendInput` (Windows) |
@@ -312,9 +326,8 @@ každou komponentu z kap. 5.3; komponenta bez nich není hotová.
 
 **První spuštění (průvodce):**
 1. V `~/Library/Application Support/apssh-connect/` (0700, soubory 0600; Windows
-   `%APPDATA%\apssh-connect\`, ACL jen uživatel) vznikne klíč hostitele ed25519,
-   vlastní CA (`pki`, omezení jmen na `apssh`, `localhost`, `127.0.0.1/32`, `::1/128`) a listový
-   certifikát (≤ 825 dní, automatická obnova); klíč pro podpis nastavení v klíčence (ACL jen apssh-connect).
+   `%APPDATA%\apssh-connect\`, ACL jen uživatel) vznikne klíč hostitele ed25519 (je-li k dispozici,
+   v Secure Enclave / TPM přes `crypto`); klíč pro podpis nastavení v klíčence (ACL jen apssh-connect).
 2. Import povolených klíčů z `~/.ssh/authorized_keys` (klíče s volbami se neimportují, GUI řekne
    proč) nebo vložení ručně; podporované i FIDO klíče (`sk-ssh-ed25519`).
 3. Přehled oprávnění macOS se stavem a tlačítkem do Nastavení systému: Nahrávání obrazovky (most:
@@ -344,24 +357,30 @@ dostanou SIGHUP zavřením pty; relace bez pty ukončí `process` ve své obsluz
 
 ### 6.2 Tok spojení
 
-1. **Přijetí TCP** (`net`). Aplikace spojení pustí jen když (a) místní adresa patří důvěryhodnému
-   rozhraní `en*`, (b) zdrojová adresa (po normalizaci) leží v jeho síti/prefixu, (c) seznam má
-   aktuální pořadové číslo sítě. Jinak okamžité zavření; v historii sloučený záznam „zahozeno“.
-   Strop souběžných neověřených spojení celkem i na IP (`ssh`).
-2. **Handshake** s termínem.
-3. **Jméno** musí být uživatel aplikace a aktivní uživatel konzole; jinak odmítnuto bez dialogu.
-4. **Klíč** z profilu s ověřeným podpisem; jen nabídnutý klíč dialog nespouští; `MaxAuthTries`.
-5. **Schválení uvnitř přihlášení – bez výjimky.** Po klíči `ssh` pozdrží přihlášení
+1. **Přijetí TCP na portu apssh protokolu** (`net`; přímo, nebo předané z řídicího spojení relay).
+   U přímého spojení musí rozhraní a zdroj vyhovět politice „odkud přijímat“ (kap. 6.3): u volby
+   *důvěryhodné sítě* (a) místní adresa patří důvěryhodnému rozhraní, (b) zdroj (po normalizaci) leží
+   v jeho síti/prefixu, (c) seznam má aktuální pořadové číslo sítě. Jinak okamžité zavření; v historii
+   sloučený záznam „zahozeno“. Strop souběžných neověřených spojení celkem i na IP.
+2. **apssh protokol** (`secure`): prolog s id zařízení, Noise s klíčem zařízení; neznámé nebo
+   odvolané id, cizí klíč → zavřít bez odpovědi.
+3. **SSH handshake** s termínem (uvnitř apssh protokolu).
+4. **Jméno** musí být uživatel aplikace a aktivní uživatel konzole; jinak odmítnuto bez dialogu.
+5. **Klíč** z profilu s ověřeným podpisem; jen nabídnutý klíč dialog nespouští; `MaxAuthTries`.
+6. **Schválení uvnitř přihlášení – bez výjimky** (lokálně, nebo ATAP, je-li zapnutý). Po klíči `ssh` pozdrží přihlášení
    (keyboard-interactive bez otázek) s textem `apssh: Čekám na schválení na Macu… kód 4821`.
    Dokud aplikace neodpoví, spojení není ověřené – protokol sám zakáže kanály i globální
    požadavky. Spike S1 ověří `BatchMode=yes`, git a VS Code; záloha: rozhodnutí po ověření,
    cokoli přijde před ním, spojení zavře.
-6. **Panel na Macu** (kap. 6.6): kód, IP a rozhraní/síť, uživatel, otisk a komentář klíče, verze
+7. **Panel na zařízení** (kap. 6.6): kód, IP a rozhraní/síť, uživatel, otisk a komentář klíče, verze
    klienta (escapovaná), reverzní DNS „neověřeno“, odpočet 60 s. Rozhodnutí vázané na náhodné id.
-   Zamítnutí, vypršení, zamčená obrazovka → `Permission denied`.
-7. **Přihlášeno.** Ikonka bliká, spojení v seznamu. Další kanály téhož spojení se neschvalují,
+   Zamítnutí nebo vypršení → `Permission denied`. **Zamčená obrazovka nebo nikdo neodpoví do N s:**
+   je-li zapnutý ATAP, žádost jde na `apssh-relay` (schválení TOTP přes `access-manager`, kap. 6.10.3,
+   limit 5–10 min);
+   jinak `Permission denied`.
+8. **Přihlášeno.** Ikonka bliká, spojení v seznamu. Další kanály téhož spojení se neschvalují,
    jsou vidět a jdou ukončit; profil se vynucuje u každého kanálu a požadavku.
-8. **Změna sítě během relace:** schválená spojení zůstávají, označená „síť už neaktivní“.
+9. **Změna sítě během relace:** schválená spojení zůstávají, označená „síť už neaktivní“.
 
 VS Code Remote-SSH: doporučit `remote.SSH.connectTimeout` 60+.
 
@@ -375,13 +394,14 @@ VS Code Remote-SSH: doporučit `remote.SSH.connectTimeout` 60+.
   k ní nabídne „Připnout bránu“ (uloží MAC). *(Rozhodnutí stavitele.)*
 - Počítají se rozhraní `en*`; `utun*`, `awdl`, `llw`, `bridge`, 169.254 ne.
 - **IPv6** (rozhodnutí uživatele): jen z prefixů důvěryhodné sítě (ULA, globální /64); `fe80::` ne.
-- **Port apssh protokolu** (varianta direct, kap. 6.10.1): samostatný, výchozí 2022, příjem jen
-  z důvěryhodných sítí / + VPN / ze všech rozhraní; vypnutý, dokud není přidané žádné zařízení.
+- **Port apssh protokolu = jediný vstup** (rozhodnutí uživatele: obyčejné SSH na :22 zrušeno):
+  výchozí 2022, lze změnit. **Odkud přijímat:** *jen důvěryhodné sítě* (výchozí) / *+ VPN* /
+  *všechna rozhraní* (přesměrovaný port). Spojení přes relay přicházejí řídicím spojením a tato
+  volba se na ně nevztahuje. Bez přidaného zařízení se nenaslouchá.
 - Localhost výchozí vypnuto; zapnutý = v panelu „místní nebo přeposlané, původ neznámý“.
 - **Změna sítě:** `net` ohlásí; aplikace okamžitě odmítá nová spojení, dokud nevyhodnotí novou síť.
-- **Port** (rozhodnutí uživatele): výchozí 22, lze změnit na vysoký. Port 22 → naslouchání na všech
-  adresách + filtr z kap. 6.2. Vysoký port → naslouchání jen na adresách důvěryhodných rozhraní,
-  při změně sítě znovu. Změna portu hned, běžící spojení zůstanou.
+- Naslouchání podle volby „odkud přijímat“ jen na adresách povolených rozhraní, při změně sítě
+  znovu. Změna portu hned, běžící spojení zůstanou.
 
 ### 6.4 Funkce SSH (vynucuje profil)
 
@@ -391,7 +411,7 @@ VS Code Remote-SSH: doporučit `remote.SSH.connectTimeout` 60+.
 | `exec` | přes shell `-c`; tím `scp`, `rsync`, `git` |
 | prostředí | `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `SSH_CONNECTION`, `SSH_CLIENT`, `SSH_TTY`; od klienta jen `LANG`, `LC_*` |
 | sftp | sftp server z `ssh` s událostmi operací (pro přepis) |
-| `-L`, `-D` | `direct-tcpip`; cíl `apssh` = webové rozhraní (kap. 6.7) |
+| `-L`, `-D` | `direct-tcpip` |
 | `-R` | jen 127.0.0.1, porty < 1024 ne, posluchače vidět v GUI |
 | `-A` | socket ve složce 0700, smazán po zavření kanálu |
 | keepalive, multiplexing | ano |
@@ -440,8 +460,8 @@ Politika mostu (kap. 6.7) je vázaná na protějšek a nastavuje se lokálně na
 ```
 ┌ apssh-connect ───────────────────────────────────────────────────────┐
 │ ● Naslouchá   síť „Domov“ (en0)                                       │
-│   IPv4 192.168.1.133:22  [ssh j@192.168.1.133]                        │
-│   IPv6 fd12:3456::1a2b:22 [ssh j@fd12:3456::1a2b]  hostitel SHA256:Xy… │
+│   IPv4 192.168.1.133:2022  [ssh mac]  (ProxyCommand apssh-connect)    │
+│   IPv6 fd12:3456::1a2b:2022            hostitel SHA256:Xy…            │
 ├─[Spojení]─[Historie]─[Profil]─[Sítě]─[Nastavení]─────────────────────┤
 │ ▼ 192.168.1.50  j  „macbook“  12:04      ┃ přepis: shell (120×32)     │
 │   ├ shell (pty)              ▶ přepis    ┃ j@mac ~ % ls               │
@@ -479,9 +499,10 @@ Politika mostu (kap. 6.7) je vázaná na protějšek a nastavuje se lokálně na
 - **Sítě**: seznam důvěryhodných sítí, aktuální síť, Přidat síť… (kap. 6.3).
 - **Zařízení**: klíče zařízení (apssh protokol), přidat / importovat / exportovat / odvolat, cesta
   (direct, relay), poslední použití (kap. 6.11).
-- **Relay**: adresa `apssh-relay`, klíč Macu (vrstva 1), stav řídicího spojení, push profil.
+- **Relay**: adresa `apssh-relay`, klíč zařízení pro relay (vrstva 1), stav řídicího spojení,
+  **Povolit apssh-relay Access Token Approval (ATAP)** – výchozí vypnuto (kap. 6.10.3).
 - **Nastavení → Mapování kláves** (placeholder, kap. 6.7.4).
-- **Nastavení**: naslouchání, port SSH, port apssh protokolu a odkud přijímat, localhost, webové rozhraní, displej, klíč hostitele (otisk,
+- **Nastavení**: naslouchání, port apssh protokolu a odkud přijímat, localhost, displej, klíč hostitele (otisk,
   `known_hosts`, přegenerovat s varováním), certifikát CA (otisk, stáhnout), oprávnění macOS se
   stavem, spouštění po přihlášení.
 
@@ -542,8 +563,7 @@ opakování**. RDP má také UDP transport.
 | QUIC datagramy (RFC 9221, Media over QUIC) | ~UDP | standardní řízení toku, migrace spojení, hole punching | knihovny (msquic, ngtcp2) chtějí TLS 1.3 z OpenSSL/quictls/Schannel – mimo mbedTLS a port `crypto` |
 | **Vlastní tenký UDP protokol** (jako Parsec, Moonlight) | **15–30 ms** | plná kontrola nad latencí, jen náš port `crypto`, malý | řízení toku a FEC děláme sami |
 
-**Návrh (rozhodnutí stavitele, k potvrzení uživatelem): vlastní tenký protokol „apssh media“ nad
-UDP.**
+**Rozhodnutí uživatele 2026-12-10: vlastní tenký protokol „apssh media“ nad UDP.**
 
 - **Klíče a šifrování jako WireGuard:** klíče média se odvodí (HKDF) z handshaku apssh protokolu
   téhož spojení; každý datagram = id kanálu + 64bit čítač (explicitní nonce) + ChaCha20-Poly1305
@@ -649,12 +669,11 @@ Požadavek uživatele: když jde přenášet zvuk, přenáší se i zvuk. Jde to
     indexace, zamykání Office souborů).
 - Odpojení spojení → svazek se odpojí (otevřené soubory dostanou chybu, ne zamrznutí).
 
-#### 6.7.8 Webové rozhraní (dřív 6.7)
+#### 6.7.8 Webové rozhraní (dřív 6.7) – vypuštěno z první fáze
 
-Sledování obrazovky v prohlížeči přes `ssh -L 8443:apssh:443` (emulovaný loopback, `web`, MJPEG)
-bylo rozhodnutí uživatele pro „jen sledování“. Nativní most ho nahrazuje; **otevřená otázka**
-(kap. 12): ponechat jako volitelný pohled bez instalace aplikace (např. z cizího počítače s `ssh`),
-nebo `web`/`pki`/MJPEG z první fáze vypustit. Do rozhodnutí zůstává popsané, ale mimo etapy M1–M3.
+Sledování obrazovky v prohlížeči přes `ssh -L 8443:apssh:443` (emulovaný loopback, `web`, `pki`,
+MJPEG) **je vypuštěné z první fáze** (rozhodnutí uživatele 2026-12-10); nahrazuje ho nativní most.
+Návrh zůstává v historii Gitu (v3–v6), kdyby se vracelo jako pohled bez aplikace.
 
 ### 6.8 Jediná instance
 
@@ -679,7 +698,6 @@ protokol obalu **apssh protokol**.
 |---|---|---|---|
 | **direct (device2device)** | zařízení → Mac přímo (LAN, VPN, přesměrovaný port) | apssh protokol + SSH | jen klíč zařízení (mezi zařízením a Macem) |
 | **device2relay** | zařízení → `apssh-relay` ← Mac, oba se připojují ven | obal relay + apssh protokol + SSH (+ TLS na nginx) | klíč zařízení + klíče relay pro zařízení i Mac |
-| (domácí LAN) | klient → Mac:22 v důvěryhodné síti | jen SSH | žádné navíc (kap. 6.2) |
 
 ```
 direct:       volající ════ apssh protokol (klíč zařízení) ═════════════════════► přijímající
@@ -722,7 +740,8 @@ vrstvy relay a bez kontejneru (rozhodnutí uživatele 2026-12-10).
 - **Kudy:** cokoli, co z zařízení dosáhne na Mac: domácí nebo jiná důvěryhodná LAN, VPN (`utun*`,
   např. WireGuard/Tailscale), přesměrovaný port na domácím routeru.
 - **Port apssh protokolu:** apssh-connect naslouchá na **samostatném portu** (výchozí 2022, vysoký, bez
-  rootu, bind na konkrétní adresy), odděleně od SSH :22. Na drátě není SSH banner, takže skener
+  rootu, bind na konkrétní adresy) – od v7 jediný vstup (obyčejné SSH na :22 zrušeno). Na drátě
+  není SSH banner, takže skener
   na tomto portu nepozná SSH; bez platného klíče zařízení spojení skončí po první zprávě
   handshaku. *(Rozhodnutí stavitele: samostatný port místo rozpoznávání protokolu podle prvních
   bajtů na :22 – jednodušší filtr a nezávislé vypnutí obyčejného SSH.)*
@@ -734,7 +753,8 @@ vrstvy relay a bez kontejneru (rozhodnutí uživatele 2026-12-10).
   vázaný do handshaku). Podle id apssh-connect vybere PSK; neznámé nebo odvolané id → zavřít bez odpovědi.
   Stejný prolog platí i uvnitř varianty device2relay.
 - **Schválení:** podle cesty. Spojení z důvěryhodné LAN → panel na Macu; z VPN nebo přesměrovaného
-  portu → podle push profilu (kap. 6.10.3), záloha panel na Macu.
+  portu → také panel na zařízení; když je zamčeno nebo nikdo neodpoví, ATAP (kap. 6.10.3), je-li
+  zapnutý.
 - **Klient:** `apssh-connect` jako `ProxyCommand`: `apssh-connect add domov --direct mac.local:2022`.
   Volitelně `--direct … --relay …` = nejdřív zkusit přímo (krátký časový limit), pak přes relay.
 
@@ -768,16 +788,44 @@ Relay **vydává vlastní symetrické klíče** (vrstva 1), které slouží jen 
   Noise, takže relay a `apssh-connect` (C++, mbedTLS) spolu mluví bez sdíleného kódu;
   `ithaca-lib` se na Linuxu stavět nemusí.
 
-#### 6.10.3 Schválení mimo LAN – push
+#### 6.10.3 Schválení: lokálně, nebo ATAP přes `apssh-relay` a `access-manager`
 
-- **Push profil** (požadavek uživatele) v Nastavení: jméno, typ, cílová adresa, přístup, **pro které
-  cesty platí** (důvěryhodná LAN, direct mimo LAN, device2relay). Pro domácí síť dál panel na Macu.
-  Push služba běží v kontejneru na serveru (typ se ještě upřesní; návrh ntfy). Varianta direct
-  push nepotřebuje, pokud stačí panel na Macu.
-- **Fáze 1 (rozhodnutí uživatele: začít B):** notifikace bez tajemství („žádost o připojení,
-  kód 4821“); schválení = opsání kódu do terminálu, kde se apssh-connect během přihlášení zeptá.
-- **Fáze 2 (A):** obsah notifikace šifrovaný klíčem zařízení, Povolit podepsané podpisovým klíčem
-  zařízení, Mac ověří; na zařízení malá webová aplikace (PWA).
+Rozhodnutí uživatele 2026-12-10 (místo push notifikací); identitu ověřuje
+[`access-manager`](https://github.com/alchy/access-manager) (naše komponenta, kterou `apssh-relay`
+používá).
+
+- **Výchozí: jen lokálně.** Spojení schválí uživatel panelem přímo na přijímajícím zařízení.
+  Když tam nikdo není (zamčená obrazovka, cesty), spojení se nenaváže.
+- **ATAP – apssh-relay Access Token Approval** (volba na zařízení *„Povolit apssh-relay Access
+  Token Approval“*, **výchozí vypnuto**): když je obrazovka zamčená nebo nikdo neodpoví panelu do
+  N s (výchozí 30 s), žádost jde na `apssh-relay`. Schválí ji uživatel na schvalovací stránce
+  relay **TOTP kódem z autentikátoru v telefonu**, který ověří `access-manager`. Bez zapnutého
+  ATAP se zařízení připojí **jen po lokálním schválení**.
+- **`access-manager`** (autentikátor a adresář skupin, TOTP, realmy podle FQDN): vrací **verdikt,
+  ne session** (`authenticate(user, {"totp": kód}, purpose="atap")` → `ok` + skupiny); relay je
+  v něm zaregistrovaná **aplikace s klíčem aplikace** (`Access.remote`, realm např.
+  `relay.autumnpartials.com`). Autorizaci (kdo smí schvalovat které zařízení) rozhoduje relay sám
+  podle párovací tabulky a skupin z verdiktu – `access-manager` ACL nedrží (jeho zásada).
+- **Registrace:** uživatel se zaregistruje v `access-manager` (spárování TOTP přes QR, párovací
+  token platí do prvního přihlášení) a na stránkách `apssh-relay` (přihlášení TOTP) zaregistruje
+  každé zařízení; zařízení dostane klíče pro relay (vrstva 1), které si importuje (kroky b, c, e).
+  Klíč zařízení pro apssh protokol (vrstva 2) **dál nikdy přes relay nejde**.
+- **Cesta žádosti:** přijímající zařízení drží s relay trvalé řídicí spojení (vrstva 1) a žádost
+  i odpověď jdou jím **okamžitě**; dotazování v pravidelných intervalech jen jako záloha, když
+  řídicí spojení není. Relay dál nevidí provoz – ten jde jiným kanálem (apssh protokol).
+- **Upozornění e-mailem (volitelné):** relay může poslat e-mail „žádost o připojení čeká“ s odkazem
+  na schvalovací stránku. **Odkaz sám nic neschválí** – stránka ukáže kód žádosti (např. 4821,
+  stejný vidí volající v terminálu), zařízení, IP a čas a schválí až **TOTP kód + Povolit** (POST).
+  Automatické otevření odkazu poštovním skenerem je tím neškodné.
+- **Limit pro ATAP:** 5–10 min; volající zatím čeká v přihlášení.
+- **Bezpečnost (uvedeno poctivě):** relay může spojení zablokovat; schválit ho může jen s platným
+  TOTP od uživatele, a ani pak se sám dovnitř nedostane – nemá klíč zařízení (vrstva 2) ani SSH
+  klíč. ATAP chrání proti ukradenému zařízení (zloděj má klíče, nemá telefon s TOTP). Zbývající
+  riziko: napadený relay **a** `access-manager` spolu s ukradeným zařízením; proto ATAP jen opt-in
+  a **fáze 2**: schválení podepsané klíčem uživatele (passkey / WebAuthn), které přijímající
+  zařízení ověří samo.
+- **Provoz:** `access-manager` běží jako samostatný kontejner (rootless podman, systemd, porty jen na
+  127.0.0.1 za nginx – sedí na `CONTAINER-RULEZ`), REST API 22000, konzole správy 22001.
 
 #### 6.10.4 Pozdější rozšíření: hole punching (direct přes NAT)
 
@@ -804,6 +852,53 @@ pakety na veřejnou adresu toho druhého a NATy je pustí jako odpověď.
   limitem, jinak device2relay). Nejdřív spike S8 (úspěšnost z mobilní sítě a z cizí Wi-Fi na
   domácí Mac, IPv4 i IPv6).
 
+#### 6.10.5 Průchod omezenými sítěmi: obě nohy přes 443 (a 80)
+
+Požadavek uživatele (2026-12-10), upřesněný: spojení přes `apssh-relay` musí projít **všude** –
+firemní síť, hotel, letiště, mobilní síť s omezeními, HTTP proxy. Proto **obě nohy** (volající →
+relay a přijímající → relay) jdou ven jako běžný webový provoz na **TCP 443**, jako nouzová cesta
+**TCP 80**; obsah je vždy uvnitř apssh protokolu (vrstva 2) a obalu relay (vrstva 1), takže ani
+proxy s inspekcí TLS nevidí nic než šifru.
+
+**Žebříček transportů** – `apssh-connect` zkouší souběžně (jako „happy eyeballs“), drží první
+funkční a na pozadí zkouší lepší; GUI ukazuje, kudy spojení jde:
+
+| # | Cesta | Pro co | Projde |
+|---|---|---|---|
+| 1 | direct: TCP + UDP :2022 (LAN, VPN, přesměrovaný port; později hole punching) | vše, media přes UDP | jen když je přijímající dosažitelný |
+| 2 | relay: **WebSocket přes TLS :443** („speciální GET“ = `GET` s `Upgrade: websocket`) + **UDP** pro apssh media | relace i media | běžné sítě |
+| 3 | relay: jen **TCP :443** – media jako rámce ve WebSocketu (záloha z kap. 6.7.3) | vše, vyšší latence | sítě, které blokují UDP |
+| 4 | relay přes **HTTP proxy**: `CONNECT relay:443` (systémové nastavení proxy, PAC/WPAD; ověření proxy přes OS – Windows WinHTTP/SSPI s NTLM/Kerberos, macOS CFNetwork) a uvnitř cesta 2/3 | vše | firemní sítě s povinnou proxy |
+| 5 | relay přes HTTP/2 nebo HTTP/3: **tunel v protokolu** – WebSocket přes HTTP/2 (rozšířený `CONNECT`, RFC 8441), UDP přes HTTP (MASQUE `CONNECT-UDP`, RFC 9298) pro media | vše, media i přes 443 | sítě/proxy, které pouštějí jen HTTP/2 nebo HTTP/3; podpora v nginx a knihovnách – spike S17 |
+| 6 | relay na **TCP :80**: WebSocket bez TLS, nebo **dlouhé dotazování** (streamovaný `GET` dolů, `POST` po kouscích nahoru), když průhledná proxy WebSocket rozbije | vše, nejpomalejší | téměř všude; obsah je dál šifrovaný Noise, chybí jen TLS obal |
+
+- **Dešifrování TLS po cestě je v pořádku (požadavek uživatele).** Vnější TLS je jen dopravní
+  obal; důvěra stojí na vnitřním protokolu (obal relay = Noise s klíčem relay, apssh protokol =
+  Noise s klíčem zařízení, SSH s klíčem hostitele). Proxy s inspekcí TLS (firemní MITM s vlastní
+  kořenovou CA) proto obsah nevidí a nic nezfalšuje – nejvýš spojení zablokuje. Důsledky:
+  - vnější TLS se ověřuje proti **systémovému úložišti důvěry** (tam firemní CA bývá), **žádné
+    pinování** certifikátu relay na vnější vrstvě; když ověření selže, `apssh-connect` nabídne
+    pokračovat („vnější TLS neověřené – vnitřní protokol ověřený, otisk relay sedí“) a zapíše to
+    do historie; relay stejně ověří klíč vrstvy 1 a zařízení apssh protokol;
+  - proxy smí měnit hlavičky, bufferovat odpovědi, přerušit dlouhé spojení nebo omezit velikost
+    rámce → malé rámce, keepalive, rychlé znovupřipojení a **obnovení relace** (token relace ve
+    vnitřním protokolu; relace na přijímajícím běží dál, volající se vrátí do stejné relace);
+  - inspekce vidí jen metadata: jméno relay (SNI/Host), velikosti a časy.
+- **Kde to žije:** žebříček transportů, rámování, obnova relace a obal relay jsou **protokol
+  `ithaca-lib`** – nová komponenta `tunnel` (port + adaptéry: WebSocket přes TLS, CONNECT přes
+  systémovou proxy, HTTP/2 / MASQUE, dlouhé dotazování) nad `net`, `crypto` a `secure`;
+  `apssh-connect` ji používá v obou režimech. Formát v `docs/protocols/apssh-tunnel.md` s číslem
+  verze; `apssh-relay` (libovolná implementace) se proti němu testuje zlatými vektory.
+- **Relay strana:** nginx na 443 (TLS, HTTP/1.1 + HTTP/2, později HTTP/3 kvůli MASQUE) a 80;
+  WebSocket i dlouhé dotazování vedou do `apssh-relay`. UDP port pro media je navíc, ne podmínka.
+- **Přijímající** drží řídicí spojení stejným žebříčkem – za restriktivní sítí také jen přes 443.
+- **Vzhled provozu:** standardní TLS 1.3 a HTTP; bez maskování a domain frontingu (nesnažíme se
+  obcházet zákazy, jen projít běžnými omezeními portů a proxy).
+- **Výkon:** cesty 3–6 nesou media přes TCP → latence obrazu stoupá (head-of-line blocking); GUI
+  ukáže „omezená síť – obraz přes TCP“.
+- Spike S17: průchod firemní proxy (CONNECT s ověřením NTLM/Kerberos), proxy s inspekcí TLS,
+  WebSocket přes HTTP/2 a MASQUE v nginx, dlouhé dotazování na :80, měření latence každé cesty.
+
 ### 6.11 Klíče zařízení (apssh protokol, vrstva 2)
 
 Preference uživatele (2026-12-10): symetrické klíče, které obalí komunikaci mezi zdrojem
@@ -817,7 +912,7 @@ Preference uživatele (2026-12-10): symetrické klíče, které obalí komunikac
   na obrazovce. Seznam zařízení, cesty, které zařízení používá (direct / relay), poslední použití,
   **odvolání** jedním klikem (klíč přestane platit okamžitě).
 - **Předání klíče je na uživateli** (rozhodnutí uživatele 2026-12-10), vždy **mimo síť a mimo
-  relay**: např. USB. apssh-connect klíč nikdy neposílá sítí, přes relay ani push. `apssh-connect` klíč
+  relay**: např. USB. apssh-connect klíč nikdy neposílá sítí ani přes relay. `apssh-connect` klíč
   načte ze souboru (`apssh-connect import <soubor>`), uloží ho s právy 0600 a soubor na USB nabídne
   smazat.
 - **Protokol:** Noise s předsdíleným klíčem `Noise_NNpsk0_25519_ChaChaPoly_SHA256`, prolog
@@ -825,8 +920,8 @@ Preference uživatele (2026-12-10): symetrické klíče, které obalí komunikac
   dává forward secrecy. Uvnitř obalu běží nezměněné SSH. Bez PSK se nedá navázat ani vydávat za
   Mac. Rámce: délka + šifrovaný blok (Noise transport, max. 65535 B). Popis v
   `docs/protocols/apssh-protocol.md` s číslem verze.
-- **Odvozené podklíče** (HKDF) z jednoho PSK: obal tunelu, šifrování push notifikací (fáze 2),
-  párování podpisového klíče zařízení.
+- **Odvozené podklíče** (HKDF) z jednoho PSK: obal tunelu, klíče apssh media, párování podpisového
+  klíče zařízení.
 - **Volající režim a běžné SSH klienty:** `ssh`, git ani VS Code obal neumí, proto
   `apssh-connect call <profil>` slouží jako `ProxyCommand`
   (`ssh -o ProxyCommand="apssh-connect call domov" j@mac`) – obslouží vrstvu 2 vždy a vrstvu 1
@@ -870,11 +965,11 @@ uživatele – jen číst, citovat ID). Služba `<s>` = `apssh-relay`.
 | Obraz (IMG-1…6) | `FROM python:3.12-slim`, uživatel uid 1000, strhnout suid/sgid, `HEALTHCHECK` na `/healthz`, naslouchá na `0.0.0.0` uvnitř; v obraze jen kód, žádné klíče ani konfigurace |
 | Build (BLD-1…4) | `relay/deploy/container-build-apssh-relay.sh` jako účet služby, `--format docker`, jedno spuštění pod `--userns keep-id:uid=1000,gid=1000` |
 | Běh (RUN-1…10) | vše v `/usr/local/bin/apssh-relay-container` (`container-run-apssh-relay.sh`), `--help`, default → env → flag, fail-fast před `rm -f`, publikace jen `127.0.0.1:<port>`, `--init --rm --stop-timeout 15`, `--cap-drop ALL`, `no-new-privileges`, `--read-only` + `/tmp` tmpfs `noexec`, datový mount `nosuid,nodev,noexec` |
-| Síť (NET-1, 2) | pasta s publikací na 127.0.0.1, **bez** `map-host-loopback` (relay nic na hostiteli nepotřebuje, ven nevolá); zdůvodnění v komentáři wrapperu |
+| Síť (NET-1, 2) | pasta s publikací na 127.0.0.1 (TCP) a **UDP port pro apssh media** (přeposílání šifrovaných datagramů); kvůli ATAP relay **odesílá e-mail přes SMTP hostitele** → `map-host-loopback` jen na port SMTP, zdůvodnění v komentáři wrapperu (k ověření proti NET-2) |
 | Proxy (PXY-1…8) | veřejný vstup jen přes hostitelský nginx: **TLS na nginx**, uvnitř WebSocket na `127.0.0.1`; v proudu WebSocketu je obal vrstvy 1, takže nginx po sundání TLS vidí jen šifru. `X-Real-IP $remote_addr`, bezpečnostní hlavičky v server bloku, `limit_req` na navázání spojení (PXY-8), WebSocket upgrade a dlouhé `proxy_read_timeout` |
 | Logy (LOG-1, 2) | `k8s-file` do `$HOME/logs/apssh-relay.log`; logují se jen metadata (id účastníka, čas, délka, objem), nikdy obsah |
 | systemd (SVC-1…8) | `apssh-relay-container.service` podle skeletu (0644, bez `NoNewPrivileges`, `RestrictSUIDSGID`, `Delegate`, `cgroupfs`, `SuccessExitStatus=143`) |
-| Tajemství (CFG-1…4) | klíče vrstvy 1 a párovací tabulka v datovém mountu `0600` (CFG-2 b), nikdy v env, obraze ani gitu; fail-fast na chybějící úložiště klíčů |
+| Tajemství (CFG-1…4) | klíče vrstvy 1, klíč aplikace pro `access-manager`, registrace zařízení a párovací tabulka v datovém mountu `0600` (CFG-2 b), přihlašovací údaje SMTP jako tajemství podmana, nikdy v env, obraze ani gitu; fail-fast na chybějící úložiště klíčů |
 | Hostitel (HST-1…6) | `container-install-apssh-relay.sh`: vlastní účet `apssh-relay` (`nologin`, bez sudoers), vlastní nepřekrývající se subuid/subgid, linger; vhost nginx s certifikátem |
 | SELinux (SEL) | datový mount jen tohoto kontejneru → `:Z` |
 | IPC, SEG | N/A (žádný socket se sousedy, žádné vzorky) |
@@ -887,8 +982,37 @@ uživatele – jen číst, citovat ID). Služba `<s>` = `apssh-relay`.
   a omezování, ne k rozhodování o přístupu (to dělá klíč vrstvy 1).
 - **Kroky vlastníka** (zápisy do `/etc`, `systemctl`, DNS, certifikát): připravíme skripty, uživatel
   je spustí sám.
-- Push služba (fáze 1) bude samostatný kontejner s vlastním účtem (HST-4), podle stejných pravidel;
-  typ služby se ještě upřesní.
+- **Webové stránky relay** (registrace zařízení, stažení klíčů vrstvy 1, schvalovací stránka ATAP)
+  běží ve stejném kontejneru za nginx; přihlášení a schválení TOTP přes `access-manager` (relay je
+  jeho aplikace s klíčem aplikace v tajemství podmana), CSRF, omezování pokusů. Správa z příkazové řádky (`apssh-relay keys …`) zůstává pro správce.
+
+### 6.14 Služba a agent: zamčená obrazovka, UAC, okna správce
+
+Rozhodnutí uživatele 2026-12-10: **služba hned** – most má ovládat i zamčenou / přihlašovací
+obrazovku, dialogy UAC a okna spuštěná jako správce. To jeden proces v relaci uživatele neumí,
+proto se `apssh-connect` dělí na tři části s oddělenými právy:
+
+| Část | Běží jako | Dělá | Nedělá |
+|---|---|---|---|
+| **služba** `apssh-connect-svc` | Windows služba (LocalSystem, později virtuální účet, kde to jde) · macOS LaunchDaemon (root) | naslouchání a apssh protokol, spojení s relay, spouštění agentů do správné relace / plochy, předání spojení agentovi | GUI, politika uživatele, obsah relací (jen přeposílá) |
+| **agent v relaci** | uživatel (Windows `CreateProcessAsUser` do aktivní relace; macOS LaunchAgent) | GUI, schvalovací panel, politika, SSH server, shell, most (obrazovka, vstup, schránka, složky, zvuk) | nic s právy správce |
+| **agent zabezpečené plochy** | Windows: SYSTEM na ploše Winlogon (UAC, zamčená obrazovka) · macOS: LaunchAgent s `LimitLoadToSessionType = LoginWindow` | jen snímání obrazovky a vkládání vstupu, když je zamčeno nebo běží UAC | shell, soubory, schránka, politika |
+
+- **Kdo schvaluje, když je zamčeno:** u zamčené obrazovky nemá panel kdo odkliknout → **ATAP**
+  (kap. 6.10.3), pokud je zapnutý; jinak se spojení nenaváže. Odemčení počítače dělá uživatel
+  přes most sám (zadá heslo na zamykací obrazovce) – apssh-connect hesla nezná a neukládá.
+- **Komunikace služba ↔ agent:** místní socket / pojmenovaná roura s kontrolou identity druhé
+  strany (PID, uživatel, podpis kódu); služba nepřijímá od agenta nic kromě definovaných zpráv.
+- **Dopad napadení (poctivě):** služba běží s nejvyššími právy – chyba v ní (hlavně v apssh
+  protokolu a příjmu spojení, které služba zpracovává) = celý počítač. Proto: služba je co
+  nejmenší, parsování SSH a mostu dělá až agent uživatele, služba po přijetí jen ověří apssh
+  protokol a předá proud; fuzzing apssh protokolu je podmínka vydání.
+- **Instalace:** se správcem (instalátor MSI / pkg), služba a agenti podepsaní; odinstalace
+  vše odstraní. Jediná instance platí pro agenta v relaci (kap. 6.8).
+- **Windows UIPI:** agent v relaci do oken správce neklikne → když je popředí okno správce,
+  vstup převezme agent zabezpečené plochy / pomocník se zvýšenými právy (spike S16).
+- Spike S16: snímání a vstup na ploše Winlogon a v UAC, macOS přihlašovací okno (ScreenCaptureKit
+  a CGEvent v LoginWindow kontextu), předávání spojení služba → agent.
 
 ## 7. Sestavení
 
@@ -917,13 +1041,12 @@ apssh/
 - **ithaca-lib** (testy u komponent, `testkit`): `net` (normalizace, prefixy, výběr rozhraní),
   `ssh` se skutečným `/usr/bin/ssh` na náhodném portu (příkazy schválit/zamítnout, vypršení;
   `ssh -N -L`, `-R`, sftp před schválením nic nezpůsobí; shell, exec, `scp`, `sftp`, `rsync`,
-  `-L`, `-R`, `-D`, `-A`, `BatchMode=yes`; stropy; virtuální cíl), `pki` (omezení jmen, platnost),
-  `secure` (zlaté vektory Noise PSK s prologem, interop s Pythonem `apssh_wire`, odmítnutí
-  neznámého id a cizího PSK), `web` (`Host`/`Origin`/token), `term` (zlaté snímky obrazovky), `process` (fd v relaci, skupiny,
+  `-L`, `-R`, `-D`, `-A`, `BatchMode=yes`; stropy; virtuální cíl),   `secure` (zlaté vektory Noise PSK s prologem, interop s Pythonem `apssh_wire`, odmítnutí
+  neznámého id a cizího PSK), `term` (zlaté snímky obrazovky), `process` (fd v relaci, skupiny,
   zřeknutí odpovědnosti).
 - **apssh**: politika nad falešnými službami (schvalování, profil, sítě, maskování ECHO, stropy);
   stránky přes `testkit` (`RecordingUi`); end-to-end se skutečnou knihovnou a `/usr/bin/ssh`:
-  doma (:22), **direct** (`ssh -o ProxyCommand="apssh-connect …"` na port apssh protokolu)
+  doma (port 2022), **direct** (`ssh -o ProxyCommand="apssh-connect …"` na port apssh protokolu)
   a **device2relay** (relay v kontejneru na localhostu).
 - **relay a `apssh-connect`** (pytest): `apssh_wire`, párování, odvolání, typy souborů s klíči,
   relay nikdy nepřijme klíč typu `device-e2e`.
@@ -941,6 +1064,8 @@ apssh/
 | S6 | apssh protokol: C (mbedTLS, `secure`) ↔ Python (`noiseprotocol`) si rozumí včetně prologu | opravit podle zlatých vektorů |
 | S7 | WebSocket přes nginx: dlouhé spojení, keepalive, `limit_req` | upravit nastavení nginx |
 | S11 | Offload krypta: PSA ovladač mbedTLS nad CryptoKit a CNG, klíč hostitele v Secure Enclave / TPM | zůstat u softwarového mbedTLS |
+| S17 | Průchod sítěmi: CONNECT přes firemní proxy s NTLM/Kerberos, proxy s inspekcí TLS, WebSocket přes HTTP/2 (RFC 8441), MASQUE CONNECT-UDP, dlouhé dotazování na :80, latence každé cesty | zůstat u WebSocketu přes 443 a CONNECT |
+| S16 | Služba a agenti: snímání a vstup na ploše Winlogon / v UAC, macOS přihlašovací okno, předání spojení služba → agent | bez zamčené obrazovky, jen UAC v odemčené relaci |
 | S15 | Zvuk: snímání systémového zvuku (ScreenCaptureKit, WASAPI loopback), Opus 10 ms, synchronizace s obrazem, celková latence | vyšší buffer / jen bez synchronizace |
 | S12 | Mapování složek: FSKit vs. WebDAV (macOS), WinFsp vs. ProjFS vs. WebDAV (Windows) – výkon, licence, Finder/Průzkumník, zámky Office | WebDAV na obou |
 | S13 | Obrazovka přes most: HW kódování, latence LAN vs. relay, vstup myši pod 50 ms v LAN | snížit rozlišení / snímky, později QUIC |
@@ -972,7 +1097,7 @@ apssh/
 
 - Připojení odkudkoli přes vlastního prostředníka (`Mac → server ← zařízení`), služby v kontejneru
   nesmí vidět obsah; schválení push notifikací – fáze 1 kód v terminálu, fáze 2 šifrovaná
-  a podepsaná schválení; export symetrických klíčů zařízení, které obalí spojení.
+  a podepsaná schválení (v7: místo push ATAP přes relay a access-manager, TOTP); export symetrických klíčů zařízení, které obalí spojení.
 - Jednotné jméno **apssh** (Autumn Partials SSH): `apssh-relay` (ne router ani gateway – „brána“
   už znamená výchozí bránu sítě v identitě důvěryhodné sítě), `apssh-connect`, apssh protokol.
 - **Jedna aplikace `apssh-connect`**, režim volající / přijímající, symetrické; relace v nativním
@@ -1004,6 +1129,20 @@ apssh/
   bezpečné výchozí (obrazovka a ovládání *zeptat se*, schránka a složky vypnuto); nouzová brzda.
 - Webové rozhraní (dřív 6.7) je mimo etapy M1–M3, dokud se nerozhodne (kap. 12).
 - MIDI přes most zatím odloženo.
+- **v7 – rozhodnutí k otevřeným otázkám (2026-12-10):**
+  - přenos obrazu, zvuku a vstupu: vlastní UDP **apssh media** (potvrzeno);
+  - webové rozhraní obrazovky (`web`, `pki`, MJPEG) vypuštěno z první fáze;
+  - **služba hned** – služba + agenti pro zamčenou obrazovku, UAC a okna správce (kap. 6.14);
+  - mapování složek na Windows vybere spike S12;
+  - **obyčejné SSH na :22 zrušeno** – jediný vstup je apssh protokol; SSH zůstává jádrem uvnitř;
+  - **bez push** – schválení lokálně na zařízení, nebo **ATAP** (apssh-relay Access Token Approval:
+    registrace uživatele a zařízení, schválení TOTP ověřeným v `access-manager`, e-mail jen jako
+    upozornění); volba na zařízení,
+    výchozí vypnuto (kap. 6.10.3);
+  - hole punching po M3 spolu s apssh media;
+  - mikrofon k protějšku odložen.
+  - **průchod omezenými sítěmi**: obě nohy k relay přes 443 (nouzově 80) – WebSocket, CONNECT
+    přes HTTP proxy, tunel v HTTP/2 a HTTP/3, dlouhé dotazování (kap. 6.10.5).
 - Zvuk se přenáší s obrazem (rozhodnutí uživatele): systémový zvuk bez ovladače, Opus v apssh
   media, politika jako u obrazovky; mikrofon opačně zatím ne.
 - Obraz a vstup s nízkou latencí: vlastní UDP protokol „apssh media“ (WireGuard-style šifrování
@@ -1018,23 +1157,13 @@ apssh/
 
 ## 12. Otevřené otázky
 
-- **Obyčejné SSH v domácí LAN:** ponechat (git, VS Code bez `ProxyCommand`), nebo i doma vždy
-  apssh protokol a :22 zrušit? Návrh: ponechat, jde vypnout v Nastavení.
-- **Hole punching** (direct i za NATem na obou stranách, `apssh-relay` jen jako zprostředkovatel
-  adres): jako pozdější rozšíření varianty direct s pádem na device2relay; vyžaduje UDP transport
-  pod apssh protokolem (kap. 6.10.4).
-- **Push služba:** typ (návrh ntfy na vlastním serveru).
-- **Linux a Android** později: porty `ithaca-lib` jsou připravené, chybí adaptéry. Telefon jako
-  přijímající má malý smysl (shell, sftp) a OS omezuje běh na pozadí.
-- **Mikrofon k protějšku:** vyžaduje virtuální zvukové zařízení (ovladač) na druhé straně – chceme?
+- **Linux a Android** později: porty `ithaca-lib` jsou připravené, chybí adaptéry.
 - **Mapování kláves** (placeholder v Nastavení): výchozí profily Mac ↔ PC, co se zachytává,
   fyzické kódy vs. znaky, české rozložení.
-- **Protokol obrazu:** potvrdit vlastní UDP „apssh media“ (návrh), nebo QUIC datagramy / WebRTC?
-  Relay pak potřebuje i UDP port.
-- **Webové rozhraní obrazovky** (prohlížeč přes `ssh -L`): ponechat jako pohled bez aplikace,
-  nebo vypustit `web`/`pki`/MJPEG? Návrh: vypustit z první fáze.
-- **Licence WinFsp** pro mapování disků na Windows (GPLv3 s výjimkou) vs. ProjFS / WebDAV (S12).
-- **Přihlašovací a zamčená obrazovka, UAC:** přijímající režim běží jen v přihlášené relaci
-  uživatele (ne jako služba), stejně jako na Macu. Pro most to znamená: zamčenou obrazovku, UAC
-  (zabezpečená plocha) a okna správce nejde ovládat. Stačí, nebo přidat pomocnou službu (Windows
-  služba v relaci SYSTEM / macOS LaunchDaemon)? Služba výrazně zvyšuje dopad napadení.
+- **ATAP fáze 2:** čím podepsat schválení, aby ho relay nezfalšoval (passkey / WebAuthn na
+  telefonu, podpisový klíč uživatele registrovaný na přijímajícím zařízení).
+- **Relay a NET-2 v `CONTAINER-RULEZ`:** relay volá `access-manager` (127.0.0.1 za proxy), volitelně
+  odesílá upozornění e-mailem přes SMTP hostitele
+  a kvůli apssh media potřebuje UDP port – ověřit proti pravidlům hostitele.
+
+Rozhodnuté otázky z v6 jsou v kap. 10 (v7).
