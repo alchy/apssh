@@ -1,6 +1,11 @@
 # apssh – SSH server se schvalováním v GUI (návrh)
 
-Stav: návrh v3 k finálnímu schválení, 2026-12-10. Zapracovaná nezávislá review
+**apssh = Autumn Partials SSH.** Jednotné jméno pro všechny části: aplikace `apssh`, prostředník
+`apssh-relay`, klient `apssh-connect`, protokol obalu **apssh protokol**.
+
+Stav: návrh v4 k finálnímu schválení, 2026-12-10. v4 = koncept uživatele se dvěma variantami
+spojení mimo LAN (direct device2device a device2relay, kap. 6.10) a jednotné pojmenování apssh.
+Zapracovaná nezávislá review
 (`2026-12-10-apssh-review.md`), rozhodnutí uživatele k nim a přesun sítě a SSH protokolu do
 `ithaca-lib` (adaptér libssh + mbedTLS).
 
@@ -14,6 +19,9 @@ Chci se na svůj Mac dostat přes SSH, ale pod vlastní kontrolou:
 - SSH server umí **běžné věci jako obecně používaný SSH server** (shell, příkazy, tunely,
   sftp/scp, …);
 - přes SSH jde **sledovat obrazovku Macu** v prohlížeči;
+- mimo domácí síť **dvě varianty** (kap. 6.10): **direct** – zařízení se připojí na Mac napřímo
+  obalené apssh protokolem s klíčem, který si zařízení a Mac předají mezi sebou; **device2relay** –
+  přes vlastního prostředníka `apssh-relay`, který obsah nikdy nevidí;
 - **celá konfigurace je v GUI**;
 - aplikace je **abstrakce nad síťovou vrstvou a protokolem**: v kódu `apssh` je princip
   (schvalování, profil, důvěra, přepisy, GUI), ne IPv4/IPv6 ani SSH; podpora pro síť, protokol
@@ -36,7 +44,8 @@ Výsledkem je malá aplikace pro macOS (`apssh.app`).
 - Psaní do relace z GUI; ovládání Macu myší a klávesnicí (obrazovka je v první fázi jen sledování).
 - Přihlášení heslem; jiný uživatel než ten, pod kterým aplikace běží; profily jiných uživatelů
   (profily podle klíče = možné pozdější rozšíření).
-- X11, `ssh -w`, certifikáty OpenSSH. Windows (CMake zůstává multiplatformní, ověřuje se macOS).
+- X11, `ssh -w`, certifikáty OpenSSH. Cíl (`apssh`) jinde než na macOS (CMake zůstává
+  multiplatformní, ověřuje se macOS); zdroj (`apssh-connect`) běží všude (kap. 6.10).
 - Běh bez GUI (bez aplikace neběží server – neměl by kdo schvalovat).
 
 **Antycíle (selhání, i kdyby to „fungovalo“)**
@@ -129,7 +138,7 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 | `process` (rozšíření) | spuštění s pty, **zřeknutí odpovědnosti za oprávnění macOS** (relace nedědí oprávnění aplikace), skupiny procesů a jejich ukončení s kontrolou času startu, přihlašovací shell uživatele, potomci bez zděděných fd | `posix_spawn`, `openpty`, `responsibility_spawnattrs_setdisclaim`, `getpwuid` |
 | `screen_port` / `screen` | výčet displejů, zmenšené snímky JPEG, stav oprávnění, (volitelně) vyloučení oken vlastní aplikace | ScreenCaptureKit, ImageIO (ObjC++) |
 | `desktop` | ikonka v liště (stavy, blikání, menu), nativní plovoucí panel (všechny plochy), oznámení, `requestUserAttention`, spouštění po přihlášení, aktivní uživatel konzole, App Nap a zákaz uspání, klíčenka (podpis nastavení, ACL), ověření podpisu kódu, zámek jediné instance | AppKit, UserNotifications, ServiceManagement, Security, IOKit |
-| `secure` | obal spojení s předsdíleným klíčem (Noise PSK), odvozené podklíče, šifrování malých zpráv | mbedTLS |
+| `secure` | apssh protokol a obal relay: Noise s předsdíleným klíčem (PSK) a prologem s id, rámce, odvozené podklíče, šifrování malých zpráv | mbedTLS |
 | `push` | port pro push služby: odeslání žádosti, příjem odpovědi; adaptér ntfy (HTTPS klient z `web`) | mbedTLS přes `web` |
 | `gui` (rozšíření) | běh smyčky při skrytém okně, rozsahy písma Mono (rámečky, bloky, braille) | SDL, ObjC++ |
 
@@ -249,7 +258,8 @@ každou komponentu z kap. 5.3; komponenta bez nich není hotová.
 2. Načtení nastavení a ověření jeho podpisu; změna mimo GUI → výstraha se seznamem změn.
 3. Aplikace běží pod aktivním uživatelem konzole? Jinak SSH nespustí.
 4. Ověření podpisu vlastního balíčku (`desktop`).
-5. Start služeb `net` a `ssh`; `ssh` nenaslouchá, dokud aplikace nepředá profil a povolené sítě.
+5. Start služeb `net`, `ssh` a `secure`; nic nenaslouchá, dokud aplikace nepředá profil, povolené
+   sítě a seznam klíčů zařízení.
 6. `net` ohlásí rozhraní, adresy a identitu sítě.
 7. Důvěryhodná síť → naslouchání (kap. 6.3); neznámá → nenaslouchá, okno i menu ukáže „Neznámá
    síť – nenaslouchám [Důvěřovat této síti]“.
@@ -296,6 +306,8 @@ VS Code Remote-SSH: doporučit `remote.SSH.connectTimeout` 60+.
   k ní nabídne „Připnout bránu“ (uloží MAC). *(Rozhodnutí stavitele.)*
 - Počítají se rozhraní `en*`; `utun*`, `awdl`, `llw`, `bridge`, 169.254 ne.
 - **IPv6** (rozhodnutí uživatele): jen z prefixů důvěryhodné sítě (ULA, globální /64); `fe80::` ne.
+- **Port apssh protokolu** (varianta direct, kap. 6.10.1): samostatný, výchozí 2022, příjem jen
+  z důvěryhodných sítí / + VPN / ze všech rozhraní; vypnutý, dokud není přidané žádné zařízení.
 - Localhost výchozí vypnuto; zapnutý = v panelu „místní nebo přeposlané, původ neznámý“.
 - **Změna sítě:** `net` ohlásí; aplikace okamžitě odmítá nová spojení, dokud nevyhodnotí novou síť.
 - **Port** (rozhodnutí uživatele): výchozí 22, lze změnit na vysoký. Port 22 → naslouchání na všech
@@ -382,7 +394,10 @@ Co profil nepovoluje, `ssh` odmítne jako OpenSSH s vypnutou volbou (`administra
   Machine, retence).
 - **Historie**: zahozená (sloučená), zamítnutá, schválená a ukončená spojení.
 - **Sítě**: seznam důvěryhodných sítí, aktuální síť, Přidat síť… (kap. 6.3).
-- **Nastavení**: naslouchání, port, localhost, webové rozhraní, displej, klíč hostitele (otisk,
+- **Zařízení**: klíče zařízení (apssh protokol), přidat / importovat / exportovat / odvolat, cesta
+  (direct, relay), poslední použití (kap. 6.11).
+- **Relay**: adresa `apssh-relay`, klíč Macu (vrstva 1), stav řídicího spojení, push profil.
+- **Nastavení**: naslouchání, port SSH, port apssh protokolu a odkud přijímat, localhost, webové rozhraní, displej, klíč hostitele (otisk,
   `known_hosts`, přegenerovat s varováním), certifikát CA (otisk, stáhnout), oprávnění macOS se
   stavem, spouštění po přihlášení.
 
@@ -412,98 +427,193 @@ Rozhodnutí uživatele: odhalovat zásahy + dokumentovat. Nastavení podepsané 
 změna mimo GUI → výstraha. Ověření podpisu vlastního balíčku. Dokumentace: **schválení = plný
 přístup k účtu `j`**; ochrana zásah odhalí, nezastaví.
 
-### 6.10 Připojení odkudkoli přes vlastního prostředníka (relay)
+### 6.10 Připojení mimo domácí LAN: dvě varianty
 
-Požadavek uživatele (2026-12-10): Mac je za NATem, uživatel chce relace spouštět z telefonu nebo PC
-odkudkoli. Cesta vede přes jeho server (`mail.autumnpartials.com`); Mac i zařízení se připojují
-**ven** na server, server jen spojuje: `Mac → kontejner ← telefon | PC`.
+Požadavek uživatele (2026-12-10): relace spouštět z telefonu nebo PC i mimo domácí síť. Koncept
+uživatele (diagram `apssh-concept`) má dvě varianty a všechno se jmenuje jednotně **apssh**
+(Autumn Partials SSH): aplikace `apssh`, prostředník `apssh-relay`, klient `apssh-connect`,
+protokol obalu **apssh protokol**.
 
-**Princip (rozhodnutí uživatele): kontejner nikdy nevidí obsah komunikace, je jen proxy.** Kontejner
-navíc **vydává vlastní symetrické klíče**, které slouží pro komunikaci s kontejnerem.
+| Varianta | Cesta | Vrstvy na drátě | Klíče, které si účastníci předají |
+|---|---|---|---|
+| **direct (device2device)** | zařízení → Mac přímo (LAN, VPN, přesměrovaný port) | apssh protokol + SSH | jen klíč zařízení (mezi zařízením a Macem) |
+| **device2relay** | zařízení → `apssh-relay` ← Mac, oba se připojují ven | obal relay + apssh protokol + SSH (+ TLS na nginx) | klíč zařízení + klíče relay pro zařízení i Mac |
+| (domácí LAN) | klient → Mac:22 v důvěryhodné síti | jen SSH | žádné navíc (kap. 6.2) |
 
 ```
-zařízení ══ vrstva 1: obal klíčem KONTEJNERU ══► apssh-relay (kontejner) ◄══ vrstva 1 ══ Mac (apssh)
-   └──────── vrstva 2: obal klíčem ZAŘÍZENÍ od apssh (od konce ke konci) ────────┘
-   └──────── vrstva 3: SSH (od konce ke konci) ──────────────────────────────────┘
+direct:       zařízení ════ apssh protokol (klíč zařízení) ═════════════════════► Mac (apssh)
+                 └──────── SSH ─────────────────────────────────────────────────────┘
+
+device2relay: zařízení ══ obal relay ══► apssh-relay ◄══ obal relay ══ Mac (apssh)
+                 └──────── apssh protokol (klíč zařízení, od konce ke konci) ───────┘
+                 └──────── SSH (od konce ke konci) ─────────────────────────────────┘
 ```
 
-- **Vrstva 1 – klíč kontejneru** (k čemu: kdo smí na proxy): kontejner vydá klíč pro Mac a pro každé
-  zařízení (export do souboru, předání na uživateli, mimo síť). Obal Noise s předsdíleným klíčem
-  mezi účastníkem a kontejnerem. Kontejner podle něj ověří, kdo se připojuje, a podle párovací
-  tabulky (které zařízení smí ke kterému Macu) spojí proudy. Cizí bez klíče se ke proxy vůbec
-  nedostane. Klíč jde v kontejneru odvolat.
-- **Vrstva 2 – klíč zařízení od apssh** (kap. 6.11): obal od konce ke konci mezi zařízením a Macem.
-  Kontejner ho nezná, takže vrstvu 1 rozbalí a pod ní vidí jen šifrovaný proud.
-- **Vrstva 3 – SSH** beze změny (klíč hostitele, ověření klíčem, profil, schválení, přepis).
-- **Kontejner = vlastní program `apssh-relay`** (místo OpenSSH): přijímá spojení přes nginx (kap. 6.12), drží
-  řídicí spojení s Macem; když se přihlásí zařízení, oznámí to Macu řídicím spojením, Mac otevře
-  nové odchozí spojení se značkou relace a kontejner oba proudy spojí (bez vlastního multiplexu).
-  Nemá žádné klíče vrstvy 2 ani 3. Správa klíčů kontejneru (vydat, exportovat, odvolat, párování)
-  přes jeho vlastní příkazovou řádku v kontejneru.
-- **apssh na Macu** drží řídicí spojení s kontejnerem a obnovuje ho; každé spárované spojení předá
-  serverové části jako nové spojení. Pro apssh je prostředník další typ důvěryhodné sítě.
-- **Co kontejner vidí:** metadata (kdo podle klíče vrstvy 1, kdy, jak dlouho, objem, IP), nic
-  z obsahu. Napadený kontejner nemůže číst ani se vydávat za Mac (nemá klíč vrstvy 2), může jen
-  spojení zablokovat.
-- **Kontejner se staví podle pravidel hostitele** `CONTAINER-RULEZ` (kap. 6.12): `apssh-relay` je
+**Symetrie (upřesnění uživatele 2026-12-10):** na každé straně může být **telefon, PC nebo Mac**
+(v konceptu oba konce „MAC/PC/LINUX“). Role se určuje pro každé spojení zvlášť:
+
+- **zdroj** – kdo se připojuje: `apssh-connect` + běžný SSH klient;
+- **cíl** – kam se připojuje: běží na něm `apssh` (SSH server se schválením, přepisem, profilem).
+
+Jedno zařízení může být zdrojem i cílem (Mac → PC i PC → Mac). apssh protokol, `apssh-relay`
+a `apssh-connect` jsou na platformě nezávislé. **Cílem je v první fázi Mac** (`apssh.app`,
+adaptéry `ithaca-lib` pro macOS); cíl na Linuxu a Windows = doplnit adaptéry `ithaca-lib` (porty jsou
+multiplatformní), cíl na telefonu je otevřená otázka (kap. 12). Ve zbytku textu „Mac“ = cíl,
+„zařízení“ = zdroj; **klíč zařízení patří páru zdroj ↔ cíl** a párovací tabulka relay páruje
+účastníky obecně (kdo smí ke komu), ne jen zařízení → Mac.
+
+**Pojmenování vrstev** (dřív „vrstva 1/2/3“, čísla zůstávají jako zkratka):
+
+- **vrstva 1 – obal relay (device2relay):** kdo smí na `apssh-relay`. Klíč vydává relay.
+  Jen ve variantě device2relay.
+- **vrstva 2 – apssh protokol (device2device):** obal od konce ke konci mezi zařízením a Macem,
+  klíč zařízení vydává apssh (kap. 6.11). V obou variantách stejný – zařízení i Mac mluví stejným
+  protokolem, ať je mezi nimi relay, nebo ne.
+- **vrstva 3 – SSH** beze změny (klíč hostitele, ověření klíčem, profil, schválení, přepis).
+
+#### 6.10.1 Varianta direct (device2device)
+
+Zařízení a Mac si mezi sebou předají jen **klíč zařízení** (vrstva 2) a spojí se napřímo, bez
+vrstvy relay a bez kontejneru (rozhodnutí uživatele 2026-12-10).
+
+- **Kudy:** cokoli, co z zařízení dosáhne na Mac: domácí nebo jiná důvěryhodná LAN, VPN (`utun*`,
+  např. WireGuard/Tailscale), přesměrovaný port na domácím routeru.
+- **Port apssh protokolu:** apssh naslouchá na **samostatném portu** (výchozí 2022, vysoký, bez
+  rootu, bind na konkrétní adresy), odděleně od SSH :22. Na drátě není SSH banner, takže skener
+  na tomto portu nepozná SSH; bez platného klíče zařízení spojení skončí po první zprávě
+  handshaku. *(Rozhodnutí stavitele: samostatný port místo rozpoznávání protokolu podle prvních
+  bajtů na :22 – jednodušší filtr a nezávislé vypnutí obyčejného SSH.)*
+- **Odkud přijímat** (Nastavení, port apssh protokolu): *jen důvěryhodné sítě* (výchozí) /
+  *důvěryhodné sítě + VPN rozhraní* / *všechna rozhraní* (pro přesměrovaný port). Protože vstup
+  ověřuje klíč zařízení ještě před SSH, je širší příjem bezpečný víc než u :22; GUI u volby
+  „všechna rozhraní“ ukáže varování, že port je vidět z internetu.
+- **Výběr klíče:** spojení začíná otevřeným prologem `apssh/1` + **id zařízení** (Noise prolog,
+  vázaný do handshaku). Podle id apssh vybere PSK; neznámé nebo odvolané id → zavřít bez odpovědi.
+  Stejný prolog platí i uvnitř varianty device2relay.
+- **Schválení:** podle cesty. Spojení z důvěryhodné LAN → panel na Macu; z VPN nebo přesměrovaného
+  portu → podle push profilu (kap. 6.10.3), záloha panel na Macu.
+- **Klient:** `apssh-connect` jako `ProxyCommand`: `apssh-connect add domov --direct mac.local:2022`.
+  Volitelně `--direct … --relay …` = nejdřív zkusit přímo (krátký časový limit), pak přes relay.
+
+#### 6.10.2 Varianta device2relay
+
+Mac je za NATem, cesta vede přes server uživatele (`mail.autumnpartials.com`); Mac i zařízení se
+připojují **ven** na server, server jen spojuje: `Mac → apssh-relay ← telefon | PC`.
+
+**Princip (rozhodnutí uživatele): `apssh-relay` nikdy nevidí obsah komunikace, je jen proxy.**
+Relay **vydává vlastní symetrické klíče** (vrstva 1), které slouží jen pro komunikaci s relay.
+
+- **Vrstva 1 – obal relay:** relay vydá klíč pro Mac a pro každé zařízení (export do souboru,
+  předání na uživateli, mimo síť). Obal Noise s předsdíleným klíčem mezi účastníkem a relay. Relay
+  podle něj ověří, kdo se připojuje, a podle párovací tabulky (které zařízení smí ke kterému
+  Macu) spojí proudy. Cizí bez klíče se k relay vůbec nedostane. Klíč jde v relay odvolat.
+- **Vrstva 2 – apssh protokol:** stejný jako u varianty direct. Relay ho nezná, takže vrstvu 1
+  rozbalí a pod ní vidí jen šifrovaný proud.
+- **`apssh-relay` = vlastní program** (místo OpenSSH): přijímá spojení přes nginx (kap. 6.13),
+  drží řídicí spojení s Macem; když se přihlásí zařízení, oznámí to Macu řídicím spojením, Mac
+  otevře nové odchozí spojení se značkou relace a relay oba proudy spojí (bez vlastního
+  multiplexu). Nemá žádné klíče vrstvy 2 ani 3. Správa klíčů relay (vydat, exportovat, odvolat,
+  párování) přes jeho vlastní příkazovou řádku v kontejneru.
+- **apssh na Macu** drží řídicí spojení s relay a obnovuje ho; každé spárované spojení předá
+  serverové části jako nové spojení. Pro apssh je relay další typ sítě („Odkudkoli“).
+- **Co relay vidí:** metadata (kdo podle klíče vrstvy 1, id zařízení z prologu vrstvy 2, kdy, jak
+  dlouho, objem, IP), nic z obsahu. Napadený relay nemůže číst ani se vydávat za Mac (nemá klíč
+  vrstvy 2), může jen spojení zablokovat.
+- **Kontejner se staví podle pravidel hostitele** `CONTAINER-RULEZ` (kap. 6.13): `apssh-relay` je
   malý program v Pythonu (základ obrazu `python:3.12-slim`, IMG-1) v repozitáři `apssh`, složka
   `relay/`. Protokol obalu je standardní Noise, takže Python v kontejneru a C (mbedTLS) v apssh
   a `apssh-connect` spolu mluví bez sdíleného kódu; `ithaca-lib` se na Linuxu stavět nemusí.
-- **Schválení push notifikací** (požadavek uživatele): push profil v Nastavení (jméno, typ, cílová
-  adresa, přístup, pro které sítě platí). Pro domácí síť dál panel na Macu, pro prostředníka push.
-  Push služba běží také v kontejneru (typ se ještě upřesní; návrh ntfy).
-  - **Fáze 1 (rozhodnutí uživatele: začít B):** notifikace bez tajemství („žádost o připojení,
-    kód 4821“); schválení = opsání kódu do terminálu, kde se apssh během přihlášení zeptá.
-  - **Fáze 2 (A):** obsah notifikace šifrovaný klíčem zařízení, Povolit podepsané podpisovým klíčem
-    zařízení, Mac ověří; na zařízení malá webová aplikace (PWA).
 
-### 6.11 Export symetrických klíčů zařízení (obal spojení)
+#### 6.10.3 Schválení mimo LAN – push
 
-Preference uživatele (2026-12-10): apssh umí **exportovat symetrické klíče**, které obalí komunikaci
-mezi zdrojem (zařízení) a cílem (Mac), takže prostředník nevidí nic než šifrovaný proud.
+- **Push profil** (požadavek uživatele) v Nastavení: jméno, typ, cílová adresa, přístup, **pro které
+  cesty platí** (důvěryhodná LAN, direct mimo LAN, device2relay). Pro domácí síť dál panel na Macu.
+  Push služba běží v kontejneru na serveru (typ se ještě upřesní; návrh ntfy). Varianta direct
+  push nepotřebuje, pokud stačí panel na Macu.
+- **Fáze 1 (rozhodnutí uživatele: začít B):** notifikace bez tajemství („žádost o připojení,
+  kód 4821“); schválení = opsání kódu do terminálu, kde se apssh během přihlášení zeptá.
+- **Fáze 2 (A):** obsah notifikace šifrovaný klíčem zařízení, Povolit podepsané podpisovým klíčem
+  zařízení, Mac ověří; na zařízení malá webová aplikace (PWA).
 
-- **Klíč na zařízení:** v GUI „Zařízení → Přidat zařízení“ vytvoří apssh pro každé zařízení vlastní
-  256bitový klíč (PSK) a id zařízení. **Export do souboru** (např. na USB disk), volitelně
-  zašifrovaného heslem; pro pohodlí i QR kód na obrazovce. Seznam zařízení, poslední použití,
+#### 6.10.4 Pozdější rozšíření: hole punching (direct přes NAT)
+
+Varianta direct dnes potřebuje, aby zařízení na Mac dosáhlo (LAN, VPN, přesměrovaný port). Hole
+punching by umožnil direct i tehdy, když jsou **oba konce za NATem**: `apssh-relay` jen
+zprostředkuje adresy (řídicím spojením, které Mac už drží), pak se oba konce pokusí naráz poslat
+pakety na veřejnou adresu toho druhého a NATy je pustí jako odpověď.
+
+- **Spolehlivost:** závisí na typu NAT, ne na protokolu. Domácí routery s mapováním nezávislým
+  na cíli (endpoint-independent) projdou většinou; **symetrický NAT** (mapování podle cíle, časté
+  u CGNAT mobilních operátorů a firemních sítí) prostý hole punching rozbije – je-li symetrický
+  na obou stranách, prakticky nefunguje. Měření Ford a kol. (USENIX 2005): UDP prošlo u ~82 %
+  NAT, TCP jen u ~64 %. Proto ho každé řešení (Tailscale/DERP, WebRTC/TURN) používá **jen jako
+  pokus s pádem na relay** – u nás na device2relay.
+- **IPv6** NAT nemá, ale stavové firewally ano; souběžné otevření spojení tam obvykle projde,
+  takže je-li IPv6 na obou koncích, je šance vysoká.
+- **Cena:** spolehlivý hole punching je přes UDP, takže pod apssh protokol patří spolehlivý
+  proudový transport nad UDP (QUIC – další cizí knihovna v `ithaca-lib` a v Pythonu), udržování
+  mapování NAT (keepalive po desítkách sekund), výměna kandidátů adres přes relay (relay vidí
+  IP adresy, ty ale vidí už dnes).
+- **Bezpečnost se nemění:** obsah dál chrání apssh protokol (klíč zařízení) a SSH; relay se
+  dozví jen adresy a že se pokus konal.
+- **Návrh:** samostatná etapa po M3 (`apssh-connect --direct auto`: pokus o hole punching s krátkým
+  limitem, jinak device2relay). Nejdřív spike S8 (úspěšnost z mobilní sítě a z cizí Wi-Fi na
+  domácí Mac, IPv4 i IPv6).
+
+### 6.11 Klíče zařízení (apssh protokol, vrstva 2)
+
+Preference uživatele (2026-12-10): symetrické klíče, které obalí komunikaci mezi zdrojem
+(zařízení) a cílem (Mac); zařízení a Mac si je **předají mezi sebou**, nikdo třetí je nevidí.
+
+- **Vznik klíče – oba směry:** v GUI „Zařízení → Přidat zařízení“ vytvoří apssh pro zařízení
+  256bitový klíč (PSK) a id a **exportuje** ho (krok a). Nebo opačně: `apssh-connect keygen`
+  vytvoří klíč na zařízení a apssh ho **importuje** (krok a′). Výsledek je stejný: týž klíč na obou
+  koncích, porovnatelný otiskem.
+- **Export do souboru** (např. na USB disk), volitelně zašifrovaného heslem; pro pohodlí i QR kód
+  na obrazovce. Seznam zařízení, cesty, které zařízení používá (direct / relay), poslední použití,
   **odvolání** jedním klikem (klíč přestane platit okamžitě).
-- **Předání klíče je na uživateli** (rozhodnutí uživatele 2026-12-10), vždy **mimo prostředníka**:
-  např. export na USB a nahrání do zařízení. apssh klíč nikdy neposílá sítí, přes prostředníka
-  ani push. `apssh-connect` klíč načte ze souboru (`apssh-connect import <soubor>`), uloží ho
-  s právy 0600 a soubor na USB nabídne smazat.
-- **Obal:** protokol Noise v režimu s předsdíleným klíčem (např. `Noise_NNpsk0_25519_ChaChaPoly_SHA256`):
-  PSK slouží jako vzájemné ověření, efemérní výměna klíčů dává forward secrecy i u obalu. Uvnitř
-  obalu běží nezměněné SSH. Bez PSK se nedá navázat ani vydávat za Mac.
+- **Předání klíče je na uživateli** (rozhodnutí uživatele 2026-12-10), vždy **mimo síť a mimo
+  relay**: např. USB. apssh klíč nikdy neposílá sítí, přes relay ani push. `apssh-connect` klíč
+  načte ze souboru (`apssh-connect import <soubor>`), uloží ho s právy 0600 a soubor na USB nabídne
+  smazat.
+- **Protokol:** Noise s předsdíleným klíčem `Noise_NNpsk0_25519_ChaChaPoly_SHA256`, prolog
+  `apssh/1` + id zařízení (kap. 6.10.1): PSK slouží jako vzájemné ověření, efemérní výměna klíčů
+  dává forward secrecy. Uvnitř obalu běží nezměněné SSH. Bez PSK se nedá navázat ani vydávat za
+  Mac. Rámce: délka + šifrovaný blok (Noise transport, max. 65535 B). Popis v
+  `docs/protocols/apssh-protocol.md` s číslem verze.
 - **Odvozené podklíče** (HKDF) z jednoho PSK: obal tunelu, šifrování push notifikací (fáze 2),
   párování podpisového klíče zařízení.
 - **Klient:** běžné SSH aplikace obal neumí. Malý program `apssh-connect` v **Pythonu** jako
-  `ProxyCommand` (`ssh -o ProxyCommand="apssh-connect domov" j@mac`); obsluhuje vrstvy 1 a 2.
-  Sdílí protokolový modul `relay/apssh_wire/` s kontejnerem, takže na straně serveru a klienta je
-  jedna implementace a apssh (C, `ithaca-lib` `secure`) se proti ní testuje (spike S6). Běží na
-  macOS, Linuxu, Windows i v Termuxu na Androidu; `ithaca-lib` se mimo macOS stavět nemusí.
-  (Rozhodnutí stavitele 2026-12-10.)
+  `ProxyCommand` (`ssh -o ProxyCommand="apssh-connect domov" j@mac`); obsluhuje vrstvu 2 vždy
+  a vrstvu 1 jen u cesty přes relay. Sdílí protokolový modul `relay/apssh_wire/` s relay, takže na
+  straně serveru a klienta je jedna implementace a apssh (C, `ithaca-lib` `secure`) se proti ní
+  testuje (spike S6). Běží na macOS, Linuxu, Windows i v Termuxu na Androidu. (Rozhodnutí
+  stavitele 2026-12-10.)
 - **Kde to žije:** na Macu je mechanismus obalu (Noise nad mbedTLS: X25519, ChaCha20-Poly1305,
-  SHA-256, HKDF) nová komponenta `ithaca-lib` `secure`; kdo má jaký klíč, export, odvolání a QR je
-  princip v `apssh`. Kontejner a `apssh-connect`: Python `noiseprotocol` nad `cryptography`.
+  SHA-256, HKDF) nová komponenta `ithaca-lib` `secure`; kdo má jaký klíč, export, import, odvolání
+  a QR je princip v `apssh`. Relay a `apssh-connect`: Python `noiseprotocol` nad `cryptography`.
 
-### 6.12 Klíče pro spojení přes prostředníka – kdo co exportuje a importuje
+### 6.12 Klíče – kdo co exportuje a importuje
 
-Postup uživatele (2026-12-10), doplněný o krok na zařízení:
+Postup uživatele (2026-12-10), doplněný o krok na zařízení a o variantu direct:
 
-| Krok | Kdo vydává | Klíč | Kam ho uživatel nahraje |
+| Krok | Kdo | Klíč | Varianta |
 |---|---|---|---|
-| a | **apssh** – export | klíč zařízení (vrstva 2) | do zařízení (`apssh-connect import`) |
-| b | **kontejner** – export | klíč pro zařízení (vrstva 1) a klíč pro Mac (vrstva 1) | zařízení / apssh |
-| c | **apssh** – import | klíč Macu pro kontejner (vrstva 1, z kroku b) | – |
-| d | **kontejner** – import (volitelné) | klíč vytvořený jinde, např. v apssh | – |
-| e | **zařízení** – import | oba klíče zařízení (z a, z b) | – |
+| a | **apssh** – export | klíč zařízení (vrstva 2) | direct i device2relay |
+| a′ | **apssh** – import (místo a) | klíč zařízení vytvořený `apssh-connect keygen` | direct i device2relay |
+| b | **relay** – export | klíč pro zařízení (vrstva 1) a klíč pro Mac (vrstva 1) | jen device2relay |
+| c | **apssh** – import | klíč Macu pro relay (vrstva 1, z kroku b) | jen device2relay |
+| d | **relay** – import (volitelné, místo b) | klíč vrstvy 1 vytvořený jinde, např. v apssh | jen device2relay |
+| e | **zařízení** – import | klíč zařízení (z a); u relay navíc klíč vrstvy 1 (z b) | direct: jen a · relay: a + b |
 
-- Kontejner své klíče vrstvy 1 vydává sám (b), takže krok **d** je jen druhá cesta pro toho, kdo
-  chce klíč vrstvy 1 vytvořit jinde; kontejner pak klíč nevydává, ale přijme.
-- **Klíč vrstvy 2 kontejner nikdy nedostane** – ani importem; `apssh-relay import` přijímá jen
-  soubor typu „vrstva 1“ (typ je v hlavičce souboru a kontejner jiný odmítne).
-- Každý soubor s klíčem nese typ, id účastníka a otisk; apssh i kontejner ukazují otisk, aby šlo
-  porovnat, že na obou koncích je týž klíč. Předání souborů je na uživateli (např. USB), nikdy přes
-  prostředníka.
+- **Direct = jen a (nebo a′) a e.** Zařízení a Mac si vymění jediný klíč a víc nic.
+- Relay své klíče vrstvy 1 vydává sám (b), takže krok **d** je jen druhá cesta pro toho, kdo
+  chce klíč vrstvy 1 vytvořit jinde; relay pak klíč nevydává, ale přijme.
+- **Klíč vrstvy 2 relay nikdy nedostane** – ani importem; `apssh-relay import` přijímá jen
+  soubor typu `relay-access` (typ je v hlavičce souboru a relay jiný odmítne).
+- Každý soubor s klíčem nese typ (`device-e2e` / `relay-access`), id účastníka a otisk; obě strany
+  ukazují otisk, aby šlo porovnat, že na obou koncích je týž klíč. Předání souborů je na uživateli
+  (např. USB), nikdy přes síť.
 
 ### 6.13 Kontejner `apssh-relay` podle `CONTAINER-RULEZ`
 
@@ -559,10 +669,15 @@ apssh/
   `ssh` se skutečným `/usr/bin/ssh` na náhodném portu (příkazy schválit/zamítnout, vypršení;
   `ssh -N -L`, `-R`, sftp před schválením nic nezpůsobí; shell, exec, `scp`, `sftp`, `rsync`,
   `-L`, `-R`, `-D`, `-A`, `BatchMode=yes`; stropy; virtuální cíl), `pki` (omezení jmen, platnost),
-  `web` (`Host`/`Origin`/token), `term` (zlaté snímky obrazovky), `process` (fd v relaci, skupiny,
+  `secure` (zlaté vektory Noise PSK s prologem, interop s Pythonem `apssh_wire`, odmítnutí
+  neznámého id a cizího PSK), `web` (`Host`/`Origin`/token), `term` (zlaté snímky obrazovky), `process` (fd v relaci, skupiny,
   zřeknutí odpovědnosti).
 - **apssh**: politika nad falešnými službami (schvalování, profil, sítě, maskování ECHO, stropy);
-  stránky přes `testkit` (`RecordingUi`); end-to-end se skutečnou knihovnou a `/usr/bin/ssh`.
+  stránky přes `testkit` (`RecordingUi`); end-to-end se skutečnou knihovnou a `/usr/bin/ssh`:
+  doma (:22), **direct** (`ssh -o ProxyCommand="apssh-connect …"` na port apssh protokolu)
+  a **device2relay** (relay v kontejneru na localhostu).
+- **relay a `apssh-connect`** (pytest): `apssh_wire`, párování, odvolání, typy souborů s klíči,
+  relay nikdy nepřijme klíč typu `device-e2e`.
 - **Ruční prohlídka** okna, ikonky, panelu a sledování obrazovky.
 
 ### Spiky před stavbou
@@ -574,6 +689,9 @@ apssh/
 | S3 | Místní podpisový certifikát: oprávnění přežijí přeložení | Apple Development |
 | S4 | libssh + mbedTLS: přeložit z `3rd-party` přes CMake knihovny, server s `direct-tcpip`, `tcpip-forward`, agent, sftp | doplnit ručně / zvážit jiný adaptér |
 | S5 | Zřeknutí odpovědnosti – shell z apssh nemá jeho oprávnění | snímání v pomocném procesu |
+| S6 | apssh protokol: C (mbedTLS, `secure`) ↔ Python (`noiseprotocol`) si rozumí včetně prologu | opravit podle zlatých vektorů |
+| S7 | WebSocket přes nginx: dlouhé spojení, keepalive, `limit_req` | upravit nastavení nginx |
+| S8 | (později) Hole punching z mobilní sítě a cizí Wi-Fi na domácí Mac, IPv4 i IPv6 | zůstat u device2relay |
 
 ## 9. Co je na stavitelovi
 
@@ -599,6 +717,11 @@ apssh/
 - Připojení odkudkoli přes vlastního prostředníka (`Mac → server ← zařízení`), služby v kontejneru
   nesmí vidět obsah; schválení push notifikací – fáze 1 kód v terminálu, fáze 2 šifrovaná
   a podepsaná schválení; export symetrických klíčů zařízení, které obalí spojení.
+- Jednotné jméno **apssh** (Autumn Partials SSH): `apssh-relay` (ne router ani gateway – „brána“
+  už znamená výchozí bránu sítě v identitě důvěryhodné sítě), `apssh-connect`, apssh protokol.
+- Symetrie: na obou stranách telefon, PC nebo Mac; role zdroj / cíl podle spojení.
+- Dvě varianty mimo LAN: **direct (device2device)** – zařízení a Mac si mezi sebou předají jen
+  klíč zařízení, vrstva relay se nepoužije; **device2relay** – navíc klíče relay (vrstva 1).
 
 ## 11. Rozhodnutí stavitele (k připomínkám)
 
@@ -611,3 +734,22 @@ apssh/
 - Ručně přidaná síť bez MAC brány = „jen podle rozsahu“, s nabídkou připnout bránu při prvním
   připojení.
 - Výchozí obrazovka: hlavní displej.
+- Varianta direct na **samostatném portu** (výchozí 2022) místo rozpoznávání protokolu na :22;
+  příjem výchozí jen z důvěryhodných sítí.
+- Prolog apssh protokolu nese id zařízení v otevřené podobě (Mac podle něj vybere PSK); relay
+  ho vidí jako metadata.
+- Klíč zařízení jde vytvořit na obou stranách (export z apssh, nebo `apssh-connect keygen`
+  a import do apssh).
+- `apssh-connect` umí `--direct` a `--relay` současně: nejdřív přímo, pak přes relay.
+
+## 12. Otevřené otázky
+
+- **Obyčejné SSH v domácí LAN:** ponechat (git, VS Code bez `ProxyCommand`), nebo i doma vždy
+  apssh protokol a :22 zrušit? Návrh: ponechat, jde vypnout v Nastavení.
+- **Hole punching** (direct i za NATem na obou stranách, `apssh-relay` jen jako zprostředkovatel
+  adres): jako pozdější rozšíření varianty direct s pádem na device2relay; vyžaduje UDP transport
+  pod apssh protokolem (kap. 6.10.4).
+- **Push služba:** typ (návrh ntfy na vlastním serveru).
+- **Klient na Androidu:** Termux s OpenSSH a `apssh-connect`; běžné SSH aplikace obal neumí.
+- **Cíl i na jiných platformách** (symetrie, kap. 6.10): pořadí Linux → Windows → telefon? Na
+  telefonu jako cíli chybí většina smyslu (shell, sftp) a OS omezuje běh na pozadí.

@@ -3,6 +3,10 @@
 Dvě nezávislá review návrhu `2026-12-10-apssh-design.md`: architektura/proveditelnost a bezpečnost.
 Níže roztříděno: co se do návrhu zapracuje, a co rozhoduje uživatel.
 
+> **Poznámka (v4):** review se týká verze v2 se serverem v Go a rourou JSON ke GUI. Body 4–6, 9, 18,
+> 19 a 21 zmiňují Go (`x/crypto`, `go mod vendor`, stdin) – v návrhu v3/v4 jsou nahrazené adaptérem
+> libssh + mbedTLS v `ithaca-lib` (jeden proces, snímky a příkazy); věcná podstata nálezů platí dál.
+
 ## A. Zapracuje se do návrhu (technické opravy)
 
 | # | Nález | Úprava návrhu |
