@@ -107,4 +107,10 @@ je v [design.md](design.md); starší znění návrhu v `docs/archive/`.
   profily `strict` / `standard` / `minimal` / `custom`; vždy zapnutá spodní hranice (identita
   v čipu, šifrování od konce ke konci, podepsaný seznam zařízení); služba může vyžadovat minimum;
   uživatel může jen zpřísnit. apssh vzdálený přístup = `strict`, chat = `standard`.
+- U: služba `apssh-relay` je v průvodci **předvyplněná a lze ji změnit**.
+- U: aplikace umí **hledání v LAN** (hlavně pro chat) – zařízení se najdou a spárují; **místní
+  režim bez služby** (párování a chat i bez účtu a internetu); viditelnost pro párování **jen na
+  pokyn, 2 minuty**. S: DNS-SD / mDNS + UDP multicast, párování krátkým kódem se závazkem
+  (jako Bluetooth / ZRTP), měnící se identifikátory pro spárované, vzdálený přístup (`strict`)
+  místní režim nepoužívá.
 

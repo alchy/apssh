@@ -54,6 +54,10 @@ Stav: v9 k finálnímu schválení, 2026-12-10.
 
 - **Služba** = nasazení serveru protokolu (realm, např. `example.org`); dnes jedna, adresy jsou ale
   od začátku ve tvaru **`uživatel@služba`**, aby šla později přidat federace bez změny protokolu.
+- **Výběr služby při nastavení:** adresa `apssh-relay` je v průvodci **předvyplněná** výchozí službou
+  zabudovanou v aplikaci (skutečná adresa v neveřejné konfiguraci sestavení) a **lze ji změnit** na
+  vlastní server. Při zadání se služba ověří (verze protokolu, realm, otisk certifikátu k potvrzení).
+  Změna služby později = nová registrace (účet patří ke službě); místní kontakty (A12) zůstávají.
 - **Uživatel** = účet u služby, svázaný při registraci s **e-mailovou adresou nebo unikátním id**
   (služba přidělí neměnné interní id `u_…`; e-mail je přihlašovací jméno a dá se změnit).
   Druhý faktor uživatele: TOTP v `access-manager`.
@@ -212,6 +216,35 @@ skutečné HTTPS/WebSocket, nic se nepřestrojuje. Malé rámce, keepalive, obno
 s jednou službou **řídicí spojení** (žádosti, zprávy, přítomnost); telefony úsporně (probouzení
 push od Apple / Google až s telefony – nese jen „probuď se“, bez obsahu).
 
+## A12. Místní síť: hledání a párování v LAN
+
+Požadavek uživatele (2026-12-10), hlavně pro chat: zařízení ve stejné LAN se **najdou** a spárují.
+
+- **Hledání:** zařízení se ohlásí v LAN přes **DNS-SD / mDNS** (služba `_apssh._tcp`; macOS Bonjour,
+  Windows 10+ systémové API), záloha **UDP multicast**. Komponenta `ithaca-lib` `discovery`.
+- **Viditelnost jen na pokyn (rozhodnutí uživatele):** pro nové párování je zařízení vidět jen po
+  „Hledat v okolí“ / „Být vidět“ a **jen 2 minuty**; ohlášení nese dočasný náhodný identifikátor
+  a jméno, které uživatel zvolil – žádný otisk ani adresu účtu.
+- **Párování s krátkým kódem:** vybereš protějšek → zařízení si vymění klíče (ECDH; nejdřív závazek
+  ke klíči, pak jeho odhalení – útočník v LAN si nemůže klíč „dopočítat“ ke kódu) → **obě ukážou
+  stejný kód** (6 číslic nebo 4 emoji, odvozený z výměny) → porovnáte a potvrdíte na obou.
+  Jiný kód = někdo uprostřed → zrušit. (Princip jako číselné porovnání u Bluetooth / ZRTP.)
+- **Výsledek:** stejný účet → přidání **vlastního zařízení** (kód nahrazuje porovnání otisku, 2FA
+  podle profilu); jiný uživatel → **přítel (kontakt)**.
+- **Místní režim bez služby (rozhodnutí uživatele):** párování a chat fungují i **bez účtu
+  a bez internetu** – identita = jen klíč zařízení v čipu, kontakt platí místně a spojení jde přímo
+  v LAN (port 2022). 2FA v místním režimu není (není kdo by ověřil TOTP). Když se obě strany
+  později registrují u služby, kontakt se **povýší** (obě zařízení podepíšou vazbu místní identity
+  na účet) a funguje i mimo LAN.
+- **Kdo smí místní režim:** jen aplikace s profilem, který to dovolí – vestavěný chat (`standard`)
+  ano; vzdálený přístup apssh (`strict`) vyžaduje účet u služby (2FA).
+- **Spárovaná zařízení se pak najdou sama:** ohlašují se **měnícím se identifikátorem** (odvozeným
+  ze sdíleného tajemství páru a času), který poznají jen spárované protějšky – kdo je v síti, nejde
+  sledovat; spojení v LAN jde napřímo, bez serveru.
+- **Meze (poctivě):** sítě s izolací klientů (hotely, hostovská Wi-Fi) multicast nepustí – pak
+  párování QR kódem nebo přes službu; firewall Windows se při prvním ohlášení zeptá (instalátor
+  přidá pravidlo). Spike S24.
+
 ## A10. API – jednoduché pro každého, i z Pythonu
 
 Požadavek uživatele (2026-12-10): API musí být **jednoduché a vstřícné i pro juniora**, má být
@@ -235,6 +268,7 @@ z Pythonu i z C++**.
 | `Registration` | registrace uživatele (e-mail, QR, 5 min) | `.code`, `.expires_at`, `.complete(totp)`, `.cancel()` |
 | `DevicePairing` | přidání dalšího zařízení | `.fingerprint`, `.wait_for_confirmation()` / na stávajícím: `.confirm()`, `.reject()` |
 | `Device` | jedno zařízení uživatele | `.name`, `.fingerprint`, `.online`, `.remove()` |
+| `Nearby` | hledání a párování v LAN (A12) | `client.nearby.start()`, `.found`, `.pair(zařízení)` → `NearbyPairing` (`.code`, `.confirm()`, `.reject()`), `.stop()` |
 | `Contact` | kontakt (jiný uživatel) | `.address`, `.safety_code`, `.verify()`, `.send(text/data)`, `.connect()`, `.remove()` |
 | `Request` | příchozí žádost (spojení, zařízení, kontakt) | `.code`, `.who`, `.purpose`, `.approve()`, `.deny()`, `.require_2fa()`, `.ask_user()` |
 | `Connection` | spojení s jiným zařízením | `.open_stream(název)`, `.open_datagram(název)`, `.path` (napřímo / služba / proxy), `.close()` |
@@ -242,7 +276,7 @@ z Pythonu i z C++**.
 | `Message` | zpráva (i offline doručená) | `.sender`, `.data` / `.text`, `.sent_at`, `.ack()` |
 | `Secret` | sdílené tajemství uživatele | `Client.secret(název)` → `.key`, `.locked`, `.unlock(totp)` |
 
-Události (`client.events()`): `MessageReceived`, `RequestReceived`, `ConnectionOpened`,
+Události (`client.events()`): `NearbyFound`, `MessageReceived`, `RequestReceived`, `ConnectionOpened`,
 `ConnectionClosed`, `DeviceAdded`, `ContactChanged`, `PresenceChanged`, `RegistrationExpired`.
 
 ### A10.3 Ukázky
@@ -419,7 +453,8 @@ API vrstvy A je obecné – používá jen veřejné API, nic zvláštního.
 | **zapnuto – svítí pro přátele** | online mě vidí kontakty (volitelně jen vybraní) |
 
 - **S kým:** vlastní zařízení (poznámky a soubory mezi Macem a PC) a **přátelé = kontakty** (A4) –
-  pozvánka adresou `petr@example.org` nebo QR, porovnání kódu bezpečnosti.
+  pozvánka adresou `petr@example.org` nebo QR, porovnání kódu bezpečnosti, nebo **„Přidat přítele
+  v okolí“** v LAN (A12) – i bez účtu a bez internetu (místní režim).
 - **Jak:** `send(peer, "chat", zpráva)` (A7) – doručí se na všechna zařízení příjemce i na ostatní
   zařízení odesílatele, i offline; kdo je zrovna online, ten si píše živě kanálem `chat.messages`
   (A6). Přílohy přes ithaca-drive / disky (odkaz, šifrované).
@@ -450,6 +485,7 @@ API vrstvy A je obecné – používá jen veřejné API, nic zvláštního.
 | `crypto` | A | AEAD, ECDH P-256, X25519, Ed25519, HKDF, AES-KW/SIV, scrypt, identita v čipu | mbedTLS (PSA) · CryptoKit, Secure Enclave · CNG, TPM |
 | `kv` | A (server) | klient Redisu pro relay | hiredis |
 | `net` | A | sítě, rozhraní, TCP/UDP | BSD · Winsock |
+| `discovery` | A | hledání v LAN (DNS-SD / mDNS, UDP multicast), měnící se identifikátory | dns_sd (Bonjour) · DnsServiceBrowse / Register (Windows) |
 | `bridge`, `screen`, `video`, `input`, `clipboard`, `audio` | B | most | viz B3 |
 | `term`, `process`, `desktop`, `fsmount`, `clouddrive`, `gui` | B | přepis, shell, lišta, služba, disky, okno | viz B4–B6 |
 
@@ -479,7 +515,7 @@ S1 schválení uvnitř přihlášení (klik i TOTP) u ssh/git/VS Code · S4 libs
 na Windows · S11 identita v čipu, offload · S13 latence obrazu · S14 vstup · S15 zvuk · S16 služba
 a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v čipu a Noise vs. TLS ·
 **S21 škálování relay: Redis cluster, pub/sub mezi uzly, směrování druhé nohy, perzistence AOF** ·
-**S22 API vrstvy A na referenčním chatu (testovací aplikace v testech knihovny)** · **S23 vazba do Pythonu: nanobind vs. cffi nad C API, asyncio** · S8 hole punching.
+**S22 API vrstvy A na referenčním chatu (testovací aplikace v testech knihovny)** · **S23 vazba do Pythonu: nanobind vs. cffi nad C API, asyncio** · **S24 hledání v LAN: DNS-SD na macOS a Windows, multicast, izolace klientů, firewall, párování kódem** · S8 hole punching.
 
 ## D4. Milníky
 
@@ -489,7 +525,8 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
 - **M2:** apssh-svc a agenti (před přihlášením, UAC), zvuk, schránka, apssh media (UDP), další cesty
   transportu, zprávy a schránka (A7), mapování kláves.
 - **M3:** sdílená tajemství (A8) a disky (trezor, Google Disk, ithaca-drive); kontakty (A4)
-  a **vestavěný chat** (vlastní zařízení a přátelé, volby svícení).
+  a **vestavěný chat** (vlastní zařízení a přátelé, volby svícení), **hledání a párování v LAN,
+  místní režim bez služby**.
 - **M4:** passkey (fáze 2), hole punching, škálování relay na víc uzlů v provozu (S21 ověřeno už v M1).
 
 ## D5. Otevřené otázky
