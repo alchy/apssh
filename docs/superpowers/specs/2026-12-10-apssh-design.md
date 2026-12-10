@@ -1,33 +1,40 @@
-# apssh – SSH server se schvalováním v GUI (návrh)
+# apssh – SSH mezi vlastními počítači se schválením v GUI (návrh)
 
-**apssh = Autumn Partials SSH.** Jednotné jméno pro všechny části: aplikace `apssh`, prostředník
-`apssh-relay`, klient `apssh-connect`, protokol obalu **apssh protokol**.
+**apssh = Autumn Partials SSH** – jméno rodiny: **jedna aplikace `apssh-connect`** na každém počítači
+(režim **volající** nebo **přijímající**), prostředník `apssh-relay` (kontejner, implementace
+libovolná, návrh Python), protokol obalu **apssh protokol**. Platformy aplikace: **macOS a Windows**.
 
-Stav: návrh v4 k finálnímu schválení, 2026-12-10. v4 = koncept uživatele se dvěma variantami
-spojení mimo LAN (direct device2device a device2relay, kap. 6.10) a jednotné pojmenování apssh.
+Stav: návrh v5 k finálnímu schválení, 2026-12-10. v4 = koncept uživatele se dvěma variantami
+spojení mimo LAN (direct device2device a device2relay, kap. 6.10). v5 = **jedna symetrická aplikace
+`apssh-connect`** (volající / přijímající) místo dvojice „server pro Mac + klient“, platformy macOS
+a Windows, relace v nativním shellu (zsh / PowerShell).
 Zapracovaná nezávislá review
 (`2026-12-10-apssh-review.md`), rozhodnutí uživatele k nim a přesun sítě a SSH protokolu do
 `ithaca-lib` (adaptér libssh + mbedTLS).
 
 ## 1. Záměr
 
-Chci se na svůj Mac dostat přes SSH, ale pod vlastní kontrolou:
+Chci se mezi svými počítači (Mac, PC s Windows) dostat přes SSH – z kteréhokoli na kterýkoli –
+ale pod vlastní kontrolou. Na každém běží tatáž aplikace `apssh-connect`; relace na Macu končí
+v zsh (jako v Terminálu), na PC v PowerShellu. Jde o protokol, ne o shell:
 
-- spojení se přijímá **jen z důvěryhodné lokální sítě**, ke které je Mac právě připojený;
+- spojení se přijímá **jen z důvěryhodné lokální sítě**, ke které je přijímající počítač právě
+  připojený (mimo LAN kap. 6.10);
 - **každé spojení musím nejdřív schválit** v GUI na Macu, bez výjimky;
 - přijaté spojení je v GUI **vidět, včetně přepisu terminálu (vstup i výstup)**;
 - SSH server umí **běžné věci jako obecně používaný SSH server** (shell, příkazy, tunely,
   sftp/scp, …);
-- přes SSH jde **sledovat obrazovku Macu** v prohlížeči;
+- přes SSH jde **sledovat obrazovku přijímajícího počítače** v prohlížeči;
 - mimo domácí síť **dvě varianty** (kap. 6.10): **direct** – zařízení se připojí na Mac napřímo
   obalené apssh protokolem s klíčem, který si zařízení a Mac předají mezi sebou; **device2relay** –
   přes vlastního prostředníka `apssh-relay`, který obsah nikdy nevidí;
 - **celá konfigurace je v GUI**;
-- aplikace je **abstrakce nad síťovou vrstvou a protokolem**: v kódu `apssh` je princip
+- aplikace je **abstrakce nad síťovou vrstvou a protokolem**: v kódu `apssh-connect` je princip
   (schvalování, profil, důvěra, přepisy, GUI), ne IPv4/IPv6 ani SSH; podpora pro síť, protokol
   a OS jde do knihovny [`ithaca-lib`](https://github.com/alchy/ithaca-lib) (naše, rozšiřuje se).
 
-Výsledkem je malá aplikace pro macOS (`apssh.app`).
+Výsledkem je jedna malá aplikace `apssh-connect` pro macOS (`apssh-connect.app`) a Windows
+(`apssh-connect.exe`) a kontejner `apssh-relay` na serveru.
 
 ## 2. Cíle, necíle, antycíle
 
@@ -44,8 +51,8 @@ Výsledkem je malá aplikace pro macOS (`apssh.app`).
 - Psaní do relace z GUI; ovládání Macu myší a klávesnicí (obrazovka je v první fázi jen sledování).
 - Přihlášení heslem; jiný uživatel než ten, pod kterým aplikace běží; profily jiných uživatelů
   (profily podle klíče = možné pozdější rozšíření).
-- X11, `ssh -w`, certifikáty OpenSSH. Cíl (`apssh`) jinde než na macOS (CMake zůstává
-  multiplatformní, ověřuje se macOS); zdroj (`apssh-connect`) běží všude (kap. 6.10).
+- X11, `ssh -w`, certifikáty OpenSSH. **Linux a Android** – zatím jen macOS a Windows (rozhodnutí
+  uživatele); CMake i porty `ithaca-lib` zůstávají multiplatformní.
 - Běh bez GUI (bez aplikace neběží server – neměl by kdo schvalovat).
 
 **Antycíle (selhání, i kdyby to „fungovalo“)**
@@ -54,13 +61,15 @@ Výsledkem je malá aplikace pro macOS (`apssh.app`).
 - GUI zamrzne kvůli síti nebo protokolu (vlákno GUI nikdy nečeká – pravidlo `ithaca-lib`).
 - Výstup aplikace rozbije `scp`/`sftp`/`rsync`.
 - Hesla z přepisů skončí na disku nebo v logu, aniž by to uživatel zapnul.
-- Kód `apssh` obsahuje síťový stack, SSH protokol nebo volání OS (patří do `ithaca-lib`).
+- Kód `apssh-connect` obsahuje síťový stack, SSH protokol nebo volání OS (patří do `ithaca-lib`).
 
 ## 3. Omezení
 
-- macOS 26 (Apple Silicon). Vestavěný OpenSSH se nepoužívá a nemění. Žádný root.
+- macOS 26 (Apple Silicon) a Windows 11 (x64). Vestavěný OpenSSH (macOS i volitelná součást
+  Windows) se nepoužívá a nemění. Žádný root ani správce za běhu.
 - Port pod 1024 jde bez rootu otevřít **jen na všech adresách** (`0.0.0.0`, `[::]`); bind na
-  konkrétní adresu vrací EACCES – ověřeno na tomto Macu.
+  konkrétní adresu vrací EACCES – ověřeno na tomto Macu. Windows: bind portu 22 jde bez správce,
+  pokud ho nedrží služba OpenSSH Server; Defender Firewall potřebuje pravidlo (přidá instalátor).
 - Repozitář `github.com/alchy/apssh` je **veřejný** – nic tajného do Gitu.
 - Pravidla `ithaca-lib` (rozhodnutí uživatele): vše, co sahá na OS, HW, síť a protokol, je
   abstrahované v `ithaca-lib`; porty a adaptéry; nejnižší vrstva v C (C11), výš C++20; cizí kód
@@ -87,7 +96,7 @@ Výsledkem je malá aplikace pro macOS (`apssh.app`).
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│ apssh (cisty nas kod aplikace – PRINCIP)                                  │
+│ apssh-connect (nas kod aplikace – PRINCIP, rezim volajici i prijimajici)  │
 │  schvalovani · kontext uzivatele · profil a opravneni · duveryhodne site │
 │  prepisy (co, maskovani, stropy) · obrazovka (kdy) · historie · nastaveni │
 │  GUI stranky · stavy ikonky · jedina instance (pravidlo) · logovani       │
@@ -99,13 +108,14 @@ Výsledkem je malá aplikace pro macOS (`apssh.app`).
 │ 3rd-party (cizi, beze zmen, v ithaca-lib/3rd-party)                       │
 │  libssh · mbedTLS · libvterm · (stavajici) ImGui · SDL3 · json · doctest  │
 ├──────────────────────────────────────────────────────────────────────────┤
-│ system macOS (jen uvnitr adapteru ithaca-lib)                             │
+│ system macOS · Windows (jen uvnitr adapteru ithaca-lib)                   │
 │  BSD sockety · SystemConfiguration · ScreenCaptureKit · ImageIO · AppKit  │
 │  UserNotifications · ServiceManagement · Security · IOKit                 │
+│  Windows: Winsock · IP Helper · ConPTY · Job Objects · Shell_NotifyIcon   │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 5.2 Čistě naše – `apssh`
+### 5.2 Čistě naše – `apssh-connect`
 
 | Oblast | Obsah |
 |---|---|
@@ -119,7 +129,7 @@ Výsledkem je malá aplikace pro macOS (`apssh.app`).
 | GUI | stránky Spojení, Historie, Profil, Sítě, Nastavení; obsah panelu schválení; stavy ikonky |
 | Provoz | jediná instance (pravidlo, zámek dává `desktop`), logování kanály `apssh.*`, `apssh-run.sh` |
 
-`apssh` nemá vlastní `3rd-party/` ani vlastní kód pro macOS; vše jde přes `ithaca-lib`.
+`apssh-connect` nemá vlastní `3rd-party/` ani vlastní kód pro macOS; vše jde přes `ithaca-lib`.
 
 ### 5.3 `ithaca-lib` – nové komponenty a rozšíření
 
@@ -131,7 +141,7 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 | Komponenta | Co dá aplikaci | Adaptér |
 |---|---|---|
 | `net_port` / `net` | rozhraní a adresy IPv4/IPv6, identita sítě (MAC brány), upozornění na změnu sítě, naslouchání (wildcard / konkrétní adresy) a přijetí TCP s místní i vzdálenou adresou, normalizace adres (IPv4-mapped), test „adresa v prefixu“ | BSD sockety, `getifaddrs`, SystemConfiguration, směrovací tabulka |
-| `ssh_port` / `ssh` | SSH server **bez vlastní politiky**: klíče hostitele, handshake s termíny a stropy, ověření klíčem (ověřený podpis), pozdržení přihlášení (keyboard-interactive bez otázek s textem), kanály session (pty, shell, exec, env, signály, velikost okna se stropem), `direct-tcpip` (`-L`/`-D`), `tcpip-forward` (`-R`), agent, sftp s událostmi operací, explicitní seznam povolených požadavků, **virtuální cíle** (tunel na jméno jako `apssh` obslouží aplikace v procesu). Rozhodnutí podle pravidel (povolené sítě, jméno, klíče, typy kanálů a požadavků) dělá `ssh` sám podle **pravidel v datech**, která mu aplikace pošle příkazem; jediné, na co čeká, je **schválení člověkem** – čekající žádost vystaví ve snímku stavu a odpověď dostane příkazem (kap. 5.5). | libssh (server API) nad mbedTLS |
+| `ssh_port` / `ssh` | SSH server (přijímající režim) i klient (volající režim, vlastní terminál); server **bez vlastní politiky**: klíče hostitele, handshake s termíny a stropy, ověření klíčem (ověřený podpis), pozdržení přihlášení (keyboard-interactive bez otázek s textem), kanály session (pty, shell, exec, env, signály, velikost okna se stropem), `direct-tcpip` (`-L`/`-D`), `tcpip-forward` (`-R`), agent, sftp s událostmi operací, explicitní seznam povolených požadavků, **virtuální cíle** (tunel na jméno jako `apssh-connect` obslouží aplikace v procesu). Rozhodnutí podle pravidel (povolené sítě, jméno, klíče, typy kanálů a požadavků) dělá `ssh` sám podle **pravidel v datech**, která mu aplikace pošle příkazem; jediné, na co čeká, je **schválení člověkem** – čekající žádost vystaví ve snímku stavu a odpověď dostane příkazem (kap. 5.5). | libssh (server API) nad mbedTLS |
 | `pki` | vlastní CA s kritickým omezením jmen a pathlen 0, vydání a obnova listového certifikátu, otisky, export | mbedTLS (X.509) |
 | `web` | TLS server nad libovolným proudem (i kanál SSH), malé HTTP, MJPEG (`multipart/x-mixed-replace`), pomůcky `Host`/`Origin`/cookie | mbedTLS (TLS), vlastní HTTP |
 | `term` | emulátor terminálu: mřížka, scrollback, klíčové snímky pro přetáčení, pasivní (nic nevrací do pty); widget `TerminalView` ve `view` | libvterm |
@@ -143,6 +153,41 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 | `gui` (rozšíření) | běh smyčky při skrytém okně, rozsahy písma Mono (rámečky, bloky, braille) | SDL, ObjC++ |
 
 `desktop` nezávisí na `gui` (okno vytahuje aplikace přes zpětná volání).
+
+**`ithaca-lib` jako overlay nad různými implementacemi HW (rozhodnutí uživatele 2026-12-10).**
+Smysl knihovny je být vrstvou nad různými HW a systémovými implementacemi; části komunikace se
+proto mohou **přesunout (offload) do HW nebo OS** – hlavně kryptografie a síť – a aplikace ani
+protokoly se tím nemění:
+
+| Komponenta | Port | Adaptéry |
+|---|---|---|
+| `crypto_port` / `crypto` (nová) | AEAD (ChaCha20-Poly1305, AES-GCM), X25519, Ed25519, SHA-2, HKDF, náhoda | software mbedTLS (výchozí, všude) · macOS CryptoKit / CommonCrypto / Secure Enclave pro klíče · Windows CNG (BCrypt, NCrypt, TPM pro klíče) · CPU instrukce (AES-NI, ARMv8 Crypto) uvnitř mbedTLS |
+| `net` | sockety, rozhraní, změny sítě | BSD/Winsock (výchozí) · Network.framework (macOS) · offloady síťové karty (checksum, TSO) jsou volba adaptéru, ne aplikace |
+
+- `secure` (apssh protokol, obal relay) volá **jen `crypto_port`**, ne mbedTLS přímo.
+- **SSH uvnitř libssh:** libssh má krypto backend mbedTLS a `3rd-party/` se nemění, takže offload
+  jde přes **ovladače PSA Crypto v mbedTLS** (rozhraní pro HW akcelerátory a bezpečná úložiště
+  klíčů) – ovladač je náš kód v adaptéru `crypto` a volá stejné systémové API. Klíč hostitele může
+  žít v Secure Enclave / TPM (nepřenosný, nejde ukrást kopií souboru).
+- Výběr adaptéru za běhu podle dostupnosti (`crypto` hlásí, co je HW a co software); zlaté vektory
+  testují všechny adaptéry proti sobě.
+- Spike S11: PSA ovladač pro ChaCha20-Poly1305 / AES-GCM a Ed25519 nad CryptoKit a CNG, propustnost
+  a latence proti čistému mbedTLS.
+
+**Změny `ithaca-lib` jsou povolené (rozhodnutí uživatele 2026-12-10):** je to naše knihovna –
+opravy, rozšíření a nové funkce, které `apssh-connect` potřebuje, jdou **do knihovny**, ne do
+obcházek v aplikaci (např. manifest UTF-8 v `ithaca_add_executable` pro Windows, Windows adaptéry,
+`crypto`). Platí pravidla knihovny (kap. 5.5) a postup přes koordinátora.
+
+**Windows adaptéry** (stejné porty, druhý adaptér `.cpp` s Win32 vedle macOS `.mm`):
+
+| Komponenta | Windows API |
+|---|---|
+| `net` | Winsock2, `GetAdaptersAddresses`, `NotifyIpInterfaceChange`, identita sítě (MAC brány přes `GetIpNetTable2`) |
+| `process` | ConPTY (`CreatePseudoConsole`), `CreateProcess` bez zděděných handle, Job Objects (skupiny a ukončení), shell = PowerShell (`pwsh`, jinak Windows PowerShell) |
+| `screen` | Windows.Graphics.Capture (záloha DXGI Desktop Duplication), WIC JPEG |
+| `desktop` | ikona v oznamovací oblasti (`Shell_NotifyIcon`), panel nad vším (topmost), toast, `FlashWindowEx`, spouštění po přihlášení, DPAPI / Credential Manager (podpis nastavení), Authenticode (ověření podpisu), pojmenovaný mutex (jedna instance), `SetThreadExecutionState` |
+| `ssh`, `pki`, `web`, `secure`, `term`, `push` | beze změny – libssh, mbedTLS a libvterm jsou multiplatformní; sftp nad cestami Windows |
 
 **Vlákna:** `net`, `ssh` a `screen` běží jako `tasks::Service` na vlastních vláknech (smyčka
 událostí libssh). Přechody mezi vlákny jen čtyřmi povolenými cestami `ithaca-lib` (kap. 1.7):
@@ -185,14 +230,15 @@ každou komponentu z kap. 5.3; komponenta bez nich není hotová.
   seznamu „cizí hlavičku smí vložit jen…“ (test `test_public_headers`). `3rd-party/` se nemění.
 - Volba `ITHACA_LIB_WITH_<X>` (výchozí ON) pro komponenty s cizím kódem nebo macOS API (`NET`,
   `SSH`, `TERM`, `SCREEN`, `DESKTOP`); `test_minimal_build` (vše vypnuté) musí dál projít.
-  CMake zůstává multiplatformní: na Windows se adaptér zatím nepřekládá (volba vypnutá), port ano.
+  CMake zůstává multiplatformní: na macOS a Windows se překládá adaptér dané platformy, na Linuxu
+  zatím jen port (volba vypnutá).
 - Knihovna nenastavuje globální volby překladače (`add_compile_options`).
 
 **Vrstvy**
 - Každá komponenta zapsaná do `docs/layers.json` (komponenta → povolené závislosti) a řádek
   `"<komponenta>-tests"`; volat jen dolů; `gui` nezná `tasks`/`process`, `desktop` nezná `gui`.
 - Navržené závislosti: `net` → core, log, util, tasks; `ssh` → core, log, util, tasks, net,
-  process; `pki` → core, log, util, io; `web` → core, log, util, pki; `term` → core, view;
+  process; `pki` → core, log, util, io, crypto; `crypto` → core, log, util; `web` → core, log, util, pki; `term` → core, view;
   `screen` → core, log, util, tasks, io; `desktop` → core, log, util; `process` beze změny vrstvy.
 - Kontrola: `python3 tools/codemap.py --root . --lint --layers docs/layers.json` (test `test_layers`)
   = nula chyb; mapa kódu `docs/code-map/` obnovená (`test_docs_codemap`).
@@ -208,6 +254,9 @@ každou komponentu z kap. 5.3; komponenta bez nich není hotová.
   `pump()`; jiný sdílený měnitelný stav je chyba návrhu. **Žádná zpětná volání ze služby do
   aplikace** – proto `ssh` dostává politiku jako data a schválení člověkem jde přes snímek a příkaz.
 - Logování `LOG_*` z `ithaca::log` s kanály podle komponenty; nic z obsahu relací.
+- **GUI knihovna je `ithaca-lib`** (`view::Ui`, `view::IApp`, `gui::runApp`; rozhodnutí uživatele);
+  vzor okna nad fasádou: `ithaca-legacy-wlib/app/gui` (`PlayerWindow` nad `PlayerHooks`, texty přes
+  `util::i18n`, test ve skrytém okně) a průvodce `docs/guides/connecting-a-window.md`.
 - Stránky GUI aplikace kreslí jen přes `view::Ui` a hook vrstvu (fasádu) aplikace: čtou snímky,
   posílají příkazy, na nic nečekají; chybějící widget (`TerminalView`) se doplní do knihovny,
   stránka ho neobchází.
@@ -219,7 +268,7 @@ každou komponentu z kap. 5.3; komponenta bez nich není hotová.
 - Formáty na drátě a na disku (např. uložený přepis relace) v `docs/protocols/` s číslem verze
   shodným s konstantou v kódu (`test_docs_protocols`).
 - Zápis do rozcestníku `docs/README.md` a tabulky komponent v `docs/architecture.md`; zvýšení verze
-  knihovny v `include/ithaca/core/version.h`; apssh pak `ithaca_lib_require(VERSION …)`.
+  knihovny v `include/ithaca/core/version.h`; apssh-connect pak `ithaca_lib_require(VERSION …)`.
 
 **Postup práce (CLAUDE.md knihovny)**
 - Každý agent: jeden ohraničený úkol, vlastní worktree a větev, seznam souborů, které smí měnit,
@@ -229,9 +278,9 @@ každou komponentu z kap. 5.3; komponenta bez nich není hotová.
   data v Gitu); záznam do deníku orchestrátoru, rozhodnutí uživatele do Rozhodnutí.
 - Strop 7 ze 14 jader pro všechny procesy dohromady; práce na oknech a GUI levnějšímu modelu.
 
-**Aplikace `apssh` vůči knihovně**
-- Vlastní `docs/layers.json` (komponenty `apssh` + povolené komponenty knihovny), hlavičky souborů
-  a lint jako v knihovně; `ithaca_check_app_includes(apssh)` (žádné ImGui, SDL, OpenGL ani cizí
+**Aplikace `apssh-connect` vůči knihovně**
+- Vlastní `docs/layers.json` (komponenty `apssh-connect` + povolené komponenty knihovny), hlavičky souborů
+  a lint jako v knihovně; `ithaca_check_app_includes(apssh-connect)` (žádné ImGui, SDL, OpenGL ani cizí
   hlavičky v kódu aplikace).
 - `cmake/FindIthacaLibDir.cmake` (pořadí `-DITHACA_LIB_DIR` → `$ITHACA_LIB_DIR` →
   `~/Projects/ithaca-lib` → `.ithaca-lib-cache/`); pre-build synchronizaci dělá `apssh-run.sh`
@@ -243,9 +292,10 @@ každou komponentu z kap. 5.3; komponenta bez nich není hotová.
 ### 6.1 Spuštění aplikace
 
 **První spuštění (průvodce):**
-1. V `~/Library/Application Support/apssh/` (0700, soubory 0600) vznikne klíč hostitele ed25519,
+1. V `~/Library/Application Support/apssh-connect/` (0700, soubory 0600; Windows
+   `%APPDATA%\apssh-connect\`, ACL jen uživatel) vznikne klíč hostitele ed25519,
    vlastní CA (`pki`, omezení jmen na `apssh`, `localhost`, `127.0.0.1/32`, `::1/128`) a listový
-   certifikát (≤ 825 dní, automatická obnova); klíč pro podpis nastavení v klíčence (ACL jen apssh).
+   certifikát (≤ 825 dní, automatická obnova); klíč pro podpis nastavení v klíčence (ACL jen apssh-connect).
 2. Import povolených klíčů z `~/.ssh/authorized_keys` (klíče s volbami se neimportují, GUI řekne
    proč) nebo vložení ručně; podporované i FIDO klíče (`sk-ssh-ed25519`).
 3. Přehled oprávnění macOS se stavem a tlačítkem do Nastavení systému: Nahrávání obrazovky (jen
@@ -318,7 +368,7 @@ VS Code Remote-SSH: doporučit `remote.SSH.connectTimeout` 60+.
 
 | Funkce | Poznámka |
 |---|---|
-| shell s pty | přihlašovací shell uživatele, `TERM`, velikost okna (strop), signály |
+| shell s pty | přihlašovací shell uživatele (macOS zsh, Windows PowerShell přes ConPTY), `TERM`, velikost okna (strop), signály |
 | `exec` | přes shell `-c`; tím `scp`, `rsync`, `git` |
 | prostředí | `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `SSH_CONNECTION`, `SSH_CLIENT`, `SSH_TTY`; od klienta jen `LANG`, `LC_*` |
 | sftp | sftp server z `ssh` s událostmi operací (pro přepis) |
@@ -327,8 +377,9 @@ VS Code Remote-SSH: doporučit `remote.SSH.connectTimeout` 60+.
 | `-A` | socket ve složce 0700, smazán po zavření kanálu |
 | keepalive, multiplexing | ano |
 
-Relace se spouštějí přes `process` se zřeknutím odpovědnosti (nedědí oprávnění apssh, ani
-Nahrávání obrazovky), bez zděděných fd, každá ve vlastní skupině.
+Relace se spouštějí přes `process` se zřeknutím odpovědnosti (nedědí oprávnění `apssh-connect`,
+ani Nahrávání obrazovky), bez zděděných fd, každá ve vlastní skupině. Windows: PowerShell přes
+ConPTY v Job Object, bez zděděných handle (zřeknutí odpovědnosti TCC je jen macOS).
 
 ### 6.5 Profil uživatele a oprávnění
 
@@ -355,7 +406,7 @@ Co profil nepovoluje, `ssh` odmítne jako OpenSSH s vypnutou volbou (`administra
 ### 6.6 GUI
 
 ```
-┌ apssh ───────────────────────────────────────────────────────────────┐
+┌ apssh-connect ───────────────────────────────────────────────────────┐
 │ ● Naslouchá   síť „Domov“ (en0)                                       │
 │   IPv4 192.168.1.133:22  [ssh j@192.168.1.133]                        │
 │   IPv6 fd12:3456::1a2b:22 [ssh j@fd12:3456::1a2b]  hostitel SHA256:Xy… │
@@ -418,7 +469,7 @@ Co profil nepovoluje, `ssh` odmítne jako OpenSSH s vypnutou volbou (`administra
 ### 6.8 Jediná instance
 
 Rozhodnutí uživatele: na Macu nejvýš jedna instance. Stejný uživatel podruhé → vytáhne běžící okno;
-jiný uživatel → „apssh už běží pod uživatelem X“. Zámky dává `desktop`; pojistka: port bez
+jiný uživatel → „apssh-connect už běží pod uživatelem X“. Zámky dává `desktop`; pojistka: port bez
 `SO_REUSEPORT`.
 
 ### 6.9 Ochrana nastavení
@@ -431,7 +482,7 @@ přístup k účtu `j`**; ochrana zásah odhalí, nezastaví.
 
 Požadavek uživatele (2026-12-10): relace spouštět z telefonu nebo PC i mimo domácí síť. Koncept
 uživatele (diagram `apssh-concept`) má dvě varianty a všechno se jmenuje jednotně **apssh**
-(Autumn Partials SSH): aplikace `apssh`, prostředník `apssh-relay`, klient `apssh-connect`,
+(Autumn Partials SSH): aplikace `apssh-connect`, prostředník `apssh-relay`, klient `apssh-connect`,
 protokol obalu **apssh protokol**.
 
 | Varianta | Cesta | Vrstvy na drátě | Klíče, které si účastníci předají |
@@ -441,33 +492,35 @@ protokol obalu **apssh protokol**.
 | (domácí LAN) | klient → Mac:22 v důvěryhodné síti | jen SSH | žádné navíc (kap. 6.2) |
 
 ```
-direct:       zařízení ════ apssh protokol (klíč zařízení) ═════════════════════► Mac (apssh)
+direct:       volající ════ apssh protokol (klíč zařízení) ═════════════════════► přijímající
                  └──────── SSH ─────────────────────────────────────────────────────┘
 
-device2relay: zařízení ══ obal relay ══► apssh-relay ◄══ obal relay ══ Mac (apssh)
+device2relay: volající ══ obal relay ══► apssh-relay ◄══ obal relay ══ přijímající
                  └──────── apssh protokol (klíč zařízení, od konce ke konci) ───────┘
                  └──────── SSH (od konce ke konci) ─────────────────────────────────┘
 ```
 
-**Symetrie (upřesnění uživatele 2026-12-10):** na každé straně může být **telefon, PC nebo Mac**
-(v konceptu oba konce „MAC/PC/LINUX“). Role se určuje pro každé spojení zvlášť:
+**Jedna aplikace, dva režimy (rozhodnutí uživatele 2026-12-10):** na každém počítači (Mac, PC
+s Windows) běží tatáž aplikace `apssh-connect`; je to symetrické. Pro každé spojení má jeden konec
+režim:
 
-- **zdroj** – kdo se připojuje: `apssh-connect` + běžný SSH klient;
-- **cíl** – kam se připojuje: běží na něm `apssh` (SSH server se schválením, přepisem, profilem).
+- **volající** – připojuje se: otevře relaci ve vlastním terminálu, nebo poslouží jako
+  `ProxyCommand` běžnému `ssh`, gitu a VS Code (`apssh-connect call domov`);
+- **přijímající** – přijímá: SSH server se schválením, přepisem a profilem (kap. 6.1–6.9); relace
+  končí v nativním shellu (macOS zsh, Windows PowerShell).
 
-Jedno zařízení může být zdrojem i cílem (Mac → PC i PC → Mac). apssh protokol, `apssh-relay`
-a `apssh-connect` jsou na platformě nezávislé. **Cílem je v první fázi Mac** (`apssh.app`,
-adaptéry `ithaca-lib` pro macOS); cíl na Linuxu a Windows = doplnit adaptéry `ithaca-lib` (porty jsou
-multiplatformní), cíl na telefonu je otevřená otázka (kap. 12). Ve zbytku textu „Mac“ = cíl,
-„zařízení“ = zdroj; **klíč zařízení patří páru zdroj ↔ cíl** a párovací tabulka relay páruje
-účastníky obecně (kdo smí ke komu), ne jen zařízení → Mac.
+Funkce jsou v obou režimech i na obou platformách stejné – jde o protokol, ne o shell. Jeden počítač
+může být současně volající (k jinému) i přijímající. **Ve zbytku textu je „Mac“ v příkladech
+přijímající konec a „zařízení“ volající; obojí může být Mac i PC.** Klíč zařízení patří páru
+volající ↔ přijímající; párovací tabulka relay páruje účastníky obecně (kdo smí ke komu).
+Platformy zatím jen macOS a Windows (rozhodnutí uživatele); Linux a Android později.
 
 **Pojmenování vrstev** (dřív „vrstva 1/2/3“, čísla zůstávají jako zkratka):
 
 - **vrstva 1 – obal relay (device2relay):** kdo smí na `apssh-relay`. Klíč vydává relay.
   Jen ve variantě device2relay.
 - **vrstva 2 – apssh protokol (device2device):** obal od konce ke konci mezi zařízením a Macem,
-  klíč zařízení vydává apssh (kap. 6.11). V obou variantách stejný – zařízení i Mac mluví stejným
+  klíč zařízení vydává apssh-connect (kap. 6.11). V obou variantách stejný – zařízení i Mac mluví stejným
   protokolem, ať je mezi nimi relay, nebo ne.
 - **vrstva 3 – SSH** beze změny (klíč hostitele, ověření klíčem, profil, schválení, přepis).
 
@@ -478,7 +531,7 @@ vrstvy relay a bez kontejneru (rozhodnutí uživatele 2026-12-10).
 
 - **Kudy:** cokoli, co z zařízení dosáhne na Mac: domácí nebo jiná důvěryhodná LAN, VPN (`utun*`,
   např. WireGuard/Tailscale), přesměrovaný port na domácím routeru.
-- **Port apssh protokolu:** apssh naslouchá na **samostatném portu** (výchozí 2022, vysoký, bez
+- **Port apssh protokolu:** apssh-connect naslouchá na **samostatném portu** (výchozí 2022, vysoký, bez
   rootu, bind na konkrétní adresy), odděleně od SSH :22. Na drátě není SSH banner, takže skener
   na tomto portu nepozná SSH; bez platného klíče zařízení spojení skončí po první zprávě
   handshaku. *(Rozhodnutí stavitele: samostatný port místo rozpoznávání protokolu podle prvních
@@ -488,7 +541,7 @@ vrstvy relay a bez kontejneru (rozhodnutí uživatele 2026-12-10).
   ověřuje klíč zařízení ještě před SSH, je širší příjem bezpečný víc než u :22; GUI u volby
   „všechna rozhraní“ ukáže varování, že port je vidět z internetu.
 - **Výběr klíče:** spojení začíná otevřeným prologem `apssh/1` + **id zařízení** (Noise prolog,
-  vázaný do handshaku). Podle id apssh vybere PSK; neznámé nebo odvolané id → zavřít bez odpovědi.
+  vázaný do handshaku). Podle id apssh-connect vybere PSK; neznámé nebo odvolané id → zavřít bez odpovědi.
   Stejný prolog platí i uvnitř varianty device2relay.
 - **Schválení:** podle cesty. Spojení z důvěryhodné LAN → panel na Macu; z VPN nebo přesměrovaného
   portu → podle push profilu (kap. 6.10.3), záloha panel na Macu.
@@ -514,15 +567,16 @@ Relay **vydává vlastní symetrické klíče** (vrstva 1), které slouží jen 
   otevře nové odchozí spojení se značkou relace a relay oba proudy spojí (bez vlastního
   multiplexu). Nemá žádné klíče vrstvy 2 ani 3. Správa klíčů relay (vydat, exportovat, odvolat,
   párování) přes jeho vlastní příkazovou řádku v kontejneru.
-- **apssh na Macu** drží řídicí spojení s relay a obnovuje ho; každé spárované spojení předá
-  serverové části jako nové spojení. Pro apssh je relay další typ sítě („Odkudkoli“).
+- **Přijímající `apssh-connect`** drží řídicí spojení s relay a obnovuje ho; každé spárované spojení předá
+  serverové části jako nové spojení. Pro apssh-connect je relay další typ sítě („Odkudkoli“).
 - **Co relay vidí:** metadata (kdo podle klíče vrstvy 1, id zařízení z prologu vrstvy 2, kdy, jak
   dlouho, objem, IP), nic z obsahu. Napadený relay nemůže číst ani se vydávat za Mac (nemá klíč
   vrstvy 2), může jen spojení zablokovat.
 - **Kontejner se staví podle pravidel hostitele** `CONTAINER-RULEZ` (kap. 6.13): `apssh-relay` je
-  malý program v Pythonu (základ obrazu `python:3.12-slim`, IMG-1) v repozitáři `apssh`, složka
-  `relay/`. Protokol obalu je standardní Noise, takže Python v kontejneru a C (mbedTLS) v apssh
-  a `apssh-connect` spolu mluví bez sdíleného kódu; `ithaca-lib` se na Linuxu stavět nemusí.
+  malý program s libovolnou implementací (rozhodnutí uživatele; návrh Python, základ obrazu
+  `python:3.12-slim`, IMG-1) v repozitáři `apssh`, složka `relay/`. Protokol obalu je standardní
+  Noise, takže relay a `apssh-connect` (C++, mbedTLS) spolu mluví bez sdíleného kódu;
+  `ithaca-lib` se na Linuxu stavět nemusí.
 
 #### 6.10.3 Schválení mimo LAN – push
 
@@ -531,7 +585,7 @@ Relay **vydává vlastní symetrické klíče** (vrstva 1), které slouží jen 
   Push služba běží v kontejneru na serveru (typ se ještě upřesní; návrh ntfy). Varianta direct
   push nepotřebuje, pokud stačí panel na Macu.
 - **Fáze 1 (rozhodnutí uživatele: začít B):** notifikace bez tajemství („žádost o připojení,
-  kód 4821“); schválení = opsání kódu do terminálu, kde se apssh během přihlášení zeptá.
+  kód 4821“); schválení = opsání kódu do terminálu, kde se apssh-connect během přihlášení zeptá.
 - **Fáze 2 (A):** obsah notifikace šifrovaný klíčem zařízení, Povolit podepsané podpisovým klíčem
   zařízení, Mac ověří; na zařízení malá webová aplikace (PWA).
 
@@ -565,15 +619,15 @@ pakety na veřejnou adresu toho druhého a NATy je pustí jako odpověď.
 Preference uživatele (2026-12-10): symetrické klíče, které obalí komunikaci mezi zdrojem
 (zařízení) a cílem (Mac); zařízení a Mac si je **předají mezi sebou**, nikdo třetí je nevidí.
 
-- **Vznik klíče – oba směry:** v GUI „Zařízení → Přidat zařízení“ vytvoří apssh pro zařízení
+- **Vznik klíče – oba směry:** v GUI „Zařízení → Přidat zařízení“ vytvoří apssh-connect pro zařízení
   256bitový klíč (PSK) a id a **exportuje** ho (krok a). Nebo opačně: `apssh-connect keygen`
-  vytvoří klíč na zařízení a apssh ho **importuje** (krok a′). Výsledek je stejný: týž klíč na obou
+  vytvoří klíč na zařízení a apssh-connect ho **importuje** (krok a′). Výsledek je stejný: týž klíč na obou
   koncích, porovnatelný otiskem.
 - **Export do souboru** (např. na USB disk), volitelně zašifrovaného heslem; pro pohodlí i QR kód
   na obrazovce. Seznam zařízení, cesty, které zařízení používá (direct / relay), poslední použití,
   **odvolání** jedním klikem (klíč přestane platit okamžitě).
 - **Předání klíče je na uživateli** (rozhodnutí uživatele 2026-12-10), vždy **mimo síť a mimo
-  relay**: např. USB. apssh klíč nikdy neposílá sítí, přes relay ani push. `apssh-connect` klíč
+  relay**: např. USB. apssh-connect klíč nikdy neposílá sítí, přes relay ani push. `apssh-connect` klíč
   načte ze souboru (`apssh-connect import <soubor>`), uloží ho s právy 0600 a soubor na USB nabídne
   smazat.
 - **Protokol:** Noise s předsdíleným klíčem `Noise_NNpsk0_25519_ChaChaPoly_SHA256`, prolog
@@ -583,15 +637,16 @@ Preference uživatele (2026-12-10): symetrické klíče, které obalí komunikac
   `docs/protocols/apssh-protocol.md` s číslem verze.
 - **Odvozené podklíče** (HKDF) z jednoho PSK: obal tunelu, šifrování push notifikací (fáze 2),
   párování podpisového klíče zařízení.
-- **Klient:** běžné SSH aplikace obal neumí. Malý program `apssh-connect` v **Pythonu** jako
-  `ProxyCommand` (`ssh -o ProxyCommand="apssh-connect domov" j@mac`); obsluhuje vrstvu 2 vždy
-  a vrstvu 1 jen u cesty přes relay. Sdílí protokolový modul `relay/apssh_wire/` s relay, takže na
-  straně serveru a klienta je jedna implementace a apssh (C, `ithaca-lib` `secure`) se proti ní
-  testuje (spike S6). Běží na macOS, Linuxu, Windows i v Termuxu na Androidu. (Rozhodnutí
-  stavitele 2026-12-10.)
+- **Volající režim a běžné SSH klienty:** `ssh`, git ani VS Code obal neumí, proto
+  `apssh-connect call <profil>` slouží jako `ProxyCommand`
+  (`ssh -o ProxyCommand="apssh-connect call domov" j@mac`) – obslouží vrstvu 2 vždy a vrstvu 1
+  u cesty přes relay. Nebo `apssh-connect` otevře relaci ve vlastním terminálu (`term`, klient
+  `ssh`). Jedna implementace v C++ nad `ithaca-lib` (`secure`) na macOS i Windows; `apssh-relay` má
+  vlastní implementaci a interop hlídají zlaté vektory a spike S6. *(Mění rozhodnutí stavitele
+  v4: `apssh-connect` už není Python, je to celá aplikace.)*
 - **Kde to žije:** na Macu je mechanismus obalu (Noise nad mbedTLS: X25519, ChaCha20-Poly1305,
   SHA-256, HKDF) nová komponenta `ithaca-lib` `secure`; kdo má jaký klíč, export, import, odvolání
-  a QR je princip v `apssh`. Relay a `apssh-connect`: Python `noiseprotocol` nad `cryptography`.
+  a QR je princip v `apssh-connect`. Relay: libovolná implementace Noise (návrh Python `noiseprotocol` nad `cryptography`).
 
 ### 6.12 Klíče – kdo co exportuje a importuje
 
@@ -599,12 +654,12 @@ Postup uživatele (2026-12-10), doplněný o krok na zařízení a o variantu di
 
 | Krok | Kdo | Klíč | Varianta |
 |---|---|---|---|
-| a | **apssh** – export | klíč zařízení (vrstva 2) | direct i device2relay |
-| a′ | **apssh** – import (místo a) | klíč zařízení vytvořený `apssh-connect keygen` | direct i device2relay |
+| a | **přijímající** – export | klíč zařízení (vrstva 2) | direct i device2relay |
+| a′ | **přijímající** – import (místo a) | klíč vytvořený `apssh-connect keygen` na volajícím | direct i device2relay |
 | b | **relay** – export | klíč pro zařízení (vrstva 1) a klíč pro Mac (vrstva 1) | jen device2relay |
-| c | **apssh** – import | klíč Macu pro relay (vrstva 1, z kroku b) | jen device2relay |
-| d | **relay** – import (volitelné, místo b) | klíč vrstvy 1 vytvořený jinde, např. v apssh | jen device2relay |
-| e | **zařízení** – import | klíč zařízení (z a); u relay navíc klíč vrstvy 1 (z b) | direct: jen a · relay: a + b |
+| c | **přijímající** – import | klíč přijímajícího pro relay (vrstva 1, z kroku b) | jen device2relay |
+| d | **relay** – import (volitelné, místo b) | klíč vrstvy 1 vytvořený jinde, např. v apssh-connect | jen device2relay |
+| e | **volající** – import | klíč zařízení (z a); u relay navíc klíč vrstvy 1 (z b) | direct: jen a · relay: a + b |
 
 - **Direct = jen a (nebo a′) a e.** Zařízení a Mac si vymění jediný klíč a víc nic.
 - Relay své klíče vrstvy 1 vydává sám (b), takže krok **d** je jen druhá cesta pro toho, kdo
@@ -649,17 +704,21 @@ uživatele – jen číst, citovat ID). Služba `<s>` = `apssh-relay`.
 
 ```
 apssh/
-  app/              C++ aplikace (princip + GUI), jen ithaca-lib
+  app/              C++ aplikace apssh-connect (princip + GUI, oba rezimy), jen ithaca-lib
+  relay/            apssh-relay (kontejner, navrh Python) a nasazeni
   docs/             navrh, prirucka, protokol hacku
   apssh-run.sh      jediny vstup pro sestaveni, testy, spusteni, kontrolu zavislosti
 ```
 
 - `ithaca-lib` se hledá jako v ostatních projektech (`-DITHACA_LIB_DIR` → `$ITHACA_LIB_DIR` →
   `~/Projects/ithaca-lib` → cache z GitHubu), `ithaca_lib_require(VERSION …)`,
-  `ithaca_add_executable(apssh GUI …)`.
-- `apssh-run.sh` (bash 3.2): `build` (překlad, složení a podpis `apssh.app`), `test`, `run`,
+  `ithaca_add_executable(apssh-connect GUI …)`.
+- `apssh-run.sh` (bash 3.2): `build` (překlad, složení a podpis `apssh-connect.app`), `test`, `run`,
   `clean`, `deps` (kontrola `3rd-party` proti upstreamu a otiskům, nic nemění), `deps-update`
   (jen na pokyn), `help`; logy v `logs/`, sestavení v `build/`.
+- **Windows:** `apssh-run.ps1` se stejnými příkazy (vzor: wrappery `ithaca-legacy-wlib` se
+  společnou logikou `tools/run-common.ps1`) (MSVC + Ninja, podpis Authenticode,
+  `apssh-connect.exe` a instalátor s pravidlem firewallu).
 - **Podpis** (rozhodnutí uživatele): místní podpisový certifikát v klíčence (jednou potvrdit
   důvěru); spike S3 ověří, že oprávnění přežijí přeložení, jinak Apple Development.
 
@@ -688,9 +747,12 @@ apssh/
 | S2 | Plovoucí panel a ikonka v liště vedle SDL; smyčka při skrytém okně | upravit `desktop` / `gui` |
 | S3 | Místní podpisový certifikát: oprávnění přežijí přeložení | Apple Development |
 | S4 | libssh + mbedTLS: přeložit z `3rd-party` přes CMake knihovny, server s `direct-tcpip`, `tcpip-forward`, agent, sftp | doplnit ručně / zvážit jiný adaptér |
-| S5 | Zřeknutí odpovědnosti – shell z apssh nemá jeho oprávnění | snímání v pomocném procesu |
+| S5 | Zřeknutí odpovědnosti – shell z apssh-connect nemá jeho oprávnění | snímání v pomocném procesu |
 | S6 | apssh protokol: C (mbedTLS, `secure`) ↔ Python (`noiseprotocol`) si rozumí včetně prologu | opravit podle zlatých vektorů |
 | S7 | WebSocket přes nginx: dlouhé spojení, keepalive, `limit_req` | upravit nastavení nginx |
+| S11 | Offload krypta: PSA ovladač mbedTLS nad CryptoKit a CNG, klíč hostitele v Secure Enclave / TPM | zůstat u softwarového mbedTLS |
+| S9 | Windows: libssh + mbedTLS server s PowerShell relací přes ConPTY, sftp nad cestami Windows | doplnit adaptér / ruční obsluha kanálu |
+| S10 | Windows: okno `ithaca-lib` (`gui`/`view`) na Windows, manifest UTF-8 v `ithaca_add_executable` (zatím chybí), panel nad vším z aplikace na pozadí, ikona v oznamovací oblasti vedle SDL, podpis a SmartScreen | toast s akcí místo panelu |
 | S8 | (později) Hole punching z mobilní sítě a cizí Wi-Fi na domácí Mac, IPv4 i IPv6 | zůstat u device2relay |
 
 ## 9. Co je na stavitelovi
@@ -719,7 +781,13 @@ apssh/
   a podepsaná schválení; export symetrických klíčů zařízení, které obalí spojení.
 - Jednotné jméno **apssh** (Autumn Partials SSH): `apssh-relay` (ne router ani gateway – „brána“
   už znamená výchozí bránu sítě v identitě důvěryhodné sítě), `apssh-connect`, apssh protokol.
-- Symetrie: na obou stranách telefon, PC nebo Mac; role zdroj / cíl podle spojení.
+- **Jedna aplikace `apssh-connect`**, režim volající / přijímající, symetrické; relace v nativním
+  shellu (macOS zsh, Windows PowerShell) – jde o protokol, ne o shell.
+- **Platformy zatím jen macOS a Windows.**
+- `ithaca-lib` je naše: změny, opravy a nové funkce jsou povolené; je to overlay nad HW, takže
+  kryptografie a síť se mohou přesunout do HW / OS (port `crypto`, adaptéry `net`).
+- Grafika: `ithaca-lib` (`view`, `gui`).
+- `apssh-relay` = kontejner s libovolnou implementací (návrh Python).
 - Dvě varianty mimo LAN: **direct (device2device)** – zařízení a Mac si mezi sebou předají jen
   klíč zařízení, vrstva relay se nepoužije; **device2relay** – navíc klíče relay (vrstva 1).
 
@@ -738,8 +806,8 @@ apssh/
   příjem výchozí jen z důvěryhodných sítí.
 - Prolog apssh protokolu nese id zařízení v otevřené podobě (Mac podle něj vybere PSK); relay
   ho vidí jako metadata.
-- Klíč zařízení jde vytvořit na obou stranách (export z apssh, nebo `apssh-connect keygen`
-  a import do apssh).
+- Klíč zařízení jde vytvořit na obou stranách (export z přijímajícího, nebo `apssh-connect keygen`
+  na volajícím a import na přijímajícím).
 - `apssh-connect` umí `--direct` a `--relay` současně: nejdřív přímo, pak přes relay.
 
 ## 12. Otevřené otázky
@@ -750,6 +818,7 @@ apssh/
   adres): jako pozdější rozšíření varianty direct s pádem na device2relay; vyžaduje UDP transport
   pod apssh protokolem (kap. 6.10.4).
 - **Push služba:** typ (návrh ntfy na vlastním serveru).
-- **Klient na Androidu:** Termux s OpenSSH a `apssh-connect`; běžné SSH aplikace obal neumí.
-- **Cíl i na jiných platformách** (symetrie, kap. 6.10): pořadí Linux → Windows → telefon? Na
-  telefonu jako cíli chybí většina smyslu (shell, sftp) a OS omezuje běh na pozadí.
+- **Linux a Android** později: porty `ithaca-lib` jsou připravené, chybí adaptéry. Telefon jako
+  přijímající má malý smysl (shell, sftp) a OS omezuje běh na pozadí.
+- **Windows bez přihlášení:** přijímající režim běží jen v přihlášené relaci uživatele (ne jako
+  služba), stejně jako na Macu – stačí?
