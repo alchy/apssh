@@ -1072,6 +1072,10 @@ ho mezi registrovanými počítači – na Macu jako **svazek** ve Finderu, na P
     každý počítač má vlastní pár klíčů **P-256** v Secure Enclave / TPM (ty X25519 neumí); hlavní klíč
     se obalí ECDH (P-256) + HKDF + AES-256-GCM pro veřejný klíč počítače. Obalené kopie leží u
     registrace na `apssh-relay` – relay je nerozbalí.
+  - **Rozlišení klíčů:** čip (Secure Enclave / TPM) nikdy neopustí **soukromý klíč počítače**, ne
+    hlavní klíč. Každý počítač si ze **své** obalené kopie rozbalí (uvnitř čipu) **týž** hlavní klíč
+    do paměti a dešifruje jím data; hlavní klíč existuje v čitelné podobě jen v paměti počítače,
+    který ho právě používá, a po síti jde jen obalený.
   - **Nový počítač:** po registraci ho uživatel potvrdí na počítači, který klíč už má (porovná
     otisk veřejného klíče nového počítače); ten hlavní klíč obalí pro nový počítač. Odebrání
     počítače = smazání jeho obalené kopie (pro jistotu nabídnout rotaci hlavního klíče).
