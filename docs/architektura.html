@@ -100,7 +100,7 @@ td:first-child{font-weight:600;white-space:nowrap}
 <h1>apssh: aplikace řeší princip, síť a protokol nese ithaca-lib</h1>
 <p class="lead">SSH server pro Mac, ke kterému se nikdo nepřipojí bez schválení u obrazovky. Návrh v3 (2026-12-10): jeden proces, SSH přes libssh a mbedTLS uvnitř nových komponent <code>ithaca-lib</code>, aplikace jen rozhoduje a zobrazuje.</p>
 <nav class="nav" aria-label="Oddíly">
-<a href="#vrstvy">Vrstvy</a><a href="#prihlaseni">Přihlášení</a><a href="#vlakna">Vlákna</a><a href="#spusteni">Spuštění</a><a href="#okna">Rozvržení</a><a href="#nastaveni">Nastavení</a><a href="#obrazovka">Obrazovka</a><a href="#zavislosti">Závislosti</a>
+<a href="#vrstvy">Vrstvy</a><a href="#prihlaseni">Přihlášení</a><a href="#vlakna">Vlákna</a><a href="#spusteni">Spuštění</a><a href="#okna">Rozvržení</a><a href="#nastaveni">Nastavení</a><a href="#obrazovka">Obrazovka</a><a href="#zavislosti">Závislosti</a><a href="#pravidla">Pravidla ithaca-lib</a>
 </nav>
 <figure id="vrstvy">
 <div class="draw scroll"><svg id="layers" role="img" aria-label="Čtyři vrstvy: apssh volá jen ithaca-lib, ithaca-lib jediná sahá na cizí knihovny a systém macOS"></svg></div>
@@ -112,7 +112,7 @@ td:first-child{font-weight:600;white-space:nowrap}
 <section class="band" id="prihlaseni">
 <div class="wrap">
 <h2>Přihlášení: spojení není ověřené, dokud neklikneš Povolit</h2>
-<p>Každé rozhodnutí bere <span class="k lib">ssh</span> z háčků aplikace. Schválení probíhá uvnitř přihlášení (keyboard-interactive bez otázek), takže protokol sám zakáže kanály, tunely i sftp, dokud nepřijde odpověď z panelu. Korálová větev ukazuje, kde se spojení zahodí.</p>
+<p>Služba nikdy nevolá aplikaci zpět. Pravidla (sítě, jméno, klíče, profil) dostanou <span class="k lib">net</span> a <span class="k lib">ssh</span> předem jako data a rozhodují podle nich samy. Na aplikaci se čeká jen u schválení člověkem: <span class="k lib">ssh</span> vystaví žádost ve snímku stavu, odpověď přijde příkazem. Schválení probíhá uvnitř přihlášení, takže protokol sám zakáže kanály, tunely i sftp, dokud odpověď nepřijde. Korálově místa, kde se spojení zahodí; zelený čtvereček je rozhodnutí podle pravidel uvnitř komponenty.</p>
 <figure>
 <div class="draw scroll"><svg id="seq" role="img" aria-label="Sekvence přihlášení přes pět drah: klient, net, ssh, politika apssh a panel na Macu"></svg></div>
 <figcaption>Kód 4821 vidí klient i panel na Macu; tak poznáš, že schvaluješ právě své spojení. Další kanály schváleného spojení se znovu neschvalují, ale každý projde kontrolou profilu.</figcaption>
@@ -301,6 +301,27 @@ j@mac ~ % <span class="in">htop</span>
 </div>
 </section>
 
+<section class="band alt" id="pravidla">
+<div class="wrap">
+<h2>Pravidla ithaca-lib: komponenta není hotová bez portu, testů, stránky a čistého lintu</h2>
+<p>Každá nová komponenta (<span class="k new">net</span>, <span class="k new">ssh</span>, <span class="k new">pki</span>, <span class="k new">web</span>, <span class="k new">term</span>, <span class="k new">screen</span>, <span class="k new">desktop</span>) se staví podle vzoru zvuku: port bez cizího kódu nahoře, ploché C uprostřed, jediný soubor s cizím kódem dole. Zdroj: <code>ithaca-lib/docs/architecture.md</code> kap. 0.2 a 1.1–1.7, průvodci v <code>docs/guides/</code>, CLAUDE.md knihovny.</p>
+<figure>
+<div class="draw scroll"><svg id="anat" role="img" aria-label="Stavba komponenty: port INTERFACE s falešnou implementací, továrny, ploché C rozhraní, jediný adaptér s cizím kódem; vedle testy, stránka dokumentace, příklad a záznam ve vrstvách"></svg></div>
+<figcaption>Vzor pro komponentu <code>x</code> (např. <code>ssh</code>). Aplikace vidí jen port a továrnu; hlavičku libssh nevidí ani <code>hw_ssh.h</code>.</figcaption>
+</figure>
+<div class="grid3" style="margin-top:26px">
+<div><h3>Soubory a cíle</h3><ul id="r1"></ul></div>
+<div><h3>Vrstvy a kód</h3><ul id="r2"></ul></div>
+<div><h3>Vlákna</h3><ul id="r3"></ul></div>
+<div><h3>Dokumentace a testy</h3><ul id="r4"></ul></div>
+<div><h3>Postup práce</h3><ul id="r5"></ul></div>
+<div><h3>Aplikace apssh vůči knihovně</h3><ul id="r6"></ul></div>
+</div>
+<h3 style="margin-top:26px">Navržené závislosti v <code>layers.json</code></h3>
+<div class="scroll"><table><thead><tr><th>Komponenta</th><th>Smí vkládat</th><th>Volba CMake</th></tr></thead><tbody id="lj"></tbody></table></div>
+</div>
+</section>
+
 <script>
 {
 const NS='http://www.w3.org/2000/svg';
@@ -320,7 +341,7 @@ const bands=[
  {y:580,h:94,name:'macOS',sub:'systém',sub2:'jen uvnitř adaptérů',fill:V('sys'),k:V('mute')}];
 let s=defs;
 bands.forEach(b=>{s+=`<rect x="0" y="${b.y}" width="1200" height="${b.h}" rx="12" fill="${b.fill}"/><text x="18" y="${b.y+34}" font-size="22" font-weight="700" fill="${b.k}" style="font-family:'Inter Tight',Inter,sans-serif">${b.name}</text><text x="18" y="${b.y+56}" font-size="12.5" fill="${V('mute')}">${b.sub}</text><text x="18" y="${b.y+74}" font-size="12.5" fill="${V('mute')}">${b.sub2}</text>`});
-const appA=[['Schvalování','kód, odpočet, fronta, blokace'],['Kontext uživatele','j schvaluje jen j'],['Profil a oprávnění','zaškrtávátka, verdikt kanálu'],['Důvěryhodné sítě','aktuální i ručně přidané'],['Přepisy','co, maskování ECHO, stropy']];
+const appA=[['Schvalování','kód, odpočet, fronta, blokace'],['Kontext uživatele','j schvaluje jen j'],['Profil a oprávnění','zaškrtávátka → pravidla'],['Důvěryhodné sítě','aktuální i ručně přidané'],['Přepisy','co, maskování ECHO, stropy']];
 const appB=[['Obrazovka','kdy smí, token spojení'],['Historie, nastavení','modely, podpis, výstraha'],['GUI stránky','okno, panel, stavy ikonky'],['Provoz','jedna instance, log apssh.*']];
 s+=row(appA,24,68,V('bg'),V('appk'),V('appk'))+row(appB,104,68,V('bg'),V('appk'),V('appk'));
 const libA=[['net','rozhraní, sítě, TCP, adresy'],['ssh','server, kanály, háčky'],['pki','CA, certifikáty'],['web','TLS, HTTP, MJPEG'],['term','emulátor, TerminalView']];
@@ -338,32 +359,32 @@ L.setAttribute('viewBox','0 0 1200 680');L.innerHTML=s;
 const lanes=[['Klient','ssh, git, VS Code'],['net','ithaca-lib'],['ssh','ithaca-lib'],['apssh','politika'],['Panel na Macu','desktop + ty']];
 const LX=[110,350,590,830,1080];
 const msgs=[
+ {p:'Předem',f:3,t:2,l:'příkaz: pravidla (profil, klíče, jméno j)'},
+ {f:3,t:1,l:'příkaz: povolené sítě a rozhraní (verze)'},
  {p:'Síť',f:0,t:1,l:'TCP na :22'},
- {f:1,t:3,l:'onAccept(místní, vzdálená adresa)'},
- {f:3,t:1,l:'mimo důvěryhodnou síť → zavřít',x:1},
- {f:3,t:1,l:'pustit: rozhraní en0, síť Domov'},
+ {f:1,t:1,l:'pravidla: rozhraní en0 + síť Domov?'},
+ {f:1,t:0,l:'mimo pravidla → zavřít',x:1},
+ {f:1,t:2,l:'předat spojení'},
  {p:'Ověření',f:0,t:2,l:'handshake, klíč hostitele',b:1},
- {f:2,t:3,l:'onUser("j")'},
- {f:3,t:2,l:'= uživatel u obrazovky, jinak odmítnout'},
- {f:0,t:2,l:'publickey + podpis'},
- {f:2,t:3,l:'onKey(otisk, ověřeno)'},
- {f:3,t:2,l:'v profilu → pozdržet přihlášení'},
+ {f:0,t:2,l:'jméno j, publickey + podpis'},
+ {f:2,t:2,l:'pravidla: jméno = j, klíč v profilu'},
+ {f:2,t:0,l:'jiné jméno / klíč → odmítnout',x:1},
  {p:'Schválení',f:2,t:0,l:'„Čekám na schválení… kód 4821“'},
- {f:3,t:4,l:'žádost: kód, IP, klíč, 60 s'},
+ {f:2,t:3,l:'snímek stavu: čekající žádost 4821'},
+ {f:3,t:4,l:'panel: kód, IP, klíč, 60 s'},
  {f:4,t:3,l:'zamítnout / vypršet → Permission denied',x:1},
  {f:4,t:3,l:'Povolit (klik, id žádosti)'},
- {f:3,t:2,l:'schváleno'},
+ {f:3,t:2,l:'příkaz: schválit(id žádosti, id běhu)'},
  {f:2,t:0,l:'přihlášení dokončeno'},
  {p:'Relace',f:0,t:2,l:'kanál session, pty, shell'},
- {f:2,t:3,l:'onChannel(shell)'},
- {f:3,t:2,l:'profil: shell ✓ → spustit přes process'},
- {f:2,t:3,l:'data vstup/výstup → přepis, term'}];
+ {f:2,t:2,l:'pravidla: shell ✓ → spustit přes process'},
+ {f:2,t:3,l:'snímek: kanály, data → přepis, term'}];
 const Q=document.getElementById('seq');const top=86,rh=38,H=top+msgs.length*rh+24;
 let q=defs;
 const phases=[];msgs.forEach((m,i)=>{if(m.p)phases.push([m.p,i])});
 phases.forEach(([n,i],k)=>{const e=k+1<phases.length?phases[k+1][1]:msgs.length;const y=top+i*rh-14,h=(e-i)*rh;q+=`<rect x="0" y="${y}" width="1200" height="${h}" fill="${k%2?V('bg'):V('panel')}"/><text x="10" y="${y+18}" font-size="12" font-weight="600" fill="${V('mute')}">${n}</text>`});
 lanes.forEach((ln,i)=>{const lane=i===3?V('appk'):i===1||i===2?V('libk'):'currentColor';q+=`<line x1="${LX[i]}" y1="62" x2="${LX[i]}" y2="${H-10}" stroke="${V('rule')}" stroke-width="2"/><rect x="${LX[i]-90}" y="8" width="180" height="50" rx="9" fill="${i===3?V('app'):i===1||i===2?V('lib'):V('bg')}" stroke="${V('rule')}"/><text x="${LX[i]}" y="30" text-anchor="middle" font-size="15" font-weight="600" fill="${lane}">${ln[0]}</text><text x="${LX[i]}" y="48" text-anchor="middle" font-size="12" fill="${V('mute')}">${ln[1]}</text>`});
-msgs.forEach((m,i)=>{const y=top+i*rh+10,x1=LX[m.f],x2=LX[m.t],d=x2>x1?1:-1,c=m.x?'#ff6f59':'currentColor';q+=`<line x1="${x1+d*4}" y1="${y}" x2="${x2-d*6}" y2="${y}" stroke="${c}" stroke-width="${m.x?1.6:1.4}" ${m.x?'stroke-dasharray="5 4"':''} marker-end="url(#${m.x?'arc':'ar'})" ${m.b?'marker-start="url(#ar)"':''}/><text x="${(x1+x2)/2}" y="${y-7}" text-anchor="middle" font-size="12.5" fill="${m.x?'#ff6f59':'currentColor'}">${esc(m.l)}</text>`});
+msgs.forEach((m,i)=>{const y=top+i*rh+10,x1=LX[m.f],x2=LX[m.t],d=x2>x1?1:-1,c=m.x?'#ff6f59':'currentColor';if(m.f===m.t){q+=`<rect x="${x1-7}" y="${y-13}" width="14" height="20" rx="3" fill="${V('new')}" stroke="${V('libk')}"/><text x="${x1+14}" y="${y+2}" font-size="12.5" fill="${V('libk')}">${esc(m.l)}</text>`;return}q+=`<line x1="${x1+d*4}" y1="${y}" x2="${x2-d*6}" y2="${y}" stroke="${c}" stroke-width="${m.x?1.6:1.4}" ${m.x?'stroke-dasharray="5 4"':''} marker-end="url(#${m.x?'arc':'ar'})" ${m.b?'marker-start="url(#ar)"':''}/><text x="${(x1+x2)/2}" y="${y-7}" text-anchor="middle" font-size="12.5" fill="${m.x?'#ff6f59':'currentColor'}">${esc(m.l)}</text>`});
 Q.setAttribute('viewBox',`0 0 1200 ${H}`);Q.innerHTML=q;
 
 /* vlakna */
@@ -403,6 +424,24 @@ const deps=[
  ['desktop','lib, nová','core, log','—','AppKit, UserNotifications, ServiceManagement, Security, IOKit','lišta, panel, klíčenka, instance'],
  ['gui +','lib, rozšíření','stávající','ImGui, SDL3','—','skryté okno, písmo']];
 const kind=v=>v.startsWith('app')?'app':v.includes('nová')?'new':'lib';
+/* pravidla */
+const A=document.getElementById('anat');
+let a=defs;
+const stack=[['include/ithaca/x/x.h','port · cíl INTERFACE ithaca::x_port · bez cizího kódu',V('lib'),V('libk')],['include/ithaca/x/fake_x.h','falešná implementace pro testy aplikace i knihovny',V('lib'),V('libk')],['include/ithaca/x/x_factory.h','C++ továrny vracejí port (unique_ptr)',V('new'),V('libk')],['include/ithaca/x/hw_x.h','ploché C11: neprůhledný ukazatel, struktury, kódy chyb',V('new'),V('libk')],['src/x/hw_x_<lib>.c / .mm','jediný soubor, který vkládá cizí kód nebo macOS API',V('new'),V('libk')],['3rd-party · ithaca::3p_<lib>','beze změn, překlad s -w, linkuje se PRIVATE',V('tp'),V('mute')]];
+stack.forEach((r,i)=>{a+=box(20,14+i*70,560,58,r[0],r[1],r[2],V('rule'),r[3]);if(i<5)a+=`<line x1="300" y1="${74+i*70}" x2="300" y2="${82+i*70}" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>`});
+const side=[['tests/x/test_*.cpp','doctest, jeden soubor = jeden test'],['docs/api/x.md','8 nadpisů: Účel … Hooky'],['tests/docs/example_x.cpp','příklad ze stránky se překládá'],['docs/layers.json','x a x-tests, lint codemap = 0 chyb'],['ITHACA_LIB_WITH_X','volba, minimal build projde'],['3rd-party/VERSIONS.md','verze, původ, licence, otisk']];
+side.forEach((r,i)=>{a+=box(660,14+i*70,520,58,r[0],r[1],V('bg'),V('rule'));a+=`<line x1="584" y1="${43+i*70}" x2="654" y2="${43+i*70}" stroke="${V('rule')}" stroke-width="1.4" stroke-dasharray="4 4"/>`});
+a+=`<text x="620" y="8" text-anchor="middle" font-size="12" fill="${V('mute')}">patří k ní</text>`;
+A.setAttribute('viewBox','0 0 1200 430');A.innerHTML=a;
+const li=(id,arr)=>{document.getElementById(id).innerHTML=arr.map(t=>`<li>${t}</li>`).join('')};
+li('r1',['Hlavičky jen v <code>include/ithaca/&lt;x&gt;/</code>, vnitřní v <code>src/&lt;x&gt;/</code>, každá vrstva má vlastní <code>CMakeLists.txt</code>.','Port = <code>INTERFACE</code>, adaptér = <code>STATIC</code>; cizí knihovna jako <code>ithaca::3p_&lt;jméno&gt;</code> v <code>ThirdParty.cmake</code>.','Volba <code>ITHACA_LIB_WITH_NET/SSH/TERM/SCREEN/DESKTOP</code>; na Windows se adaptér zatím nepřekládá, port ano.','Žádné <code>add_compile_options</code>; <code>3rd-party/</code> se nemění.']);
+li('r2',['Hlavička souboru <code>@component</code>, <code>@purpose</code>, <code>@depends</code>, <code>@thread</code> v prvních 40 řádcích.','Volat jen dolů podle <code>layers.json</code>; <code>desktop</code> nezná <code>gui</code>, <code>gui</code> nezná <code>tasks</code>.','C++20, spodní patro C11; chyby hodnotou (<code>Result</code>), žádné výjimky.','Nad každou veřejnou funkcí komentář: co dělá, vlákno, jak hlásí chybu.','Identifikátory anglicky, komentáře česky bez diakritiky, dokumentace s diakritikou.']);
+li('r3',['GUI nikdy nečeká (<code>Process::wait</code>, <code>Job::wait</code> na GUI zakázané).','Mezi vlákny jen čtyři cesty: schránka příkazů, publikovaný snímek s verzí, bezzámková fronta, výsledky při <code>pump()</code>.','<b>Žádná zpětná volání ze služby do aplikace</b>: politika jde do <code>ssh</code> jako data, schválení přes snímek a příkaz.','Log přes <code>LOG_*</code> s kanálem komponenty; obsah relací nikdy.']);
+li('r4',['<code>docs/api/&lt;x&gt;.md</code> vzniká ve stejném kroku jako kód (Účel · Závislosti · Vlákna a real-time · Hlavičky · Klíčové typy · Chyby · Příklad · Hooky).','Testy hlídají: stránky, tabulku hlaviček, příklad, komentáře, verze protokolů, mapu kódu, vrstvy, cizí hlavičky jen v adaptérech, samostatnost hlaviček.','Uložený přepis relace = protokol v <code>docs/protocols/</code> s číslem verze.','Rozcestník, tabulka komponent a verze knihovny v <code>version.h</code>.']);
+li('r5',['Agent: jeden úkol, vlastní worktree a větev, výčet souborů, kritérium „hotovo, když“, zpráva do <code>orchestrator_data/handover/</code>.','Agent průběžně commituje, nepushuje a nezačleňuje; před stavbou projde sousední projekty.','Do <code>main</code> začleňuje jen koordinátor po vlastním ověření: build, testy, lint, žádná runtime data.','Deník a rozhodnutí v orchestrátoru; nejvýš 7 ze 14 jader; okna a GUI levnějšímu modelu.']);
+li('r6',['Vlastní <code>docs/layers.json</code>, hlavičky souborů a lint jako knihovna.','<code>ithaca_check_app_includes(apssh)</code>: žádné ImGui, SDL, OpenGL ani cizí hlavičky v kódu aplikace.','Stránky kreslí jen přes <code>view::Ui</code> a fasádu aplikace: čtou snímky, posílají příkazy; chybějící widget se doplní do knihovny.','<code>FindIthacaLibDir.cmake</code> a pre-build synchronizace ve wrapperu (lokální složka, jinak <code>.ithaca-lib-cache/</code>), do logu cesta a commit knihovny.']);
+const lj=[['net','core, log, util, tasks','ITHACA_LIB_WITH_NET'],['ssh','core, log, util, tasks, net, process','ITHACA_LIB_WITH_SSH'],['pki','core, log, util, io','vždy (mbedTLS)'],['web','core, log, util, pki','vždy (mbedTLS)'],['term','core, view','ITHACA_LIB_WITH_TERM'],['screen','core, log, util, tasks, io','ITHACA_LIB_WITH_SCREEN'],['desktop','core, log, util','ITHACA_LIB_WITH_DESKTOP'],['process','beze změny (core, log, util, hooks, tasks)','vždy']];
+document.getElementById('lj').innerHTML=lj.map(r=>`<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
 document.getElementById('deps').innerHTML=deps.map(r=>`<tr><td data-l="Komponenta">${esc(r[0])}</td><td data-l="Vrstva"><span class="k ${kind(r[1])}">${esc(r[1])}</span></td><td data-l="Staví na">${esc(r[2])}</td><td data-l="3rd-party">${esc(r[3])}</td><td data-l="Systém">${esc(r[4])}</td><td data-l="Co dá">${esc(r[5])}</td></tr>`).join('');
 }
 </script>

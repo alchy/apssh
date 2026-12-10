@@ -102,7 +102,7 @@ Výsledkem je malá aplikace pro macOS (`apssh.app`).
 |---|---|
 | Schvalování | stavy žádosti, kód, odpočet, fronta, blokování klíče 15 min, vazba rozhodnutí na id žádosti |
 | Kontext uživatele | `j` schvaluje jen `j`; aktivní uživatel konzole (zjišťuje `desktop`) |
-| Profil a oprávnění | zaškrtávátka; rozhodnutí povolit/odmítnout pro každý kanál a požadavek (háčky `ssh`) |
+| Profil a oprávnění | zaškrtávátka; co profil povoluje; předává `ssh` jako **pravidla v datech** (kap. 5.5) |
 | Důvěryhodné sítě | model sítí (aktuální i ručně přidané), co dělat na neznámé síti, port |
 | Přepisy | co se zaznamenává, maskování při vypnutém ECHO, stropy, ukládání podle profilu |
 | Obrazovka | kdy se smí sledovat, token vázaný na spojení |
@@ -122,7 +122,7 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 | Komponenta | Co dá aplikaci | Adaptér |
 |---|---|---|
 | `net_port` / `net` | rozhraní a adresy IPv4/IPv6, identita sítě (MAC brány), upozornění na změnu sítě, naslouchání (wildcard / konkrétní adresy) a přijetí TCP s místní i vzdálenou adresou, normalizace adres (IPv4-mapped), test „adresa v prefixu“ | BSD sockety, `getifaddrs`, SystemConfiguration, směrovací tabulka |
-| `ssh_port` / `ssh` | SSH server **bez vlastní politiky**: klíče hostitele, handshake s termíny a stropy, ověření klíčem (ověřený podpis), pozdržení přihlášení (keyboard-interactive bez otázek s textem), kanály session (pty, shell, exec, env, signály, velikost okna se stropem), `direct-tcpip` (`-L`/`-D`), `tcpip-forward` (`-R`), agent, sftp s událostmi operací, explicitní seznam povolených požadavků, **virtuální cíle** (tunel na jméno jako `apssh` obslouží aplikace v procesu). Každé rozhodnutí (pustit spojení, jméno, klíč, schválení, kanál, požadavek) se ptá aplikace přes háčky a čeká asynchronně – vlákno GUI nikdy. | libssh (server API) nad mbedTLS |
+| `ssh_port` / `ssh` | SSH server **bez vlastní politiky**: klíče hostitele, handshake s termíny a stropy, ověření klíčem (ověřený podpis), pozdržení přihlášení (keyboard-interactive bez otázek s textem), kanály session (pty, shell, exec, env, signály, velikost okna se stropem), `direct-tcpip` (`-L`/`-D`), `tcpip-forward` (`-R`), agent, sftp s událostmi operací, explicitní seznam povolených požadavků, **virtuální cíle** (tunel na jméno jako `apssh` obslouží aplikace v procesu). Rozhodnutí podle pravidel (povolené sítě, jméno, klíče, typy kanálů a požadavků) dělá `ssh` sám podle **pravidel v datech**, která mu aplikace pošle příkazem; jediné, na co čeká, je **schválení člověkem** – čekající žádost vystaví ve snímku stavu a odpověď dostane příkazem (kap. 5.5). | libssh (server API) nad mbedTLS |
 | `pki` | vlastní CA s kritickým omezením jmen a pathlen 0, vydání a obnova listového certifikátu, otisky, export | mbedTLS (X.509) |
 | `web` | TLS server nad libovolným proudem (i kanál SSH), malé HTTP, MJPEG (`multipart/x-mixed-replace`), pomůcky `Host`/`Origin`/cookie | mbedTLS (TLS), vlastní HTTP |
 | `term` | emulátor terminálu: mřížka, scrollback, klíčové snímky pro přetáčení, pasivní (nic nevrací do pty); widget `TerminalView` ve `view` | libvterm |
@@ -133,9 +133,10 @@ nejdřív přečte `docs/architecture.md`, `docs/layers.json`, `docs/guides/` a 
 
 `desktop` nezávisí na `gui` (okno vytahuje aplikace přes zpětná volání).
 
-**Vlákna:** `net` a `ssh` běží jako `tasks::Service` na vlastních vláknech (smyčka událostí
-libssh); aplikace dostává snímky stavu s verzí a posílá příkazy (`ithaca-lib` kap. 7.3). Háček
-čekající na rozhodnutí uživatele drží jen dané spojení, ne smyčku.
+**Vlákna:** `net`, `ssh` a `screen` běží jako `tasks::Service` na vlastních vláknech (smyčka
+událostí libssh). Přechody mezi vlákny jen čtyřmi povolenými cestami `ithaca-lib` (kap. 1.7):
+schránka příkazů dovnitř, publikovaný neměnný snímek s verzí ven, bezzámková fronta, výsledky při
+`pump()`. Žádná zpětná volání ze služby do aplikace. Čekání na schválení drží jen dané spojení.
 
 **Logování:** kanály `net.*`, `ssh.*`, `pki.*`, `web.*`, `term.*`, `desktop.*`, `apssh.*`. Do logu
 nikdy nejde obsah relací (přepisy, data kanálů), jen metadata (kdo, odkud, jaký kanál, výsledek).
@@ -152,6 +153,79 @@ nikdy nejde obsah relací (přepisy, data kanálů), jen metadata (kdo, odkud, j
 Zápis do `3rd-party/VERSIONS.md` (verze, původ, licence, co je zkopírováno, otisk). Otisky kopií
 kontroluje každý build; aktualizaci jen nabízí kontrola upstreamu, provede se na výslovný pokyn.
 Bezpečnostní opravy libssh/mbedTLS sleduje `deps` (upozorní na novou verzi s opravou CVE).
+
+### 5.5 Pravidla `ithaca-lib` pro nové komponenty
+
+Zdroj: `ithaca-lib/docs/architecture.md` (kap. 0.2, 1.1–1.7, 4), `docs/guides/file-header.md`,
+`docs/guides/writing-a-page.md`, `docs/guides/cmake-helpers.md`, `CLAUDE.md` knihovny. Platí pro
+každou komponentu z kap. 5.3; komponenta bez nich není hotová.
+
+**Soubory a cíle**
+- Veřejné hlavičky `include/ithaca/<komponenta>/` (jediná vkládací cesta, `#include <ithaca/…>`),
+  implementace `src/<komponenta>/` s vlastním `CMakeLists.txt`, testy `tests/<komponenta>/test_*.cpp`
+  (doctest, jeden soubor = jeden test v CTestu), vnitřní hlavičky jen v `src/`.
+- **Port + adaptér** (vzor `audio_port`/`audio`): port = cíl `INTERFACE` `ithaca::<x>_port`
+  s čistými C++ hlavičkami bez cizího kódu a s falešnou implementací pro testy (`fake_<x>.h`);
+  adaptér = cíl `STATIC` `ithaca::<x>`: ploché C rozhraní `hw_<x>.h` (C11, neprůhledný ukazatel,
+  prosté struktury, návratové kódy, žádné třídy ani `std::string`), jediný `.c`/`.cpp` (u macOS API
+  `.mm`), který vkládá cizí kód, a C++ továrny `<x>_factory.h`, které vracejí port.
+- Cizí knihovna: cíl `ithaca::3p_<jméno>` v `cmake/ThirdParty.cmake`, překlad s `-w`, linkuje se
+  vždy `PRIVATE`; zápis do `3rd-party/VERSIONS.md` (verze, původ, licence, co je zkopírováno) a do
+  seznamu „cizí hlavičku smí vložit jen…“ (test `test_public_headers`). `3rd-party/` se nemění.
+- Volba `ITHACA_LIB_WITH_<X>` (výchozí ON) pro komponenty s cizím kódem nebo macOS API (`NET`,
+  `SSH`, `TERM`, `SCREEN`, `DESKTOP`); `test_minimal_build` (vše vypnuté) musí dál projít.
+  CMake zůstává multiplatformní: na Windows se adaptér zatím nepřekládá (volba vypnutá), port ano.
+- Knihovna nenastavuje globální volby překladače (`add_compile_options`).
+
+**Vrstvy**
+- Každá komponenta zapsaná do `docs/layers.json` (komponenta → povolené závislosti) a řádek
+  `"<komponenta>-tests"`; volat jen dolů; `gui` nezná `tasks`/`process`, `desktop` nezná `gui`.
+- Navržené závislosti: `net` → core, log, util, tasks; `ssh` → core, log, util, tasks, net,
+  process; `pki` → core, log, util, io; `web` → core, log, util, pki; `term` → core, view;
+  `screen` → core, log, util, tasks, io; `desktop` → core, log, util; `process` beze změny vrstvy.
+- Kontrola: `python3 tools/codemap.py --root . --lint --layers docs/layers.json` (test `test_layers`)
+  = nula chyb; mapa kódu `docs/code-map/` obnovená (`test_docs_codemap`).
+
+**Kód**
+- Každý soubor začíná hlavičkou `@component`, `@purpose`, `@depends`, `@thread` (prvních 40 řádků).
+- Nad každou veřejnou funkcí komentář: co dělá, z jakého vlákna (`GUI`, `RT-SAFE`, `libovolne`,
+  `NE Z GUI VLAKNA`), jak hlásí chybu (`test_docs_comments`).
+- C++20, nejnižší vrstva C11. Chyby hodnotou (`Result`), žádné výjimky. Identifikátory anglicky,
+  komentáře česky bez diakritiky.
+- Vlákna: GUI nikdy nečeká (`Process::wait`, `Job::wait` na GUI zakázané). Mezi vlákny jen
+  `tasks::Mailbox` (příkazy), `tasks::Published` (snímek s verzí), bezzámková fronta a výsledky při
+  `pump()`; jiný sdílený měnitelný stav je chyba návrhu. **Žádná zpětná volání ze služby do
+  aplikace** – proto `ssh` dostává politiku jako data a schválení člověkem jde přes snímek a příkaz.
+- Logování `LOG_*` z `ithaca::log` s kanály podle komponenty; nic z obsahu relací.
+- Stránky GUI aplikace kreslí jen přes `view::Ui` a hook vrstvu (fasádu) aplikace: čtou snímky,
+  posílají příkazy, na nic nečekají; chybějící widget (`TerminalView`) se doplní do knihovny,
+  stránka ho neobchází.
+
+**Dokumentace (podmínka „hotovo“, ve stejném kroku jako kód)**
+- `docs/api/<komponenta>.md` s pevnou osnovou: Účel · Závislosti · Vlákna a real-time · Hlavičky ·
+  Klíčové typy · Chyby · Příklad · Hooky (`test_docs_pages`); tabulka Hlavičky odpovídá souborům
+  (`test_docs_headers`); příklad je skutečný `tests/docs/example_<komponenta>.cpp` (`test_docs_examples`).
+- Formáty na drátě a na disku (např. uložený přepis relace) v `docs/protocols/` s číslem verze
+  shodným s konstantou v kódu (`test_docs_protocols`).
+- Zápis do rozcestníku `docs/README.md` a tabulky komponent v `docs/architecture.md`; zvýšení verze
+  knihovny v `include/ithaca/core/version.h`; apssh pak `ithaca_lib_require(VERSION …)`.
+
+**Postup práce (CLAUDE.md knihovny)**
+- Každý agent: jeden ohraničený úkol, vlastní worktree a větev, seznam souborů, které smí měnit,
+  kritérium „hotovo, když“, zpráva do `orchestrator_data/handover/<úkol>.md`; průběžné commity,
+  nepushuje, nezačleňuje; před stavbou projde sousední projekty.
+- Do `main` začleňuje jen koordinátor po vlastním ověření (čistý build, testy, lint, žádná runtime
+  data v Gitu); záznam do deníku orchestrátoru, rozhodnutí uživatele do Rozhodnutí.
+- Strop 7 ze 14 jader pro všechny procesy dohromady; práce na oknech a GUI levnějšímu modelu.
+
+**Aplikace `apssh` vůči knihovně**
+- Vlastní `docs/layers.json` (komponenty `apssh` + povolené komponenty knihovny), hlavičky souborů
+  a lint jako v knihovně; `ithaca_check_app_includes(apssh)` (žádné ImGui, SDL, OpenGL ani cizí
+  hlavičky v kódu aplikace).
+- `cmake/FindIthacaLibDir.cmake` (pořadí `-DITHACA_LIB_DIR` → `$ITHACA_LIB_DIR` →
+  `~/Projects/ithaca-lib` → `.ithaca-lib-cache/`); pre-build synchronizaci dělá `apssh-run.sh`
+  (lokální složka, jinak klon do `.ithaca-lib-cache/` v `.gitignore`) a zapíše do logu cestu
+  a `git rev-parse HEAD` knihovny.
 
 ## 6. Návrh aplikace
 
@@ -357,7 +431,7 @@ apssh/
 ## 8. Testy a ověření
 
 - **ithaca-lib** (testy u komponent, `testkit`): `net` (normalizace, prefixy, výběr rozhraní),
-  `ssh` se skutečným `/usr/bin/ssh` na náhodném portu (háčky schválit/zamítnout/vypršet;
+  `ssh` se skutečným `/usr/bin/ssh` na náhodném portu (příkazy schválit/zamítnout, vypršení;
   `ssh -N -L`, `-R`, sftp před schválením nic nezpůsobí; shell, exec, `scp`, `sftp`, `rsync`,
   `-L`, `-R`, `-D`, `-A`, `BatchMode=yes`; stropy; virtuální cíl), `pki` (omezení jmen, platnost),
   `web` (`Host`/`Origin`/token), `term` (zlaté snímky obrazovky), `process` (fd v relaci, skupiny,
@@ -378,7 +452,7 @@ apssh/
 
 ## 9. Co je na stavitelovi
 
-- Přesný tvar háčků `ssh` (asynchronní rozhodnutí) a C rozhraní spodního patra podle vzoru audio.
+- Přesný tvar pravidel v datech, snímků a příkazů `ssh` a C rozhraní spodního patra podle vzoru audio.
 - Rozvržení stránek v detailu, pokud drží obsah z kap. 6.6.
 - Konkrétní stropy (neověřená spojení, velikost přepisu, termíny).
 
