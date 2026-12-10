@@ -32,7 +32,7 @@ p{margin:0 0 12px;max-width:75ch}
 .feat li::before{content:"✓";position:absolute;left:0;color:var(--lime);font-weight:700}
 .feat b{color:var(--lime)}
 .eyebrow{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#a9d3bf;margin-bottom:10px}
-.toc{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-top:22px}
+.toc{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:8px;margin-top:22px}
 @media(max-width:900px){.toc{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .toc a{display:block;padding:10px 12px;border:1px solid #2c6b5c;border-radius:10px;color:var(--lime);text-decoration:none;font-size:14px;font-weight:600;line-height:1.25}
 .toc a b{display:block;font:700 22px "Inter Tight",sans-serif;margin-bottom:2px}
@@ -87,7 +87,8 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <a href="#c1"><b>1</b>Co to je</a>
 <a href="#c2"><b>2</b>Identita, registrace, 2FA</a>
 <a href="#c3"><b>3</b>Spojení a schválení</a>
-<a href="#c4"><b>4</b>Most</a>
+<a href="#cS"><b>S</b>Scénáře</a>
+<a href="#c4"><b>4</b>Most a chat</a>
 <a href="#c5"><b>5</b>Šifrované disky</a>
 <a href="#c6"><b>6</b>Pod kapotou a plán</a>
 </nav>
@@ -192,6 +193,29 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <h3>Po restartu, ještě před přihlášením</h3>
 <figure><div class="draw scroll"><svg id="f_boot" role="img" aria-label="Před přihlášením: počítač po restartu na přihlašovací obrazovce; služba apssh-svc poslouchá; spojení schválíš kódem z telefonu; agent plochy ukáže přihlašovací obrazovku; přihlásíš se sám; pak převezme agent v tvé relaci"></svg></div>
 <figcaption>Proto má apssh tři části s různými právy: <b>služba</b> (síť, běží i bez přihlášení), <b>agent v relaci</b> (okno, politika, shell, most – tvá práva) a <b>agent plochy</b> (jen obraz a myš na přihlašovací obrazovce a v UAC). Služba je co nejmenší a protokol, který čte, se testuje fuzzingem.</figcaption></figure>
+</div></section>
+
+<!-- ======== scenare ======== -->
+<section class="band part alt" id="cS"><div class="wrap">
+<p class="pn">Scénáře</p>
+<h2>Scénáře připojení a párování – krok za krokem</h2>
+<p>Každý scénář je krátký komiks o čtyřech krocích. Párování v LAN bez internetu je v části 0, registrace prvního a přidání dalšího počítače v části 2.</p>
+<h3>A · Doma v LAN – napřímo</h3>
+<figure><div class="draw scroll"><svg id="f_sA" role="img" aria-label="Scénář A: Doma v LAN – napřímo"></svg></div></figure>
+<h3>B · Z kavárny – přes tvůj server</h3>
+<figure><div class="draw scroll"><svg id="f_sB" role="img" aria-label="Scénář B: Z kavárny – přes tvůj server"></svg></div></figure>
+<h3>C · Z firmy – přes firemní proxy</h3>
+<figure><div class="draw scroll"><svg id="f_sC" role="img" aria-label="Scénář C: Z firmy – přes firemní proxy"></svg></div></figure>
+<h3>D · Na zamčený počítač nebo po restartu</h3>
+<figure><div class="draw scroll"><svg id="f_sD" role="img" aria-label="Scénář D: Na zamčený počítač nebo po restartu"></svg></div></figure>
+<h3>E · Běžné ssh, git a VS Code</h3>
+<figure><div class="draw scroll"><svg id="f_sE" role="img" aria-label="Scénář E: Běžné ssh, git a VS Code"></svg></div></figure>
+<h3>F · Přítel přes internet</h3>
+<figure><div class="draw scroll"><svg id="f_sF" role="img" aria-label="Scénář F: Přítel přes internet"></svg></div></figure>
+<h3>G · Ukradený notebook</h3>
+<figure><div class="draw scroll"><svg id="f_sG" role="img" aria-label="Scénář G: Ukradený notebook"></svg></div></figure>
+<h3>H · Přišel jsem o všechna zařízení</h3>
+<figure><div class="draw scroll"><svg id="f_sH" role="img" aria-label="Scénář H: Přišel jsem o všechna zařízení"></svg></div></figure>
 </div></section>
 
 <!-- ======== 4 ======== -->
@@ -339,6 +363,61 @@ grid('f_lan',[
 ['6 · Příště se najdou samy',['Ohlašují se identifikátorem, který se mění','a poznají ho jen spárovaní – nedá se sledovat.'],laptop(30,80,NB)+tx(195,62,'id 7a3f → 91c2 → e05d …',MUTE,12,0,'middle')+arrow(130,118,262,118,V('l1'),'„to jsi ty“',140)+mon(270,74,MAC)]
 ]);
 
+/* ===== scénáře ===== */
+const bubble=(x,y,w,t,mine)=>`<rect x="${x}" y="${y}" width="${w}" height="26" rx="12" fill="${mine?V('lib'):V('panel')}" stroke="${mine?PC:V('rule')}"/>`+tx(x+12,y+17,t,mine?PC:'currentColor',12.5);
+
+const g4=(id,p)=>grid(id,p,4);
+const bricks=(x,y)=>[0,1,2,3,4].map(i=>`<rect x="${x}" y="${y+i*22}" width="30" height="18" rx="2" fill="${V('app')}" stroke="${MAC}"/>`).join('');
+const smallPanel=(x,y,w,h,inner)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="${V('bg')}" stroke="${V('rule')}" stroke-width="2"/>`+inner;
+g4('f_sA',[
+['1 · Jsi doma',['Notebook i Mac jsou v domácí síti.',''],laptop(30,82,NB,'notebook')+mon(180,74,MAC,'Mac')],
+['2 · Napřímo na :2022',['Bez serveru – nejkratší cesta.','Domácí síť je mezi důvěryhodnými.'],laptop(14,84,NB)+arrow(100,108,180,108,V('l2'),':2022')+mon(190,76,MAC)],
+['3 · Mac ukáže panel',['Někdo je u Macu → Povolit.',''],mon(14,74,MAC)+smallPanel(104,60,170,104,tx(116,84,'notebook · LAN',MUTE,11.5)+tx(116,118,'4821',V('libk'),26,700)+btn(116,128,'Povolit',1))],
+['4 · Hotovo',['Shell, plocha, zvuk, disky.',''],term(16,66,258,96,[['j@mac ~ %','#b8e986'],['  vítej doma']])]
+]);
+g4('f_sB',[
+['1 · V kavárně',['Mac je doma za routerem (NAT),','napřímo se k němu nedostaneš.'],laptop(20,82,NB,'notebook')+tx(60,66,'Wi-Fi kavárny',MUTE,12,0,'middle')+mon(190,74,MAC,'Mac doma')+no(150,116)],
+['2 · Oba jdou ven na 443',['Mac drží se službou řídicí spojení,','notebook se připojí taky.'],laptop(6,108,NB)+server(98,80,MUTE)+mon(206,100,MAC)+arrow(88,124,96,112,V('l2'))+arrow(204,124,196,112,V('l2'))+tx(146,62,':443',V('l2'),12,700,'middle')],
+['3 · Schválení',['Doma někdo klikne Povolit, nebo','zadáš kód z telefonu (ATAP).'],smallPanel(14,66,140,90,tx(26,90,'Mac:',MUTE,11.5)+tx(26,124,'4821',V('libk'),22,700)+btn(90,104,'OK',1))+tx(170,116,'nebo',MUTE,12,0,'middle')+phone(210,72,PC,'482 913')],
+['4 · Spojeno',['Server spojil dva šifrované proudy,','obsah nevidí.'],laptop(6,90,NB)+`<path d="M90 114H196" stroke="${V('l2')}" stroke-width="4"/>`+tx(143,104,'šifra',V('l2'),12,700,'middle')+mon(200,82,MAC)+ok(143,150)]
+]);
+g4('f_sC',[
+['1 · Firemní síť',['Ven jen přes firemní proxy','a port 443.'],laptop(20,82,NB,'notebook')+bricks(150,56)+tx(165,180,'443 ✓',V('l1'),12,700,'middle')],
+['2 · CONNECT přes proxy',['apssh použije systémovou proxy','i přihlášení k ní (Kerberos / NTLM).'],laptop(4,96,NB)+arrow(90,120,108,120,V('l2'))+smallPanel(112,88,74,58,tx(149,121,'proxy','currentColor',12.5,700,'middle'))+arrow(188,120,200,120,V('l2'))+server(198,92,MUTE)],
+['3 · Proxy rozbalí TLS',['Inspekce TLS nevadí –','uvnitř jsou další dvě šifry.'],smallPanel(30,64,230,96,tx(46,90,'proxy vidí:','currentColor',12.5,600)+tx(46,116,'01101 0010 1110 …',V('l2'),14,700)+tx(46,142,'(apssh obal + SSH)',MUTE,11.5))],
+['4 · Spojeno',['Projde i přísnou sítí,','jen trochu pomaleji.'],laptop(6,90,NB)+`<path d="M90 114H196" stroke="${V('l2')}" stroke-width="4"/>`+mon(200,82,MAC)+ok(143,150)]
+]);
+g4('f_sD',[
+['1 · Mac je zamčený',['Nebo po restartu ještě nikdo','není přihlášený.'],mon(100,66,MAC,'Mac',tx(140,98,'🔒',MAC,20,0,'middle'))],
+['2 · Kód v terminálu',['ATAP je na Macu zapnutý →','zadáš kód z telefonu.'],term(10,62,204,84,[['apssh: Mac je zamčený'],['kód z telefonu:'],['482913','#ffd479',1]])+phone(226,70,PC,'482 913')],
+['3 · Ověří služba',['access-manager kód ověří,','Mac (služba apssh-svc) pustí spojení.'],phone(20,72,PC,'482 913')+arrow(70,108,118,108,'currentColor')+server(124,82,MUTE,'služba')+ok(250,112)],
+['4 · Odemkneš sám',['Zamykací obrazovku vidíš u sebe;','heslo zadáš ty, apssh ho nezná.'],laptop(10,88,NB)+arrow(96,110,170,110,V('l3'))+mon(180,80,MAC,'',tx(220,110,'●●●●●',MAC,12,700,'middle'))]
+]);
+g4('f_sE',[
+['1 · Jeden řádek v konfiguraci',['~/.ssh/config – jednou na počítači.',''],term(10,62,270,90,[['Host mac','#b8e986'],['  User j'],['  ProxyCommand apssh call mac','#ffd479']])],
+['2 · ssh mac',['Klasické ssh, ale přes apssh:','schválení, 2FA, šifra navíc.'],term(10,62,270,90,[['$ ssh mac'],['apssh: čekám na schválení…'],['j@mac ~ %','#b8e986']])],
+['3 · git, scp, rsync',['Všechno, co umí ssh,','jede stejnou cestou.'],term(10,62,270,90,[['$ git push mac:projekt'],['$ scp zprava.pdf mac:~'],['$ rsync -a foto/ mac:foto/']])],
+['4 · VS Code Remote-SSH',['Nastav delší connectTimeout (60 s)','kvůli schválení.'],smallPanel(14,62,262,96,tx(28,86,'VS Code','currentColor',13,700)+tx(28,112,'Remote-SSH: Connect to Host…',MUTE,12)+`<rect x="28" y="124" width="120" height="24" rx="5" fill="${V('lib')}"/>`+tx(38,141,'mac',PC,12.5,700))]
+]);
+g4('f_sF',[
+['1 · Pozvi adresou',['Chat zapnutý; pozvánka podle adresy','(nebo QR, když jste spolu).'],smallPanel(14,66,262,90,tx(28,90,'Pozvat přítele',MUTE,12)+`<rect x="28" y="100" width="150" height="26" rx="5" fill="${V('panel')}" stroke="${V('rule')}"/>`+tx(36,118,'petr@example.org','currentColor',12.5)+btn(188,101,'Pozvat',1))],
+['2 · Petr přijme',['Na jeho zařízení vyskočí pozvánka.',''],laptop(20,84,PC,'Petr')+smallPanel(120,66,156,90,tx(132,90,'Jindřich tě zve',MUTE,11.5)+btn(132,104,'Přijmout',1))],
+['3 · Porovnejte kód',['Osobně, po telefonu nebo videem –','stejný kód = opravdu vy dva.'],tx(145,86,'52 914 · 07 336',V('libk'),17,700,'middle')+tx(145,112,'81 205 · 33 610',V('libk'),17,700,'middle')+tx(145,150,'☎  stejný u obou?',MUTE,13,0,'middle')+ok(145,186)],
+['4 · Píšete si',['I když Petr zrovna není online –','zpráva počká ve schránce.'],bubble(20,70,170,'Ahoj, jak se máš?',1)+bubble(90,108,180,'Dobře! Posílám foto.')+bubble(40,146,140,'Super 👍',1)]
+]);
+g4('f_sG',[
+['1 · Notebook je pryč',['Zloděj má čip, ale nemá telefon –','bez kódu nic neotevře.'],laptop(90,80,NB,'ukradený')+`<path d="M80 70L190 150M190 70L80 150" stroke="${RED}" stroke-width="4"/>`],
+['2 · Odvolej ho',['Z Macu, nebo na stránce služby','(e-mail + kód z telefonu).'],mon(14,70,MAC)+smallPanel(104,60,172,104,tx(116,84,'Zařízení',MUTE,11.5)+tx(116,110,'notebook','currentColor',13,600)+btn(116,124,'Odvolat'))],
+['3 · Seznam bez něj',['Podepsaný seznam se rozešle –','ostatní ho přestanou pouštět hned.'],smallPanel(40,60,210,110,tx(56,86,'podepsaný seznam',MUTE,11.5)+tx(56,110,'Mac ✓','currentColor',13)+tx(56,132,'PC ✓','currentColor',13)+tx(56,154,'notebook','currentColor',13)+`<path d="M54 150H130" stroke="${RED}" stroke-width="2.5"/>`)],
+['4 · Nový hlavní klíč',['Rotace: nové krabičky jen pro','zbylá zařízení.'],key(70,110,G,1.2)+tx(140,116,'↻',G,30,700,'middle')+`<g transform="translate(170 80) scale(.8)">${box(0,0,MAC)}</g>`]
+]);
+g4('f_sH',[
+['1 · Nový počítač, nic starého',['Žádné zařízení, které by potvrdilo.','Telefon s kódy ale máš.'],mon(30,70,MAC,'nový Mac')+tx(170,108,'?',MUTE,40,700,'middle')+phone(210,70,PC,'482 913')],
+['2 · Stránka služby',['E-mail + kód z telefonu, porovnáš','otisk a přidáš tento počítač.'],page(10,52,270,124,'relay…/devices',tx(24,92,'otisk 3F2A-91C0',NB,13,700)+`<rect x="24" y="102" width="110" height="22" rx="5" fill="${V('panel')}" stroke="${V('rule')}"/>`+tx(32,118,'TOTP 482913','currentColor',11.5)+btn(24,132,'Přidat počítač',1))],
+['3 · Staré odvolej',['Ztracená zařízení odvoláš','na téže stránce.'],smallPanel(40,60,210,110,tx(56,86,'zařízení',MUTE,11.5)+tx(56,110,'nový Mac ✓','currentColor',13)+tx(56,132,'starý PC','currentColor',13)+`<path d="M54 128H122" stroke="${RED}" stroke-width="2.5"/>`+tx(56,154,'starý notebook','currentColor',13)+`<path d="M54 150H160" stroke="${RED}" stroke-width="2.5"/>`)],
+['4 · Disky z papíru',['Krabičku pro nový počítač nemá kdo','zamknout → data odemkne obnovovací klíč.'],`<path d="M30 70h90l14 14v80h-104z" fill="${V('bg')}" stroke="currentColor" stroke-width="2"/>`+tx(80,100,'řeka · kotva',MUTE,11,0,'middle')+tx(80,118,'lampa · …',MUTE,11,0,'middle')+arrow(140,118,190,118,G)+key(206,118,G,1)]
+]);
+
 /* ===== 1 · co to je ===== */
 grid('f_what',[
 ['1 · Jedna aplikace všude',['Na Macu i na PC běží tatáž aplikace apssh.','Žádný zvláštní „server“ a „klient“.'],mon(40,62,MAC,'Mac')+mon(270,62,PC,'PC')+tx(195,92,'apssh',V('libk'),16,700,'middle')+tx(195,112,'= stejná aplikace',MUTE,12,0,'middle')],
@@ -444,7 +523,6 @@ el.setAttribute('viewBox','0 0 1200 370');el.innerHTML=b;}
 
 /* ===== 4b · chat ===== */
 const dot=(x,y,c)=>`<circle cx="${x}" cy="${y}" r="7" fill="${c}"/>`;
-const bubble=(x,y,w,t,mine)=>`<rect x="${x}" y="${y}" width="${w}" height="26" rx="12" fill="${mine?V('lib'):V('panel')}" stroke="${mine?PC:V('rule')}"/>`+tx(x+12,y+17,t,mine?PC:'currentColor',12.5);
 const sw=(x,y,on,lab)=>`<rect x="${x}" y="${y}" width="40" height="20" rx="10" fill="${on?'#00463c':V('rule')}"/><circle cx="${on?x+29:x+11}" cy="${y+10}" r="8" fill="${V('bg')}"/>`+tx(x+50,y+15,lab,on?'currentColor':MUTE,12.5,on?600:0);
 grid('f_chat',[
 ['1 · Ve výchozím stavu vypnutý',['Chat je v aplikaci, ale zapneš ho, až budeš chtít.','Vzdálený přístup funguje i bez něj.'],`<rect x="40" y="58" width="310" height="120" rx="10" fill="${V('bg')}" stroke="${V('rule')}" stroke-width="2"/>`+tx(58,84,'Nastavení → Chat','currentColor',13,700)+sw(58,100,0,'chat vypnutý')+tx(58,150,'zapnutím se objeví záložka Chat',MUTE,12)],

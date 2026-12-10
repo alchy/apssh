@@ -94,6 +94,12 @@ export a import zůstává volitelný.
 **Odebrání zařízení:** z kteréhokoli registrovaného zařízení nebo na stránce služby (TOTP) →
 podepsaný seznam bez něj, jeho obalené kopie tajemství se smažou, nabídne se rotace.
 
+**Žádné registrované zařízení po ruce** (všechna ztracená): nové zařízení se přidá na **stránce
+služby** – přihlášení e-mailem + TOTP, porovnání otisku nového zařízení, potvrzení; staré se tamtéž
+odvolají. Sdílená tajemství (A8) mu nemá kdo obalit → obnoví se jen z **vytištěného obnovovacího
+klíče**; bez něj jsou data ztracená (poctivě v GUI). U profilu `strict` je tato cesta volba služby
+(lze vypnout – pak jen přes stávající zařízení).
+
 Samoobslužná registrace s e-mailem a stránka s QR se doplní do `access-manager` (naše komponenta).
 
 ## A4. Kontakty (1:1)
@@ -535,3 +541,5 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
 - Identita v čipu a apssh obal (S20).
 - Síťová pravidla hostitele pro relay (UDP, Redis, access-manager, SMTP).
 - Doplnit do `access-manager`: samoobslužná registrace s e-mailem, stránka s QR, účely ověření.
+- **Ztráta telefonu (TOTP):** jak obnovit druhý faktor – záložní kódy při registraci (vytisknout
+  spolu s obnovovacím klíčem), nebo nové spárování TOTP potvrzené z registrovaného zařízení?
