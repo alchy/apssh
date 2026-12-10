@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architektura apssh</title>
+<meta name="claude:search" content="Návrh architektury aplikace apssh: SSH server pro Mac se schvalováním každého spojení v GUI. Stránka ukazuje vrstvy (aplikace, sdílená knihovna, cizí knihovny, systém), průběh přihlášení po krocích, vlákna, nastavení, rozvržení oken a závislosti. Technický návrhový plakát s diagramy a makety obrazovek.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* VOICE work: technický návrh, který si uživatel projde před stavbou
+   IDEA plán stavby jako výkres – pásy vrstev, trasa spojení stanicemi, makety obrazovek
+   PICTURE velký výkres vrstev v prvním pásu, pod ním trasa přihlášení přes pět drah
+   COLOUR tmavě zelená #00463c, limetková bílá #e6f5c8, korálová #ff6f59 pro odmítnutí
+   TYPE Inter Tight 700 + Inter, JetBrains Mono jen v maketě terminálu
+   LAYOUT laptop: titul přes šířku a výkres pod ním; telefon: titul, výkres v posuvném rámu */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1512);--ink:light-dark(#10201c,#e4eee9);--mute:light-dark(#5b6b66,#93a59f);--rule:light-dark(#d9e3df,#22332e);--deep:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--app:light-dark(#fff1ec,#3a1f19);--appk:light-dark(#c2412c,#ff9a87);--lib:light-dark(#e4f3ef,#10302a);--libk:light-dark(#00594c,#7fd3c2);--new:light-dark(#d2f0a8,#2f4a17);--tp:light-dark(#eef0ef,#1b2422);--sys:light-dark(#f6f7f6,#141c1a);--panel:light-dark(#f5f8f7,#111d1a);--term:#0f1715}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;letter-spacing:-.02em;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,4.6vw,52px);text-wrap:balance}
+h2{font-size:clamp(24px,2.6vw,32px);margin-bottom:10px;text-wrap:balance}
+h3{font-size:18px;margin:0 0 8px}
+p{margin:0 0 12px;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--deep);color:var(--lime)}
+.top p{color:#cfe6d8}
+.lead{font-size:18px;max-width:62ch;margin-top:14px}
+.nav{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:18px;font-size:15px}
+.nav a{color:var(--lime);text-decoration:none;border-bottom:1px solid #6fa38f}
+.nav a:hover{border-color:var(--lime)}
+.scroll{overflow-x:auto}
+.draw{background:var(--bg);color:var(--ink);border-radius:14px;margin-top:26px;padding:10px}
+.draw svg{display:block;width:100%;min-width:940px;height:auto}
+svg text{font-family:Inter,sans-serif;paint-order:stroke;stroke:var(--bg);stroke-width:3px;stroke-linejoin:round}
+figure{margin:0}
+figcaption{font-size:14px;color:var(--mute);margin-top:10px;max-width:90ch}
+.top figcaption{color:#cfe6d8}
+.alt{background:var(--panel)}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
+@media(max-width:900px){.grid2,.grid3{grid-template-columns:minmax(0,1fr)}}
+.steps{margin:0;padding-left:1.4em;columns:2;column-gap:40px}
+.steps li{break-inside:avoid;margin-bottom:8px}
+@media(max-width:700px){.steps{columns:1}}
+.k{display:inline-block;padding:1px 7px;border-radius:5px;font-size:13px;font-weight:600;white-space:nowrap}
+.k.app{background:var(--app);color:var(--appk)}.k.lib{background:var(--lib);color:var(--libk)}.k.new{background:var(--new);color:light-dark(#2d4a0e,#d2f0a8)}.k.tp{background:var(--tp);color:var(--mute)}.k.no{background:var(--coral);color:#fff}
+/* makety */
+.win{border:1px solid var(--rule);border-radius:12px;overflow:hidden;background:var(--bg);box-shadow:0 1px 0 var(--rule)}
+.bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--rule);font-size:13px;color:var(--mute)}
+.dots i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:5px;background:var(--rule)}
+.head{padding:12px 16px;background:var(--lib);font-size:14px;line-height:1.5}
+.head b{color:var(--libk)}
+.copy{display:inline-block;font:13px "JetBrains Mono",monospace;background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:1px 7px;margin-left:6px;white-space:nowrap}
+.tabs{display:flex;flex-wrap:wrap;gap:2px;padding:0 10px;border-bottom:1px solid var(--rule);font-size:14px}
+.tabs span{padding:8px 12px;color:var(--mute)}
+.tabs span.on{color:var(--ink);font-weight:600;box-shadow:inset 0 -2px 0 var(--deep)}
+.split{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);min-height:300px}
+@media(max-width:700px){.split{grid-template-columns:minmax(0,1fr)}}
+.conns{padding:12px 14px;font-size:14px;border-right:1px solid var(--rule)}
+.conn{font-weight:600}
+.ch{display:flex;justify-content:space-between;gap:8px;padding:5px 0 5px 18px;border-bottom:1px dashed var(--rule);color:var(--mute)}
+.ch b{font-weight:500;color:var(--ink)}
+.btn{display:inline-block;border:1px solid var(--rule);border-radius:8px;padding:6px 12px;font-size:14px;margin-top:10px;background:var(--bg)}
+.btn.go{background:var(--deep);color:var(--lime);border-color:var(--deep)}
+.btn.no{color:var(--coral);border-color:var(--coral)}
+.term{background:var(--term);color:#d6e4de;font:13px/1.55 "JetBrains Mono",monospace;padding:12px 14px;overflow-x:auto;white-space:pre}
+.term .in{color:#b8e986}.term .mask{color:#ff9a87}.term .dim{color:#7f938c}
+.menubar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:14px}
+.dot{width:16px;height:16px;border-radius:50%;display:inline-block;vertical-align:-3px;margin-right:6px}
+.d0{border:2px solid var(--mute)}.d1{background:var(--deep)}.d2{background:var(--deep);animation:blink 1.1s infinite}.d3{background:var(--coral)}
+@keyframes blink{50%{opacity:.25}}
+@media(prefers-reduced-motion:reduce){.d2{animation:none;box-shadow:0 0 0 3px var(--lime)}}
+.ask{max-width:440px;border-radius:14px;border:1px solid var(--rule);background:var(--bg);padding:16px 18px;box-shadow:0 10px 30px rgb(0 0 0 / .12)}
+.code{font:700 34px/1 "Inter Tight",sans-serif;letter-spacing:.06em;color:var(--deep)}
+:root[data-theme=dark] .code{color:var(--lime)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .code{color:var(--lime)}}
+.ask dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;font-size:14px;margin:12px 0}
+.ask dt{color:var(--mute)}.ask dd{margin:0;overflow-wrap:anywhere}
+.chk{list-style:none;padding:0;margin:0;font-size:15px}
+.chk li{display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--rule)}
+.box{width:18px;height:18px;border-radius:4px;border:2px solid var(--mute);flex:none;display:grid;place-items:center;font-size:13px;line-height:1}
+.box.on{background:var(--deep);border-color:var(--deep);color:var(--lime)}
+.chk small{margin-left:auto;color:var(--mute)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--mute)}
+td:first-child{font-weight:600;white-space:nowrap}
+.note{font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}}
+</style>
+</head>
+<body>
+
+<header class="band top">
+<div class="wrap">
+<h1>apssh: aplikace řeší princip, síť a protokol nese ithaca-lib</h1>
+<p class="lead">SSH server pro Mac, ke kterému se nikdo nepřipojí bez schválení u obrazovky. Návrh v3 (2026-12-10): jeden proces, SSH přes libssh a mbedTLS uvnitř nových komponent <code>ithaca-lib</code>, aplikace jen rozhoduje a zobrazuje.</p>
+<nav class="nav" aria-label="Oddíly">
+<a href="#vrstvy">Vrstvy</a><a href="#prihlaseni">Přihlášení</a><a href="#vlakna">Vlákna</a><a href="#spusteni">Spuštění</a><a href="#okna">Rozvržení</a><a href="#nastaveni">Nastavení</a><a href="#obrazovka">Obrazovka</a><a href="#zavislosti">Závislosti</a>
+</nav>
+<figure id="vrstvy">
+<div class="draw scroll"><svg id="layers" role="img" aria-label="Čtyři vrstvy: apssh volá jen ithaca-lib, ithaca-lib jediná sahá na cizí knihovny a systém macOS"></svg></div>
+<figcaption>Volá se jen dolů. apssh nesahá na cizí knihovny ani na systém; cizí kód vkládá vždy jen adaptér jedné komponenty ithaca-lib. Světle zelené komponenty jsou nové.</figcaption>
+</figure>
+</div>
+</header>
+
+<section class="band" id="prihlaseni">
+<div class="wrap">
+<h2>Přihlášení: spojení není ověřené, dokud neklikneš Povolit</h2>
+<p>Každé rozhodnutí bere <span class="k lib">ssh</span> z háčků aplikace. Schválení probíhá uvnitř přihlášení (keyboard-interactive bez otázek), takže protokol sám zakáže kanály, tunely i sftp, dokud nepřijde odpověď z panelu. Korálová větev ukazuje, kde se spojení zahodí.</p>
+<figure>
+<div class="draw scroll"><svg id="seq" role="img" aria-label="Sekvence přihlášení přes pět drah: klient, net, ssh, politika apssh a panel na Macu"></svg></div>
+<figcaption>Kód 4821 vidí klient i panel na Macu; tak poznáš, že schvaluješ právě své spojení. Další kanály schváleného spojení se znovu neschvalují, ale každý projde kontrolou profilu.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band alt" id="vlakna">
+<div class="wrap">
+<h2>Vlákna: GUI nikdy nečeká na síť</h2>
+<p>Síť a SSH běží jako služby <code>tasks::Service</code> na vlastních vláknech. Dovnitř jdou příkazy (rozhodnutí, ukončit, změna nastavení), ven snímky stavu s verzí. Háček, který čeká na tvoje rozhodnutí, drží jen to jedno spojení.</p>
+<figure>
+<div class="draw scroll"><svg id="threads" role="img" aria-label="Vlákno GUI posílá příkazy službám net, ssh a screen a čte jejich snímky stavu; ssh spouští procesy relací přes process"></svg></div>
+<figcaption>Log jde přes <code>ithaca::log</code> do kanálů <code>net.*</code>, <code>ssh.*</code>, <code>apssh.*</code>; obsah relací do logu nikdy, jen kdo, odkud, jaký kanál a výsledek.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band" id="spusteni">
+<div class="wrap">
+<h2>Spuštění: dokud není síť důvěryhodná, port zůstane zavřený</h2>
+<div class="grid2">
+<div>
+<h3>Každé spuštění</h3>
+<ol class="steps" style="columns:1">
+<li>Jediná instance: druhé spuštění jen vytáhne okno, jiný uživatel dostane „apssh už běží pod X“.</li>
+<li>Nastavení: ověřit podpis; změna mimo GUI = výstraha se seznamem změn.</li>
+<li>Uživatel aplikace je aktivní u obrazovky? Jinak SSH nestartuje.</li>
+<li>Ověřit podpis balíčku apssh.app.</li>
+<li>Start služeb <span class="k new">net</span> a <span class="k new">ssh</span>; ssh čeká na profil a sítě.</li>
+<li><span class="k new">net</span> ohlásí rozhraní, adresy a identitu sítě (rozsah + MAC brány).</li>
+<li>Důvěryhodná síť → naslouchání. Neznámá → „nenaslouchám [Důvěřovat]“.</li>
+<li>Port 22: všechny adresy + filtr. Vysoký port: jen adresy důvěryhodných rozhraní.</li>
+<li>Hotovo: plné kolečko, adresy a port nahoře v okně i v menu.</li>
+<li>Ochrana proti App Nap; při spojeních Mac neusne.</li>
+</ol>
+</div>
+<div>
+<h3>První spuštění navíc</h3>
+<ol class="steps" style="columns:1">
+<li>Klíč hostitele ed25519, vlastní CA (jen <code>apssh</code>, <code>localhost</code>, <code>127.0.0.1</code>, <code>::1</code>) a listový certifikát přes <span class="k new">pki</span>.</li>
+<li>Klíč pro podpis nastavení do klíčenky, přístup jen pro apssh.</li>
+<li>Povolené klíče: import z <code>authorized_keys</code> (klíče s volbami ne) nebo vložit.</li>
+<li>Oprávnění macOS se stavem: Nahrávání obrazovky, Místní síť, Plný přístup k disku, Oznámení.</li>
+<li>Důvěryhodné sítě: označit aktuální, případně přidat další ručně.</li>
+</ol>
+<h3 style="margin-top:18px">Ukončení</h3>
+<p>Při běžících spojeních dotaz, pak zavřít spojení a ukončit procesy relací po skupinách. Bez aplikace nikdo nenaslouchá.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="okna">
+<div class="wrap">
+<h2>Rozvržení: adresy nahoře, spojení vlevo, přepis vpravo</h2>
+<div class="win" aria-label="Maketa hlavního okna">
+<div class="bar"><span class="dots"><i></i><i></i><i></i></span>apssh</div>
+<div class="head"><b>● Naslouchá</b> · síť „Domov“ (en0)<br>IPv4 192.168.1.133:22 <span class="copy">ssh j@192.168.1.133</span><br>IPv6 fd12:3456::1a2b:22 <span class="copy">ssh j@fd12:3456::1a2b</span> · hostitel SHA256:Xy4…</div>
+<div class="tabs"><span class="on">Spojení</span><span>Historie</span><span>Profil</span><span>Sítě</span><span>Nastavení</span></div>
+<div class="split">
+<div class="conns">
+<div class="conn">▼ 192.168.1.50 · j · „macbook“ · 12:04</div>
+<div class="ch"><b>shell (pty) 120×32</b><span>▶ přepis</span></div>
+<div class="ch"><b>-L → 127.0.0.1:5432</b><span>✕</span></div>
+<div class="ch"><b>sftp · 3 operace</b><span>✕</span></div>
+<div class="ch"><b>obrazovka · 1 divák</b><span>✕</span></div>
+<span class="btn no">Ukončit spojení</span>
+<div class="conn" style="margin-top:16px;color:var(--mute)">▶ 192.168.1.61 · j · „ipad“ · 11:40 · síť už neaktivní</div>
+</div>
+<div class="term"><span class="dim">přepis · shell · 12:04:13 →</span>
+j@mac ~ % <span class="in">ls</span>
+Desktop  Documents  Downloads  Projects
+j@mac ~ % <span class="in">sudo softwareupdate -l</span>
+Password: <span class="mask">•••••••• (vstup maskován, ECHO vypnuto)</span>
+Software Update Tool
+No new software available.
+j@mac ~ % <span class="in">htop</span>
+<span class="dim">[celoobrazovkový program, vykreslený přes term]</span></div>
+</div>
+</div>
+<div class="grid2" style="margin-top:28px">
+<div>
+<h3>Ikonka v liště</h3>
+<div class="menubar">
+<span><span class="dot d0"></span>nenaslouchá / neznámá síť</span>
+<span><span class="dot d1"></span>naslouchá</span>
+<span><span class="dot d2"></span>někdo je připojený</span>
+<span><span class="dot d3"></span>čeká žádost / chyba</span>
+</div>
+<p class="note" style="margin-top:12px">Ikonka je vždy v liště, i po minimalizaci. Klik otevře menu: adresy a port, spojení, Otevřít okno, Ukončit. Kreslí ji <span class="k new">desktop</span>.</p>
+</div>
+<div>
+<h3>Panel schválení (nad vším, všechny plochy)</h3>
+<div class="ask" aria-label="Maketa panelu schválení">
+<div class="note">Žádost o připojení · zbývá 54 s</div>
+<div class="code">4821</div>
+<dl><dt>odkud</dt><dd>192.168.1.50 (en0, „Domov“)</dd><dt>uživatel</dt><dd>j</dd><dt>klíč</dt><dd>„macbook“ SHA256:ab3f…</dd><dt>klient</dt><dd>OpenSSH_10.0 · jans-mbp (neověřeno)</dd></dl>
+<span class="btn">Zamítnout</span> <span class="btn no">Blokovat klíč 15 min</span> <span class="btn go">Povolit</span>
+<p class="note" style="margin:10px 0 0">Povolit jen klikem; první sekundu se vstup ignoruje. Další žádosti čekají ve frontě pod panelem.</p>
+</div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="nastaveni">
+<div class="wrap">
+<h2>Nastavení: profil, sítě a zbytek, vše v GUI</h2>
+<div class="grid3">
+<div>
+<h3>Profil uživatele j</h3>
+<ul class="chk" id="prof"></ul>
+<p class="note" style="margin-top:10px">Povolené klíče a čas na schválení (60 s) patří k profilu. Co profil nepovolí, <span class="k lib">ssh</span> odmítne jako OpenSSH s vypnutou volbou.</p>
+</div>
+<div>
+<h3>Sítě</h3>
+<table>
+<thead><tr><th>Síť</th><th>Rozsah</th><th>Brána</th></tr></thead>
+<tbody>
+<tr><td>Domov ●</td><td>192.168.1.0/24, fd12:3456::/64</td><td>MAC připnutá</td></tr>
+<tr><td>Ateliér</td><td>10.20.0.0/24</td><td>jen podle rozsahu</td></tr>
+</tbody>
+</table>
+<span class="btn">Přidat síť…</span>
+<p class="note" style="margin-top:10px">Ručně jde přidat i síť, na které Mac ještě nebyl: jméno, IPv4 rozsah, volitelně IPv6 prefixy a brána. Bez MAC brány je slabší a při prvním připojení nabídne „Připnout bránu“. Link-local IPv6 ne; VPN rozhraní se nepočítají.</p>
+</div>
+<div>
+<h3>Nastavení</h3>
+<table class="stack">
+<tbody id="sett"></tbody>
+</table>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="obrazovka">
+<div class="wrap">
+<h2>Obrazovka: webové rozhraní bez otevřeného portu</h2>
+<p>Tunel na vyhrazené jméno <code>apssh</code> nikam do sítě nevede; <span class="k lib">ssh</span> ho předá komponentě <span class="k new">web</span> přímo v procesu. Žádný jiný program na Macu se k rozhraní nedostane.</p>
+<figure>
+<div class="draw scroll"><svg id="screen" role="img" aria-label="Prohlížeč klienta přes SSH tunel na virtuální cíl apssh, TLS a HTTP v procesu, snímky z ScreenCaptureKit jako MJPEG"></svg></div>
+<figcaption>Klient: <code>ssh mac apssh-view</code> vypíše adresu s tokenem, <code>ssh -L 8443:apssh:443 mac</code> otevře tunel. Stačí schválené spojení a zaškrtávátko v profilu; první fáze jen sledování.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band" id="zavislosti">
+<div class="wrap">
+<h2>Závislosti: tři cizí knihovny, všechny v ithaca-lib/3rd-party</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Komponenta</th><th>Vrstva</th><th>Staví na (ithaca-lib)</th><th>3rd-party</th><th>Systém macOS</th><th>Co dá aplikaci</th></tr></thead>
+<tbody id="deps"></tbody>
+</table>
+</div>
+<div class="grid2" style="margin-top:28px">
+<div>
+<h3>Cizí knihovny</h3>
+<table>
+<thead><tr><th>Knihovna</th><th>Licence</th><th>Vkládá jen</th></tr></thead>
+<tbody>
+<tr><td>libssh</td><td>LGPL-2.1</td><td>adaptér ssh</td></tr>
+<tr><td>mbedTLS</td><td>Apache-2.0</td><td>ssh, web, pki</td></tr>
+<tr><td>libvterm</td><td>MIT</td><td>term</td></tr>
+<tr><td>ImGui, SDL3, json, doctest</td><td>MIT, zlib</td><td>stávající adaptéry</td></tr>
+</tbody>
+</table>
+<p class="note" style="margin-top:10px">Pevně v Gitu, beze změn; otisky kontroluje každý build. <code>apssh-run.sh deps</code> jen porovná s upstreamem a nabídne aktualizaci.</p>
+</div>
+<div>
+<h3>Před stavbou ověřit</h3>
+<table>
+<thead><tr><th>Spike</th><th>Otázka</th></tr></thead>
+<tbody>
+<tr><td>S1</td><td>Schválení uvnitř přihlášení projde u ssh, BatchMode, git, VS Code</td></tr>
+<tr><td>S2</td><td>Panel a ikonka v liště vedle SDL, smyčka při skrytém okně</td></tr>
+<tr><td>S3</td><td>Oprávnění přežijí přeložení s místním certifikátem</td></tr>
+<tr><td>S4</td><td>libssh + mbedTLS z 3rd-party: tunely, agent, sftp</td></tr>
+<tr><td>S5</td><td>Relace nedědí oprávnění apssh (zřeknutí odpovědnosti)</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+</section>
+
+<script>
+{
+const NS='http://www.w3.org/2000/svg';
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const V=n=>`var(--${n})`;
+const defs=`<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker><marker id="arc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ff6f59"/></marker></defs>`;
+const box=(x,y,w,h,t,s,fill,stroke,tc)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="${fill}" stroke="${stroke}"/><text x="${x+12}" y="${y+(s?25:h/2+5)}" font-size="15" font-weight="600" fill="${tc||'currentColor'}">${esc(t)}</text>${s?`<text x="${x+12}" y="${y+45}" font-size="12" fill="${V('mute')}">${esc(s)}</text>`:''}`;
+
+/* vrstvy */
+const L=document.getElementById('layers');
+const X0=190,XW=990;
+const row=(items,y,h,fill,stroke,tc)=>{const g=12,w=(XW-g*(items.length-1))/items.length;return items.map((it,i)=>box(X0+i*(w+g),y,w,h,it[0],it[1],fill,stroke,tc)).join('')};
+const bands=[
+ {y:10,h:176,name:'apssh',sub:'čistě náš kód aplikace',sub2:'princip, žádná síť ani OS',fill:V('app'),k:V('appk')},
+ {y:202,h:252,name:'ithaca-lib',sub:'naše sdílená knihovna',sub2:'abstrakce OS, sítě, protokolu',fill:V('lib'),k:V('libk')},
+ {y:470,h:94,name:'3rd-party',sub:'cizí, beze změn',sub2:'v ithaca-lib/3rd-party',fill:V('tp'),k:V('mute')},
+ {y:580,h:94,name:'macOS',sub:'systém',sub2:'jen uvnitř adaptérů',fill:V('sys'),k:V('mute')}];
+let s=defs;
+bands.forEach(b=>{s+=`<rect x="0" y="${b.y}" width="1200" height="${b.h}" rx="12" fill="${b.fill}"/><text x="18" y="${b.y+34}" font-size="22" font-weight="700" fill="${b.k}" style="font-family:'Inter Tight',Inter,sans-serif">${b.name}</text><text x="18" y="${b.y+56}" font-size="12.5" fill="${V('mute')}">${b.sub}</text><text x="18" y="${b.y+74}" font-size="12.5" fill="${V('mute')}">${b.sub2}</text>`});
+const appA=[['Schvalování','kód, odpočet, fronta, blokace'],['Kontext uživatele','j schvaluje jen j'],['Profil a oprávnění','zaškrtávátka, verdikt kanálu'],['Důvěryhodné sítě','aktuální i ručně přidané'],['Přepisy','co, maskování ECHO, stropy']];
+const appB=[['Obrazovka','kdy smí, token spojení'],['Historie, nastavení','modely, podpis, výstraha'],['GUI stránky','okno, panel, stavy ikonky'],['Provoz','jedna instance, log apssh.*']];
+s+=row(appA,24,68,V('bg'),V('appk'),V('appk'))+row(appB,104,68,V('bg'),V('appk'),V('appk'));
+const libA=[['net','rozhraní, sítě, TCP, adresy'],['ssh','server, kanály, háčky'],['pki','CA, certifikáty'],['web','TLS, HTTP, MJPEG'],['term','emulátor, TerminalView']];
+const libB=[['process +','pty, skupiny, bez oprávnění'],['screen','snímky JPEG, displeje'],['desktop','lišta, panel, klíčenka'],['gui +','skryté okno, písmo']];
+const libC=[['core · log','chyby, logger'],['view','widgety, plátno'],['tasks','služby, úlohy'],['io','soubory'],['testkit','testy bez okna']];
+s+=row(libA,216,66,V('new'),V('libk'))+row(libB,292,66,V('new'),V('libk'))+row(libC,372,66,V('bg'),V('rule'));
+s+=`<text x="${X0+XW}" y="450" text-anchor="end" font-size="12" fill="${V('mute')}">stávající komponenty</text>`;
+s+=row([['libssh','SSH protokol · LGPL-2.1'],['mbedTLS','krypto, TLS, X.509'],['libvterm','terminál · MIT'],['ImGui · SDL3','okno, widgety'],['json · doctest','stávající']],484,66,V('bg'),V('rule'));
+s+=row([['Sockety BSD · pty','posix_spawn, openpty'],['SystemConfiguration','změny sítě · IOKit'],['ScreenCaptureKit','ImageIO'],['AppKit · Security','oznámení, přihlášení']],594,66,V('bg'),V('rule'));
+[[186,202],[454,470],[564,580]].forEach(([a,b])=>{s+=`<line x1="100" y1="${a-2}" x2="100" y2="${b+2}" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>`});
+s+=`<text x="112" y="198" font-size="12" fill="currentColor">volá jen dolů</text>`;
+L.setAttribute('viewBox','0 0 1200 680');L.innerHTML=s;
+
+/* sekvence */
+const lanes=[['Klient','ssh, git, VS Code'],['net','ithaca-lib'],['ssh','ithaca-lib'],['apssh','politika'],['Panel na Macu','desktop + ty']];
+const LX=[110,350,590,830,1080];
+const msgs=[
+ {p:'Síť',f:0,t:1,l:'TCP na :22'},
+ {f:1,t:3,l:'onAccept(místní, vzdálená adresa)'},
+ {f:3,t:1,l:'mimo důvěryhodnou síť → zavřít',x:1},
+ {f:3,t:1,l:'pustit: rozhraní en0, síť Domov'},
+ {p:'Ověření',f:0,t:2,l:'handshake, klíč hostitele',b:1},
+ {f:2,t:3,l:'onUser("j")'},
+ {f:3,t:2,l:'= uživatel u obrazovky, jinak odmítnout'},
+ {f:0,t:2,l:'publickey + podpis'},
+ {f:2,t:3,l:'onKey(otisk, ověřeno)'},
+ {f:3,t:2,l:'v profilu → pozdržet přihlášení'},
+ {p:'Schválení',f:2,t:0,l:'„Čekám na schválení… kód 4821“'},
+ {f:3,t:4,l:'žádost: kód, IP, klíč, 60 s'},
+ {f:4,t:3,l:'zamítnout / vypršet → Permission denied',x:1},
+ {f:4,t:3,l:'Povolit (klik, id žádosti)'},
+ {f:3,t:2,l:'schváleno'},
+ {f:2,t:0,l:'přihlášení dokončeno'},
+ {p:'Relace',f:0,t:2,l:'kanál session, pty, shell'},
+ {f:2,t:3,l:'onChannel(shell)'},
+ {f:3,t:2,l:'profil: shell ✓ → spustit přes process'},
+ {f:2,t:3,l:'data vstup/výstup → přepis, term'}];
+const Q=document.getElementById('seq');const top=86,rh=38,H=top+msgs.length*rh+24;
+let q=defs;
+const phases=[];msgs.forEach((m,i)=>{if(m.p)phases.push([m.p,i])});
+phases.forEach(([n,i],k)=>{const e=k+1<phases.length?phases[k+1][1]:msgs.length;const y=top+i*rh-14,h=(e-i)*rh;q+=`<rect x="0" y="${y}" width="1200" height="${h}" fill="${k%2?V('bg'):V('panel')}"/><text x="10" y="${y+18}" font-size="12" font-weight="600" fill="${V('mute')}">${n}</text>`});
+lanes.forEach((ln,i)=>{const lane=i===3?V('appk'):i===1||i===2?V('libk'):'currentColor';q+=`<line x1="${LX[i]}" y1="62" x2="${LX[i]}" y2="${H-10}" stroke="${V('rule')}" stroke-width="2"/><rect x="${LX[i]-90}" y="8" width="180" height="50" rx="9" fill="${i===3?V('app'):i===1||i===2?V('lib'):V('bg')}" stroke="${V('rule')}"/><text x="${LX[i]}" y="30" text-anchor="middle" font-size="15" font-weight="600" fill="${lane}">${ln[0]}</text><text x="${LX[i]}" y="48" text-anchor="middle" font-size="12" fill="${V('mute')}">${ln[1]}</text>`});
+msgs.forEach((m,i)=>{const y=top+i*rh+10,x1=LX[m.f],x2=LX[m.t],d=x2>x1?1:-1,c=m.x?'#ff6f59':'currentColor';q+=`<line x1="${x1+d*4}" y1="${y}" x2="${x2-d*6}" y2="${y}" stroke="${c}" stroke-width="${m.x?1.6:1.4}" ${m.x?'stroke-dasharray="5 4"':''} marker-end="url(#${m.x?'arc':'ar'})" ${m.b?'marker-start="url(#ar)"':''}/><text x="${(x1+x2)/2}" y="${y-7}" text-anchor="middle" font-size="12.5" fill="${m.x?'#ff6f59':'currentColor'}">${esc(m.l)}</text>`});
+Q.setAttribute('viewBox',`0 0 1200 ${H}`);Q.innerHTML=q;
+
+/* vlakna */
+const T=document.getElementById('threads');
+let t=defs;
+t+=box(20,100,250,96,'Vlákno GUI','smyčka okna, view, desktop',V('app'),V('appk'),V('appk'));
+t+=`<text x="32" y="186" font-size="12" fill="${V('mute')}">nikdy nečeká</text>`;
+[['služba net','rozhraní, accept, změny sítě',30],['služba ssh','smyčka libssh, háčky',130],['služba screen','ScreenCaptureKit → JPEG',230]].forEach(([n,d,y])=>{t+=box(470,y,270,70,n,d,V('lib'),V('libk'),V('libk'))});
+t+=box(930,110,250,76,'Procesy relací','pty, skupiny, bez oprávnění apssh',V('bg'),V('rule'));
+[65,165,265].forEach(y=>{t+=`<path d="M270 ${130+(y-165)/6} C370 ${130+(y-165)/6} 370 ${y-8} 466 ${y-8}" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/><path d="M466 ${y+10} C370 ${y+10} 370 ${166+(y-165)/6} 274 ${166+(y-165)/6}" fill="none" stroke="${V('libk')}" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#ar)"/>`});
+t+=`<text x="290" y="72" font-size="12.5" fill="currentColor">příkazy: rozhodnutí,</text><text x="290" y="88" font-size="12.5" fill="currentColor">ukončit, nastavení</text><text x="290" y="290" font-size="12.5" fill="${V('libk')}">snímky stavu s verzí</text>`;
+t+=`<line x1="740" y1="165" x2="926" y2="148" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/><text x="760" y="140" font-size="12.5" fill="currentColor">spustit přes process</text><line x1="926" y1="172" x2="744" y2="180" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#ar)"/><text x="770" y="200" font-size="12.5" fill="currentColor">pty data → přepis</text>`;
+T.setAttribute('viewBox','0 0 1200 310');T.innerHTML=t;
+
+/* obrazovka */
+const S=document.getElementById('screen');
+const nodes=[['Prohlížeč','https://localhost:8443',V('bg'),'currentColor'],['ssh -L','8443 → apssh:443',V('bg'),'currentColor'],['ssh','virtuální cíl apssh',V('lib'),V('libk')],['web','TLS, Host, Origin, token',V('new'),V('libk')],['apssh','profil: obrazovka ✓',V('app'),V('appk')],['screen','JPEG jen při divákovi',V('new'),V('libk')]];
+let g=defs;const nw=170,gap=(1200-40-nw*6)/5;
+nodes.forEach((n,i)=>{const x=20+i*(nw+gap);g+=box(x,50,nw,74,n[0],n[1],n[2],V('rule'),n[3]);if(i<5)g+=`<line x1="${x+nw+2}" y1="87" x2="${x+nw+gap-4}" y2="87" stroke="currentColor" stroke-width="1.4" marker-end="url(#ar)"/>`});
+g+=`<path d="M${20+5*(nw+gap)+nw/2} 128 C${20+5*(nw+gap)+nw/2} 190 ${20+nw/2} 190 ${20+nw/2} 130" fill="none" stroke="${V('libk')}" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#ar)"/><text x="600" y="182" text-anchor="middle" font-size="12.5" fill="${V('libk')}">MJPEG zpět stejným tunelem</text><text x="${20+nw+gap/2}" y="40" text-anchor="middle" font-size="12" fill="${V('mute')}">šifruje SSH</text><text x="${20+2*(nw+gap)+nw+gap/2}" y="40" text-anchor="middle" font-size="12" fill="${V('mute')}">v procesu, bez portu</text>`;
+S.setAttribute('viewBox','0 0 1200 200');S.innerHTML=g;
+
+/* profil, nastaveni, zavislosti */
+const prof=[['Interaktivní shell',1],['Příkazy (git, rsync)',1],['Přenos souborů (sftp, scp)',1],['Lokální tunely -L',1],['Dynamický tunel -D',1],['Vzdálené tunely -R',0],['Předání agenta -A',0],['Sledování obrazovky',0],['Ukládat přepisy na disk',0]];
+document.getElementById('prof').innerHTML=prof.map(([n,on])=>`<li><span class="box ${on?'on':''}">${on?'✓':''}</span>${esc(n)}<small>${on?'zapnuto':'vypnuto'}</small></li>`).join('');
+const sett=[['Naslouchání','zapnuto'],['Port','22, nebo vysoký port'],['Localhost','nepovolen'],['Webové rozhraní','zapnuto'],['Displej','hlavní'],['Klíč hostitele','otisk, known_hosts, přegenerovat'],['Certifikát CA','otisk, stáhnout'],['Oprávnění macOS','stav a odkaz do Nastavení'],['Spouštět po přihlášení','vypnuto']];
+document.getElementById('sett').innerHTML=sett.map(([a,b])=>`<tr><td data-l="Volba">${esc(a)}</td><td data-l="Hodnota">${esc(b)}</td></tr>`).join('');
+const deps=[
+ ['apssh','app','view, tasks, log, net, ssh, pki, web, term, process, screen, desktop, gui','—','—','princip a GUI'],
+ ['net','lib, nová','core, log, tasks','—','BSD sockety, SystemConfiguration, IOKit','rozhraní, identita sítě, TCP'],
+ ['ssh','lib, nová','core, log, tasks, net, process','libssh, mbedTLS','—','SSH server s háčky'],
+ ['pki','lib, nová','core, io','mbedTLS','Security (klíčenka přes desktop)','CA, certifikáty'],
+ ['web','lib, nová','core, log, pki','mbedTLS','—','TLS a HTTP nad proudem'],
+ ['term','lib, nová','core, view','libvterm','—','emulátor, TerminalView'],
+ ['process +','lib, rozšíření','core, log, tasks','—','posix_spawn, openpty, responsibility','relace bez oprávnění apssh'],
+ ['screen','lib, nová','core, log, tasks','—','ScreenCaptureKit, ImageIO','snímky obrazovky'],
+ ['desktop','lib, nová','core, log','—','AppKit, UserNotifications, ServiceManagement, Security, IOKit','lišta, panel, klíčenka, instance'],
+ ['gui +','lib, rozšíření','stávající','ImGui, SDL3','—','skryté okno, písmo']];
+const kind=v=>v.startsWith('app')?'app':v.includes('nová')?'new':'lib';
+document.getElementById('deps').innerHTML=deps.map(r=>`<tr><td data-l="Komponenta">${esc(r[0])}</td><td data-l="Vrstva"><span class="k ${kind(r[1])}">${esc(r[1])}</span></td><td data-l="Staví na">${esc(r[2])}</td><td data-l="3rd-party">${esc(r[3])}</td><td data-l="Systém">${esc(r[4])}</td><td data-l="Co dá">${esc(r[5])}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>
