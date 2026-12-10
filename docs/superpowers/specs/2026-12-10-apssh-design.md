@@ -435,7 +435,7 @@ zařízení ══ vrstva 1: obal klíčem KONTEJNERU ══► apssh-relay (kon
 - **Vrstva 2 – klíč zařízení od apssh** (kap. 6.11): obal od konce ke konci mezi zařízením a Macem.
   Kontejner ho nezná, takže vrstvu 1 rozbalí a pod ní vidí jen šifrovaný proud.
 - **Vrstva 3 – SSH** beze změny (klíč hostitele, ověření klíčem, profil, schválení, přepis).
-- **Kontejner = vlastní program `apssh-relay`** (místo OpenSSH): naslouchá na veřejném portu, drží
+- **Kontejner = vlastní program `apssh-relay`** (místo OpenSSH): přijímá spojení přes nginx (kap. 6.12), drží
   řídicí spojení s Macem; když se přihlásí zařízení, oznámí to Macu řídicím spojením, Mac otevře
   nové odchozí spojení se značkou relace a kontejner oba proudy spojí (bez vlastního multiplexu).
   Nemá žádné klíče vrstvy 2 ani 3. Správa klíčů kontejneru (vydat, exportovat, odvolat, párování)
@@ -445,9 +445,10 @@ zařízení ══ vrstva 1: obal klíčem KONTEJNERU ══► apssh-relay (kon
 - **Co kontejner vidí:** metadata (kdo podle klíče vrstvy 1, kdy, jak dlouho, objem, IP), nic
   z obsahu. Napadený kontejner nemůže číst ani se vydávat za Mac (nemá klíč vrstvy 2), může jen
   spojení zablokovat.
-- **Kontejner běží na Linuxu** → `ithaca-lib` komponenty `net` a `secure` (a `log`, `core`) se musí
-  přeložit i na Linuxu; `apssh-relay` je malý program v repozitáři `apssh` (složka `relay/`)
-  s vlastním `Dockerfile`.
+- **Kontejner se staví podle pravidel hostitele** `CONTAINER-RULEZ` (kap. 6.12): `apssh-relay` je
+  malý program v Pythonu (základ obrazu `python:3.12-slim`, IMG-1) v repozitáři `apssh`, složka
+  `relay/`. Protokol obalu je standardní Noise, takže Python v kontejneru a C (mbedTLS) v apssh
+  a `apssh-connect` spolu mluví bez sdíleného kódu; `ithaca-lib` se na Linuxu stavět nemusí.
 - **Schválení push notifikací** (požadavek uživatele): push profil v Nastavení (jméno, typ, cílová
   adresa, přístup, pro které sítě platí). Pro domácí síť dál panel na Macu, pro prostředníka push.
   Push služba běží také v kontejneru (typ se ještě upřesní; návrh ntfy).
@@ -480,6 +481,56 @@ mezi zdrojem (zařízení) a cílem (Mac), takže prostředník nevidí nic než
 - **Kde to žije:** mechanismus obalu (Noise nad mbedTLS: X25519, ChaCha20-Poly1305, SHA-256, HKDF)
   je nová komponenta `ithaca-lib` `secure`; kdo má jaký klíč, export, odvolání a QR je princip
   v `apssh`.
+
+### 6.12 Klíče pro spojení přes prostředníka – kdo co exportuje a importuje
+
+Postup uživatele (2026-12-10), doplněný o krok na zařízení:
+
+| Krok | Kdo vydává | Klíč | Kam ho uživatel nahraje |
+|---|---|---|---|
+| a | **apssh** – export | klíč zařízení (vrstva 2) | do zařízení (`apssh-connect import`) |
+| b | **kontejner** – export | klíč pro zařízení (vrstva 1) a klíč pro Mac (vrstva 1) | zařízení / apssh |
+| c | **apssh** – import | klíč Macu pro kontejner (vrstva 1, z kroku b) | – |
+| d | **kontejner** – import (volitelné) | klíč vytvořený jinde, např. v apssh | – |
+| e | **zařízení** – import | oba klíče zařízení (z a, z b) | – |
+
+- Kontejner své klíče vrstvy 1 vydává sám (b), takže krok **d** je jen druhá cesta pro toho, kdo
+  chce klíč vrstvy 1 vytvořit jinde; kontejner pak klíč nevydává, ale přijme.
+- **Klíč vrstvy 2 kontejner nikdy nedostane** – ani importem; `apssh-relay import` přijímá jen
+  soubor typu „vrstva 1“ (typ je v hlavičce souboru a kontejner jiný odmítne).
+- Každý soubor s klíčem nese typ, id účastníka a otisk; apssh i kontejner ukazují otisk, aby šlo
+  porovnat, že na obou koncích je týž klíč. Předání souborů je na uživateli (např. USB), nikdy přes
+  prostředníka.
+
+### 6.13 Kontejner `apssh-relay` podle `CONTAINER-RULEZ`
+
+Pravidla hostitele: `/www/soc/repo/CONTAINER-RULEZ.md` na `mail.autumnpartials.com` (jiný projekt
+uživatele – jen číst, citovat ID). Služba `<s>` = `apssh-relay`.
+
+| Oblast | Jak je splněna |
+|---|---|
+| Obraz (IMG-1…6) | `FROM python:3.12-slim`, uživatel uid 1000, strhnout suid/sgid, `HEALTHCHECK` na `/healthz`, naslouchá na `0.0.0.0` uvnitř; v obraze jen kód, žádné klíče ani konfigurace |
+| Build (BLD-1…4) | `relay/deploy/container-build-apssh-relay.sh` jako účet služby, `--format docker`, jedno spuštění pod `--userns keep-id:uid=1000,gid=1000` |
+| Běh (RUN-1…10) | vše v `/usr/local/bin/apssh-relay-container` (`container-run-apssh-relay.sh`), `--help`, default → env → flag, fail-fast před `rm -f`, publikace jen `127.0.0.1:<port>`, `--init --rm --stop-timeout 15`, `--cap-drop ALL`, `no-new-privileges`, `--read-only` + `/tmp` tmpfs `noexec`, datový mount `nosuid,nodev,noexec` |
+| Síť (NET-1, 2) | pasta s publikací na 127.0.0.1, **bez** `map-host-loopback` (relay nic na hostiteli nepotřebuje, ven nevolá); zdůvodnění v komentáři wrapperu |
+| Proxy (PXY-1…8) | veřejný vstup jen přes hostitelský nginx: **TLS na nginx**, uvnitř WebSocket na `127.0.0.1`; v proudu WebSocketu je obal vrstvy 1, takže nginx po sundání TLS vidí jen šifru. `X-Real-IP $remote_addr`, bezpečnostní hlavičky v server bloku, `limit_req` na navázání spojení (PXY-8), WebSocket upgrade a dlouhé `proxy_read_timeout` |
+| Logy (LOG-1, 2) | `k8s-file` do `$HOME/logs/apssh-relay.log`; logují se jen metadata (id účastníka, čas, délka, objem), nikdy obsah |
+| systemd (SVC-1…8) | `apssh-relay-container.service` podle skeletu (0644, bez `NoNewPrivileges`, `RestrictSUIDSGID`, `Delegate`, `cgroupfs`, `SuccessExitStatus=143`) |
+| Tajemství (CFG-1…4) | klíče vrstvy 1 a párovací tabulka v datovém mountu `0600` (CFG-2 b), nikdy v env, obraze ani gitu; fail-fast na chybějící úložiště klíčů |
+| Hostitel (HST-1…6) | `container-install-apssh-relay.sh`: vlastní účet `apssh-relay` (`nologin`, bez sudoers), vlastní nepřekrývající se subuid/subgid, linger; vhost nginx s certifikátem |
+| SELinux (SEL) | datový mount jen tohoto kontejneru → `:Z` |
+| IPC, SEG | N/A (žádný socket se sousedy, žádné vzorky) |
+
+- **Správa klíčů v kontejneru** (vydat, export, import, odvolat, párování):
+  `podman exec apssh-relay apssh-relay keys …` jako účet služby; export se zapíše do datového
+  mountu, odkud ho uživatel zkopíruje.
+- **Otevřené (jako PXY-3 u workbench):** uvnitř pasta kontejneru vypadá každý místní peer jako
+  veřejná adresa hostitele; relay proto bere IP z `X-Real-IP` a slouží jen pro metadata
+  a omezování, ne k rozhodování o přístupu (to dělá klíč vrstvy 1).
+- **Kroky vlastníka** (zápisy do `/etc`, `systemctl`, DNS, certifikát): připravíme skripty, uživatel
+  je spustí sám.
+- Push služba (fáze 1) bude samostatný kontejner s vlastním účtem (HST-4), podle stejných pravidel;
+  typ služby se ještě upřesní.
 
 ## 7. Sestavení
 
