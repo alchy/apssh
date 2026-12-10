@@ -416,33 +416,45 @@ přístup k účtu `j`**; ochrana zásah odhalí, nezastaví.
 
 Požadavek uživatele (2026-12-10): Mac je za NATem, uživatel chce relace spouštět z telefonu nebo PC
 odkudkoli. Cesta vede přes jeho server (`mail.autumnpartials.com`); Mac i zařízení se připojují
-**ven** na server, server jen spojuje: `Mac → server ← telefon | PC`.
+**ven** na server, server jen spojuje: `Mac → kontejner ← telefon | PC`.
+
+**Princip (rozhodnutí uživatele): kontejner nikdy nevidí obsah komunikace, je jen proxy.** Kontejner
+navíc **vydává vlastní symetrické klíče**, které slouží pro komunikaci s kontejnerem.
 
 ```
-telefon/PC ─[obal PSK]─ vnější SSH ─► kontejner (OpenSSH) ◄─ vnější SSH ─[obal PSK]─ Mac (apssh)
-           └──────────── vnitřní SSH, šifrované od konce ke konci ─────────────┘
+zařízení ══ vrstva 1: obal klíčem KONTEJNERU ══► apssh-relay (kontejner) ◄══ vrstva 1 ══ Mac (apssh)
+   └──────── vrstva 2: obal klíčem ZAŘÍZENÍ od apssh (od konce ke konci) ────────┘
+   └──────── vrstva 3: SSH (od konce ke konci) ──────────────────────────────────┘
 ```
 
-- **Prostředník** = kontejner na serveru s obyčejným OpenSSH, bez vlastního softwaru a bez klíčů
-  vnitřních spojení. Klíč Macu smí jen otevřít reverzní tunel (`restrict,port-forwarding,
-  permitlisten="localhost:2222"`), klíče zařízení jen do tunelu vstoupit
-  (`restrict,port-forwarding,permitopen="localhost:2222"`).
-- **apssh na Macu** drží trvalé odchozí spojení na prostředníka (role klienta v `ssh`) a obnovuje ho;
-  kanál z tunelu předá serverové části jako nové spojení. Pro apssh je prostředník další typ
-  důvěryhodné sítě; vše ostatní (klíč, profil, přepis, schválení) platí beze změny.
-- **Služba nevidí obsah** (požadavek uživatele): vnitřní SSH je šifrované od konce ke konci
-  (výměna klíčů curve25519 → symetrické klíče relace, forward secrecy). Navíc **obal se
-  symetrickým klíčem** (preference uživatele, kap. 6.11): kontejner nevidí ani SSH handshake
-  a bez klíče se nemůže vydávat za Mac. Zbývají metadata (čas, délka, objem, IP zařízení).
+- **Vrstva 1 – klíč kontejneru** (k čemu: kdo smí na proxy): kontejner vydá klíč pro Mac a pro každé
+  zařízení (export do souboru, předání na uživateli, mimo síť). Obal Noise s předsdíleným klíčem
+  mezi účastníkem a kontejnerem. Kontejner podle něj ověří, kdo se připojuje, a podle párovací
+  tabulky (které zařízení smí ke kterému Macu) spojí proudy. Cizí bez klíče se ke proxy vůbec
+  nedostane. Klíč jde v kontejneru odvolat.
+- **Vrstva 2 – klíč zařízení od apssh** (kap. 6.11): obal od konce ke konci mezi zařízením a Macem.
+  Kontejner ho nezná, takže vrstvu 1 rozbalí a pod ní vidí jen šifrovaný proud.
+- **Vrstva 3 – SSH** beze změny (klíč hostitele, ověření klíčem, profil, schválení, přepis).
+- **Kontejner = vlastní program `apssh-relay`** (místo OpenSSH): naslouchá na veřejném portu, drží
+  řídicí spojení s Macem; když se přihlásí zařízení, oznámí to Macu řídicím spojením, Mac otevře
+  nové odchozí spojení se značkou relace a kontejner oba proudy spojí (bez vlastního multiplexu).
+  Nemá žádné klíče vrstvy 2 ani 3. Správa klíčů kontejneru (vydat, exportovat, odvolat, párování)
+  přes jeho vlastní příkazovou řádku v kontejneru.
+- **apssh na Macu** drží řídicí spojení s kontejnerem a obnovuje ho; každé spárované spojení předá
+  serverové části jako nové spojení. Pro apssh je prostředník další typ důvěryhodné sítě.
+- **Co kontejner vidí:** metadata (kdo podle klíče vrstvy 1, kdy, jak dlouho, objem, IP), nic
+  z obsahu. Napadený kontejner nemůže číst ani se vydávat za Mac (nemá klíč vrstvy 2), může jen
+  spojení zablokovat.
+- **Kontejner běží na Linuxu** → `ithaca-lib` komponenty `net` a `secure` (a `log`, `core`) se musí
+  přeložit i na Linuxu; `apssh-relay` je malý program v repozitáři `apssh` (složka `relay/`)
+  s vlastním `Dockerfile`.
 - **Schválení push notifikací** (požadavek uživatele): push profil v Nastavení (jméno, typ, cílová
   adresa, přístup, pro které sítě platí). Pro domácí síť dál panel na Macu, pro prostředníka push.
-  Push služba běží také v kontejneru na serveru (typ služby se ještě upřesní; návrh ntfy).
+  Push služba běží také v kontejneru (typ se ještě upřesní; návrh ntfy).
   - **Fáze 1 (rozhodnutí uživatele: začít B):** notifikace bez tajemství („žádost o připojení,
-    kód 4821“); schválení = opsání kódu do terminálu, kde se apssh během přihlášení zeptá
-    (keyboard-interactive). Útočník potřebuje ukradený klíč zařízení i napadený kontejner.
-  - **Fáze 2 (A):** obsah notifikace šifrovaný klíčem zařízení (kap. 6.11), Povolit podepsané
-    podpisovým klíčem zařízení (WebCrypto, nevyjímatelný), Mac ověří připnutý veřejný klíč;
-    na zařízení malá webová aplikace (PWA). Kontejner pak nevidí ani nepodvrhne schválení.
+    kód 4821“); schválení = opsání kódu do terminálu, kde se apssh během přihlášení zeptá.
+  - **Fáze 2 (A):** obsah notifikace šifrovaný klíčem zařízení, Povolit podepsané podpisovým klíčem
+    zařízení, Mac ověří; na zařízení malá webová aplikace (PWA).
 
 ### 6.11 Export symetrických klíčů zařízení (obal spojení)
 
@@ -463,7 +475,7 @@ mezi zdrojem (zařízení) a cílem (Mac), takže prostředník nevidí nic než
 - **Odvozené podklíče** (HKDF) z jednoho PSK: obal tunelu, šifrování push notifikací (fáze 2),
   párování podpisového klíče zařízení.
 - **Klient:** běžné SSH aplikace obal neumí. Na PC (macOS, Linux, Windows) malý program
-  `apssh-connect` jako `ProxyCommand` (`ssh -o ProxyCommand="apssh-connect domov %h" j@mac`);
+  `apssh-connect` (vrstvy 1 a 2, klíč kontejneru i klíč zařízení) jako `ProxyCommand` (`ssh -o ProxyCommand="apssh-connect domov %h" j@mac`);
   na Androidu Termux s OpenSSH a `apssh-connect`. Program staví na `ithaca-lib`.
 - **Kde to žije:** mechanismus obalu (Noise nad mbedTLS: X25519, ChaCha20-Poly1305, SHA-256, HKDF)
   je nová komponenta `ithaca-lib` `secure`; kdo má jaký klíč, export, odvolání a QR je princip
