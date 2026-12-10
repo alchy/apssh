@@ -142,7 +142,7 @@ ul{padding-left:1.2em;margin:0}li{margin-bottom:6px}
 <div class="grid3">
 <div><h3>Cíl</h3><p>Jedna aplikace pro Mac i PC s Windows, symetrická: přijímající režim je SSH server se vším, co umí OpenSSH (shell, exec, <code>-L/-D/-R</code>, sftp, agent), ke kterému se nikdo nepřipojí bez kliknutí Povolit; volající režim se připojuje. Po navázání most: obrazovka s ovládáním, schránka, mapování disků – obousměrně podle lokální politiky.</p></div>
 <div><h3>Hranice</h3><p>Jen důvěryhodné sítě (sleduje připojenou síť, další přidáš ručně), jen tvůj účet (<code>j</code> schvaluje jen <code>j</code>), jedna instance. Mimo domov napřímo s klíčem zařízení (direct), nebo přes vlastní <code>apssh-relay</code> (device2relay).</p></div>
-<div><h3>Není cílem</h3><p>Linux a Android (zatím), ovládání zamčené obrazovky a UAC (bez služby), víc uživatelů, otevřený port do internetu, cizí služba, která by viděla obsah.</p></div>
+<div><h3>Není cílem</h3><p>Linux a Android (zatím), MIDI přes most (odloženo), ovládání zamčené obrazovky a UAC (bez služby), víc uživatelů, otevřený port do internetu, cizí služba, která by viděla obsah.</p></div>
 </div>
 <figure>
 <div class="draw scroll"><svg id="layers" role="img" aria-label="Čtyři vrstvy: apssh-connect volá jen ithaca-lib, ithaca-lib jediná sahá na cizí knihovny a systém macOS"></svg></div>
@@ -595,7 +595,6 @@ key: <span class="mask">base64(32 bajtů)</span>       <span class="dim"># nebo 
 <tr><td>Hole punching</td><td>Direct i za NATem na obou stranách, relay jen zprostředkuje adresy; potřebuje UDP transport (QUIC). Úspěšnost závisí na NAT – u symetrického (CGNAT mobilů) selže, proto vždy s pádem na relay. Spike S8, etapa E14.</td></tr>
 <tr><td>Linux a Android</td><td>Zatím jen macOS a Windows. Porty ithaca-lib jsou připravené, chybí adaptéry; telefon dnes jen přijímá push.</td></tr>
 <tr><td>Windows bez přihlášení</td><td>Přijímající režim běží jen v přihlášené relaci uživatele (ne jako služba), stejně jako na Macu – stačí?</td></tr>
-<tr><td>MIDI přes most?</td><td>ithaca-lib má MIDI vstup (RtMidi), výstup ne; Windows WinMM bez virtuálních portů. Posílat MIDI z klaviatury u jednoho počítače do aplikace na druhém by chtělo MIDI výstup / virtuální port v knihovně. Chceme?</td></tr>
 <tr><td>Mikrofon k protějšku</td><td>Zvuk jde od sdílejícího k divákovi bez ovladače. Opačně (mikrofon do aplikací na druhém PC) chce virtuální zvukové zařízení = ovladač. Chceme?</td></tr>
 <tr><td>Mapování kláves</td><td>Sekce v Nastavení zatím jako placeholder: profily podle protějšku, Cmd ↔ Ctrl, rozložení CZ/US, zachytávání systémových zkratek, fyzické kódy vs. znaky. Protokol vstupu nese obojí od začátku.</td></tr>
 <tr><td>Protokol obrazu</td><td>Potvrdit vlastní UDP „apssh media“ (návrh), nebo QUIC datagramy / WebRTC? Relay pak potřebuje i UDP port.</td></tr>

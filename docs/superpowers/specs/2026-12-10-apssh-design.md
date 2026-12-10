@@ -52,6 +52,8 @@ Výsledkem je jedna malá aplikace `apssh-connect` pro macOS (`apssh-connect.app
   u funkcí z kap. 6.4 (výhrada: VS Code potřebuje delší časový limit spojení, kap. 6.2).
 
 **Necíle (teď ne)**
+- **MIDI přes most** – odloženo (rozhodnutí uživatele 2026-12-10). Poznámka pro později:
+  `ithaca-lib` má MIDI vstup (RtMidi), výstup ne a Windows WinMM nemá virtuální porty.
 - Psaní do textové relace z okna přepisu (přepis je jen ke čtení; ovládání jde přes most).
 - Ovládání přihlašovací a zamčené obrazovky a dialogů UAC (vyžaduje službu, kap. 12).
 - Přihlášení heslem; jiný uživatel než ten, pod kterým aplikace běží; profily jiných uživatelů
@@ -1001,6 +1003,7 @@ apssh/
   proudy bez obecných kanálů ze serveru v libssh); hodnoty politiky povolit / zeptat se / zakázat;
   bezpečné výchozí (obrazovka a ovládání *zeptat se*, schránka a složky vypnuto); nouzová brzda.
 - Webové rozhraní (dřív 6.7) je mimo etapy M1–M3, dokud se nerozhodne (kap. 12).
+- MIDI přes most zatím odloženo.
 - Zvuk se přenáší s obrazem (rozhodnutí uživatele): systémový zvuk bez ovladače, Opus v apssh
   media, politika jako u obrazovky; mikrofon opačně zatím ne.
 - Obraz a vstup s nízkou latencí: vlastní UDP protokol „apssh media“ (WireGuard-style šifrování
@@ -1023,10 +1026,6 @@ apssh/
 - **Push služba:** typ (návrh ntfy na vlastním serveru).
 - **Linux a Android** později: porty `ithaca-lib` jsou připravené, chybí adaptéry. Telefon jako
   přijímající má malý smysl (shell, sftp) a OS omezuje běh na pozadí.
-- **MIDI přes most?** `ithaca-lib` má MIDI vstup (RtMidi), výstup ne a Windows (WinMM) nemá
-  virtuální porty. Posílat MIDI z klaviatury u jednoho počítače do aplikace na druhém by chtělo
-  MIDI výstup / virtuální port v knihovně (macOS CoreMIDI umí, Windows přes Windows MIDI Services).
-  Chceme jako službu mostu?
 - **Mikrofon k protějšku:** vyžaduje virtuální zvukové zařízení (ovladač) na druhé straně – chceme?
 - **Mapování kláves** (placeholder v Nastavení): výchozí profily Mac ↔ PC, co se zachytává,
   fyzické kódy vs. znaky, české rozložení.
