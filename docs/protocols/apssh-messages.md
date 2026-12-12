@@ -39,7 +39,8 @@ Limit podle IP → HTTP 429 s `Retry-After`.
 | `hello` | zařízení → relay | `realm`, `protocol_versions`, `device_info` | `{device_state, user_id?}` | `version_incompatible`, `invalid` |
 
 - Posílá se hned po handshaku obalu relay; identitu zařízení relay zná z handshaku.
-- `device_info` = `{device_name, device_class, os_account, os_version, apssh_version}`.
+- `device_info` = `{device_name, device_class, role, os_account, os_version, apssh_version}`;
+  `role` = `client` · `server` · `both`. `connect` na zařízení s rolí `client` → `not_allowed`.
 - `device_state`:
   - `unregistered` – smí jen registraci nebo přidání (kap. 4, 5),
   - `registered` – vše,

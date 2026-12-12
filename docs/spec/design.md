@@ -123,7 +123,7 @@ v logu a UI).
 
 | Rozsah | Kdo čte | Windows | macOS | Co tam je |
 |---|---|---|---|---|
-| **stroj** | služba (`apssh-svc` jako SYSTEM / LaunchDaemon jako root) i agenti | `%ProgramData%\.ithaca-config\apssh\` | `/Library/Application Support/.ithaca-config/apssh/` | `device.json` – profil zařízení |
+| **stroj** | služba `apssh` (SYSTEM / LaunchDaemon jako root) i agenti | `%ProgramData%\.ithaca-config\apssh\` | `/Library/Application Support/.ithaca-config/apssh/` | `device.json` – profil zařízení |
 | **uživatel** | agent v relaci (GUI) | `%APPDATA%\.ithaca-config\apssh\` | `~/Library/Application Support/.ithaca-config/apssh/` | nastavení GUI a politiky panelu |
 
 - **Proč dva rozsahy na obou systémech:** služba neběží pod uživatelem (domov SYSTEM je
@@ -132,7 +132,8 @@ v logu a UI).
 - **`device.json` má na obou systémech stejný formát** (plochý JSON jako `state.json`
   v ithaca-legacy): `device_id`, `name`, `device_class`, `signing_key_ref` (podpisový klíč),
   `key_agreement_key_ref` (dohodový klíč), `os_account`, `relay`, `realm` (vybraný v kroku 3),
-  `service_key` a `token_signing_key` (veřejné klíče relay z `compat`), `registration_state`
+  `service_key` a `token_signing_key` (veřejné klíče relay z `compat`), `role` (`client` ·
+  `server` · `both`), `registration_state`
   (`unregistered` · `registering` · `adding` · `registered`), `user_id` (po registraci),
   `highest_device_list_version` (ochrana proti vrácení starého seznamu). Jediné pole závislé na OS
   jsou hodnoty `signing_key_ref` a `key_agreement_key_ref` (název klíče v CNG / TPM; na macOS
@@ -608,8 +609,27 @@ v LAN · L0 `discovery`.
 
 ## B1. Co aplikace dělá
 
-- Na každém Macu a PC tatáž aplikace **`apssh`** v režimu **volající** a **přijímající**; relace
-  končí v nativním shellu (zsh / PowerShell). Platformy: macOS 26, Windows 11.
+- **Jedna aplikace `apssh`** – nativní GUI (okno `ithaca-lib` `gui`, ikona v liště, B5), umí
+  všechno; CLI (`apssh exec`, `apssh call`) je doplněk. V Nastavení **zaškrtávátko role**:
+  - **klient** – jen se připojuje k vlastním zařízením (shell, příkazy, soubory, tunely,
+    prohlížeč obrazovky);
+  - **server** – jen přijímá spojení (SSH server, shell a příkazy pod účtem z hesla, obrazovka
+    a vstup);
+  - **obojí** (výchozí pro počítač).
+  Role je v `device.json` (`role`: `client` · `server` · `both`) a zařízení ji hlásí relay
+  v `hello`; příchozí spojení relay předá jen zařízení s rolí `server` nebo `both`. Serverovou
+  část drží **služba `apssh`** (stejná instalace, Windows služba / macOS LaunchDaemon – B4); běží,
+  jen když role zahrnuje server. Jedno řídicí spojení na zařízení, jedna identita, jedna
+  registrace.
+- Relace končí v nativním shellu (zsh / PowerShell). Platformy: macOS 26, Windows 11.
+- **Příkazy (`exec`)** vykoná na cíli **výchozí shell účtu** – PowerShell na Windows, zsh na
+  Macu (jako OpenSSH `DefaultShell`); příkaz se mu předá celý jako text. Výstup vždy **UTF-8**
+  (na Windows ConPTY s kódovou stránkou 65001). stdout a stderr zvlášť, návratový kód příkazu;
+  chyba spojení nebo hesla = kód 255 (jako `ssh`).
+- **Soubory jen přes sftp** (libssh, LGPL): `scp`, `sftp`, VS Code i okno Soubory v GUI; čte
+  a zapisuje s právy účtu z hesla. Žádný rsync ani librsync v apssh; kdo chce `rsync`, volá ho
+  přes `apssh call` a musí ho mít na obou stranách. Okno Soubory zapisuje do `<jméno>.part` a přejmenuje
+  až po dokončení; **přerušený přenos naváže od konce `.part`** (sftp čte a zapisuje od offsetu).
 - Funkce: **shell** a příkazy (SSH `session`), sftp, tunely `-L/-D/-R`, agent; **most**
   (obrazovka s ovládáním, zvuk, schránka); **šifrované disky** (Google Disk, ithaca-drive).
 - Kompatibilita: `ssh`, `scp`, `sftp`, `rsync`, `git`, VS Code přes `ProxyCommand apssh call <cíl>`.
@@ -623,7 +643,7 @@ v LAN · L0 `discovery`.
   klíčem zařízení ze seznamu (čip) a **heslem uživatelského účtu OS cílového zařízení** – toho,
   který apssh na cíli ukazuje v info bloku (B5). Cíl heslo ověří přes OS (Windows `LogonUser`,
   macOS PAM / Open Directory), **neukládá ho**; heslo jde jen uvnitř apssh obalu. Shell běží pod
-  tímto účtem. 3 špatná hesla → blokace 15 min (v paměti `apssh-svc`, na dvojici volající
+  tímto účtem. 3 špatná hesla → blokace 15 min (v paměti služby `apssh`, na dvojici volající
   zařízení × účet; politika zamykání OS platí navíc). **Žádná záložní cesta** – účet bez hesla
   (např. jen PIN Windows Hello) se nepřipojí; info blok na to upozorní.
 - **Heslo při každém spojení:** každé spojení (shell, příkaz, sftp, tunel, i z `ssh` / `git` /
@@ -633,6 +653,12 @@ v LAN · L0 `discovery`.
 - **Profil:** shell, příkazy, sftp, `-L`, `-D` zapnuto; `-R`, `-A`, most, ukládání přepisů vypnuto.
   Co profil nepovoluje, SSH odmítne. Relace bez zděděných fd/handle, ve vlastní skupině procesů /
   Job Object, bez oprávnění aplikace.
+- **Tunely – vše konfigurovatelné na vlastní kartě Nastavení · Tunely:** přebíráme, co umí SSH
+  (`-L`, `-D`, `-R`, adresa naslouchání, cíle), a nastavuje se to na jedné kartě. Role server:
+  které druhy jsou povolené, **kam smí tunel vést** (jen PC samo · síť za PC · seznam
+  adres a portů), kde naslouchá `-R` (127.0.0.1 · rozhraní). Role klient: uložené tunely
+  k zařízením (místní port, cíl, zapnout / vypnout). Výchozí: `-L` a `-D` jen na PC samo
+  (localhost), `-R` vypnuto, naslouchání jen na 127.0.0.1.
 - **Odkud přijímat** (napřímo): jen důvěryhodné sítě (výchozí; identita sítě = rozsah, prefixy,
   MAC brány) / + VPN / všechna rozhraní.
 
@@ -640,19 +666,37 @@ v LAN · L0 `discovery`.
 
 - Kanály `apssh.bridge` (řízení, schránka, záloha obrazu) a datagramy apssh media (obraz, zvuk,
   vstup). **Lokální politika** každé strany pro každé zařízení: co dovolím / co si beru; hodnoty
-  povolit / zeptat se / zakázat (výchozí obrazovka, zvuk, ovládání *zeptat se*; schránka *zakázat*);
-  indikátor na obou stranách, nouzová brzda.
-- Obraz: ScreenCaptureKit / Windows.Graphics.Capture, HW H.264/HEVC (VideoToolbox / Media
-  Foundation, záloha openh264). Vstup: CGEvent / SendInput (fyzický kód i znak); **mapování kláves
-  – sekce v Nastavení, placeholder**. Zvuk: WASAPI loopback (miniaudio), Core Audio process tap /
+  povolit / zeptat se / zakázat (výchozí: obrazovka *povolit s indikátorem* – heslo účtu už
+  prokázalo vlastníka; ovládání *zeptat se* – bez odpovědi do 30 s zamítnuto; zvuk *zeptat se*;
+  schránka *zakázat*); indikátor na obou
+  stranách, nouzová brzda. Vše na kartách Nastavení (Obrazovka, Schránka, …).
+- **Obrazovka (MVP):** snímá agent v relaci přihlášeného účtu (Windows DXGI Desktop Duplication,
+  macOS ScreenCaptureKit s oprávněním Nahrávání obrazovky); obraz proudem v SSH kanálu.
+- **Kodek obrazovky „apssh dlaždice“** (jako VNC ZRLE / Tight): snímání hlásí změněné oblasti
+  a posuny (`GetFrameDirtyRects` / `GetFrameMoveRects`, `dirtyRects`); plocha v **dlaždicích
+  64×64**, posílají se jen změněné (hash); dlaždice s málo barvami jako **paleta + indexy**,
+  jinak surové pixely; **bezeztrátově, 24 bit** (volitelně úsporných 16 bit); posun jako
+  **CopyRect**; kurzor zvlášť; vše přes **jeden proud zstd** na spojení (úroveň 3, nastavitelná;
+  lz4 jen kdyby zstd nestíhal). Klient drží kopii plochy a dokresluje změny. HW H.264 pro
+  oblasti s videem je **po MVP** (deferred). Karta Nastavení · Obrazovka: kodek, úroveň,
+  dlaždice, barvy. Vstup: CGEvent / SendInput (fyzický kód i znak); **klávesy v MVP:**
+  ⌘ ↔ Ctrl a fyzický kód podle rozložení cíle (karta Nastavení · Ovládání). **Sjednocení zkratek
+  ve stylu Windows** (překlad akcí při ovládání i místně na obou počítačích) je cíl **po MVP**
+  (deferred). Zvuk: WASAPI loopback (miniaudio), Core Audio process tap /
   ScreenCaptureKit; Opus 10 ms. Schránka: text, RTF/HTML, obrázky; citlivé položky ne.
+- **Schránka:** přepínač „Sdílet schránku“ v otevřeném spojení (výchozí vypnuto); kanál
+  `apssh.bridge`; na cíli ji obsluhuje **agent v relaci** přihlášeného účtu (z hesla) – není-li
+  účet na ploše, schránka nejde. Typy text, RTF/HTML, obrázky; citlivé položky ne; limit
+  velikosti. Vše na kartě **Nastavení · Schránka** (povolit, směry, typy, limit – výchozí 10 MB).
+  Soubory zkopírované ve Finderu / Průzkumníku schránkou nejdou (na to je okno Soubory). Účet
+  přihlášený víckrát → schránka relace na konzoli, jinak první nalezené.
 - V MVP obraz proudem přes TCP; pak apssh media (cíl pod 30 ms v LAN).
 
 ## B4. Služba a agenti (i před přihlášením)
 
 | Část | Běží jako | Dělá |
 |---|---|---|
-| `apssh-svc` | Windows služba / macOS LaunchDaemon | drží apssh protokol (řídicí spojení, naslouchání), **SSH server**; shell a příkazy spouští **pod účtem z hesla** (Windows: token z `LogonUser` + `CreateProcessAsUser` + ConPTY; macOS: po PAM `fork` + `setuid`); spouští agenty |
+| služba `apssh` | Windows služba / macOS LaunchDaemon | drží apssh protokol (řídicí spojení, naslouchání), **SSH server**; shell a příkazy spouští **pod účtem z hesla** (Windows: token z `LogonUser` + `CreateProcessAsUser` + ConPTY; macOS: po PAM `fork` + `setuid`); spouští agenty |
 | agent v relaci | uživatel | GUI, politika, most (obrazovka, vstup, zvuk, schránka v relaci) |
 | agent plochy | SYSTEM na ploše Winlogon / LoginWindow | jen obraz a vstup na přihlašovací obrazovce a v UAC |
 
@@ -665,8 +709,11 @@ se správcem (pkg / MSI), podepsané.
 
 ## B5. GUI
 
-Okno (`ithaca-lib` `view`/`gui`, vzor `ithaca-legacy-wlib/app/gui`), ikona v liště / oznamovací
-oblasti. Záložky: Spojení (kanály, **přepis** přes `term` s maskováním při vypnutém ECHO), Historie,
+Nativní okno (`ithaca-lib` `view`/`gui`, vzor `ithaca-legacy-wlib/app/gui`), ikona v liště /
+oznamovací oblasti. Záložky podle role: **klient** – Zařízení (seznam, Připojit), Spojení, Most
+(prohlížeč); **server** – stav (kdo je připojen, Odpojit), žádosti k potvrzení, co profil povoluje,
+odkud přijímat, Most (co dovolím); vždy Nastavení · Služba (relay, realm, **role**, registrace,
+přidání zařízení – zápis do rozsahu stroj si řekne o práva správce) a info blok. Dále: Spojení (kanály, **přepis** přes `term` s maskováním při vypnutém ECHO), Historie,
 Profil, Zařízení, Most, Disky, **Chat** (je-li zapnutý), Sítě, Služba (stav), Nastavení (port, odkud přijímat, mapování
 kláves – placeholder, displej, oprávnění OS). **Info blok**: uživatelský
 účet OS zařízení, verze apssh, verze OS a **registrované (známé) adresy** zařízení z relay; totéž vidí vlastní zařízení účtu v seznamu zařízení
@@ -744,7 +791,7 @@ a formáty s verzí, GUI nikdy nečeká, agent = jeden úkol, do `main` jen koor
 
 ```
 apssh/
-  app/      aplikace apssh (GUI, agenti, služba) – vrstva B
+  app/      aplikace apssh (GUI, služba, agenti) – vrstva B
   relay/    apssh-relay (Python, základ access-manager; jádro z ithaca-lib přes vazby),
             šablony stránek a konzole, nginx, Redis, kontejnery
   drive/    ithaca-drive (kontejner)
@@ -769,7 +816,7 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
 
 - **M1 – MVP:** vrstva A: registrace (e-mail, QR, 5 min), identita v čipu, přidání zařízení,
   2FA, nová adresa, spojení a kanály (SSH), transport napřímo a 443 + proxy, relay
-  (access-manager + `ithaca-lib`) s Redisem; vrstva B: `apssh-svc` a agent v relaci na macOS
+  (access-manager + `ithaca-lib`) s Redisem; vrstva B: aplikace `apssh` (role klient / server), služba a agent v relaci na macOS
   a Windows, shell, sftp, přepis, vzdálená plocha (TCP).
 - **M2:** agent plochy (před přihlášením, UAC), zvuk, schránka, apssh media (UDP), další cesty
   transportu, zprávy a schránka (R5), mapování kláves.
@@ -811,7 +858,6 @@ ani se připojit k počítači. Každý nový krok se proti této zásadě kontr
 | # | Otázka | Stav / návrh |
 |---|---|---|
 | O1 | **Vlastní zařízení v místním režimu:** bez účtu u služby neexistuje „stejný uživatel“, takže v LAN bez služby jde spárovat jen **přítele**, ne vlastní zařízení. | otevřené – možnosti: přijmout jako omezení; nebo „místní uživatel“ = uživatelský klíč vytvořený bez služby a spárování vlastních zařízení kódem v LAN, při registraci se klíč připojí k účtu |
-| O2 | **Mapování kláves** – obsah sekce v Nastavení. | placeholder |
 | O4 | **Síťová pravidla hostitele** pro relay (UDP, Redis, SMTP). | ověřit proti `CONTAINER-RULEZ` |
 | O7 | **Externí bezpečnostní posouzení** protokolu (L2, L4, MLS) a průběžný fuzzing (OSS-Fuzz / libFuzzer). | rozhodne se později, před vydáním |
 | O8 | **MLS knihovna:** mlspp s vlastním poskytovatelem kryptografie nad `crypto`, nebo OpenMLS (Rust). | spike S25 |
