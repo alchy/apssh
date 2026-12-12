@@ -1,5 +1,11 @@
 # Revize apssh – co chybí pro implementaci kroků 0 → V3 (2026-12-12)
 
+**Stav otázek (průběžně):** vyřešeno **B1** (obal relay: Noise NK + podpis čipem), **B2** (apssh obal:
+Noise NN + podpisy čipem), **B3** (katalog zpráv, `docs/protocols/apssh-messages.md`), **B4**
+(přesné formáty, uživatelský klíč Ed25519), **B5** (dva klíče v čipu), **B7** a **AM1–AM8**
+(odpadají – access-manager je základ relay, vše v Redisu), **upřesnit 21** (potvrzení kódu
+bezpečnosti v P4). Otevřené: **B6, B8–B12**, zbytek „upřesnit“ a rozpory.
+
 Revizní agent: virtuální rozpad implementace a otázky. Podklady: design.md, decisions.md,
 deferred.md, část K stránky architektura.html, kód access-manageru. On-hold věci (obnovovací klíč,
 záložní kódy, R8, panel/ATAP) nejsou brané jako mezery. Revize ještě nezná rozhodnutí o úložišti

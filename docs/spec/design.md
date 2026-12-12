@@ -1,10 +1,12 @@
-# apssh – návrh (v10, platný stav)
+# apssh – návrh (platný stav)
 
 **apssh = Autumn Partials SSH.** Tento soubor popisuje jen **platný stav** návrhu. Proč je co tak,
-je v [decisions.md](decisions.md), co je záměrně odložené, v [deferred.md](deferred.md); starší
-verze v `docs/archive/`; přehledová stránka v obrázcích je [`docs/architektura.html`](../architektura.html).
+je v [decisions.md](decisions.md), co je záměrně odložené, v [deferred.md](deferred.md), otevřené
+otázky pro implementaci v [revize-implementace.md](revize-implementace.md); starší verze jen
+v historii gitu. Přehledová stránka v obrázcích je [`docs/architektura.html`](../architektura.html),
+katalog zpráv [`docs/protocols/apssh-messages.md`](../protocols/apssh-messages.md).
 
-Stav: v10 k finálnímu schválení, 2026-12-10. Část A je plachta: vodorovně vrstvy L0–L6, svisle řezy R1–R8, matice A10.
+Stav: 2026-12-12. Část A je plachta: vodorovně vrstvy L0–L6, svisle řezy R1–R8, matice A10.
 
 ## 0. Dvě nezávislé vrstvy
 
@@ -90,6 +92,7 @@ Pravidla (podmínka „hotovo“ každé vrstvy):
    v `docs/protocols/` (CBOR, generované kodeky); změna L5 nesahá na L2. **Názvy polí vždy
    celými slovy, žádné zkratky** (rozhodnutí uživatele: `version`, ne `v`) – platí pro CBOR na
    drátě, `device.json`, JSON API i klíče v Redisu.
+   Katalog řídicích zpráv a chyb: [`docs/protocols/apssh-messages.md`](../protocols/apssh-messages.md).
 6. **Aplikace mimo protokol:** most, obrazovka, vstup, schránka, disky jsou platformní komponenty
    `ithaca-lib`, ale **nepatří do `ithaca::apssh`**; aplikace (vzdálený přístup, chat) žijí v repu
    aplikace.

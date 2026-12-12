@@ -1,4 +1,17 @@
+# sestavení a běh
 build/
 logs/
-.DS_Store
 .ithaca-lib-cache/
+
+# systém a IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# pomocné artefakty nástrojů (plány, poznámky, scratch)
+.superpowers/
+docs/superpowers/
+docs/plans/
+.claude/settings.local.json
+*.tmp

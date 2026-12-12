@@ -1,7 +1,7 @@
 # apssh – deník rozhodnutí
 
 Rozhodnutí uživatele (U) a stavitele (S), všechna z 2026-12-10, v pořadí, jak padla. Platný stav
-je v [design.md](design.md); starší znění návrhu v `docs/archive/`.
+je v [design.md](design.md); starší znění návrhu v historii gitu.
 
 ## Základ (v1–v3)
 
@@ -218,3 +218,4 @@ je v [design.md](design.md); starší znění návrhu v `docs/archive/`.
   v softwaru zamčený dohodovým klíčem čipu. O6 uzavřena. (Revize B4.)
 - U: **klíče (názvy polí) všude explicitně, žádné zkratky** – `version`, ne `v`. Platí pro CBOR
   na drátě, `device.json`, JSON API i Redis.
+- U: **katalog řídicích zpráv a chyb** v `docs/protocols/apssh-messages.md`: obálka `{type, request_id}` / `{reply_to, result | error}`, oznámení bez `request_id`; zprávy pro kroky 2 → V3 a novou adresu. (Revize B3.)
