@@ -87,7 +87,9 @@ Pravidla (podmínka „hotovo“ každé vrstvy):
    (rozhodnutí uživatele, 2026-12-12), která jádro volá přes Python vazby `ithaca-lib`. Žádná
    logika protokolu není dvakrát.
 5. **Schémata a verze:** každá vrstva má vlastní číslo verze a vyjednává ho; formáty na drátě
-   v `docs/protocols/` (CBOR, generované kodeky); změna L5 nesahá na L2.
+   v `docs/protocols/` (CBOR, generované kodeky); změna L5 nesahá na L2. **Názvy polí vždy
+   celými slovy, žádné zkratky** (rozhodnutí uživatele: `version`, ne `v`) – platí pro CBOR na
+   drátě, `device.json`, JSON API i klíče v Redisu.
 6. **Aplikace mimo protokol:** most, obrazovka, vstup, schránka, disky jsou platformní komponenty
    `ithaca-lib`, ale **nepatří do `ithaca::apssh`**; aplikace (vzdálený přístup, chat) žijí v repu
    aplikace.
@@ -127,9 +129,11 @@ v logu a UI).
   `systemprofile`, domov roota `/var/root`) a profil zařízení nesmí cestovat s uživatelem
   (Roaming `%APPDATA%`, synchronizace domovů) – patří stroji.
 - **`device.json` má na obou systémech stejný formát** (plochý JSON jako `state.json`
-  v ithaca-legacy): `id`, `name`, `class`, `key_ref`, `os_account`, `relay`, `realm` (vybraný v kroku 3), `service_key_fingerprint`,
-  `registration_state`. Jediné pole závislé na OS je hodnota `key_ref` (název klíče v CNG / TPM,
-  resp. tag klíče v Secure Enclave); soukromý klíč v souboru nikdy není.
+  v ithaca-legacy): `device_id`, `name`, `device_class`, `signing_key_ref` (podpisový klíč),
+  `key_agreement_key_ref` (dohodový klíč),
+  `os_account`, `relay`, `realm` (vybraný v kroku 3), `service_key` (celý veřejný klíč relay
+  z `compat`), `registration_state`. Jediné pole závislé na OS jsou hodnoty `signing_key_ref` a `key_agreement_key_ref`
+  (název klíče v CNG / TPM, resp. tag klíče v Secure Enclave); soukromý klíč v souboru nikdy není.
 - Záložní umístění (`~/.ithaca-config`) platí jen pro rozsah uživatel; rozsah stroj zálohu nemá
   – když nejde zapsat, služba nenaběhne a ohlásí to (instalátor adresář zakládá s právy jen pro
   službu a správce).
@@ -166,10 +170,20 @@ službě; nic neví o identitě ani obsahu.
 a fuzzing); nic jiného.
 
 - **Obal relay** – kdo smí na službu: handshake s identitou zařízení (vůči `apssh-relay`).
+  **Konstrukce (rozhodnutí uživatele, 2026-12-12): Noise NK + podpis čipem.** (1) Zařízení zná
+  veřejný klíč relay (X25519) z `compat` (krok 2), uložený v `device.json`. (2) Handshake Noise NK:
+  zařízení jen s jednorázovým klíčem (čip X25519 neumí), relay se prokáže svým klíčem. (3) Uvnitř
+  zařízení pošle veřejný klíč a **podpis hashe handshaku klíčem v čipu** (ECDSA P-256); relay
+  ověří → ví, které zařízení to je. Obal relay je jen brána (zásada E), důvěru mezi zařízeními
+  nenese.
 - **apssh obal** – šifra od konce ke konci mezi dvěma zařízeními; prolog `apssh/1` + id zařízení;
-  neznámá / odvolaná identita (rozhodne L4) → zavřít bez odpovědi. Spojení identity v čipu
-  s Noise (X25519) rozhodne stavitel spikem S20 (Noise XX s klíčem podepsaným čipem, nebo TLS 1.3
-  s klíčem v čipu).
+  neznámá / odvolaná identita (rozhodne L4) → zavřít bez odpovědi.
+  **Konstrukce (rozhodnutí uživatele, 2026-12-12): Noise NN + podpisy čipem na obou stranách.**
+  (1) Handshake Noise NN – obě strany jen s jednorázovými klíči (čip X25519 neumí). (2) Každá
+  strana pošle veřejný klíč a **podpis hashe handshaku klíčem v čipu** (ECDSA P-256). (3) Každá
+  ověří, že klíč protějšku je v **seznamu zařízení podepsaném uživatelským klíčem** (L4) – tady
+  vzniká důvěra, relay ji nepodvrhne. (4) Prolog `apssh/1` + obě id zařízení. Stejný kód jako
+  obal relay (liší se, kdo podepisuje). Spike S20 jen ověří podpis čipem na obou platformách.
 - **Párování v LAN krátkým kódem – standardní PAKE** (rozhodnutí uživatele): **CPace** (doporučení
   CFRG), záloha **SPAKE2** (RFC 9382) – protokoly navržené pro „dvě zařízení + krátký kód“, s důkazy
   bezpečnosti; ověření zlatými vektory z RFC. Pro uživatele stejné: oba vidí kód (6 číslic /
@@ -188,7 +202,9 @@ a fuzzing); nic jiného.
   **64 hex znaků** (0–9, A–F), ve **16 skupinách po 4**, 4 řádky po 4 skupinách; porovnává se
   vždy celý. Platí pro otisk zařízení (= id zařízení), **kód bezpečnosti** (otisk uživatelského
   klíče) i otisk klíče služby. Zkrácený tvar (`3F9A…0C21`) jen jako popisek v seznamech, nikdy
-  k porovnání.
+  k porovnání. **Přesné bajty (rozhodnutí uživatele, 2026-12-12):** `SHA-256(role ‖ 0x00 ‖ klíč)`,
+  role ASCII bez ukončení; klíč: P-256 čipu nekomprimovaný SEC1 (65 B), Ed25519 a X25519 surový
+  (32 B). Zlaté vektory v `docs/protocols/`.
 - **Obalení tajemství** – pro identitu zařízení (ECDH P-256 + HKDF + AES-256-GCM).
 - **Klíče médií** – HKDF z apssh obalu pro datagramy L3 (explicitní nonce, okno proti přehrání).
 - Formát `docs/protocols/apssh-protocol.md`; zlaté vektory; **fuzzing je podmínka vydání**.
@@ -210,11 +226,18 @@ a fuzzing); nic jiného.
 
 **Co dělá:** komu se věří. Žádná síť – úložiště přes port `IdentityStore`.
 
-- **Zařízení:** identita v čipu (L0), **vzniká po instalaci** (první start služby, ještě před registrací – potřebuje ji i místní režim) spolu s **profilem zařízení** (id, jméno, třída, odkaz na klíč v čipu, adresa služby, stav registrace; umístění viz L0 `config`), id = otisk veřejného klíče; **třída zařízení**: počítač
+- **Zařízení:** identita v čipu (L0), **dva klíče P-256 v čipu** (rozhodnutí uživatele, 2026-12-12): **podpisový** = identita (id, otisk, podpisy handshaků obou obalů) a **dohodový** (jen k odemčení tajemství zamčených pro toto zařízení, např. uživatelského klíče); dohodový je podepsaný podpisovým a v seznamu zařízení jsou oba; uživatel porovnává jen otisk podpisového; **vzniká po instalaci** (první start služby, ještě před registrací – potřebuje ji i místní režim) spolu s **profilem zařízení** (id, jméno, třída, odkaz na klíč v čipu, adresa služby, stav registrace; umístění viz L0 `config`), id = otisk veřejného klíče; **třída zařízení**: počítač
   (hlavní – drží uživatelský klíč, potvrzuje a odvolává zařízení) / telefon (vedlejší – přidá se jen
   potvrzením na počítači, sám nepotvrzuje, dostane jen tajemství svých aplikací).
 - **Uživatelský klíč identity:** podpisový klíč uživatele (sdílené tajemství jen na počítačích);
   podepisuje **seznam zařízení**; jeho otisk = **kód bezpečnosti** (přidáním zařízení se nemění).
+  **Ed25519 v softwaru** (rozhodnutí uživatele, 2026-12-12); na disku jen **zamčený dohodovým
+  klíčem čipu** daného zařízení – bez čipu ho nikdo neotevře.
+- **Seznam zařízení – přesný tvar (rozhodnutí uživatele, 2026-12-12):** **deterministické CBOR**
+  (RFC 8949 §4.2, vždy stejné bajty) `{version, user_id, realm, issued_at, devices: [{device_id,
+  name, device_class, signing_key, key_agreement_key, key_agreement_signature, added_at}]}`
+  + podpis Ed25519 uživatelským klíčem nad těmito bajty. `version` = verze seznamu (jen roste),
+  `key_agreement_signature` = podpis dohodového klíče podpisovým klíčem čipu.
 - **Kontakty:** uživatelský klíč přítele + jeho podepsaný seznam; pravidla: podepsané nové
   zařízení přítele → přijmout + upozornit; nový uživatelský klíč přítele → varování, zprávy stojí
   do nového ověření. Kontakt drží **uživatelský klíč a e-mail** přítele (e-mail = jeho adresa);
@@ -239,7 +262,7 @@ role téže logiky.
   1. zadá se **adresa relay** (FQDN nebo IP, volitelně port, výchozí 443; předvyplněná, MSI / pkg ji
      umí převzít jako parametr instalace);
   2. **„Použít“ = test:** spojení na relay a dotaz na verzi – **veřejné API** bez přihlášení
-     `GET /apssh/v1/compat?client=<verze>`; **o kompatibilitě rozhoduje relay** (pravidlo: klient
+     `GET /apssh/v1/compat?client_version=<verze>`; **o kompatibilitě rozhoduje relay** (pravidlo: klient
      ≥ relay), odpověď nese verzi relay, minimální verzi klienta a otisk klíče služby;
   3. když verze projde, klient požádá o **seznam realmů**: `GET /apssh/v1/realms` → které realmy
      relay nese, **jaká je v nich kapacita** (sloty: celkem / volné) a zda jsou zamčené; uživatel realm vybere
@@ -699,7 +722,7 @@ Apache-2.0. Repo je veřejné → zástupná jména serveru.
 S1 schválení uvnitř přihlášení (klik i TOTP) u ssh/git/VS Code · S4 libssh + mbedTLS · S6 apssh obal
 (zlaté vektory, fuzzing) · S7 WebSocket přes nginx · S9 Windows libssh + ConPTY · S10 okno ithaca-lib
 na Windows · S11 identita v čipu, offload · S13 latence obrazu · S14 vstup · S15 zvuk · S16 služba
-a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v čipu a Noise vs. TLS ·
+a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v čipu (podpis hashe handshaku) ·
 **S21 škálování relay: Redis cluster, pub/sub mezi uzly, směrování druhé nohy, perzistence AOF** ·
 **S22 API vrstvy A na referenčním chatu (testovací aplikace v testech knihovny)** · **S23 vazba do Pythonu: nanobind vs. cffi nad C API, asyncio** · **S24 hledání v LAN: DNS-SD na macOS a Windows, multicast, izolace klientů, firewall, PAKE (CPace vs. SPAKE2)** · **S25 MLS: mlspp nad `crypto` (bez OpenSSL) vs. OpenMLS** · S8 hole punching.
 
@@ -754,9 +777,9 @@ ani se připojit k počítači. Každý nový krok se proti této zásadě kontr
 |---|---|---|
 | O1 | **Vlastní zařízení v místním režimu:** bez účtu u služby neexistuje „stejný uživatel“, takže v LAN bez služby jde spárovat jen **přítele**, ne vlastní zařízení. | otevřené – možnosti: přijmout jako omezení; nebo „místní uživatel“ = uživatelský klíč vytvořený bez služby a spárování vlastních zařízení kódem v LAN, při registraci se klíč připojí k účtu |
 | O2 | **Mapování kláves** – obsah sekce v Nastavení. | placeholder |
-| O3 | **Identita v čipu a apssh obal** – Noise XX s klíčem podepsaným čipem, nebo TLS 1.3 s klíčem v čipu. | rozhodne stavitel (S20) |
+| O3 | ~~**Identita v čipu a apssh obal**~~ – rozhodnuto: Noise NN + podpisy čipem (A4). | uzavřeno 2026-12-12 |
 | O4 | **Síťová pravidla hostitele** pro relay (UDP, Redis, `access-manager`, SMTP). | ověřit proti `CONTAINER-RULEZ` |
 | O5 | ~~Doplnit do `access-manager`~~ – **access-manager se nerozšiřuje** (A7, vazba na access-manager); otevřené zůstávají **záložní kódy** – access-manager je nemá. | při kroku registrace „záložní kódy“ |
-| O6 | **Algoritmus uživatelského klíče identity** (software, není v čipu): Ed25519, nebo P-256 kvůli jednotnosti. | rozhodne stavitel |
+| O6 | ~~**Algoritmus uživatelského klíče identity**~~ – rozhodnuto: Ed25519 v softwaru, zamčený dohodovým klíčem čipu (L4). | uzavřeno 2026-12-12 |
 | O7 | **Externí bezpečnostní posouzení** protokolu (L2, L4, MLS) a průběžný fuzzing (OSS-Fuzz / libFuzzer). | rozhodne se později, před vydáním |
 | O8 | **MLS knihovna:** mlspp s vlastním poskytovatelem kryptografie nad `crypto`, nebo OpenMLS (Rust). | spike S25 |
