@@ -1,7 +1,7 @@
 # apssh – odložené
 
 Co je v návrhu záměrně **teď ne**, s důvodem a poznámkou pro pozdější návrat. Platný stav je
-v [design.md](design.md), deník rozhodnutí v [decisions.md](decisions.md).
+v [design.md](design.md).
 
 | Co | Proč teď ne | Poznámka pro později |
 |---|---|---|

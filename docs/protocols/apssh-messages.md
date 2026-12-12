@@ -25,10 +25,11 @@ v daném stavu nesmí poslat (např. neregistrované zařízení `connect`) → 
 
 | Volání | Odpověď | Krok |
 |---|---|---|
-| `GET /apssh/v1/compat?client_version=1.4.2` | `{compatible, relay_version, minimum_client_version, service_key}` | 2 |
+| `GET /apssh/v1/compat?client_version=1.4.2` | `{compatible, relay_version, minimum_client_version, service_key, token_signing_key}` | 2 |
 | `GET /apssh/v1/realms` | `[{name, slots_total, slots_free, locked}]` | 3 |
 
-`service_key` = celý veřejný klíč relay (X25519, base64); zařízení ho uloží do `device.json`.
+`service_key` = veřejný klíč relay pro obal relay (X25519), `token_signing_key` = klíč pro
+podpis párovacích tokenů (Ed25519); oba base64, zařízení je uloží do `device.json`.
 Limit podle IP → HTTP 429 s `Retry-After`.
 
 ## 3. Řídicí spojení (krok 4)
@@ -72,8 +73,8 @@ Limit podle IP → HTTP 429 s `Retry-After`.
 
 - `device_add_request`: odpověď je stejná, ať účet existuje, nebo ne. Neexistující účet se projeví
   až jako `bad_code` u `device_add_confirm`.
-- `pairing_token` = `{pairing_id, device_id, user_id, issued_at, expires_at}` podepsaný klíčem
-  služby, platí 5 minut, jednorázový (R2).
+- `pairing_token` = `{pairing_id, device_id, user_id, issued_at, expires_at}` podepsaný
+  `token_signing_key`, platí 5 minut (tolerance hodin ±60 s), jednorázový (R2).
 - `peer_offline`: žádný počítač účtu nemá otevřené řídicí spojení.
 - `device_add_pending` dostanou všechny počítače účtu online. Platí první rozhodnutí, ostatní
   dostanou `device_add_resolved`.
@@ -99,7 +100,8 @@ Po úspěchu relay přidá adresu ke známým a zařízení přejde do stavu `re
 | `devices_status` | relay → zařízení účtu (oznámení) | `devices: [{device_id, online, device_info, known_addresses}]` | – | – |
 
 - `connect` + `incoming_session`: obě strany otevřou datovou nohu WebSocket na `leg_url`
-  s jednorázovým `session_token`. Na noze už žádné řídicí zprávy nejsou – rovnou apssh obal (A4).
+  s jednorázovým `session_token` (`leg_url` = `/apssh/v1/leg/<uzel>/<session_token>`). Na noze
+  už žádné řídicí zprávy nejsou – rovnou apssh obal (A4).
 - `device_list_update`: po každém `hello` a po každé změně seznamu. Zařízení přijme jen
   `version` ≥ nejvyšší viděné.
 - `devices_status`: data pro info blok a seznam zařízení. Jsou to jen metadata od relay a důvěru
