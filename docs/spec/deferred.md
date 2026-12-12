@@ -28,3 +28,5 @@ v [design.md](design.md).
 | **Přístup před přihlášením** (systémová služba, agent plochy: přihlašovací obrazovka, Ctrl+Alt+Del přes `SendSAS`, UAC a zamčená obrazovka na dálku) | apssh běží jen v přihlášené relaci uživatele – start stroje a přihlášení jsou podmínka | návrh v historii gitu (krok A8 na stránce, commit `ddb5f0d` a dál); Windows: proces SYSTEM na ploše Winlogon; macOS: LaunchAgent pro LoginWindow (S16) |
 | **Zvuk** (přenos zvuku z cíle: WASAPI loopback, Core Audio process tap / ScreenCaptureKit, Opus) | mimo MVP | návrh v B3 |
 | **Odebrání zařízení z účtu** (`Device.remove()`, smazání kopií tajemství, rotace) | mimo MVP – v MVP se zařízení přepíše novým přidáním se stejným jménem | R3 |
+| **Vlastní zařízení v místním režimu** (O1: bez účtu u relay neexistuje „stejný uživatel“; možnost „místní uživatel“ = uživatelský klíč bez služby, párování kódem v LAN, při registraci se klíč přenese) | M3 (místní režim, párování v LAN) | do té doby jde v LAN bez relay spárovat jen přítele |
+| **Knihovna MLS** (O8: mlspp s vlastním poskytovatelem kryptografie nad `crypto`, nebo OpenMLS v Rustu) | M3 (chat) | spike S25 |

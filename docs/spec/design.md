@@ -319,7 +319,7 @@ role téže logiky.
   (souborové úložiště access-manageru se nepřebírá).
 - **Cesty (URL):** `/apssh/v1/compat`, `/apssh/v1/realms`, `/apssh/v1/control` (řídicí spojení,
   WebSocket), `/apssh/v1/leg/<uzel>/<session_token>` (datová noha), `/reg/<token>` (registrační
-  stránka); konzole správce na vlastním portu jen z vnitřní sítě.
+  stránka); konzole správce na vlastním portu jen na `127.0.0.1` hostu (správce přes SSH tunel).
 - **Registrační stránka a e-mail:** stránky `/reg` generuje relay (QR knihovnou v Pythonu, jazyk
   CS/EN podle `Accept-Language`); e-mail posílá relay přes SMTP z konfigurace (host, STARTTLS,
   přihlášení, odesílatel). Chyba odeslání → audit a hláška klientovi „e-mail se nepodařilo
@@ -340,10 +340,15 @@ role téže logiky.
   (jediná databáze): trvalý registr s AOF + RDB
   (`appendfsync always`), dočasné s TTL (přítomnost, umístění řídicích spojení, okna registrace,
   žádosti, limity), schránka (Streams), směrování mezi uzly přes pub/sub (druhá noha spojení na
-  uzel prvního s jednorázovým tokenem); **replika + Sentinel, bez clusteru** (transakce přes víc
-  klíčů: slot, účet, e-mail, zařízení). Media relay (UDP) samostatně.
-- **nginx:** ukončí TLS; adresu klienta předá v `X-Forwarded-For`, relay jí věří jen ze své sítě.
-  Datovou nohu směruje podle `<uzel>` v cestě na uzel, který drží první nohu.
+  uzel prvního s jednorázovým tokenem); **bez clusteru** (transakce přes víc klíčů: slot, účet,
+  e-mail, zařízení). **MVP: jedna instance Redisu na hostu** (unixový soket, AOF + RDB, zálohy
+  mimo server); **replika + Sentinel** přijdou s během na víc hostech (M4, S21). Media relay
+  (UDP) po MVP.
+- **nginx:** ukončí TLS; adresu klienta předá v `X-Real-IP` (`$remote_addr`, jeden skok) spolu
+  s tajnou hlavičkou `X-Apssh-Proxy`; relay adrese věří **jen s platnou tajnou hlavičkou**, jinak
+  požadavek odmítne (v kontejneru s `pasta` vypadá každý místní klient jako adresa hostu, podle
+  adresy se nginx poznat nedá). Datovou nohu směruje podle `<uzel>` v cestě na uzel, který drží
+  první nohu.
 - **Datová noha:** bez obalu relay – stačí **jednorázový `session_token`** (krátká platnost,
   vázaný na zařízení a spojení); uvnitř nohy rovnou apssh obal.
 - **Provoz Redisu:**
@@ -352,7 +357,53 @@ role téže logiky.
   - **paměť:** odhad registr ~ jednotky kB na uživatele, schránka až MB na zařízení (30 dní);
     **strop schránky na zařízení** (nejstarší se zahodí s upozorněním odesílateli); `maxmemory`
     s vyřazováním jen pro dočasná data (TTL), nikdy pro registr.
-  Vše za nginx (TLS :443), kontejnery podle `CONTAINER-RULEZ` (mimo repo).
+- **Nasazení na cílový host – všechna pravidla `CONTAINER-RULEZ`** (výklad pravidlo po pravidlu
+  je v repu workbench, `docs/security.md`; platí všechna, výjimka jen písemně):
+  - **Kontejnery a účty (HST-4):** `apssh-relay` (uzly, šablona jednotky `apssh-relay@<uzel>`,
+    jeden obraz) pod účtem `apssh-relay`; `apssh-redis` pod účtem `apssh-redis`. Rootless podman,
+    nepřekrývající se subuid/subgid (HST-2), linger (HST-3).
+  - **Obraz (IMG):** základ `python:3.12-slim` – relay i Redis (`redis-server` z balíčků
+    distribuce); jádro `ithaca-lib` pro Linux zabalené v obrazu relay; uživatel uid 1000;
+    setuid/setgid odstraněné; `HEALTHCHECK` (relay `/healthz`, Redis `PING` přes soket);
+    v obrazu žádná konfigurace, data ani tajemství; uvnitř poslouchá na `0.0.0.0`.
+  - **Build (BLD):** jako účet služby, `--format docker`, skripty
+    `deploy/container-build-apssh-relay.sh` a `…-apssh-redis.sh`.
+  - **Běh (RUN):** každý parametr ve `/usr/local/bin/apssh-relay-container` a
+    `/usr/local/bin/apssh-redis-container` (výchozí → env → přepínač, `--help`); `podman rm -f`
+    předem, kontroly před ním; `--userns keep-id`, `--init`, `--rm`, `--stop-timeout 15`;
+    `--cap-drop ALL`, `no-new-privileges`; kořen jen pro čtení, `/tmp` tmpfs `noexec,nosuid`;
+    datová připojení `nosuid,nodev,noexec`; relay data na disk nezapisuje (vše v Redisu).
+  - **Porty (RUN-5):** uzly relay publikované **jen na `127.0.0.1`** – API a WebSocket
+    `127.0.0.1:2310<n>` (uzel *n*), konzole správce `127.0.0.1:23100`; Redis **nepublikuje nic**.
+  - **Síť (NET):** relay `pasta` **bez** mapování loopbacku hostu – jen internet (SMTP ven);
+    Redis `--network none`. Na hostu dovnitř jen **443** (a 80 jen pro ACME a přesměrování).
+  - **IPC (IPC):** Redis poslouchá na unixovém soketu `/ipc/redis.sock` (jméno z env, 0660);
+    adresář `ipc/` je `2750 apssh-redis:apssh-relay`, v Redisu `:z,nosuid,nodev,noexec`,
+    v relay `:ro`; starý soket smazán při startu, odstraněn při SIGTERM; zdravotní kontrola
+    přes soket. Přístup k Redisu navíc chrání ACL heslo.
+  - **Proxy (PXY):** TLS jen v nginx; `X-Forwarded-Proto $scheme`; adresa klienta viz nginx výše;
+    vlastní jméno hostu (bez podcesty); bezpečnostní hlavičky na úrovni serveru s `always`, žádné
+    `add_header` v `location`; `client_max_body_size 64k` (JSON API; WebSocket se netýká);
+    `limit_req` na registraci, přidání zařízení a ověření adresy (vedle limitů v Redisu);
+    WebSocket: `Upgrade`, `proxy_read_timeout 1h` (řídicí spojení má keepalive).
+  - **Logy (LOG):** `--log-driver k8s-file` do `$HOME/logs` účtu; audit v Redis Streams (TTL 30
+    dní); případné souborové logy rotují po 10 MiB.
+  - **systemd (SVC):** jednotky `0644`; `network-online`, `Requires`/`After user@<uid>`;
+    `User`/`Group`, `HOME`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `PATH`; bez
+    `NoNewPrivileges`; `RestrictSUIDSGID=yes`, `Delegate=yes`; `--cgroup-manager cgroupfs`;
+    restart při chybě po 5 s, `TimeoutStopSec=30`, `ExecStopPost podman rm -f`;
+    `SuccessExitStatus=143`.
+  - **Tajemství (CFG):** klíč služby, klíč pro podpis tokenů, heslo SMTP, tajná hlavička proxy,
+    heslo Redisu – jen v env souborech `0600` účtu (povinné, bez `-`), do kontejneru **jménem**
+    (`--env NAME`); nikdy na příkazové řádce, v obrazu ani v gitu; chybějící proměnná = start
+    selže s jejím jménem.
+  - **Host (HST):** jeden idempotentní `deploy/container-install-apssh-relay.sh`; nginx `nginx -t`,
+    povolené a běžící jednotky, zdravé kontejnery; obraz musí existovat před startem jednotky.
+  - **SELinux (SEL):** data Redisu `:Z` (jen jeho), adresář `ipc/` `:z` (sdílený), stejné
+    písmeno pro stejný adresář všude.
+  - **Neplatí:** SEG-1…4 (relay nemá úložiště vzorků ani jejich parser).
+  - **Po MVP:** media relay (UDP) musí naslouchat na veřejné adrese – odchylka od RUN-5 se
+    rozhodne a zapíše s ním.
 - **Logy relay:** relay loguje vše – kdo se připojil, odkud, čím, s jakým výsledkem; logování
   převzaté z access-manageru (`log.py`, `audit.py`) a rozšířené:
   - **provozní log** procesu – JSON na řádek, běžný provoz `stdout`, potíže `stderr`; jen to, co
@@ -821,9 +872,9 @@ a formáty s verzí, GUI nikdy nečeká, agent = jeden úkol, do `main` jen koor
 
 ```
 apssh/
-  app/      aplikace apssh (GUI, služba, agenti) – vrstva B
+  app/      aplikace apssh (GUI, role klient / server) – vrstva B
   relay/    apssh-relay (Python, základ access-manager; jádro z ithaca-lib přes vazby),
-            šablony stránek a konzole, nginx, Redis, kontejnery
+            šablony stránek a konzole, nginx, Redis, kontejnery (`relay/deploy/`)
   drive/    ithaca-drive (kontejner)
   docs/     spec, protokoly, stránka
   apssh-run.sh / apssh-run.ps1
@@ -887,7 +938,4 @@ ani se připojit k počítači. Každý nový krok se proti této zásadě kontr
 
 | # | Otázka | Stav / návrh |
 |---|---|---|
-| O1 | **Vlastní zařízení v místním režimu:** bez účtu u služby neexistuje „stejný uživatel“, takže v LAN bez služby jde spárovat jen **přítele**, ne vlastní zařízení. | otevřené – možnosti: přijmout jako omezení; nebo „místní uživatel“ = uživatelský klíč vytvořený bez služby a spárování vlastních zařízení kódem v LAN, při registraci se klíč připojí k účtu |
-| O4 | **Síťová pravidla hostitele** pro relay (UDP, Redis, SMTP). | ověřit proti `CONTAINER-RULEZ` |
 | O7 | **Externí bezpečnostní posouzení** protokolu (L2, L4, MLS) a průběžný fuzzing (OSS-Fuzz / libFuzzer). | rozhodne se později, před vydáním |
-| O8 | **MLS knihovna:** mlspp s vlastním poskytovatelem kryptografie nad `crypto`, nebo OpenMLS (Rust). | spike S25 |
