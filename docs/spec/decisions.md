@@ -146,3 +146,55 @@ je v [design.md](design.md); starší znění návrhu v `docs/archive/`.
 - U: Redis: **šifrované zálohy mimo server**, pravidla pro Redis Cluster (hash tag uživatele),
   **odhad paměti a strop schránky**.
 
+## Krok za krokem (cvičení, 2026-12-12)
+
+- U: zařízení si **po instalaci** vygeneruje identitu a **profil zařízení**; ukládá se podle
+  konvence ithaca-legacy (`configDir()`, `.ithaca-config`).
+- U: profil zařízení **pro celý stroj** v `%ProgramData%` (macOS `/Library/Application Support`),
+  nastavení uživatele v `%APPDATA%`. Důvod: `apssh-svc` běží jako SYSTEM (jeho `%APPDATA%` je
+  `systemprofile`) a `%APPDATA%` je Roaming – profil zařízení nesmí cestovat na jiný počítač.
+- U: profil zařízení **sjednocený pro macOS i Windows** – stejné pravidlo, stejný podstrom
+  `.ithaca-config/apssh/`, stejný `device.json`; liší se jen kořen podle OS (jako `configDir()`).
+  S: rozsah stroj na macOS `/Library/Application Support` (LaunchDaemon běží jako root); rozsah
+  stroj bez záložní cesty.
+- U: po instalaci a vytvoření profilu se **konfiguruje adresa relay (IP nebo FQDN) a jméno realmu**;
+  S: realm je zvlášť od adresy (doména adres ≠ host relay) a slouží k ověření služby – relay musí
+  nahlásit stejný realm.
+- U: **každé „Použít“ v konfiguraci = test** – pokus o spojení na relay; **verze klienta ≥ verze
+  relay**, jinak chyba.
+- U: relay má **veřejné API**: na dotaz s verzí klienta **odpoví, zda je kompatibilní** (rozhoduje
+  relay, ne klient).
+- U: **relay musí mít TLS**, minimálně s certifikátem od bezplatné CA (Let's Encrypt); self-signed ne.
+- U: relay v odpovědi řekne i **kapacitu** (je volný?); **klient rozliší verzi a kapacitu** a chybu
+  oznámí podle příčiny.
+- U: klient má **logovací subsystém z ithaca-lib** (`ithaca::log`) a **loguje vše**.
+- U: konfigurace po krocích: **nejdřív jen adresa relay** (IP / FQDN) → klient se zeptá na
+  **verzi** → když projde, relay na žádost klienta ukáže **dostupné realmy a kapacitu v nich**;
+  po instalaci **256 slotů v realmu**, konfigurovatelné. (Nahrazuje zadávání realmu ručně
+  a kapacitu „je relay volný“ v odpovědi `compat`.)
+- U: klient se připojí **jen k volnému slotu** – v nabídce lze vybrat jen realm s volným slotem;
+  když žádný není, **nelze pokračovat**.
+- U: relay umí **uzamknout realm pro nové registrace**.
+- U: **počet slotů a zamčení realmu nastavuje správce** v administraci relay – další část MVP relay
+  (vedle čtení logů).
+- U: **access-manager se nerozšiřuje**; relay používá jeho existující rozhraní. S: zakládání
+  uživatele jen knihovnou `Admin` (HTTP API zakládat neumí) přes pomocníka v Pythonu; v
+  access-manageru jen `u_…` + TOTP, vše ostatní v relay; e-mail posílá relay.
+- U: uživatel je registrovaný pod svým **e-mailem**; **adresa = e-mail** – přítel v chatu vidí
+  e-mail a může si k němu udělat **vlastní lokální alias**. S: interně neměnné `u_…`.
+- U: **obnovovací klíč a záložní kódy na on-hold**; další na řadě je přidání druhého počítače (Mac
+  k registrovanému Windows).
+- U: „když už v realmu jsem, přidávám další zařízení“ → **slot = účet**; přidání zařízení k účtu
+  slot nebere, plný ani zamčený realm mu nebrání.
+- U: po přidání zařízení přijde **e-mailem upozornění, že bylo přidáno nové zařízení**.
+- U: **tvar otisků vždy aspoň 64 znaků ASCII**. S: SHA-256 → 64 hex ve 16 skupinách po 4, s předponou
+  podle role klíče; pro zařízení, kód bezpečnosti i klíč služby; porovnává se celý.
+- U: **párovací token platí 5 minut** a jeho časová značka jde zkontrolovat; **vypnuté zařízení
+  spárovat nejde** (nestihne se do 5 min); **žádné párování nejde přehrát**. „Nekomplikovat.“
+- U: **párování v LAN bez služby (R8) na on-hold**.
+- U: **OTP jen při registraci a párování přes relay; pak spojení heslem účtu OS na cíli** (klíč
+  zařízení + heslo); **žádná záložní cesta**. Na zařízení je uživatelský účet OS – apssh ho ukazuje
+  v **info bloku** spolu s verzí aplikace a verzí OS. Panel a ATAP pro běžné spojení odloženy.
+- U: **relay si pamatuje adresy zařízení; při změně IP adresy požádá o OTP.**
+- U: **registrované adresy jsou vidět v info bloku apssh** vedle účtu OS, verze apssh a verze OS.
+- U: **GUI se staví na `ithaca-lib`**, relevantní síťové moduly se doplňují tam; repo se segmentuje podle dřívější dohody (A1, D1, D2). S: doplněny moduly z kroků (`config`, `log`, `osauth`, API relay, admin).

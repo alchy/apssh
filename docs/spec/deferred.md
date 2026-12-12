@@ -20,3 +20,6 @@ v [design.md](design.md), deník rozhodnutí v [decisions.md](decisions.md).
 | **Skupiny přátel** | MLS je už zvolené (v11) – skupiny jsou jen další použití; v aplikaci až po chatu 1:1 | MLS (RFC 9420), mlspp |
 | **Telefony (iOS, Android)** | navrženo, staví se s chatovou aplikací | adaptéry `ithaca-lib`, probouzení přes push Apple / Google (jen „probuď se“, bez obsahu) |
 | **Chat na telefonech** | chat je vestavěný v apssh pro Mac a PC (část C); telefony později | stejné API, adaptéry iOS / Android |
+| **Obnovovací klíč a záložní kódy** (R1 bod 7, R3) | **on-hold** (uživatel, 2026-12-12) – nejdřív postup přidání dalšího počítače | access-manager záložní kódy nemá (spec O5); uživatelský klíč je zatím jen na počítačích účtu – ztráta všech = ztráta klíče |
+| **Párování v LAN bez služby** (R8: hledání v okolí, PAKE, místní režim) | **on-hold** (uživatel, 2026-12-12) – nejdřív cesta přes relay | spike S24, otevřená otázka O1; návrh v R8 zůstává |
+| **Panel u počítače a ATAP pro běžné spojení** (B2) | nahrazeno heslem účtu OS na cíli (uživatel, 2026-12-12) | mechanismus (háček v L3, `Request` v L6) zůstává v protokolu; může se vrátit jako volitelná politika |

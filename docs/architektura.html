@@ -32,7 +32,7 @@ p{margin:0 0 12px;max-width:75ch}
 .feat li::before{content:"✓";position:absolute;left:0;color:var(--lime);font-weight:700}
 .feat b{color:var(--lime)}
 .eyebrow{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#a9d3bf;margin-bottom:10px}
-.toc{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:8px;margin-top:22px}
+.toc{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:8px;margin-top:22px}
 @media(max-width:900px){.toc{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .toc a{display:block;padding:10px 12px;border:1px solid #2c6b5c;border-radius:10px;color:var(--lime);text-decoration:none;font-size:14px;font-weight:600;line-height:1.25}
 .toc a b{display:block;font:700 22px "Inter Tight",sans-serif;margin-bottom:2px}
@@ -65,6 +65,45 @@ td:first-child{font-weight:600}
 #t_mx td.f{background:var(--lib);color:var(--libk);font-weight:600}
 #t_mx tr.l6 td.f{background:var(--app);color:var(--appk)}
 .tag{display:inline-block;font-size:12px;font-weight:700;border-radius:6px;padding:1px 8px;margin-bottom:8px;background:var(--deep);color:var(--lime)}
+.steps{counter-reset:none}
+.step{border:1px solid var(--rule);border-radius:14px;background:var(--bg);padding:16px 18px;margin-top:16px}
+.step h3{margin:0 0 6px}
+.step .sn{display:inline-block;font:700 13px "Inter Tight",sans-serif;background:var(--deep);color:var(--lime);border-radius:6px;padding:2px 9px;margin-right:8px;vertical-align:2px}
+.lanes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px}
+@media(max-width:900px){.lanes{grid-template-columns:minmax(0,1fr)}}
+.lane{border-radius:10px;padding:10px 12px;font-size:14px}
+.lane b.h{display:block;font:700 13px "Inter Tight",sans-serif;letter-spacing:.06em;text-transform:uppercase;margin-bottom:6px}
+.lane ol,.lane ul{margin:0;padding-left:1.15em}.lane li{margin-bottom:4px}
+.lane.pc{background:var(--app)}.lane.pc b.h{color:var(--appk)}
+.lane.net{background:var(--tp)}.lane.net b.h{color:var(--mute)}
+.lane.rl{background:var(--lib)}.lane.rl b.h{color:var(--libk)}
+.open{border-left:4px solid var(--coral);padding:8px 14px;background:var(--app);border-radius:0 10px 10px 0;margin:10px 0 0;font-size:14px;max-width:none}
+.open b:first-child{color:var(--appk)}
+.open.done{border-left-color:var(--deep);background:var(--lib)}
+.open.done b:first-child{color:var(--libk)}
+.open .src{display:block;margin-top:6px;font-size:13px;color:var(--mute)}
+.open .src a{color:var(--libk)}
+.mocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;margin-top:12px}
+.mock{border:1px solid var(--rule);border-radius:12px;background:var(--bg);box-shadow:0 6px 18px rgba(0,0,0,.08);font-size:13.5px;overflow:hidden}
+.mock .tb{background:var(--tp);padding:7px 12px;font-weight:600;font-size:13px;display:flex;gap:6px;align-items:center}
+.mock .tb i{width:10px;height:10px;border-radius:50%;background:var(--rule);display:inline-block}
+.mock .tb span{margin-left:6px}
+.mock .bd{padding:10px 14px 14px}
+.mock .lb{display:block;font-size:12px;color:var(--mute);margin:8px 0 3px}
+.mock .row{display:flex;gap:8px}.mock .row>div:first-child{flex:1}
+.mock .in{border:1px solid var(--rule);border-radius:7px;padding:5px 9px;font-family:"JetBrains Mono",monospace;font-size:12.5px;background:var(--panel)}
+.mock .meta{font-size:12px;color:var(--mute);margin-top:10px}
+.mock .btns{display:flex;justify-content:flex-end;gap:8px;margin-top:12px;align-items:center}
+.mock .btns .lk{margin-right:auto;font-size:12px;color:var(--libk);text-decoration:underline}
+.mock .bt{border:1px solid var(--rule);border-radius:7px;padding:4px 14px;font-size:13px}
+.mock .fp{font:600 13.5px/1.6 "JetBrains Mono",monospace;letter-spacing:.04em;text-align:center;background:var(--panel);border:1px solid var(--rule);border-radius:8px;padding:8px 6px;margin:8px 0}
+.mock .bt.dis{opacity:.4}
+.mock .rl{display:flex;gap:8px;align-items:center;border:1px solid var(--rule);border-radius:8px;padding:6px 10px;margin-top:6px}.mock .rl.off{opacity:.5}.mock .rl small{margin-left:auto;color:var(--mute)}
+.mock .bt.pri{background:var(--deep);color:var(--lime);border-color:var(--deep)}
+.mock .st{margin-top:10px;border-radius:8px;padding:8px 10px;font-size:13px}
+.mock .st.ok{background:var(--lib);color:var(--libk)}.mock .st.err{background:var(--app);color:var(--appk)}.mock .st.wait{background:var(--tp)}.mock .st.warn{background:light-dark(#fdf3d7,#3a2f10);color:var(--gold)}
+.mock ul.ck{list-style:none;padding:0;margin:8px 0 0;font-size:13px}.mock ul.ck li{margin:3px 0}
+.mockcap{font-size:12.5px;color:var(--mute);margin:6px 2px 0}
 code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 </style>
 </head>
@@ -98,6 +137,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 <a href="#c4"><b>4</b>Most a chat</a>
 <a href="#c5"><b>5</b>Šifrované disky</a>
 <a href="#c6"><b>6</b>Pod kapotou a plán</a>
+<a href="#cK"><b>K</b>Krok za krokem</a>
 </nav>
 </div>
 </header>
@@ -337,6 +377,540 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em}
 
 
 <p class="note" style="margin-top:14px">Spec: <code>docs/spec/design.md</code> (platný stav v9: část A protokol, B aplikace apssh, C chat jako příklad, D realizace) · <code>docs/spec/decisions.md</code> (deník rozhodnutí) · <code>docs/spec/deferred.md</code> (odložené) · starší verze v <code>docs/archive/</code>. Zástupná jména: <code>relay.example.org</code> = tvůj server. Licence Apache-2.0.</p>
+</div></section>
+
+<!-- ======== K · krok za krokem (cvičení; nové kroky přidávat na konec) ======== -->
+<section class="band part" id="cK"><div class="wrap">
+<p class="pn">Krok za krokem</p>
+<h2>Párování počítače – co se děje u tebe, na síti a na apssh-relay</h2>
+<p>Cvičení pro pochopení: jeden počítač s Windows od instalace dál. Každý krok má tři pruhy – <b>počítač</b>, <b>síť</b> a <b>apssh-relay</b> (včetně toho, co se zapíše do Redisu) – a pod nimi, co je v kroku ještě otevřené.</p>
+<div class="steps">
+
+<div class="step" id="k0">
+<h3><span class="sn">Krok 0</span>Po instalaci: počítač si vyrobí profil zařízení</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Počítač (Windows i Mac stejně)</b><ol>
+<li>Instalace MSI se správcem: <code>apssh-svc</code> (Windows služba) a agent v relaci.</li>
+<li>Vznikne <b>identita v čipu</b> – klíč P-256 v TPM (Windows) / Secure Enclave (Mac), neexportovatelný; id zařízení = otisk veřejného klíče.</li>
+<li>Uloží se <b>profil zařízení</b> <code>device.json</code> do rozsahu <b>stroj</b> – tabulka níže; stejná konvence jako ithaca-legacy (<code>ithaca::configDir()</code>): vytvořit, ověřit zápisem, atomický zápis.</li>
+<li>V profilu: <code>id</code>, <code>name</code>, <code>class</code> = počítač, <code>os_account</code> = <b>uživatelský účet OS</b> zařízení, <code>key_ref</code> = <b>odkaz</b> na klíč v čipu (ne klíč), <code>relay</code> = výchozí adresa (krok 1), <code>realm</code> = zatím žádný (krok 3), <code>registration_state</code> = neregistrováno.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul><li>Nic. Zatím žádné spojení.</li></ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ul><li>O počítači neví. V Redisu k němu není žádný klíč.</li></ul></div>
+</div>
+<div class="scroll" style="margin-top:10px"><table>
+<thead><tr><th>Rozsah</th><th>Kdo čte</th><th>Windows</th><th>macOS</th><th>Co tam je</th></tr></thead>
+<tbody>
+<tr><td>stroj</td><td>služba (SYSTEM / LaunchDaemon jako root) i agenti</td><td><code>%ProgramData%\.ithaca-config\apssh\</code></td><td><code>/Library/Application Support/.ithaca-config/apssh/</code></td><td><code>device.json</code> – profil zařízení, na obou OS stejný formát; jen hodnota <code>key_ref</code> je podle OS (CNG/TPM · Secure Enclave)</td></tr>
+<tr><td>uživatel</td><td>agent v relaci (GUI)</td><td><code>%APPDATA%\.ithaca-config\apssh\</code></td><td><code>~/Library/Application Support/.ithaca-config/apssh/</code></td><td>nastavení GUI, politika panelu; záložně <code>~/.ithaca-config</code> jako v ithaca-legacy</td></tr>
+</tbody></table></div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Info</span></div><div class="bd"><div class="scroll"><table style="font-size:12.5px"><tbody><tr><td>Zařízení</td><td>PC-pracovna · počítač</td></tr><tr><td>Účet OS</td><td><b>tomas</b></td></tr><tr><td>apssh</td><td>1.4.2</td></tr><tr><td>OS</td><td>Windows 11 Pro 24H2</td></tr><tr><td>Registrované adresy</td><td>203.0.113.7 · 198.51.100.23<br><span style="color:var(--mute)">(známé relay – nová adresa chce kód z telefonu)</span></td></tr><tr><td>Otisk</td><td><code>3F9A…0C21</code></td></tr></tbody></table></div></div></div><p class="mockcap">Mockup · info blok: účet OS, verze apssh, verze OS, registrované adresy (stejně na Macu)</p></div></div>
+<p class="say"><b>Jedno pravidlo pro oba systémy:</b> stejný podstrom <code>.ithaca-config/apssh/</code>, stejné soubory, stejný formát – liší se jen kořen podle OS, přesně jako <code>configDir()</code> v ithaca-legacy.</p>
+<p class="say"><b>Proč identita hned:</b> párování v LAN (místní režim) funguje i bez účtu, takže zařízení potřebuje svou identitu dřív, než se uživatel zaregistruje.</p>
+<p class="open done"><b>Rozhodnuto (2026-12-12):</b> kde profil leží, <b>jednotně pro Windows i Mac</b>. ithaca-legacy ukládá do rozsahu uživatele. Služba ale pod uživatelem neběží (Windows SYSTEM → <code>systemprofile</code>, Mac LaunchDaemon root → <code>/var/root</code>) a profil zařízení nesmí cestovat s uživatelem (Roaming <code>%APPDATA%</code>). <b>Proto:</b> stejná konvence a dva rozsahy na obou systémech – stroj (profil zařízení, bez záložní cesty) a uživatel (nastavení GUI). <span class="src">Kód a zdroje: <a href="https://github.com/alchy/ithaca-legacy/blob/main/lib/util/config_dir.h">ithaca-legacy · lib/util/config_dir.h</a> · <a href="https://github.com/alchy/ithaca-legacy/blob/main/lib/util/config_dir.cpp#L23-L35">config_dir.cpp – platformBase()</a> · <a href="https://github.com/alchy/ithaca-legacy/blob/main/lib/util/config_dir.cpp#L78-L92">config_dir.cpp – configDir()</a> · <a href="https://github.com/alchy/ithaca-legacy/blob/main/docs/prirucka/04-konfigurace.md">příručka 04-konfigurace.md</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L114">apssh spec A2 – kam se co ukládá</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L592">B4 – služba a agenti</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/decisions.md">deník rozhodnutí</a></span></p>
+</div>
+
+<div class="step" id="k1">
+<h3><span class="sn">Krok 1</span>Konfigurace: jen adresa relay</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Počítač (Windows i Mac stejně)</b><ol>
+<li>Zadáš <b>adresu relay</b>: FQDN (<code>relay.example.org</code>) nebo IP, volitelně port (výchozí 443).</li>
+<li>Je předvyplněná a lze ji změnit; ve firmě ji umí převzít instalace (parametr MSI / pkg).</li>
+<li><b>Realm se tady nezadává</b> – nabídne ho relay v kroku 3.</li>
+<li>Po „Použít“ GUI předá adresu službě; ta ji po úspěšném testu zapíše do <code>device.json</code> (rozsah stroj – GUI sám nezapisuje).</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul><li>Nic. Spojení až po „Použít“ v kroku 2.</li></ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ul><li>Pořád o počítači neví.</li></ul></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Nastavení · Služba</span></div><div class="bd"><span class="lb">Adresa relay (FQDN nebo IP)</span><div class="row"><div class="in">relay.example.org</div><div class="in" style="width:64px">443</div></div><p class="meta">Zařízení <b>PC-pracovna</b> · počítač · id <code>3f9a…c21</code> · neregistrováno</p><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zavřít</span><span class="bt pri">Použít</span></div></div></div><p class="mockcap">Mockup · krok 1: jen adresa relay. Stejný na Windows i Macu.</p></div></div>
+<p class="say"><b>Proč jen adresa:</b> uživatel nemusí znát jména realmů – relay je sám nabídne i s kapacitou (krok 3). Méně psaní, méně překlepů.</p>
+<p class="open done"><b>Rozhodnuto (2026-12-12):</b> relay <b>musí mít TLS</b> s platným veřejným certifikátem – minimálně zdarma od Let's Encrypt (obnova ACME); self-signed ne. Adresa relay je proto v praxi <b>FQDN</b>; IP jen s veřejně platným certifikátem na tu IP.</p>
+<p class="open"><b>Otevřené:</b> (1) <b>Nouzová cesta :80 bez TLS</b> (spec A3, cesta 5, po MVP) je s tímto pravidlem v rozporu. <b>Návrh:</b> zrušit ji. (2) <b>Změna adresy později</b> = nová registrace – GUI by to mělo říct dřív, než změnu uloží.<span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L227">A7 – služba a adresy, konfigurace po krocích</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L114">A2 – kam se co ukládá (device.json)</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L138">A3 – TLS: platný certifikát</a></span></p>
+</div>
+
+<div class="step" id="k2">
+<h3><span class="sn">Krok 2</span>„Použít“ = test: spojení na relay a verze</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Počítač (Windows i Mac stejně)</b><ol>
+<li>Stiskneš <b>Použít</b> – vždy, i když se nic nezměnilo, proběhne <b>test</b>.</li>
+<li>L1 zkusí souběžně WebSocket přes TLS :443 a přes systémovou proxy <code>CONNECT :443</code>; drží první, která funguje.</li>
+<li>Zavolá <b>veřejné API relay</b> se svou verzí: <code>GET /apssh/v1/compat?client=1.4.2</code>.</li>
+<li>Relay odpoví, <b>zda je klient kompatibilní</b>. Ano → krok 3. Ne → „aktualizuj apssh aspoň na verzi X“.</li>
+<li>Každý krok testu jde do <b>logu</b> (<code>ithaca::log</code>): adresa, cesta (443 / proxy), TLS, odpověď relay, výsledek.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Běžné HTTPS / WebSocket na 443 – projde i firemní proxy.</li>
+<li>Relay <b>musí mít platný certifikát</b>; self-signed nebo prošlý → „certifikát relay není platný“.</li>
+<li>Vnější TLS je jinak jen dopravní obal: systémová důvěra, <b>bez pinování</b>; inspekce TLS po cestě nevadí.</li>
+<li>Nedostupné (DNS, firewall, TLS) → chyba s tím, <i>na čem</i> to spadlo.</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ul>
+<li>nginx ukončí TLS a předá spojení jednomu z bezstavových uzlů.</li>
+<li><b>Veřejné API</b> (bez přihlášení, ještě bez obalu relay): uzel porovná verzi klienta se svým pravidlem a vrátí <code>{"compatible": true, "relay": "1.4.0", "min_client": "1.4.0", "service_key": "…"}</code>.</li>
+<li><b>O kompatibilitě rozhoduje relay</b>, ne klient – pravidlo „klient ≥ relay“ žije na serveru.</li>
+<li><b>Nic trvalého se nezapíše</b>, nanejvýš dočasný limit podle IP (TTL).</li>
+<li><b>Log:</b> <code>compat</code> jde do <b>provozního logu</b> (realm ještě není znám): čas, IP, verze klienta, výsledek, uzel.</li>
+</ul></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Nastavení · Služba</span></div><div class="bd"><span class="lb">Adresa relay (FQDN nebo IP)</span><div class="row"><div class="in">relay.example.org</div><div class="in" style="width:64px">443</div></div><p class="meta">Zařízení <b>PC-pracovna</b> · počítač · id <code>3f9a…c21</code> · neregistrováno</p><div class="st wait"><b>Testuji spojení…</b><ul class="ck"><li>✓ spojení – 443, napřímo</li><li>✓ TLS certifikát platný</li><li>… verze relay</li></ul></div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zavřít</span><span class="bt pri">Použít</span></div></div></div><p class="mockcap">a · test běží po „Použít“ – každý řádek jde i do logu</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Nastavení · Služba</span></div><div class="bd"><span class="lb">Adresa relay (FQDN nebo IP)</span><div class="row"><div class="in">relay.example.org</div><div class="in" style="width:64px">443</div></div><p class="meta">Zařízení <b>PC-pracovna</b> · počítač · id <code>3f9a…c21</code> · neregistrováno</p><div class="st ok"><b>✓ Relay v pořádku</b><ul class="ck"><li>relay 1.4.0 – tvoje 1.4.2 je kompatibilní</li><li>načítám realmy (krok 3)…</li></ul></div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zavřít</span><span class="bt pri">Použít</span></div></div></div><p class="mockcap">b · kompatibilní → pokračuje výběrem realmu</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Nastavení · Služba</span></div><div class="bd"><span class="lb">Adresa relay (FQDN nebo IP)</span><div class="row"><div class="in">relay.example.org</div><div class="in" style="width:64px">443</div></div><p class="meta">Zařízení <b>PC-pracovna</b> · počítač · id <code>3f9a…c21</code> · neregistrováno</p><div class="st err"><b>✗ Nekompatibilní verze</b><br>Tvoje apssh 1.3.2 je starší než relay 1.4.0. Aktualizuj apssh aspoň na 1.4.0. Nastavení <b>neuloženo</b>.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zavřít</span><span class="bt pri">Aktualizovat</span></div></div></div><p class="mockcap">c · verze – pomůže jen aktualizace</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Nastavení · Služba</span></div><div class="bd"><span class="lb">Adresa relay (FQDN nebo IP)</span><div class="row"><div class="in">relay.example.org</div><div class="in" style="width:64px">443</div></div><p class="meta">Zařízení <b>PC-pracovna</b> · počítač · id <code>3f9a…c21</code> · neregistrováno</p><div class="st err"><b>✗ Certifikát relay není platný</b><br>relay.example.org: certifikát je self-signed. Relay musí mít platný certifikát (např. Let's Encrypt). Nastavení <b>neuloženo</b>.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zavřít</span><span class="bt pri">Použít</span></div></div></div><p class="mockcap">d · TLS – self-signed nebo prošlý certifikát</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Nastavení · Služba</span></div><div class="bd"><span class="lb">Adresa relay (FQDN nebo IP)</span><div class="row"><div class="in">relay.example.org</div><div class="in" style="width:64px">443</div></div><p class="meta">Zařízení <b>PC-pracovna</b> · počítač · id <code>3f9a…c21</code> · neregistrováno</p><div class="st err"><b>✗ Relay nedostupný</b><br>DNS: relay.example.org nenalezen. Zkoušeno: 443 napřímo, proxy.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Uložit i tak</span><span class="bt pri">Zkusit znovu</span></div></div></div><p class="mockcap">e · nedostupný – „Uložit i tak“ jen tady (návrh 2)</p></div></div>
+<p class="say"><b>Proč klient ≥ relay:</b> novější klient umí mluvit i se starším relay, opačně ne; pravidlo říká i <b>pořadí aktualizací</b>: nejdřív klienti, potom relay. <b>Proč rozhoduje relay:</b> pravidlo se dá změnit na serveru bez nové verze klienta a starý klient nemusí znát budoucí pravidla.</p>
+<p class="open"><b>Otevřené:</b> (1) <b>Která verze</b> – vydání, nebo protokolu na drátě (A1 má verze po vrstvách)? <b>Návrh:</b> API porovnává verzi vydání; vrstvy si pak vyjednají protokol jako dosud. (2) <b>Test selže</b> → <b>Návrh:</b> neuložit, zůstává staré nastavení; jen u nedostupnosti nabídnout „uložit i tak“ (instalace bez sítě). (3) <b>Kontrola i později:</b> <b>Návrh:</b> verze se kontroluje při každém navázání řídicího spojení, ne jen po „Použít“. (4) <b>Kam klient loguje:</b> <b>Návrh:</b> služba do rozsahu stroj (<code>apssh-svc.log</code>), GUI do rozsahu uživatel (<code>apssh.log</code>), rotace 5 MB jako v ithaca-legacy; nikdy tajemství, tokeny, kódy; e-mail zkráceně. (5) <b>„Otisk certifikátu“</b> v A7 starší verze – TLS se nepinuje, takže jde o otisk <b>klíče služby</b> (<code>service_key</code>), ne TLS certifikátu.<span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L227">A7 – test po Použít, veřejné API compat</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L61">A1 – verze po vrstvách</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L138">A3 – L1 transport</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L426">A8.5 – verzování</a> · <a href="https://github.com/alchy/ithaca-legacy/blob/main/sdk/util/log.h">ithaca-legacy · sdk/util/log.h (ithaca::log)</a> · <a href="https://github.com/alchy/ithaca-legacy/blob/main/lib/util/config_dir.cpp#L94-L113">config_dir.cpp – openAppLog()</a></span></p>
+</div>
+
+<div class="step" id="k3">
+<h3><span class="sn">Krok 3</span>Výběr realmu: relay ukáže realmy a volné sloty</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Počítač (Windows i Mac stejně)</b><ol>
+<li>Verze prošla → klient požádá o <b>seznam realmů</b>: <code>GET /apssh/v1/realms</code>.</li>
+<li>Ukáže nabídku: realm, <b>volné sloty / celkem</b>, zamčený.</li>
+<li><b>Vybrat jde jen realm s volným slotem, který není zamčený.</b> Plné a zamčené jsou vidět, ale šedé.</li>
+<li><b>Žádný volný → nelze pokračovat</b> („Pokračovat“ je neaktivní, hláška proč).</li>
+<li>Po výběru služba zapíše do <code>device.json</code>: <code>relay</code>, <code>realm</code>, <code>service_key_fingerprint</code>.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Stejné spojení jako v kroku 2, opět veřejné API (bez přihlášení).</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ul>
+<li>Vrátí realmy, které nese: <code>[{"name": "apssh", "slots": 256, "free": 244, "locked": false}, …]</code>.</li>
+<li>Po instalaci má realm <b>256 slotů</b>; počet jde <b>konfigurovat</b>.</li>
+<li>Správce umí realm <b>uzamknout pro nové registrace</b> (<code>locked</code>) – stávající uživatelé jedou dál.</li>
+<li>Počty volných slotů drží Redis (počítadlo na realm). Nic se nezapisuje – výběr realmu slot <b>nerezervuje</b>.</li>
+<li><b>Log:</b> <code>realms</code> do provozního logu (IP, uzel).</li>
+</ul></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Nastavení · Služba</span></div><div class="bd"><span class="lb">Relay</span><div class="in">relay.example.org · 1.4.0 ✓</div><span class="lb">Realm</span><div class="rl "><span>●</span><b>apssh</b><small>244 / 256 volných</small></div><div class="rl off"><span>○</span><b>tym</b><small>0 / 64 · plný</small></div><div class="rl off"><span>○</span><b>archiv</b><small>zamčený pro registrace</small></div><p class="meta">Zařízení <b>PC-pracovna</b> · počítač · id <code>3f9a…c21</code> · neregistrováno</p><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zpět</span><span class="bt pri">Pokračovat</span></div></div></div><p class="mockcap">a · výběr realmu: plný a zamčený jsou šedé</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Nastavení · Služba</span></div><div class="bd"><span class="lb">Relay</span><div class="in">relay.example.org · 1.4.0 ✓</div><span class="lb">Realm</span><div class="rl off"><span>○</span><b>apssh</b><small>0 / 256 · plný</small></div><div class="rl off"><span>○</span><b>archiv</b><small>zamčený pro registrace</small></div><div class="st err"><b>✗ Žádný realm nemá volný slot</b><br>Na tomto relay se teď nelze zaregistrovat. Obrať se na správce relay.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zpět</span><span class="bt pri dis">Pokračovat</span></div></div></div><p class="mockcap">b · žádný volný → nelze pokračovat</p></div></div>
+<p class="open done"><b>Rozhodnuto (2026-12-12): slot = účet.</b> Kdo už v realmu účet má, jen <b>přidává další zařízení</b> – slot nebere, a tak mu plný ani zamčený realm nevadí (postup P1). Pravidlo „jen volný slot“ platí pro <b>novou registraci</b>.<span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L246">A7 – kapacita realmu, slot = účet</a></span></p>
+<p class="open done"><b>Rozhodnuto (2026-12-12):</b> počet slotů (výchozí 256) a zamčení realmu pro nové registrace <b>nastavuje správce relay v administraci</b> – část MVP relay (karta Relay níže).</p>
+<p class="say"><b>Proč sloty a zámek:</b> relay má omezenou kapacitu a správce rozhoduje, kolik lidí a kam pustí. Uživatel vidí rovnou, kam se vejde, místo aby to zjistil až při registraci.</p>
+<p class="open"><b>Otevřené:</b> (2) <b>Kdy se slot obsadí</b> – výběr nerezervuje; <b>Návrh:</b> slot se obsadí až dokončením registrace; když mezitím dojdou, registrace skončí hláškou „realm je plný“. (3) <b>Seznam realmů je veřejný</b> – prozradí jména realmů a počty. <b>Návrh:</b> v pořádku (žádná jména uživatelů); skryté realmy (zadat ručně) až později. <span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L227">A7 – realmy, kapacita, zamčení</a></span></p>
+</div>
+
+<div class="step" id="kR">
+<h3><span class="sn" style="background:var(--l2)">Relay</span>Vedle kroků: relay všechno loguje a má administraci (MVP: logy a realmy)</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Provozní log (proces)</b><ul>
+<li>Jeden JSON objekt na řádek; běžný provoz <code>stdout</code>, potíže <code>stderr</code>.</li>
+<li>Jen to, co nastane <b>dřív, než je znám realm</b>: <code>compat</code>, <code>realms</code>, chybný handshake, neznámý realm.</li>
+<li>Odmítnutý požadavek není chyba procesu – jde na <code>stdout</code>.</li>
+</ul></div>
+<div class="lane net"><b class="h">Auditní stopa (realm)</b><ul>
+<li>Kdo se připojil, odkud, čím, s jakým výsledkem: <code>connect</code>, <code>disconnect</code>, <code>register</code>, <code>admin_login</code> …</li>
+<li><b>Je-li znám realm, jde událost do auditu a nikam jinam</b> – žádné dvě kopie.</li>
+<li>Retence 30 dní. Nikdy tajemství, tokeny, kódy, klíče; e-mail zkráceně; hodnota max. 256 znaků.</li>
+</ul></div>
+<div class="lane rl"><b class="h">Administrace (MVP: logy a realmy)</b><ul>
+<li>Webová konzole jako u <code>access-manager</code>.</li>
+<li>Přihlášení účtem <b><code>relay-admin</code> v realmu <code>apssh</code></b>, ověří <code>access-manager</code> – dva kódy z po sobě jdoucích oken.</li>
+<li><b>Logy</b> – pohledy: připojení · registrace · správci · vše · provozní log; časy v UTC, CS/EN.</li>
+<li><b>Realmy</b> – počet slotů (výchozí 256) a <b>zamčení pro nové registrace</b>; každá změna jde do auditu (<code>write</code>: kdo, odkud, co, výsledek).</li>
+</ul></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh-relay – správa · přihlášení</span></div><div class="bd"><span class="lb">Realm</span><div class="in">apssh</div>
+<span class="lb">Jméno</span><div class="in">relay-admin</div>
+<div class="row"><div><span class="lb">Kód z telefonu</span><div class="in">482 913</div></div><div><span class="lb">Další kód (po přetočení)</span><div class="in">· · ·</div></div></div>
+<p class="meta">Ověřuje <code>access-manager</code> – dva kódy z po sobě jdoucích oken. Relace jen v paměti.</p>
+<div class="btns"><span class="lk">CS · EN</span><span class="bt pri">Přihlásit</span></div></div></div><p class="mockcap">Mockup · přihlášení správce relay</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh-relay – správa · logy</span></div><div class="bd"><p class="meta" style="margin-top:0">realm <b>apssh</b> · přihlášen <b>relay-admin</b> · <span style="text-decoration:underline">odhlásit</span></p><div class="row" style="gap:6px;flex-wrap:wrap;font-size:12px"><span class="bt pri">Připojení</span><span class="bt">Registrace</span><span class="bt">Správci</span><span class="bt">Vše</span><span class="bt">Provozní log</span><span class="bt">Realmy</span></div><p class="meta">Období: dnes (UTC) · max. 500 řádků · ☐ automaticky po minutě</p><div class="scroll"><table style="font-size:12px;margin-top:8px"><thead><tr><th>čas UTC</th><th>záznam</th><th>druh</th><th>odkud</th><th>co</th><th>výsledek</th></tr></thead><tbody><tr><td>10:14:03</td><td>provoz</td><td><code>compat</code></td><td>203.0.113.7</td><td>klient 1.4.2 · relay 1.4.0</td><td>ok</td></tr><tr><td>10:14:04</td><td>provoz</td><td><code>realms</code></td><td>203.0.113.7</td><td>3 realmy</td><td>ok</td></tr><tr><td>10:14:09</td><td>audit</td><td><code>connect</code></td><td>203.0.113.7</td><td>zařízení 3f9a…c21 · wss · relay-2</td><td>neregistrované</td></tr><tr><td>10:14:21</td><td>audit</td><td><code>register</code></td><td>203.0.113.7</td><td>3f9a…c21 · t…@firma.cz</td><td>kód vydán</td></tr><tr><td>10:16:40</td><td>audit</td><td><code>register</code></td><td>198.51.100.4</td><td>e-mail potvrzen</td><td>QR zobrazeno</td></tr><tr><td>10:31:02</td><td>audit</td><td><code>admin_login</code></td><td>192.0.2.10</td><td>relay-admin</td><td>ok</td></tr></tbody></table></div></div></div><p class="mockcap">Mockup · čtení logů; řádky odpovídají krokům 2–6</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh-relay – správa · realmy</span></div><div class="bd"><p class="meta" style="margin-top:0">realm <b>apssh</b> · přihlášen <b>relay-admin</b> · <span style="text-decoration:underline">odhlásit</span></p><div class="row" style="gap:6px;flex-wrap:wrap;font-size:12px"><span class="bt">Logy</span><span class="bt pri">Realmy</span></div><div class="scroll"><table style="font-size:12px;margin-top:8px"><thead><tr><th>realm</th><th>sloty</th><th>obsazeno</th><th>volné</th><th>zamčeno pro registrace</th></tr></thead><tbody><tr><td>apssh</td><td><span class="in" style="display:inline-block;padding:1px 6px">256</span></td><td>12</td><td>244</td><td>☐</td></tr><tr><td>tym</td><td><span class="in" style="display:inline-block;padding:1px 6px">64</span></td><td>64</td><td>0</td><td>☐</td></tr><tr><td>archiv</td><td><span class="in" style="display:inline-block;padding:1px 6px">32</span></td><td>9</td><td>23</td><td>☑</td></tr></tbody></table></div><p class="meta">Snížit sloty pod obsazené nejde. Zamčení nezastaví stávající uživatele – jen nové registrace.</p><div class="btns"><span class="bt">Zrušit</span><span class="bt pri">Uložit</span></div></div></div><p class="mockcap">Mockup · správa realmů: sloty a zamčení (MVP)</p></div></div>
+<p class="say"><b>Proč dva záznamy:</b> převzato z <code>access-manager</code> – audit je stopa <i>uvnitř realmu</i> (co se stalo komu), provozní log je stopa <i>procesu</i> (jak se mu vede a co odmítl, než věděl, o který realm jde). <b>Komponenta logování se s access-managerem nesdílí</b> – relay je C++ z <code>ithaca-lib</code>, přebírá jen zvyklosti.</p>
+<p class="open"><b>Otevřené:</b> (1) <b>Kde audit leží</b> – access-manager píše denní soubory JSONL, relay má ale N bezstavových uzlů. <b>Návrh:</b> audit v Redis Streams po dnech (<code>audit:{apssh}:RRRR-MM-DD</code>, TTL 30 dní), konzole čte jedno místo; provozní log i do omezeného streamu (posledních N řádků na uzel). (2) <b>Kdo je <code>relay-admin</code></b> – <b>Návrh:</b> uživatel realmu <code>apssh</code> v access-manageru (skupina <code>relay-admins</code>), ne správce access-manageru; relay se ptá přes <code>/v1/authenticate</code> s účelem <code>relay-admin</code>. (3) <b>Kde konzole běží</b> – <b>Návrh:</b> vlastní port (jako access-manager 22001) dostupný jen z vnitřní sítě / VPN.<span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L304">A7 – logy relay</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L316">A7 – administrační rozhraní</a> · <a href="https://github.com/alchy/access-manager/blob/main/access_manager/log.py">access-manager · log.py (provozní log)</a> · <a href="https://github.com/alchy/access-manager/blob/main/access_manager/audit.py">audit.py (auditní stopa)</a> · <a href="https://github.com/alchy/access-manager/blob/main/docs/admin.md#audit">docs/admin.md – audit a pohledy</a></span></p>
+</div>
+
+<div class="step" id="k4">
+<h3><span class="sn">Krok 4</span>Řídicí spojení: počítač se poprvé prokáže svou identitou</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Počítač (Windows i Mac stejně)</b><ol>
+<li>Dosud jen <b>anonymní dotazy</b> na veřejné API (kroky 2–3). Teď služba otevře <b>řídicí spojení</b>: jedno trvalé spojení na zařízení (WebSocket přes TLS :443).</li>
+<li>Uvnitř proběhne <b>handshake obalu relay</b> (L2):
+<br>a) relay se prokáže <b>klíčem služby</b> → klient ho porovná s otiskem uloženým po kroku 2; nesouhlasí → konec;
+<br>b) klient pošle veřejný klíč zařízení a <b>podpis čipem</b> (TPM / Secure Enclave) nad výzvou od relay – tím dokáže, že klíč opravdu drží;
+<br>c) obě strany odvodí <b>klíče relace</b> – vše další je šifrované uvnitř obalu relay.</li>
+<li>Řekne <b>realm</b> (<code>apssh</code>) a verze vrstev (vyjednání protokolu, A1).</li>
+<li>Drží spojení: keepalive, po výpadku <b>obnova relace</b> tokenem (bez nového handshake čipem).</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Pro proxy a firewall běžný WebSocket na 443 – dlouho otevřený.</li>
+<li>I proxy s inspekcí TLS vidí jen rámce obalu relay: šifra. Neví, kdo je zařízení, ani co si říká se službou.</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ol>
+<li>Uzel ověří podpis → spočítá <b>id zařízení</b> (otisk klíče).</li>
+<li>Hledá zařízení v registru realmu <code>apssh</code> → nenajde → relace <b>neregistrované zařízení</b>: smí jen registraci (krok 5), nic jiného; přísnější limity.</li>
+<li>Zapíše do Redisu <b>umístění řídicího spojení</b>: zařízení → uzel, s TTL obnovovaným keepalive – podle toho ho pak najdou ostatní uzly (krok 6, pub/sub).</li>
+<li><b>Audit:</b> realm už je znám, takže <code>connect</code> jde do <b>auditu</b> realmu (zařízení, IP, cesta, uzel, <i>neregistrované</i>); při zavření <code>disconnect</code> s dobou a objemem.</li>
+</ol></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Nastavení · Služba</span></div><div class="bd"><span class="lb">Relay</span><div class="in">relay.example.org · 1.4.0 ✓</div><span class="lb">Realm</span><div class="in">apssh</div><div class="st ok"><b>● Připojeno</b><ul class="ck"><li>✓ klíč služby souhlasí <code>9c1e…7a</code></li><li>✓ počítač prokázán čipem · id <code>3f9a…c21</code></li><li>realm apssh · <b>neregistrováno</b></li></ul></div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt pri">Zaregistrovat…</span></div></div></div><p class="mockcap">a · řídicí spojení stojí; další je registrace (krok 5)</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Nastavení · Služba</span></div><div class="bd"><span class="lb">Relay</span><div class="in">relay.example.org · 1.4.0 ✓</div><span class="lb">Realm</span><div class="in">apssh</div><div class="st err"><b>✗ Klíč služby nesouhlasí</b><br>Relay se prokázal jiným klíčem (<code>51d0…e2</code>) než při testu (<code>9c1e…7a</code>). Spojení přerušeno – může jít o podvržený server. Obrať se na správce relay.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zavřít</span></div></div></div><p class="mockcap">b · podvržený nebo vyměněný relay → konec</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Nastavení · Služba</span></div><div class="bd"><span class="lb">Relay</span><div class="in">relay.example.org · 1.4.0 ✓</div><span class="lb">Realm</span><div class="in">apssh</div><div class="st warn"><b>⟳ Spojení přerušeno</b><br>Síť vypadla. Obnovuji relaci… (pokus 2)</div><div class="btns"><span class="lk">Zobrazit log</span></div></div></div><p class="mockcap">c · výpadek sítě – obnova relace tokenem</p></div></div>
+<p class="say"><b>Rozdíl proti krokům 2–3:</b> veřejné API je jako vrátnice s cedulí – zeptá se kdokoli, nikdo se neprokazuje. Řídicí spojení je jako vstup s průkazkou: relay ví, <i>které zařízení</i> to je (čip se nedá zkopírovat), a počítač ví, že mluví s <i>tou službou</i>, kterou ověřil (klíč služby). Proto může být TLS po cestě klidně rozbalené – důvěra stojí na obalu relay, ne na TLS.</p>
+<p class="open"><b>Otevřené:</b> (1) <b>Konstrukce obalu relay:</b> čip umí P-256 podpisy, ne X25519. <b>Návrh:</b> Noise s klíčem služby známým předem (vzor IK) a identitou zařízení prokázanou podpisem čipu; definitivně spolu se spikem S20 (apssh obal). (2) <b>Klíč služby poprvé (TOFU):</b> otisk přišel v kroku 2 přes TLS bez pinování – kdo by v tu chvíli podvrhl relay (např. firemní proxy), podvrhne i otisk. <b>Návrh:</b> GUI otisk ukáže (porovnat se správcem / stránkou relay) a MSI / pkg ho umí převzít jako parametr. (3) <b>Kdy se spojení otevírá:</b> <b>Návrh:</b> hned po výběru realmu a drží se stále (i pro neregistrované – kvůli zprávám z kroku 6); pro neregistrované zařízení s krátkým TTL, aby relay nedržel tisíce cizích spojení.<span class="src">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L161">A4 – L2 obal relay</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L138">A3 – L1 transport, obnova relace</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L227">A7 – řídicí spojení, umístění spojení v Redisu</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L61">A1 – verze po vrstvách</a></span></p>
+</div>
+
+<div class="step" id="k5">
+<h3><span class="sn">Krok 5</span>Žádost o registraci: zadáš e-mail, počítač ukáže kód 7319</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Počítač</b><ol>
+<li>V okně apssh zadáš e-mail. Agent v relaci ho předá službě <code>apssh-svc</code> (jen definovanou zprávou).</li>
+<li>Služba pošle po <b>řídicím spojení</b> (krok 4) zprávu <code>register</code>: e-mail, veřejný klíč a jméno zařízení, třída <i>počítač</i>.</li>
+<li>Dostane <b>kód registrace</b> <code>7319</code> a čas vypršení; ukáže ho. Do profilu zapíše stav <i>registrace probíhá</i>.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Řídicí spojení z kroku 4 – uvnitř obal relay.</li>
+<li>Kdo by spojení odposlechl (i firemní proxy s inspekcí TLS), vidí jen obal relay – e-mail ne.</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ol>
+<li>Relay už ví (krok 4), že jde o <b>neregistrované zařízení</b> – <code>register</code> je jedna z mála věcí, které smí.</li>
+<li>Zkontroluje realm z žádosti: není zamčený a <b>má volný slot</b> – jinak odmítne („realm je plný / zamčený“).</li>
+<li>Limity (Redis <code>INCR</code> + TTL): na IP, na e-mail, na zařízení.</li>
+<li>Zápis <b>jen dočasný</b>: <code>reg:&lt;id&gt;</code> = e-mail, id a klíč zařízení, kód 7319, stav <i>čeká na e-mail</i>, <b>TTL 5 min</b>; <code>regmail:{e-mail}</code> → jedna rozpracovaná registrace na e-mail.</li>
+<li><b>Relay sám</b> pošle e-mail s <b>jednorázovým odkazem</b> (SMTP) – access-manager e-maily neposílá. V access-manageru se zatím <b>nic nezakládá</b>.</li>
+<li><b>Audit</b> realmu: <code>register</code> (zařízení, e-mail zkráceně, <i>kód vydán</i>).</li>
+<li>Odpověď je stejná, ať účet s e-mailem existuje, nebo ne; když existuje, e-mail místo odkazu řekne „účet už máš – přidej zařízení“.</li>
+</ol></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Registrace</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · zařízení <b>PC-pracovna</b> (<code>3f9a…c21</code>)</p><span class="lb">E-mail</span><div class="in">tomas@firma.cz</div><p class="meta">Pošleme ti odkaz. QR pro telefon se ukáže až na stránce, ne v e-mailu.</p><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zrušit</span><span class="bt pri">Odeslat</span></div></div></div><p class="mockcap">a · zadání e-mailu – odejde jeden balíček uvnitř obalu relay</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Registrace</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · zařízení <b>PC-pracovna</b> (<code>3f9a…c21</code>)</p><div class="st wait"><b>Zkontroluj e-mail</b><br>Poslali jsme odkaz na t…@firma.cz. Na stránce z odkazu musí být tento kód:</div><div style="font:700 34px 'Inter Tight',sans-serif;letter-spacing:.12em;text-align:center;margin:10px 0">7319</div><p class="meta">Odkaz platí 30 min. Tohle okno můžeš nechat otevřené.</p><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zrušit registraci</span></div></div></div><p class="mockcap">b · počítač ukáže kód 7319 a čeká (krok 6)</p></div></div>
+<p class="open done"><b>Rozhodnuto (2026-12-12): adresa = e-mail.</b> Uživatel se registruje pod svým e-mailem a pod ním ho najdou a uvidí přátelé v chatu. Přítel si k e-mailu může dát <b>vlastní lokální alias</b> – vidí ho jen on, ne služba ani ten, koho se týká. Uvnitř systému (access-manager, registr, podpisy, MLS) je účet vedený pod neměnným <code>u_…</code>, takže změna e-mailu je jen přepis jedné vazby v relay; kontakt drží uživatelský klíč přítele, alias zůstane.<span class="src">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L232">A7 – služba a adresy</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L216">L4 – kontakty, alias</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L513">R7 – kontakty</a></span></p>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Chat · kontakt</span></div><div class="bd"><span class="lb">Kontakt</span><div class="in">tomas@firma.cz</div><span class="lb">Můj alias (vidím jen já)</span><div class="in">Pepa z práce</div><p class="meta">Kód bezpečnosti ověřen ✓ · v seznamu: <b>Pepa z práce</b> <span style="color:var(--mute)">(tomas@firma.cz)</span></p><div class="btns"><span class="bt">Zrušit</span><span class="bt pri">Uložit</span></div></div></div><p class="mockcap">Mockup · kontakt přítele: e-mail + můj lokální alias (náhled do řezu R7)</p></div></div>
+<p class="say"><b>Co je v balíčku <code>register</code>:</b> e-mail, jméno zařízení, třída <i>počítač</i>, realm. Klíč počítače relay už zná z handshake (krok 4) – podpis čipem ho váže k tomuto spojení. Balíček jde uvnitř obalu relay, takže e-mail nevidí ani proxy s inspekcí TLS.</p>
+<p class="say"><b>K čemu kód 7319:</b> spojuje e-mail s <i>tímto</i> počítačem. Stránka z odkazu ukáže stejný kód – když nesouhlasí, registraci rozjel někdo jiný s tvým e-mailem a ty ji neschválíš. <b>V registru zatím nic není</b>: když se registrace nedokončí, Redis ji po 5 minutách sám zapomene.</p>
+<p class="open"><b>Otevřené:</b> (1) <b>Od kdy běží 5 minut?</b> Spec říká „do 5 minut“, ale ne od čeho; když běží už od žádosti, zpožděný e-mail (greylisting) okno sní. <b>Návrh:</b> odkaz v e-mailu platí 30 min, 5 minut běží od zobrazení QR (krok 6). (2) <b>Kde žije stav registrace:</b> v Redisu relay (stav, token odkazu); access-manager drží jen tajemství TOTP (krok 6). (3) Neregistrované zařízení smí na relay – limity musí stačit proti zahlcení (klíč mimo TPM si vyrobí kdokoli).<span class="src">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L449">R1 – registrace uživatele</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L227">A7 – L5 service (registrace, limity, neprozradí účet)</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L161">A4 – L2 obal relay</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L356">A8.3 – třída Registration</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L592">B4 – služba ↔ agent</a></span></p>
+</div>
+
+<div class="step" id="k6">
+<h3><span class="sn">Krok 6</span>E-mail a stránka služby: porovnáš kód, klikneš, naskenuješ QR</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Počítač · prohlížeč · telefon</b><ol>
+<li><b>Počítač</b> dál ukazuje <code>7319</code> a „čekám na potvrzení e-mailu“; služba drží řídicí spojení.</li>
+<li>V e-mailu je <b>jednorázový odkaz</b> na stránku služby (<code>relay.example.org/reg/…</code>).</li>
+<li><b>Prohlížeč</b>: stránka ukáže kód <code>7319</code>. Souhlasí s počítačem → klikneš <b>„Ano, je to můj kód“</b> (POST).</li>
+<li>Stránka ukáže <b>QR</b> pro autentikátor (TOTP), jen jednou.</li>
+<li><b>Telefon</b> QR naskenuje – úplně offline, nic nejde po síti.</li>
+<li>Počítač dostane po řídicím spojení zprávu „e-mail potvrzen“ a vyzve: <b>zadej kód z telefonu do 5 minut</b>.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Prohlížeč ↔ služba: běžné HTTPS :443 (stránky služby, ne obal relay).</li>
+<li>Telefon nekomunikuje vůbec – tajemství TOTP putuje jen obrázkem z obrazovky do telefonu.</li>
+<li>Zpráva pro počítač jde existujícím řídicím spojením; počítač nic nepolluje.</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis · access-manager</b><ol>
+<li><b>GET</b> odkazu jen zobrazí stránku – <b>nic nepotvrdí ani nespotřebuje</b>.</li>
+<li><b>POST</b>: uzel najde <code>reg:&lt;id&gt;</code> podle tokenu, token <b>spotřebuje</b> (jednorázový), stav → <i>e-mail potvrzen</i>, TTL znovu 5 min.</li>
+<li>Teprve teď (e-mail je ověřený) vymyslí id <b><code>u_…</code></b> a přes pomocníka zavolá knihovnu access-manageru <code>add_user("u_…")</code> → access-manager založí uživatele, tajemství TOTP a párovací token. Pomocník vrátí <code>otpauth://…</code> <b>jednou</b> → QR do stránky; relay ho nikam neukládá.</li>
+<li>Znovu načtená stránka: „odkaz už byl použit“ – QR už nikdy neukáže.</li>
+<li>Stránku mohl obsloužit <b>jiný uzel</b> než ten s řídicím spojením počítače: najde ho v Redisu (umístění řídicích spojení) a zprávu předá přes <b>pub/sub</b>.</li>
+<li>V registru stále nic – účet ještě neexistuje.</li>
+<li><b>Audit</b>: <code>register</code> s výsledkem <i>e-mail potvrzen</i> a <i>QR zobrazeno</i> (bez tajemství).</li>
+</ol></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>Pošta</span></div><div class="bd"><p class="meta" style="margin-top:0"><b>Od:</b> apssh relay &lt;no-reply@relay.example.org&gt;<br><b>Předmět:</b> Dokonči registraci počítače PC-pracovna</p><p style="font-size:13px">Někdo (snad ty) začal registraci počítače <b>PC-pracovna</b> do realmu <b>apssh</b>. Pokračuj odkazem – na stránce zkontroluj kód z počítače.</p><div class="in" style="text-decoration:underline">https://relay.example.org/reg/Qx7…</div><p class="meta">Odkaz platí 30 min. Pokud jsi to nebyl ty, nic nedělej – registrace sama vyprší.</p></div></div><p class="mockcap">a · e-mail: jen odkaz, žádné QR</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>Prohlížeč</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org/reg/… · realm apssh</p><p style="font-size:13px">Registrace počítače <b>PC-pracovna</b>. Ukazuje tvůj počítač tento kód?</p><div style="font:700 34px 'Inter Tight',sans-serif;letter-spacing:.12em;text-align:center;margin:6px 0">7319</div><div class="btns"><span class="bt">Tohle není můj kód</span><span class="bt pri">Ano, je to můj kód</span></div></div></div><p class="mockcap">b · stránka relay po otevření odkazu (GET – nic nepotvrdí)</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>Prohlížeč</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org/reg/… · realm apssh</p><p style="font-size:13px"><b>Naskenuj QR do autentikátoru</b> v telefonu (Google Authenticator, Aegis, 1Password …).</p><div style="width:110px;height:110px;margin:8px auto;background:repeating-conic-gradient(var(--ink) 0 25%,var(--bg) 0 50%) 0 0/22px 22px;border:6px solid var(--bg);outline:1px solid var(--rule)"></div><p class="meta">QR se ukáže jen jednou. Pak zadej kód z telefonu na počítači – máš 5 minut.</p></div></div><p class="mockcap">c · po kliknutí (POST): QR pro telefon, jen jednou</p></div></div>
+<p class="say"><b>Proč QR není přímo v e-mailu:</b> QR je <b>tajemství TOTP</b>. V e-mailu by zůstalo navždy – ve schránce, v zálohách, u poskytovatele pošty, v přeposlané zprávě – a kdo by ho kdykoli viděl, naklonuje si tvůj autentikátor. Na stránce se ukáže jednou a zmizí. <b>QR neregistruje počítač, ale telefon:</b> počítač se prokázal čipem (krok 4) a kódem 7319, e-mail kliknutím na odkaz, telefon naskenováním QR – a krok 7 spojí všechny tři jedním kódem z telefonu zadaným na tomto počítači.</p>
+<p class="say"><b>Proč POST a ne jen otevřít odkaz:</b> antiviry a poštovní servery odkazy v e-mailech samy otevírají (kontrolují je). Kdyby potvrzovalo už otevření, potvrdil by registraci robot. Proto otevření jen ukáže kód a rozhodne až <b>tvoje kliknutí</b>. <b>Proč kód na stránce:</b> potvrzuješ, že registraci rozjel <i>tvůj</i> počítač, ne někdo, kdo zná tvůj e-mail.</p>
+<p class="open"><b>Otevřené:</b> (1) <b>Kód nesouhlasí</b> – stránka by měla mít i „<b>Tohle není můj kód</b>“: registraci zruší a zablokuje e-mail na chvíli (limit). <b>Návrh:</b> ano. (2) <b>Nedokončená registrace</b> – relay při vypršení <code>reg:&lt;id&gt;</code> zavolá <code>remove_user("u_…")</code>; pojistka: access-manager nespárovaný token sám zneplatní po <code>qr_ttl_days</code> (14 dní). (3) Tajemství TOTP při vykreslení QR projde uzlem relay (v paměti, nikam se neukládá) – nevadí, TOTP nic nešifruje, jen otevírá bránu; ale log nesmí obsah stránky zapisovat. (Pracovně platí návrhy z kroku 5: odkaz 30 min, 5 min od QR, stav v Redisu relay.)<span class="src">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L449">R1 – registrace, body 2–6</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L227">A7 – L5 service (2FA, stránky služby POST, směrování mezi uzly pub/sub)</a></span></p>
+</div>
+
+<div class="step" id="k7">
+<h3><span class="sn">Krok 7</span>Kód z telefonu: relay ho ověří a obsadí slot</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Počítač (Windows i Mac stejně)</b><ol>
+<li>Okno chce <b>6místný kód</b> z autentikátoru; běží odpočet 5 minut (od QR, krok 6).</li>
+<li>GUI předá kód službě; služba ho pošle po <b>řídicím spojení</b>: <code>register_confirm</code> (id registrace, kód).</li>
+<li><b>Ok</b> → krok 8. <b>Špatný kód</b> → zkusit znovu (nejvýš 3×). <b>Vypršelo</b> → začít znovu od kroku 5.</li>
+<li>Kód <b>se nikam neukládá</b> a do logu nejde – jen výsledek.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Uvnitř obalu relay na 443 – ani proxy s inspekcí TLS kód nevidí.</li>
+<li>Telefon pořád nekomunikuje: kód opisuješ ty.</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis · access-manager</b><ol>
+<li>Najde <code>reg:&lt;id&gt;</code>: stav <i>e-mail potvrzen</i>, TTL ještě běží, patří <b>tomuto zařízení</b> (podpis z obalu relay).</li>
+<li>Zeptá se <code>access-manager</code>: <code>POST /v1/authenticate</code> s účtem, <code>{"totp": …}</code>, <code>purpose="unlock:register"</code> a <code>client_origin</code> = IP počítače → verdikt <code>ok</code> / <code>denied</code> / <code>throttled</code>. Opakované použití téhož kódu (<code>replay</code>) i posun hodin telefonu o ±1 okno (30 s) řeší access-manager sám.</li>
+<li><b>Ok</b> → access-manager tím uživatele <b>spáruje</b> (párovací token zmizí). Relay v jedné transakci Redisu: realm není zamčený a má volný slot → <b>obsadí slot</b> a zapíše <b>účet <code>u_…</code></b> do registru (e-mail, realm, čas). Seznam zařízení zatím prázdný – přijde v kroku 8.</li>
+<li><b>Špatný kód</b> → počítadlo pokusů v <code>reg:&lt;id&gt;</code>; po třetím blokace 15 min (spec A7). Navíc brzdí access-manager (<code>throttled</code> + <code>retry_after</code>, klíčem je <code>client_origin</code>).</li>
+<li><b>Audit:</b> <code>register</code> s výsledkem <i>kód ok · slot obsazen</i>, nebo <i>bad_code</i> / <i>realm plný</i> (podrobný důvod jen v auditu).</li>
+</ol></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Registrace</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · t…@firma.cz</p><div class="st ok">✓ E-mail potvrzen · QR naskenováno</div><span class="lb">Kód z autentikátoru (6 číslic)</span><div class="in" style="font-size:16px;letter-spacing:.2em">482 913</div><p class="meta">Zbývá <b>4:12</b> z 5 minut.</p><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zrušit</span><span class="bt pri">Dokončit</span></div></div></div><p class="mockcap">a · zadání kódu, běží odpočet 5 minut</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Registrace</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · t…@firma.cz</p><div class="st ok">✓ E-mail potvrzen · QR naskenováno</div><span class="lb">Kód z autentikátoru (6 číslic)</span><div class="in" style="font-size:16px;letter-spacing:.2em">482 931</div><div class="st err"><b>✗ Kód nesouhlasí</b><br>Zkontroluj čas v telefonu a opiš aktuální kód. Zbývají <b>2 pokusy</b>.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zrušit</span><span class="bt pri">Dokončit</span></div></div></div><p class="mockcap">b · špatný kód – po 3 špatných blokace 15 min</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Registrace</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · t…@firma.cz</p><div class="st ok">✓ E-mail potvrzen · QR naskenováno</div><div class="st err"><b>✗ Čas vypršel</b><br>Registrace se zrušila, nic se neuložilo. Začni znovu zadáním e-mailu.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zrušit</span><span class="bt pri">Začít znovu</span></div></div></div><p class="mockcap">c · 5 minut uplynulo → zpět na krok 5</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Registrace</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · t…@firma.cz</p><div class="st ok">✓ E-mail potvrzen · QR naskenováno</div><div class="st err"><b>✗ Realm apssh se mezitím zaplnil</b><br>Kód byl správný, ale volný slot už není. Vyber jiný realm.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zrušit</span><span class="bt pri">Vybrat realm</span></div></div></div><p class="mockcap">d · slot došel mezi krokem 3 a 7</p></div></div>
+<p class="say"><b>Tady poprvé vzniká něco trvalého:</b> až dosud žilo vše v Redisu s TTL a samo zmizelo. Teprve správný kód z telefonu dokazuje, že e-mail, počítač i telefon patří jednomu člověku – a teprve pak relay obsadí slot a založí účet. <b>Proč slot až teď:</b> výběr realmu v kroku 3 nic nerezervoval, aby nedokončené registrace nezabíraly místo.</p>
+<p class="open done"><b>Rozhodnuto (2026-12-12): access-manager se nerozšiřuje.</b> Relay používá jen jeho existující rozhraní:</p>
+<div class="scroll"><table style="margin-top:8px">
+<thead><tr><th>Kde</th><th>Co tam je</th><th>Jak se tam dostane</th></tr></thead>
+<tbody>
+<tr><td>access-manager (realm <code>apssh</code>)</td><td>uživatel <code>u_…</code> · tajemství TOTP · párovací token (<code>totp.uri</code>, zmizí prvním úspěšným ověřením) · jeho audit</td><td>knihovna <code>Admin</code>: <code>add_user</code> / <code>remove_user</code> přes pomocníka v Pythonu (HTTP API zakládat neumí); ověření <code>POST /v1/authenticate</code></td></tr>
+<tr><td>relay (Redis)</td><td>e-mail ↔ <code>u_…</code> · realm a slot · stav účtu · zařízení, klíče, podepsané seznamy · registrace s TTL, tokeny odkazů · limity · audit relay</td><td>vlastní logika relay; e-mail posílá relay (SMTP)</td></tr>
+<tr><td>nikde</td><td>QR / <code>otpauth://</code> mimo access-manager · kód z telefonu</td><td>QR jen projde stránkou jednou; kód jen projde k ověření</td></tr>
+</tbody></table></div>
+<p class="note" style="margin-top:6px">Proč <code>u_…</code> a ne e-mail: jméno v access-manageru nesmí obsahovat <code>@</code> (<code>^[a-z0-9_-]+(\.[a-z0-9_-]+)*$</code>) – a změna e-mailu pak nic nerozbije. Pozor: access-manager <b>nemá záložní kódy</b> – vyřešíme v kroku se záložními kódy (spec O5).<span class="src" style="display:block">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L262">A7 – vazba na access-manager</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L449">R1</a> · Kód: <a href="https://github.com/alchy/access-manager/blob/main/access_manager/admin.py#L26-L36">admin.py – Admin.local, add_user</a> · <a href="https://github.com/alchy/access-manager/blob/main/access_manager/principals.py#L47">principals.py – vzor jména</a> · <a href="https://github.com/alchy/access-manager/blob/main/docs/admin.md#ztracený-telefon-a-platnost-qr">docs/admin.md – platnost QR</a> · <a href="https://github.com/alchy/access-manager/blob/main/docs/api.md">docs/api.md – endpointy</a></span></p>
+<p class="open done"><b>Ověřeno v access-manageru:</b> posun hodin telefonu toleruje o ±1 okno (<code>WINDOW = 1</code>, 30 s); opakovaný kód odmítne (<code>replay</code>, podle účelu); pokusy brzdí sám (<code>throttled</code>). Ven dává jen čtyři tvary odpovědi, podrobný důvod (<code>bad_code</code> …) jen s <code>detail: true</code> – relay ho zapíše do auditu, uživateli řekne jen „kód nesouhlasí“.</p>
+<p class="open"><b>Otevřené:</b> (1) <b>Účet bez seznamu zařízení</b> – mezi krokem 7 a 8 existuje účet s obsazeným slotem, ale bez zařízení. Když krok 8 spadne (výpadek), zůstal by „sirotek“. <b>Návrh:</b> účet je do kroku 8 ve stavu <i>zakládá se</i> s TTL; nedokončený se sám smaže a slot uvolní. (2) <b>Blokace po 3 špatných kódech</b> – na co? <b>Návrh:</b> na registraci (<code>reg:&lt;id&gt;</code>) i na e-mail, ať se nedá obejít novou registrací. (3) <b>Účel ověření:</b> access-manager bere jen <code>login</code> nebo <code>unlock:&lt;cíl&gt;</code> – <code>register</code> by odmítl. <b>Návrh:</b> <code>unlock:register</code>. <span class="src">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L449">R1 – registrace, bod 5</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L259">A7 – 2FA přes access-manager</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L287">A7 – limity: 5 min, 3 špatné kódy → 15 min</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L285">A7 – registr</a> · Vzor: <a href="https://github.com/alchy/access-manager/blob/main/docs/api.md">access-manager · docs/api.md (endpointy, authenticate, verdikty)</a> · <a href="https://github.com/alchy/access-manager/blob/main/access_manager/files.py#L60-L61">files.py – WINDOW = 1</a> · <a href="https://github.com/alchy/access-manager/blob/main/docs/design.md">docs/design.md – purpose, anti-replay</a></span></p>
+</div>
+
+<div class="step" id="k8">
+<h3><span class="sn">Krok 8</span>Uživatelský klíč a první podepsaný seznam zařízení</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Počítač (Windows i Mac stejně)</b><ol>
+<li>Kód z telefonu prošel (krok 7) → služba vyrobí <b>uživatelský klíč identity</b> – podpisový klíč <i>uživatele</i>, ne počítače.</li>
+<li>Klíč <b>zamkne čipem</b> (obalení tajemství, L2: ECDH P-256 s klíčem v čipu + HKDF + AES-256-GCM) a uloží obalený do rozsahu stroj vedle <code>device.json</code>. Odemčený je jen v paměti služby.</li>
+<li>Sestaví <b>seznam zařízení v1</b>: tento počítač (id, veřejný klíč, třída, jméno, čas přidání) + účet <code>u_…</code> a realm – a <b>podepíše ho uživatelským klíčem</b>.</li>
+<li>Pošle po řídicím spojení <code>account_init</code>: veřejný uživatelský klíč + podepsaný seznam.</li>
+<li>Do profilu zapíše <code>registration_state</code> = registrováno a <code>u_…</code>; ukáže <b>kód bezpečnosti</b> = otisk uživatelského klíče.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Řídicí spojení z kroku 4, uvnitř obalu relay.</li>
+<li>Po síti jde jen <b>veřejný</b> uživatelský klíč a podepsaný seznam – soukromý klíč počítač neopustí (zatím; další počítač ho dostane zamčený, řez R2).</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ol>
+<li>Kontroly: zařízení na spojení = zařízení z registrace; účet <code>u_…</code> je ve stavu <i>zakládá se</i>; seznam obsahuje <b>právě toto zařízení</b>; verze 1; <b>podpis sedí</b> k poslanému veřejnému klíči.</li>
+<li>V jedné transakci Redisu: k účtu uloží veřejný uživatelský klíč a <b>podepsaný seznam tak, jak přišel</b>; zařízení → <code>u_…</code>; účet → <i>aktivní</i> (zruší TTL); smaže <code>reg:&lt;id&gt;</code>.</li>
+<li>Totéž spojení se <b>povýší</b>: z „neregistrované zařízení“ na registrované zařízení účtu <code>u_…</code>.</li>
+<li><b>Audit:</b> <code>account_created</code> a <code>device_added</code> (zařízení, IP, uzel).</li>
+</ol></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Registrace</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · tomas@firma.cz</p><div class="st wait"><b>Zakládám účet…</b><ul class="ck"><li>✓ kód z telefonu ověřen</li><li>✓ uživatelský klíč vytvořen a zamčen čipem</li><li>… odesílám podepsaný seznam zařízení</li></ul></div></div></div><p class="mockcap">a · počítač zakládá účet (pár sekund)</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Registrace</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · tomas@firma.cz</p><div class="st ok"><b>✓ Účet je hotový</b></div><span class="lb">Tvoje zařízení (seznam v1, podepsaný)</span><div class="rl"><span>🖥</span><b>PC-pracovna</b><small>počítač · tento · <code>3f9a…c21</code></small></div><span class="lb">Kód bezpečnosti (otisk tvého uživatelského klíče)</span><div class="fp">F328 25B9 9FB1 12A9<br>76A1 D885 54CB 3AA1<br>AA8B E50E 628D 5CD2<br>99D5 107F AFA1 CA88</div><p class="meta">Přátelé si ho porovnají s tebou. Přidáním zařízení se nemění.</p><div class="btns"><span class="lk">Zobrazit log</span><span class="bt pri">Pokračovat – obnovovací klíč</span></div></div></div><p class="mockcap">b · hotovo: seznam s jedním zařízením a kód bezpečnosti</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Registrace</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · tomas@firma.cz</p><div class="st err"><b>✗ Relay seznam zařízení odmítl</b><br>Podpis nesouhlasí nebo registrace mezitím vypršela. Nic se neuložilo – začni registraci znovu.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt pri">Začít znovu</span></div></div></div><p class="mockcap">c · relay seznam nepřijal → nic se neuložilo</p></div></div>
+<p class="say"><b>Proč dva klíče:</b> klíč v čipu je <i>průkazka počítače</i> – nejde zkopírovat, takže každý počítač má svůj. Uživatelský klíč je <i>podpis člověka</i> – musí ho mít všechny jeho počítače, aby mohly podepisovat seznam zařízení, a přátelé podle něj poznají, že nové zařízení přidal opravdu on. Proto se kód bezpečnosti přidáním zařízení nemění. <b>Relay seznam jen ukládá:</b> uživatelský klíč nemá, takže seznam nepodvrhne – každý klient podpis ověří sám.</p>
+<p class="open done"><b>Rozhodnuto (2026-12-12):</b> kód bezpečnosti = otisk uživatelského klíče ve tvaru <b>64 hex znaků</b> (SHA-256, 16 skupin po 4), jako všechny otisky.<span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L183">L2 – otisky klíčů</a></span></p>
+<p class="open"><b>Otevřené:</b> (1) <b>Typ uživatelského klíče:</b> nemůže žít v čipu (musí na další počítače). <b>Návrh:</b> Ed25519 v softwaru, uložený zamčený čipem; v paměti jen po dobu potřeby. (2) <b>Jeden účet na počítač:</b> účet drží služba (běží i před přihlášením), takže všichni uživatelé OS na tom počítači sdílí jeden účet apssh. <b>Návrh:</b> v MVP ano – počítač patří jednomu účtu. (3) <b>Vrácení starého seznamu</b> (relay nebo útočník podstrčí starší verzi bez odebraného zařízení): <b>Návrh:</b> číslo verze jen roste a klient si pamatuje nejvyšší viděnou. (5) <b>Záloha uživatelského klíče</b> – zatím ho mají jen počítače účtu; ztráta všech = ztráta klíče. <b>Obnovovací klíč a záložní kódy jsou on-hold</b> (2026-12-12, <a href="https://github.com/alchy/apssh/blob/main/docs/spec/deferred.md">deferred.md</a>).<span class="src">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L214">L4 – uživatelský klíč identity</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L190">L2 – obalení tajemství</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L285">A7 – registr (podepsané seznamy)</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L449">R1 – bod 7</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L463">R2 – přidání dalšího zařízení</a></span></p>
+</div>
+
+<h3 style="margin-top:34px">Druhý počítač: Windows už je v účtu, přidáváme Mac</h3>
+<p class="note">Účet <code>tomas@firma.cz</code> existuje a jeho jediné zařízení je <b>PC-pracovna</b> (Windows) – kroky 0–8. Teď přibude <b>MacBook</b>. Kroky P1, P2 … jdou opět po malých kusech.</p>
+
+<div class="step" id="p1">
+<h3><span class="sn">Krok P1</span>Mac: stejný začátek, pak „přidat k mému účtu“</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Mac (nový počítač)</b><ol>
+<li>Projde <b>kroky 0–4 stejně jako Windows</b>: identita v <b>Secure Enclave</b>, profil v <code>/Library/Application Support/.ithaca-config/apssh/device.json</code>, adresa relay, test verze, realm <code>apssh</code>, řídicí spojení jako <i>neregistrované zařízení</i>.</li>
+<li>Místo „Zaregistrovat“ zvolíš <b>„Přidat tento Mac k mému účtu“</b> a zadáš <b>e-mail účtu</b>.</li>
+<li><b>Slot ani zámek realmu se ho netýkají</b> – účet už v realmu je, Mac je jen další zařízení; realm <code>apssh</code> jde vybrat, i když je plný nebo zamčený.</li>
+<li>Služba pošle po řídicím spojení <code>device_add_request</code>: e-mail, jméno <i>MacBook</i>, třída <i>počítač</i>.</li>
+<li>Mac ukáže svůj <b>otisk</b> (otisk klíče v Secure Enclave) – porovnáš ho na PC v kroku P3.</li>
+<li>Dostane <b>párovací token</b>, ověří podpis klíčem služby a ukáže <b>odpočet 5 minut</b> – do té doby musí být hotové P2–P4.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Řídicí spojení Macu (krok 4), uvnitř obalu relay – e-mail po cestě nikdo nepřečte.</li>
+<li>Windows zatím o ničem neví.</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ol>
+<li>Limity (IP, e-mail, zařízení) jako u registrace.</li>
+<li><b>Nekontroluje volný slot ani zámek</b> – přidání zařízení slot nebere.</li>
+<li>Najde e-mail → <code>u_…</code>. <b>Odpověď je stejná, ať účet existuje, nebo ne</b>: „pokračuj kódem z telefonu“ – služba neprozradí existenci účtu.</li>
+<li>Vydá <b>párovací token</b> (5 min, časová značka, podepsaný klíčem služby, jednorázový), uloží ho jako <code>add:&lt;id&gt;</code> s TTL 5 min a pošle Macu. Do účtu nic.</li>
+<li><b>Audit:</b> <code>device_add</code> (zařízení, IP, <i>žádost</i>).</li>
+</ol></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Účet (Mac)</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · <b>MacBook</b> (<code>a71c…09e</code>) · neregistrováno</p><div class="rl"><span>○</span><b>Zaregistrovat nový účet</b><small>nový e-mail</small></div><div class="rl"><span>●</span><b>Přidat tento Mac k mému účtu</b><small>účet už mám</small></div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt pri">Pokračovat</span></div></div></div><p class="mockcap">a · po kroku 4: volba „přidat k účtu“</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Účet (Mac)</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · <b>MacBook</b> (<code>a71c…09e</code>) · neregistrováno</p><span class="lb">E-mail účtu</span><div class="in">tomas@firma.cz</div><p class="meta">Pak zadáš kód z telefonu a přidání potvrdíš na počítači, který už v účtu je.</p><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zpět</span><span class="bt pri">Odeslat</span></div></div></div><p class="mockcap">b · e-mail účtu</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Účet (Mac)</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · <b>MacBook</b> (<code>a71c…09e</code>) · neregistrováno</p><div class="st wait"><b>Otisk tohoto Macu</b> – za chvíli ho porovnáš na svém PC:</div><div class="fp">AE3B 6C46 3CC0 68DD<br>0DBD CDA8 91A8 7FE1<br>4F8A 1BA5 6024 C42C<br>2156 7A83 0CD9 3726</div><p class="meta">Další: kód z telefonu (krok P2).</p><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zrušit</span><span class="bt pri">Pokračovat</span></div></div></div><p class="mockcap">c · Mac ukáže svůj otisk – 64 znaků (porovná se na PC v kroku P3)</p></div></div>
+<p class="open done"><b>Rozhodnuto (2026-12-12): párovací token.</b> Platí <b>5 minut</b> a jeho časovou značku jde zkontrolovat (podpis klíčem služby) – na Macu i na PC. Celé přidání P1–P4 se musí vejít do 5 minut, takže <b>vypnuté zařízení spárovat nejde</b>. <b>Žádné párování nejde přehrát</b> – token je jednorázový.<span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L470">R2 – párovací token</a></span></p>
+<p class="say"><b>Co se liší od registrace:</b> nevzniká nový účet ani nový uživatelský klíč – Mac se chce <i>přidat</i> k existujícímu. Proto nepřijde e-mail s odkazem ani QR (telefon už spárovaný je); Mac se prokáže <b>kódem z telefonu</b> (P2) a o přidání rozhodne <b>počítač, který už v účtu je</b> – tvoje PC (P3). Relay sám nikoho přidat nemůže: nový seznam zařízení musí podepsat uživatelský klíč a ten má jen PC.</p>
+<p class="open done"><b>Rozhodnuto (2026-12-12):</b> když už v realmu účet mám, <b>přidávám další zařízení</b> – slot se nebere, takže Mac jde přidat i do <b>plného nebo zamčeného</b> realmu. V nabídce realmů (krok 3) jsou proto u volby „přidat k účtu“ vybratelné všechny realmy.<span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L246">A7 – slot = účet</a></span></p>
+<p class="open done"><b>Rozhodnuto (2026-12-12):</b> po přidání přijde na <b>e-mail účtu</b> upozornění „bylo přidáno nové zařízení“ (jméno, třída, kdy, odkud). Posílá ho relay ve chvíli, kdy přijme nový podepsaný seznam (krok P4).<span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L463">R2 – přidání dalšího zařízení</a></span></p>
+<p class="open done"><b>Rozhodnuto (2026-12-12): otisky vždy aspoň 64 znaků ASCII.</b> Otisk = <b>SHA-256</b> veřejného klíče s předponou podle role (<code>apssh-device/1</code>, <code>apssh-user/1</code>, <code>apssh-service/1</code>) → <b>64 hex znaků</b>, zobrazeno 16 skupin po 4 ve 4 řádcích; porovnává se vždy celý. Platí pro otisk zařízení, kód bezpečnosti i klíč služby; zkrácený tvar (<code>3F9A…0C21</code>) jen jako popisek, nikdy k porovnání.<span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L183">L2 – otisky klíčů</a> · Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L463">R2 – přidání dalšího zařízení</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L257">A7 – neprozradí existenci účtu, limity</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L114">A2 – kam se co ukládá (Mac)</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L207">L4 – třída zařízení počítač</a></span></p>
+</div>
+
+<div class="step" id="p2">
+<h3><span class="sn">Krok P2</span>Mac se prokáže kódem z telefonu</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Mac (nový počítač)</b><ol>
+<li>Okno chce <b>6místný kód</b> z autentikátoru – z té položky, kterou telefon dostal při registraci (krok 6). Běží <b>odpočet tokenu</b> z P1 (zbytek z 5 minut).</li>
+<li>Služba pošle po řídicím spojení <code>device_add_confirm</code> (id žádosti, kód).</li>
+<li><b>Ok</b> → „potvrď na svém počítači“ a znovu ukáže svůj otisk. <b>Špatně</b> → zkusit znovu (nejvýš 3×).</li>
+<li>Kód se neukládá ani neloguje; Mac je pořád <i>neregistrované zařízení</i>.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Řídicí spojení Macu, uvnitř obalu relay.</li>
+<li>Telefon nekomunikuje – kód opisuješ.</li>
+<li>PC zatím pořád nic neví.</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis · access-manager</b><ol>
+<li>Najde <code>add:&lt;id&gt;</code>: patří <b>tomuto zařízení</b> (podpis z obalu relay), token je <b>v platnosti</b> a ještě nepoužitý.</li>
+<li>Účet k e-mailu existuje → <code>POST /v1/authenticate</code>: <code>u_…</code>, <code>{"totp": …}</code>, <code>purpose="unlock:add-device"</code>, <code>client_origin</code> = IP Macu. <b>Neexistuje</b> → odpoví stejně jako na špatný kód (a stejně rychle).</li>
+<li><b>Ok</b> → <code>add:&lt;id&gt;</code> stav <i>kód ověřen – čeká na potvrzení počítačem</i>. Do účtu ani do seznamu zařízení <b>stále nic</b>.</li>
+<li><b>Špatný kód</b> → počítadlo; po třetím blokace 15 min na žádost i e-mail. Navíc brzdí access-manager (<code>throttled</code>).</li>
+<li><b>Audit:</b> <code>device_add</code> s výsledkem <i>kód ok</i> / <i>bad_code</i>.</li>
+</ol></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Účet (Mac)</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · přidávám k účtu t…@firma.cz</p><span class="lb">Kód z autentikátoru (položka apssh · tomas@firma.cz)</span><div class="in" style="font-size:16px;letter-spacing:.2em">615 208</div><p class="meta">Párovací token: zbývá <b>4:10</b> z 5 minut.</p><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zrušit</span><span class="bt pri">Ověřit</span></div></div></div><p class="mockcap">a · zadání kódu z telefonu</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Účet (Mac)</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · přidávám k účtu t…@firma.cz</p><span class="lb">Kód z autentikátoru (položka apssh · tomas@firma.cz)</span><div class="in" style="font-size:16px;letter-spacing:.2em">615 280</div><div class="st err"><b>✗ Kód nesouhlasí</b><br>Zbývají <b>2 pokusy</b>. (Stejná hláška, i kdyby účet s tímto e-mailem neexistoval.)</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zrušit</span><span class="bt pri">Ověřit</span></div></div></div><p class="mockcap">b · špatný kód – nic neprozradí</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Účet (Mac)</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · přidávám k účtu t…@firma.cz</p><div class="st ok"><b>✓ Kód ověřen</b><br>Teď potvrď přidání na počítači, který už v účtu je. Porovnej tam tento otisk:</div><div class="fp">AE3B 6C46 3CC0 68DD<br>0DBD CDA8 91A8 7FE1<br>4F8A 1BA5 6024 C42C<br>2156 7A83 0CD9 3726</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zrušit</span></div></div></div><p class="mockcap">c · ověřeno → čeká na potvrzení na PC (P3)</p></div></div>
+<p class="say"><b>Proč kód z telefonu, když stejně rozhodne PC:</b> je to <b>síto</b>. Bez něj by kdokoli, kdo zná tvůj e-mail, mohl zasypat tvé PC žádostmi o přidání – a jednou bys omylem klikl. Na PC dojde žádost <b>až po správném kódu</b>, tedy jen od někoho, kdo má v ruce tvůj telefon. A naopak: kód sám nic nepřidá – rozhoduje počítač, který už v účtu je (P3). Dva faktory: <b>telefon + stávající počítač</b>.</p>
+<p class="open done"><b>Rozhodnuto:</b> žádné prodlužování – na kód i na potvrzení na PC zbývá jen zbytek z <b>5 minut tokenu</b>; PC vypnuté → přidání nejde (Mac to řekne v P3).</p>
+<p class="open"><b>Otevřené:</b> (1) <b>Účel ověření:</b> <b>Návrh:</b> <code>unlock:add-device</code> – vlastní přihrádka anti-replay, oddělená od registrace a přihlášení. <span class="src">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L463">R2 – přidání dalšího zařízení</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L259">A7 – 2FA</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L262">A7 – vazba na access-manager</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L287">A7 – limity (3 kódy → 15 min)</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L283">A7 – schránka</a> · <a href="https://github.com/alchy/access-manager/blob/main/docs/api.md">access-manager · docs/api.md</a></span></p>
+</div>
+
+<div class="step" id="p3">
+<h3><span class="sn">Krok P3</span>Žádost dojde na PC: porovnáš otisk Macu a rozhodneš</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">PC (už v účtu) · Mac</b><ol>
+<li><b>PC</b> dostane po svém řídicím spojení <code>device_add_pending</code>: jméno <i>MacBook</i>, třída, <b>veřejný klíč Macu</b>, kdy, odkud.</li>
+<li>PC si <b>otisk spočítá samo</b> z veřejného klíče (SHA-256, 64 hex) – nevěří otisku od relay.</li>
+<li>Ověří <b>párovací token</b>: podpis a časovou značku (platí ještě?). Nesedí → panel neukáže.</li>
+<li>Agent v relaci ukáže oznámení a <b>panel</b>: otisk Macu, odkud, kdy, co Mac dostane. Tlačítko <b>Přidat</b> je aktivní až po zaškrtnutí „otisk se shoduje“.</li>
+<li>Porovnáš <b>celý otisk</b> s obrazovkou Macu → <b>Přidat</b> (pokračuje P4), nebo <b>Zamítnout</b>.</li>
+<li><b>Mac</b> mezitím čeká a ukazuje svůj otisk.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Relay → PC: řídicí spojení PC (uvnitř obalu relay).</li>
+<li>Mac a PC spolu <b>nemluví přímo</b> – vše jde přes relay; porovnání otisku jde „přes tvoje oči“, mimo síť.</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ol>
+<li>Po P2 vezme ze seznamu zařízení účtu <b>počítače</b> (telefony přidání nepotvrzují) – tady jen PC-pracovna.</li>
+<li>Najde v Redisu <b>umístění řídicího spojení</b> PC → uzel; žádost mu předá přes <b>pub/sub</b>, uzel ji pošle PC.</li>
+<li>PC <b>offline</b> (žádné řídicí spojení) → <b>nic neukládá</b>; Macu odpoví „tvůj počítač není online – přidání nejde“. Žádost nečeká ve schránce.</li>
+<li><b>Zamítnuto</b> → smaže <code>add:&lt;id&gt;</code>, řekne Macu „zamítnuto“. <b>Přidat</b> → čeká na podepsaný seznam (P4).</li>
+<li><b>Audit:</b> <code>device_add</code> – <i>doručeno PC</i>, <i>zamítnuto</i> / <i>potvrzeno</i>.</li>
+</ol></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>Windows · oznámení</span></div><div class="bd"><div class="st wait" style="margin-top:0"><b>apssh · nové zařízení</b><br>Někdo chce do tvého účtu přidat <b>MacBook</b>. Kód z telefonu byl správný.</div><div class="btns"><span class="bt pri">Zobrazit</span></div></div></div><p class="mockcap">a · PC: oznámení v rohu obrazovky</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Přidat zařízení (PC)</span></div><div class="bd"><p style="font-size:13px;margin:0 0 6px">Přidat <b>MacBook</b> (počítač) do účtu <b>tomas@firma.cz</b>?</p><p class="meta" style="margin-top:0">žádost 10:42 UTC · odkud 198.51.100.23 · kód z telefonu ✓</p><span class="lb">Otisk Macu – porovnej celý s obrazovkou Macu</span><div class="fp">AE3B 6C46 3CC0 68DD<br>0DBD CDA8 91A8 7FE1<br>4F8A 1BA5 6024 C42C<br>2156 7A83 0CD9 3726</div><p style="font-size:13px;margin:6px 0">☐ Otisk se shoduje se všemi 16 skupinami na Macu</p><p class="meta">Počítač dostane i klíč tvého účtu a smí přidávat a odebírat další zařízení. Párovací token platí ještě <b>2:48</b>.</p><div class="btns"><span class="bt">Zamítnout</span><span class="bt pri dis">Přidat</span></div></div></div><p class="mockcap">b · PC: panel – „Přidat“ až po zaškrtnutí shody</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Účet (Mac)</span></div><div class="bd"><p class="meta" style="margin-top:0">relay.example.org · realm <b>apssh</b> · přidávám k účtu t…@firma.cz</p><div class="st wait"><b>Čekám na potvrzení na tvém počítači…</b><br>Žádost je doručená (<b>PC-pracovna</b> je online).</div><div class="fp">AE3B 6C46 3CC0 68DD<br>0DBD CDA8 91A8 7FE1<br>4F8A 1BA5 6024 C42C<br>2156 7A83 0CD9 3726</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt">Zrušit</span></div></div></div><p class="mockcap">c · Mac čeká a ukazuje svůj otisk</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Účet (Mac)</span></div><div class="bd"><div class="st err"><b>✗ Přidání zamítnuto</b><br>Počítač účtu žádost zamítl. Pokud jsi to nebyl ty, nic se nestalo – Mac do účtu nepatří.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt pri">Zavřít</span></div></div></div><p class="mockcap">d · Mac: zamítnuto</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Účet (Mac)</span></div><div class="bd"><div class="st err"><b>✗ Tvůj počítač není online</b><br>Přidání potvrzuje počítač, který už v účtu je. Zapni ho a začni znovu – párovací token platí jen 5 minut.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt pri">Začít znovu</span></div></div></div><p class="mockcap">e · Mac: žádný počítač účtu není online → nejde</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Přidat zařízení (PC)</span></div><div class="bd"><div class="st err"><b>✗ Žádost vypršela</b><br>Párovací token je starší než 5 minut. Nic se nepřidalo – na Macu začni znovu.</div><div class="btns"><span class="bt pri">Zavřít</span></div></div></div><p class="mockcap">f · PC: token vypršel → nic</p></div></div>
+<p class="open done"><b>Rozhodnuto (2026-12-12):</b> vypnuté PC = přidání nejde; PC si časovou značku tokenu zkontroluje samo; žádost nejde přehrát (token je jednorázový).<span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L470">R2 – párovací token</a></span></p>
+<p class="say"><b>Proč porovnávat otisk, když kód z telefonu prošel:</b> kód dokázal, že u Macu je někdo s tvým telefonem. Ale klíč Macu k PC doručuje <b>relay</b> – napadený relay by mohl vyměnit klíč Macu za svůj a nechat si „přidat“ vlastní zařízení. Proto PC otisk počítá samo a ty ho porovnáš s obrazovkou Macu: <b>shoda = PC přidává opravdu ten Mac, u kterého stojíš</b>. Relay to nepodvrhne, protože obě obrazovky nevidí.</p>
+
+</div>
+
+<div class="step" id="p4">
+<h3><span class="sn">Krok P4</span>PC podepíše seznam v2 a předá Macu klíč účtu</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">PC · Mac</b><ol>
+<li><b>PC</b> po „Přidat“ sestaví <b>seznam zařízení v2</b> = PC + MacBook a podepíše ho <b>uživatelským klíčem</b>.</li>
+<li><b>PC</b> zamkne uživatelský klíč <b>pro Mac</b> – veřejným klíčem Macu (obalení tajemství, L2). Odemknout ho jde jen čipem Macu.</li>
+<li><b>PC</b> pošle <code>device_add_approve</code>: id tokenu, seznam v2, zamčený klíč pro Mac.</li>
+<li><b>Mac</b> dostane zamčený klíč, odemkne ho <b>Secure Enclave</b>, ověří, že sedí k účtu a že seznam v2 je jím podepsaný a obsahuje tento Mac. Klíč uloží zamčený u sebe, <code>device.json</code> → registrováno.</li>
+<li>Oba ukážou <b>stejný kód bezpečnosti</b> – je to otisk téhož uživatelského klíče.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>PC → relay → Mac, řídicími spojeními uvnitř obalu relay.</li>
+<li>Uživatelský klíč jde přes relay <b>jen zamčený pro čip Macu</b> – relay ho neotevře.</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ol>
+<li>Kontroly: token platí a je nepoužitý; seznam v2 je podepsaný uživatelským klíčem účtu; verze 2 &gt; 1; obsahuje Mac.</li>
+<li>V jedné transakci: uloží seznam v2, Mac → <code>u_…</code>, <b>smaže token</b> (nejde přehrát).</li>
+<li>Předá zamčený klíč Macu; spojení Macu se povýší na <b>registrované zařízení</b> účtu.</li>
+<li>Pošle <b>e-mail</b> „do účtu bylo přidáno nové zařízení“.</li>
+<li><b>Audit:</b> <code>device_added</code> (Mac, potvrdil PC, IP).</li>
+</ol></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Přidat zařízení (PC)</span></div><div class="bd"><div class="st ok"><b>✓ MacBook přidán</b></div><span class="lb">Zařízení účtu (seznam v2, podepsaný)</span><div class="rl"><span>🖥</span><b>PC-pracovna</b><small>počítač</small></div><div class="rl"><span>💻</span><b>MacBook</b><small>počítač · nový</small></div><div class="btns"><span class="bt pri">Zavřít</span></div></div></div><p class="mockcap">a · PC: přidáno, seznam v2</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh – Účet (Mac)</span></div><div class="bd"><div class="st ok"><b>✓ Tento Mac je v účtu tomas@firma.cz</b></div><span class="lb">Zařízení účtu (seznam v2, podepsaný)</span><div class="rl"><span>🖥</span><b>PC-pracovna</b><small>počítač</small></div><div class="rl"><span>💻</span><b>MacBook</b><small>počítač · nový</small></div><span class="lb">Kód bezpečnosti – stejný jako na PC</span><div class="fp">F328 25B9 9FB1 12A9<br>76A1 D885 54CB 3AA1<br>AA8B E50E 628D 5CD2<br>99D5 107F AFA1 CA88</div><div class="btns"><span class="bt pri">Hotovo</span></div></div></div><p class="mockcap">b · Mac: hotovo; kód bezpečnosti je stejný jako na PC</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>Pošta</span></div><div class="bd"><p class="meta" style="margin-top:0"><b>Od:</b> apssh relay<br><b>Předmět:</b> Do účtu bylo přidáno nové zařízení</p><p style="font-size:13px">Do účtu <b>tomas@firma.cz</b> bylo přidáno zařízení <b>MacBook</b> (počítač), 10:44 UTC, z 198.51.100.23. Potvrdil ho počítač <b>PC-pracovna</b>.</p><p class="meta">Pokud jsi to nebyl ty, odeber zařízení na svém počítači.</p></div></div><p class="mockcap">c · e-mail o přidání</p></div></div>
+<p class="say"><b>Co se stalo:</b> Mac má teď <b>stejný uživatelský klíč</b> jako PC (zamčený svým čipem), takže může sám potvrzovat a odebírat další zařízení. Relay celou dobu jen přenášel: seznam podepsalo PC, klíč šel zamčený pro Mac. Sdílená tajemství aplikací (disky) přijdou stejnou cestou, až na ně dojde.</p>
+<p class="note">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L463">R2 – přidání dalšího zařízení</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L470">R2 – párovací token</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L190">L2 – obalení tajemství</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L214">L4 – uživatelský klíč</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L285">A7 – registr</a></p>
+</div>
+
+<div class="step" id="pS">
+<h3><span class="sn" style="background:var(--l1)">Stav</span>Po spárování: vrstva 1 hotová – kdo co ví</h3>
+<p style="font-size:14px;margin:6px 0 0">Oba počítače mají <b>řídicí spojení v obalu relay</b> (vrstva 1) a relay je zná jako zařízení účtu. <b>Důvěra mezi Macem a PC ale na relay nestojí</b> – stojí na seznamu zařízení podepsaném uživatelským klíčem, který relay nemá.</p>
+<div class="scroll"><table style="margin-top:10px"><thead><tr><th>Kdo</th><th>Ví / drží</th><th>Neví / nemůže</th></tr></thead><tbody><tr><td>apssh-relay</td><td>účet <code>u_…</code> ↔ e-mail, realm <code>apssh</code>, slot · obě zařízení (id, veřejné klíče z čipu, jméno, třída) · veřejný uživatelský klíč · podepsaný seznam v2 · kdo je online a na kterém uzlu · audit (kdo, kdy, odkud)</td><td>soukromé klíče čipů · soukromý uživatelský klíč · TOTP · obsah budoucích spojení · nemůže přidat zařízení (seznam nepodepíše)</td></tr><tr><td>access-manager</td><td>uživatel <code>u_…</code> · tajemství TOTP (spárováno)</td><td>e-mail · zařízení · nic o apssh</td></tr><tr><td>PC (Windows)</td><td>svůj klíč v TPM · uživatelský klíč (zamčený čipem) · seznam v2 → zná klíč Macu a <b>věří mu, protože ho podepsal uživatelský klíč</b></td><td>–</td></tr><tr><td>Mac</td><td>svůj klíč v Secure Enclave · tentýž uživatelský klíč (zamčený čipem) · seznam v2 → zná klíč PC</td><td>–</td></tr><tr><td>telefon</td><td>tajemství TOTP (položka apssh)</td><td>nic jiného; nikdy nekomunikuje</td></tr></tbody></table></div>
+<p class="say"><b>Tři obálky (část 3):</b> <b>1 · obal relay</b> – zařízení ↔ relay: <i>hotovo</i>. <b>2 · apssh obal</b> – Mac ↔ PC od konce ke konci, relay jen přeposílá šifru: <i>další krok</i>. <b>3 · SSH</b> – kanály (shell, …) se schválením: <i>potom</i>.</p>
+</div>
+
+<h3 style="margin-top:34px">První spojení: Mac → PC</h3>
+<p class="note">Oba počítače jsou v účtu a mají řídicí spojení s relay (vrstva 1). Teď se poprvé spojí <b>spolu</b>. Kroky V1, V2, V3: trubka přes relay → šifra od konce ke konci → SSH se schválením.</p>
+
+<div class="step" id="v1">
+<h3><span class="sn">Krok V1</span>Mac chce na PC: relay spojí dvě nohy</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Mac · PC</b><ol>
+<li><b>Mac:</b> v seznamu zařízení (ze seznamu v2) klikneš u <b>PC-pracovna</b> na <b>Připojit</b>.</li>
+<li><b>Mac</b> pošle po řídicím spojení <code>connect</code>: cílové zařízení, aplikace <code>apssh</code>.</li>
+<li>Obě strany dostanou od relay <b>jednorázový token spojení</b> a každá otevře <b>datovou nohu</b> – nové spojení na relay (WebSocket 443) s tím tokenem.</li>
+<li>Relay obě nohy spojí – teď je mezi Macem a PC <b>trubka</b>. Nic víc: šifra od konce ke konci až ve V2, schválení až ve V3.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Vedle řídicích spojení přibudou dvě <b>datové nohy</b>: Mac → relay a PC → relay, obě 443.</li>
+<li>Mac a PC spolu nemluví přímo – data tečou Mac → relay → PC.</li>
+<li>(Doma v LAN by šlo i napřímo; teď jdeme přes relay.)</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ol>
+<li>Kontroly: Mac i PC jsou zařízení <b>téhož účtu</b> (podle seznamu v2); PC je <b>online</b> (umístění řídicího spojení v Redisu).</li>
+<li>Vydá <b>jednorázový token spojení</b> (krátká platnost) a přes pub/sub řekne PC: „příchozí spojení od MacBook, token …“.</li>
+<li>Druhou nohu nasměruje na <b>tentýž uzel</b> jako první; uzel nohy spáruje podle tokenu, token smaže a dál jen <b>přeposílá bajty</b>.</li>
+<li><b>Audit:</b> <code>session_open</code> (Mac → PC, aplikace, uzel); při zavření <code>session_close</code> s dobou a objemem.</li>
+</ol></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh (Mac)</span></div><div class="bd"><p class="meta" style="margin-top:0">účet <b>tomas@firma.cz</b> · realm apssh</p><span class="lb">Moje zařízení</span><div class="rl"><span>🖥</span><b>PC-pracovna</b><small>online · <span style="text-decoration:underline">Připojit</span></small></div><div class="rl"><span>💻</span><b>MacBook</b><small>tento</small></div></div></div><p class="mockcap">a · Mac: seznam zařízení (ze seznamu v2)</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh (Mac)</span></div><div class="bd"><p class="meta" style="margin-top:0">MacBook → <b>PC-pracovna</b></p><div class="st wait"><b>Spojuji…</b><ul class="ck"><li>✓ relay: obě zařízení v účtu, PC online</li><li>✓ datová noha Mac → relay</li><li>… čekám na nohu PC</li></ul></div><p class="meta">Cesta: přes relay (443). Zatím jen trubka – šifra od konce ke konci v kroku V2.</p></div></div><p class="mockcap">b · relay spojuje dvě nohy</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh (Mac)</span></div><div class="bd"><div class="st err"><b>✗ PC-pracovna není online</b><br>Zapni ho, nebo zkontroluj, že na něm běží služba apssh.</div></div></div><p class="mockcap">c · cíl není online</p></div></div>
+<p class="say"><b>Co relay vidí:</b> kdo s kým, kdy, kolik bajtů. <b>Obsah ne</b> – ve V2 si Mac a PC uvnitř trubky postaví vlastní šifru (apssh obal), kterou relay neotevře. Proto je trubka „hloupá“: relay jen spojí dvě nohy a přelévá bajty.</p>
+<p class="note">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L488">R4 – spojení a schválení</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L289">A7 – druhá noha na uzel prvního, jednorázový token</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L138">A3 – cesty (napřímo / 443)</a></p>
+</div>
+
+<div class="step" id="v2">
+<h3><span class="sn">Krok V2</span>V trubce apssh obal: Mac a PC se prokážou čipy</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Mac · PC</b><ol>
+<li><b>Mac</b> začne handshake: prolog <code>apssh/1</code> + své id, jednorázový klíč relace, <b>podpis čipem</b> (Secure Enclave).</li>
+<li><b>PC</b> odpoví tím samým: jednorázový klíč relace, <b>podpis čipem</b> (TPM).</li>
+<li>Každý ověří, že klíč protějšku je v <b>seznamu zařízení v2</b> podepsaném uživatelským klíčem (L4). Neznámý nebo odebraný → spojení zavře bez odpovědi.</li>
+<li>Z jednorázových klíčů odvodí <b>klíče relace</b> – vše další je šifrované tak, že to otevře jen Mac a PC.</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Pořád tytéž dvě datové nohy přes relay (443).</li>
+<li>Uvnitř trubky teď jede <b>šifra od konce ke konci</b>; obal relay a TLS jsou kolem ní jen dopravní obaly.</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ul>
+<li><b>Nic nového</b> – dál jen přeposílá bajty mezi nohama.</li>
+<li>Vidí: kdo s kým, kdy, kolik. Nevidí: obsah, ani klíče relace.</li>
+<li>Může jen spojení <b>přerušit</b> – podvrhnout se do něj ne: neměl by klíč z čipu, který je v seznamu v2.</li>
+</ul></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh (Mac)</span></div><div class="bd"><p class="meta" style="margin-top:0">MacBook → <b>PC-pracovna</b> · přes relay</p><div class="st ok"><b>🔒 Šifrováno od konce ke konci</b><ul class="ck"><li>✓ trubka přes relay (V1)</li><li>✓ PC-pracovna se prokázal čipem – klíč je v seznamu v2</li><li>✓ klíče relace jen na Macu a PC</li></ul></div><div class="st wait">… čekám na schválení na PC (V3)</div></div></div><p class="mockcap">a · obal hotový: relay vidí jen šifru</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh (Mac)</span></div><div class="bd"><div class="st err"><b>✗ Protějšek se neprokázal</b><br>Na druhé straně není klíč ze seznamu zařízení účtu. Spojení ukončeno – nic se neposlalo.</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt pri">Zavřít</span></div></div></div><p class="mockcap">b · cizí klíč (např. podvržený relay) → konec</p></div></div>
+<p class="say"><b>Proč je to bezpečné, i když všechno jde přes relay:</b> Mac a PC si ověřují <b>navzájem</b> – podpisem čipu proti seznamu, který podepsal tvůj uživatelský klíč. Relay ten klíč nemá, takže do seznamu nikoho nepřipíše, a klíč čipu nemá taky, takže se za Mac ani PC nevydá. Jednorázové klíče relace navíc znamenají, že ani pozdější krádež čipového klíče neotevře dnes nahraný provoz (dopředná bezpečnost).</p>
+<p class="note">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L167">A4 – apssh obal (konstrukce: spike S20)</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L207">L4 – kdo je v seznamu</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L488">R4 – spojení a schválení</a></p>
+</div>
+
+<div class="step" id="vT">
+<h3><span class="sn" style="background:var(--l1)">Otázka</span>Kde vznikla důvěra mezi Macem a PC?</h3>
+<p style="font-size:14px;margin:6px 0 0">Ne při prvním spojení, ale <b>při přidání Macu</b>: porovnání otisku v kroku P3 <i>je</i> ten místní „trust“ – jde přes tvoje oči, ne přes trubku. Ve V2 se už jen kontroluje podpis.</p>
+<div class="scroll"><table style="margin-top:10px"><thead><tr><th>Kdy</th><th>Co se děje</th><th>Důvěra</th></tr></thead><tbody><tr><td>P3 · přidání Macu</td><td>PC ukáže otisk Macu, ty ho <b>porovnáš očima</b> s obrazovkou Macu → Přidat</td><td><b>tady vzniká důvěra</b> – mimo síť, žádná trubka</td></tr><tr><td>P4 · seznam v2</td><td>PC zapíše klíč Macu do seznamu a <b>podepíše uživatelským klíčem</b></td><td>důvěra je zapsaná natrvalo; mají ji všechny počítače účtu</td></tr><tr><td>V2 · první spojení</td><td>Mac a PC si ověří čipy proti podepsanému seznamu</td><td><b>jen kontrola</b> – nic se neporovnává znovu</td></tr><tr><td>další počítač</td><td>porovná se jednou při přidání (jako P3)</td><td>hned mu věří všechna zařízení účtu – ne páry zvlášť</td></tr></tbody></table></div>
+<p class="say"><b>Kde se porovnává až při prvním setkání:</b> <b>párování v LAN bez služby</b> (řez R8 – oba ukážou 6místný kód, PAKE; <b>on-hold</b>) a <b>přátelé</b> (řez R7 – kód bezpečnosti). Tam není nikdo, kdo by důvěru zapsal předem.</p>
+<p class="note">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L463">R2 – přidání s porovnáním otisku</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L513">R7 – kontakty</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L522">R8 – LAN a PAKE</a></p>
+</div>
+
+<div class="step" id="v3">
+<h3><span class="sn">Krok V3</span>SSH v obalu: klíč zařízení + heslo účtu OS na PC → shell</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Mac · PC</b><ol>
+<li><b>Mac</b> vidí v seznamu zařízení <b>info PC</b>: účet OS <b>tomas</b>, verze OS, verze apssh.</li>
+<li><b>Mac</b> (SSH klient) se uvnitř apssh obalu přihlásí <b>klíčem zařízení</b> z čipu – PC ho přijme, Mac je v seznamu v2.</li>
+<li>PC chce ještě <b>heslo účtu tomas</b>; Mac se na něj zeptá a pošle ho uvnitř obalu.</li>
+<li><b>PC</b> heslo ověří přes OS (Windows <code>LogonUser</code>, macOS PAM / Open Directory), <b>neukládá ho</b>. Špatně 3× → blokace 15 min.</li>
+<li>Správně → SSH kanál <code>session</code> → <b>shell pod účtem tomas</b> (PowerShell na Windows, zsh na Macu).</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul>
+<li>Tytéž datové nohy přes relay: <b>TLS → obal relay → apssh obal → SSH</b>.</li>
+<li>Heslo jde jen uvnitř apssh obalu – relay ani proxy ho nevidí.</li>
+</ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis</b><ul>
+<li><b>Nic</b> – přeposílá šifru. Telefon ani access-manager se běžného spojení netýkají.</li>
+<li>Zná jen info zařízení (účet OS, verze) jako metadata pro vlastní zařízení účtu.</li>
+</ul></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh (Mac) · zařízení</span></div><div class="bd"><div class="rl"><span>🖥</span><b>PC-pracovna</b><small>online · účet <b>tomas</b> · Windows 11 · apssh 1.4.2</small></div></div></div><p class="mockcap">a · Mac vidí info PC – ví, heslem kterého účtu se přihlásí</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>Terminál (Mac)</span></div><div class="bd"><div style="background:var(--term);color:#d6e4de;font:12.5px/1.55 'JetBrains Mono',monospace;border-radius:8px;padding:10px 12px;white-space:pre-wrap">$ apssh call PC-pracovna
+🔒 šifrováno od konce ke konci (přes relay)
+Heslo účtu tomas na PC-pracovna: ********
+✓ přihlášeno
+Windows PowerShell
+PS C:\Users\tomas&gt; _</div></div></div><p class="mockcap">b · heslo účtu OS → shell pod tímto účtem</p></div><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>Terminál (Mac)</span></div><div class="bd"><div style="background:var(--term);color:#d6e4de;font:12.5px/1.55 'JetBrains Mono',monospace;border-radius:8px;padding:10px 12px;white-space:pre-wrap">Heslo účtu tomas na PC-pracovna: ********
+✗ Heslo nesouhlasí. Zbývají 2 pokusy.</div></div></div><p class="mockcap">c · špatné heslo – po 3 blokace 15 min</p></div></div>
+<p class="open done"><b>Rozhodnuto (2026-12-12):</b> TOTP z telefonu <b>jen při registraci a přidání zařízení</b> (přes relay). Běžné spojení = <b>klíč zařízení + heslo účtu OS na cíli</b> – toho, který apssh ukazuje v info bloku. <b>Žádná záložní cesta</b>: účet bez hesla se nepřipojí. Panel u počítače a ATAP pro běžné spojení odloženy.<span class="src"><a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L564">B2 – spojení: zařízení + heslo</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L605">B5 – info blok</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L488">R4</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/deferred.md">deferred.md – panel a ATAP</a></span></p>
+<p class="say"><b>Dva faktory i bez telefonu:</b> <i>mám</i> zařízení (čip, v podepsaném seznamu) + <i>vím</i> heslo účtu na cíli. Telefon je potřeba jen tam, kde se mění důvěra – nové zařízení nebo nový účet.</p>
+
+<div class="step" id="vA">
+<h3><span class="sn" style="background:var(--l1)">Pravidlo</span>Nová IP adresa → kód z telefonu</h3>
+<div class="lanes">
+<div class="lane pc"><b class="h">Zařízení (Mac i PC)</b><ol>
+<li>Připojí se k relay (řídicí spojení, krok 4) z adresy, ze které ještě nebylo.</li>
+<li>Relay ho nepustí dál – zařízení ukáže <b>„nová adresa – zadej kód z telefonu“</b>.</li>
+<li>Kód ok → pokračuje jako obvykle (spojení, zprávy …).</li>
+</ol></div>
+<div class="lane net"><b class="h">Síť</b><ul><li>Kód jde řídicím spojením uvnitř obalu relay.</li></ul></div>
+<div class="lane rl"><b class="h">apssh-relay · Redis · access-manager</b><ol>
+<li>U každého zařízení drží <b>známé adresy</b> (Redis, množina na zařízení); zařízení je ukazuje v <b>info bloku</b>.</li>
+<li>Nová adresa → chce TOTP; ověří ho u <code>access-manager</code>; ok → adresu přidá ke známým.</li>
+<li><b>Audit:</b> <code>new_address</code> (zařízení, adresa, výsledek).</li>
+</ol></div>
+</div>
+<div class="mocks"><div><div class="mock"><div class="tb"><i></i><i></i><i></i><span>apssh (Mac)</span></div><div class="bd"><div class="st warn"><b>Nová adresa</b><br>Připojuješ se k relay z adresy <b>203.0.113.50</b>, kterou tento Mac ještě nepoužil.</div><span class="lb">Kód z telefonu (apssh · tomas@firma.cz)</span><div class="in" style="font-size:16px;letter-spacing:.2em">· · · · · ·</div><div class="btns"><span class="lk">Zobrazit log</span><span class="bt pri">Ověřit</span></div></div></div><p class="mockcap">Mockup · nová IP adresa → kód z telefonu</p></div></div>
+<p class="say"><b>Proč:</b> ukradený klíč zařízení (nebo celé zařízení) použitý odjinud narazí na telefon. Důsledek: když se adresa změní a u zařízení nikdo není (PC doma po výměně IP od poskytovatele), počká, dokud někdo u něj kód nezadá.</p>
+<p class="note">Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L277">A7 – známé adresy zařízení</a></p>
+</div>
+
+<div class="step" id="vM">
+<h3><span class="sn" style="background:var(--l3)">Stavba</span>Co se kde staví: kroky → moduly ithaca-lib → repo</h3>
+<p style="font-size:14px;margin:6px 0 0"><b>GUI i síť se staví na <code>ithaca-lib</code></b> a chybějící moduly se doplňují tam, po vrstvách L0–L6 (pravidla A1: závislost jen o vrstvu níž, L2 a L4 bez I/O). Repo <code>apssh</code> drží jen aplikaci (<code>app/</code>) a nasazení služby (<code>relay/</code>, <code>drive/</code>).</p>
+<div class="scroll"><table style="margin-top:10px"><thead><tr><th>Kroky</th><th>Moduly</th><th>Vrstva</th><th>Repo</th></tr></thead><tbody><tr><td>0 · profil, info blok</td><td><code>config</code>, <code>crypto</code> (čip), <code>osauth</code> (účet, verze OS), <code>log</code></td><td>L0</td><td>ithaca-lib</td></tr><tr><td>1–3 · relay, verze, realmy</td><td><code>transport</code> (WebSocket 443, TLS), <code>service</code> (veřejné API <code>compat</code>, <code>realms</code>)</td><td>L1, L5</td><td>ithaca-lib</td></tr><tr><td>4 · řídicí spojení</td><td><code>transport</code>, <code>secure</code> (obal relay), <code>service</code> (umístění spojení)</td><td>L1, L2, L5</td><td>ithaca-lib</td></tr><tr><td>5–7 · registrace</td><td><code>service</code> (registrace, TOTP přes access-manager), e-mail (SMTP) na relay</td><td>L5</td><td>ithaca-lib · relay/ (pomocník access-manager)</td></tr><tr><td>8 · uživatelský klíč</td><td><code>identity</code> (seznam v1), <code>secure</code> (obalení, otisky)</td><td>L4, L2</td><td>ithaca-lib</td></tr><tr><td>P1–P4 · přidání Macu</td><td><code>service</code> (párovací token), <code>identity</code> (seznam v2), <code>secure</code> (podpis tokenu, obalení klíče)</td><td>L5, L4, L2</td><td>ithaca-lib</td></tr><tr><td>V1–V2 · trubka, apssh obal</td><td><code>transport</code> (datové nohy), <code>secure</code> (apssh obal)</td><td>L1, L2</td><td>ithaca-lib</td></tr><tr><td>V3 · SSH + heslo</td><td><code>session</code> (libssh, háček), <code>osauth</code></td><td>L3, L0</td><td>ithaca-lib</td></tr><tr><td>nová IP → kód</td><td><code>service</code> (známé adresy)</td><td>L5</td><td>ithaca-lib</td></tr><tr><td>dialogy, info blok</td><td><code>gui</code> – Nastavení · Služba, Registrace, Přidat zařízení, info blok</td><td>aplikační komponenta</td><td>ithaca-lib (gui) · app/ (aplikace)</td></tr><tr><td>relay: logy, admin</td><td><code>service</code> serverová role (audit, provozní log, realmy, sloty, zámek); konzole</td><td>L5</td><td>ithaca-lib · relay/ (šablony, nasazení)</td></tr></tbody></table></div>
+<p class="note">Nové moduly z kroků: <code>config</code>, <code>log</code>, <code>osauth</code> (L0); veřejné API a administrace relay (L5). Spec: <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L61">A1 – pravidla codebase</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L663">D1 – komponenty podle vrstev</a> · <a href="https://github.com/alchy/apssh/blob/main/docs/spec/design.md#L683">D2 – repozitář</a></p>
+</div>
+</div>
+
+<p class="note" style="margin-top:14px">Hotovo: Mac má shell na PC přes relay – všechny tři obálky. Další možné kroky: druhé spojení (už známý Mac), odebrání zařízení, zavření spojení.</p>
 </div></section>
 
 <script>
