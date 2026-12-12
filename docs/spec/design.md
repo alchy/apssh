@@ -82,8 +82,10 @@ Pravidla (podmínka „hotovo“ každé vrstvy):
    v klientu i na serveru, testy bez sítě, snadný fuzzing, volatelné z Pythonu v testech.
 3. **Síť a vlákna mají jen L1 a L6.** L6 má jedno vlákno služby se smyčkou (`tasks::Service`);
    pod ní nikdo nevytváří vlastní vlákna.
-4. **Server = jiné složení stejných vrstev:** `apssh-relay` = L1 + L2 (obal relay) + L5 (serverová
-   role) + `kv`. Žádná logika protokolu není dvakrát.
+4. **Server = jiné složení stejných vrstev:** jádro protokolu (L2 obal relay, kodeky zpráv L5)
+   je jedno, v `ithaca-lib`. `apssh-relay` je **aplikace v Pythonu postavená na access-manageru**
+   (rozhodnutí uživatele, 2026-12-12), která jádro volá přes Python vazby `ithaca-lib`. Žádná
+   logika protokolu není dvakrát.
 5. **Schémata a verze:** každá vrstva má vlastní číslo verze a vyjednává ho; formáty na drátě
    v `docs/protocols/` (CBOR, generované kodeky); změna L5 nesahá na L2.
 6. **Aplikace mimo protokol:** most, obrazovka, vstup, schránka, disky jsou platformní komponenty
@@ -259,21 +261,14 @@ role téže logiky.
 - **2FA:** ověření TOTP u `access-manager` (`authenticate(user, {"totp": …}, purpose)` → verdikt),
   10 záložních kódů; ztráta telefonu i kódů = ztráta přístupu. TOTP **nic nešifruje** – otevírá
   bránu; tajemství TOTP se na zařízení nekopíruje.
-- **Vazba na `access-manager` (rozhodnutí uživatele: access-manager se nerozšiřuje):** relay
-  používá jen to, co access-manager už má.
-  - **Zakládání a rušení uživatele:** knihovna `Admin` access-manageru (`Admin.local(home,
-    realm="apssh", actor="apssh-relay")`: `add_user`, `remove_user`) – jeho HTTP API `/v1` zakládat
-    neumí. Relay (C++) ji volá přes **malého pomocníka v Pythonu** vedle access-manageru s jeho datovým
-    adresářem (úzké rozhraní: založ / zruš / vrať párovací URI jednou).
-  - **Ověření:** HTTP API `POST /v1/authenticate` s klíčem aplikace relay, `purpose="unlock:register"`
-    (access-manager bere jen `login` / `unlock:<cíl>`), `client_origin` = IP zařízení.
-  - **V access-manageru je jen:** uživatel `u_…` (jméno nesmí obsahovat `@`, proto ne e-mail),
-    tajemství TOTP, párovací token (`totp.uri`, zmizí prvním úspěšným ověřením) a jeho audit.
-  - **V relay (Redis) zůstává vše ostatní:** e-mail ↔ `u_…`, realm a slot, stav účtu, zařízení
-    a jejich klíče, podepsané seznamy, registrace s TTL, tokeny odkazů, limity, audit relay.
-    E-mail posílá **relay** (SMTP), ne access-manager.
-  - **Nedokončená registrace:** relay zavolá `remove_user(u_…)`; access-manager sám nespárovaný
-    token zneplatní nejpozději po `qr_ttl_days` (výchozí 14).
+- **access-manager je základ apssh-relay (rozhodnutí uživatele, 2026-12-12):** kód access-manageru
+  ([alchy/access-manager](https://github.com/alchy/access-manager)) se převezme jako **předloha
+  a rozšíří** o funkce relay; samostatný kontejner access-manager pro apssh odpadá. Relay tak sám
+  drží uživatele `u_…`, tajemství TOTP (zakládání, ověření, anti-replay, omezování pokusů, platnost
+  párovacího QR), auditní stopu a provozní log a webovou konzoli správce (přihlášení dvěma kódy) –
+  vše podle zvyklostí access-manageru. **Jazyk:** Python (z access-manageru); jádro protokolu
+  volá z `ithaca-lib` přes Python vazby. **Úložiště:** vše v **Redisu** – i účty a tajemství TOTP
+  (souborové úložiště access-manageru se nepřebírá).
 - **Známé adresy zařízení (rozhodnutí uživatele):** relay si u každého zařízení pamatuje IP
   adresy, ze kterých se připojilo. Řídicí spojení z **nové adresy** → relay chce **kód z telefonu**
   (TOTP přes `access-manager`) na tom zařízení; po ověření adresu přidá ke známým. Bez kódu
@@ -470,6 +465,9 @@ relay pošle na **e-mail účtu upozornění „bylo přidáno nové zařízení
 **Párovací token (rozhodnutí uživatele):** platí **5 minut**, nese časovou značku, kterou jde
 zkontrolovat (podpis klíčem služby), a je **jednorázový – žádné párování nejde přehrát**. Celé
 přidání se musí vejít do 5 minut, takže **vypnuté zařízení spárovat nejde**.
+**Potvrzení na novém zařízení (rozhodnutí uživatele, zásada E):** nové zařízení přijme uživatelský
+klíč a seznam, až uživatel potvrdí, že **kód bezpečnosti na něm = kód na schvalujícím počítači**.
+Jinak klíč zahodí. Tím ani napadený relay nepodstrčí novému zařízení cizí účet.
 
 Vrstvy: L6 `DevicePairing` · L5 2FA, doručení přes schránku, rozeslání seznamu · L4 třída
 zařízení, podpis seznamu, výběr tajemství · L2 obálky a obalení tajemství · L0 čip.
@@ -686,7 +684,7 @@ a formáty s verzí, GUI nikdy nečeká, agent = jeden úkol, do `main` jen koor
 apssh/
   app/      aplikace apssh (GUI, agenti, služba) – vrstva B
   relay/    nasazení apssh-relay (binárka z ithaca-lib), nginx, Redis, kontejnery; šablony
-            administrační konzole; pomocník pro access-manager (Python, knihovna `Admin`)
+            administrační konzole (základ: access-manager)
   drive/    ithaca-drive (kontejner)
   docs/     spec, protokoly, stránka
   apssh-run.sh / apssh-run.ps1
@@ -728,10 +726,17 @@ Viz samostatná sekce **Otevřené otázky** na konci dokumentu.
 Kdo může útočit, co vidí, co zmůže, co ho zastaví a co zbývá (rozhodnutí uživatele: jedna
 kapitola + obrázek na stránce).
 
+**Zásada (rozhodnutí uživatele, 2026-12-12): ovládnutí relay nesmí nic způsobit.** Relay není
+kotva důvěry: všechno, co relay drží nebo rozhoduje (účty, tajemství TOTP, sloty, známé adresy,
+tokeny), je jen **brána proti cizím**. Důvěru mezi zařízeními nesou jen věci, které relay
+nepodvrhne: klíče v čipu, seznamy podepsané uživatelským klíčem, kódy bezpečnosti porovnané
+očima, heslo účtu OS na cíli a šifra od konce ke konci. Napadený relay smí ublížit jen
+**dostupnosti** (blokovat, zdržet) a vidí **metadata**; nesmí číst obsah, přidat zařízení do účtu
+ani se připojit k počítači. Každý nový krok se proti této zásadě kontroluje.
+
 | Útočník | Co vidí | Co zmůže | Co ho zastaví | Zbytkové riziko |
 |---|---|---|---|---|
-| **Napadený relay** (apssh-relay + Redis) | metadata (kdo, kdy, IP, objem), e-maily, veřejné klíče, obalená tajemství, šifrované zprávy MLS | blokovat, zdržet, zahodit zprávy; nabízet staré seznamy | identita v čipu, šifra od konce ke konci, seznamy podepsané uživatelským klíčem, kódy bezpečnosti, MLS | s ukradeným zařízením může předstírat úspěšné 2FA (ATAP) → řeší passkey (fáze 2) |
-| **Napadený `access-manager`** | kdo a kdy se ověřoval | potvrdit falešné TOTP, zakládat účty | 2FA je jen brána; bez identity zařízení se nikam nedostane | totéž jako výše s ukradeným zařízením |
+| **Napadený relay** (apssh-relay + Redis, včetně tajemství TOTP) | metadata (kdo, kdy, IP, objem), e-maily, veřejné klíče, obalená tajemství, šifrované zprávy MLS, tajemství TOTP (umí vyrobit kód) | blokovat, zdržet, zahodit zprávy; nabízet staré seznamy | identita v čipu, šifra od konce ke konci, seznamy podepsané uživatelským klíčem, kódy bezpečnosti, MLS | s ukradeným zařízením může předstírat úspěšné 2FA (ATAP) → řeší passkey (fáze 2) |
 | **Útočník v LAN** | šifrovaný provoz, ohlášení (dočasné id, jméno) | podvrhnout se do párování, rušit | PAKE s kódem na obou zařízeních, měnící se identifikátory | DoS v LAN |
 | **Pozorovatel sítě / inspekce TLS** | jméno relay (SNI), velikosti, časy | nic víc | dvě vnitřní šifry (obal relay, apssh obal) | analýza provozu (kdy a kolik) |
 | **Ukradený počítač** (vypnutý / zamčený) | nic | nic bez přihlášení do OS | šifrování disku OS (FileVault / BitLocker – doporučit), klíč v čipu, odvolání | – |
