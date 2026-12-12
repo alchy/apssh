@@ -170,6 +170,11 @@ službě; nic neví o identitě ani obsahu.
   autority (Let's Encrypt, obnova přes ACME); self-signed se nepřijímá, klient ověřuje systémovou
   důvěrou. Proto adresa relay je v praxi FQDN; IP jen s veřejně platným certifikátem na tu IP.
 - Malé rámce, keepalive. Po výpadku **nový handshake** obalu relay (žádná obnova relace tokenem).
+- **Výpadek sítě = opakování (retries):** řídicí spojení se znovu navazuje **stále**, s rostoucí
+  prodlevou 1 → 2 → 4 … nejvýš 30 s (s náhodnou odchylkou), a při změně sítě hned. Spojení
+  k zařízení (shell, příkaz, sftp, tunel, obrazovka) při výpadku skončí jako u `ssh`; klient
+  nabídne **Připojit znovu** (heslo účtu pokaždé, B2), sftp v okně Soubory naváže od `.part`,
+  tunely a obrazovka se otevřou znovu.
 - Formát `docs/protocols/apssh-tunnel.md`.
 
 ## A4. L2 – secure (`apssh::secure`, sans-I/O)
@@ -535,12 +540,15 @@ zařízení, podpis seznamu, výběr tajemství · L2 obálky a obalení tajemst
 
 ### R3 – Odebrání, ztráta, obnova
 
-- **Odebrání** z počítače nebo na stránce služby (TOTP) → seznam bez něj, smazání jeho kopií
-  tajemství, nabídka rotace.
+- **V MVP se zařízení neodebírá – přepíše se novým přidáním:** přidání zařízení se stejným
+  jménem (např. po přeinstalaci) **nahradí** jeho starý záznam v seznamu – nová verze seznamu
+  už starý klíč nemá. Schvalující počítač to v P3 ukáže („nahradí MacBook 3F9A…0C21“).
+- **Odebrání** z počítače (seznam bez něj, smazání jeho kopií tajemství, rotace) je **po MVP**
+  (deferred).
 - **Ztráta všech počítačů nebo telefonu:** obnovovací klíč a záložní kódy jsou odložené
   (deferred).
 
-Vrstvy: L6 `Device.remove()` · L5 rozeslání · L4 seznam, rotace.
+Vrstvy: L6 přidání (R2), po MVP `Device.remove()` · L5 rozeslání · L4 seznam, rotace.
 
 ### R4 – Spojení a schválení
 
@@ -718,6 +726,10 @@ v LAN · L0 `discovery`.
   - **Ctrl+Alt+Del** na Windows (nejde zablokovat) → apssh pozná přepnutí plochy a počítač
     **zamkne** (`LockWorkStation`);
   - **pád apssh** → hlídací proces počítač **zamkne**;
+  - **připojení dalšího monitoru** (i projektoru, zrcadlení) se ignoruje: černé okno leží na
+    **každém** displeji; při změně zapojení displejů (Windows `WM_DISPLAYCHANGE`, macOS
+    `CGDisplayRegisterReconfigurationCallback`) ho apssh hned položí i na nový; přenos na dálku
+    zůstává na původních monitorech;
   - k počítači nemá nikdo co chodit – zámek aplikace je slabší než zámek systému, proto každý
     pokus u počítače končí skutečným zámkem. **Bez časového omezení** – trvá, dokud ho uživatel
     neukončí. Výchozí vypnuto; konfigurace na kartě Obrazovka.

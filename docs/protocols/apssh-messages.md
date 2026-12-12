@@ -66,7 +66,7 @@ Limit podle IP → HTTP 429 s `Retry-After`.
 |---|---|---|---|---|
 | `device_add_request` | nové zařízení → relay | `email`, `device_name`, `device_class` | `{pairing_id, pairing_token, expires_at}` | `throttled` |
 | `device_add_confirm` | nové zařízení → relay | `pairing_id`, `totp_code` | `{}` | `bad_code`, `expired`, `throttled`, `peer_offline` |
-| `device_add_pending` | relay → počítače účtu (oznámení) | `pairing_id`, `pairing_token`, `device_name`, `device_class`, `signing_key`, `key_agreement_key`, `key_agreement_signature`, `requested_at`, `client_address` | – | – |
+| `device_add_pending` | relay → počítače účtu (oznámení) | `pairing_id`, `pairing_token`, `device_name`, `device_class`, `signing_key`, `key_agreement_key`, `key_agreement_signature`, `requested_at`, `client_address`, `replaces_device_id?` | – | – |
 | `device_add_approve` | počítač → relay | `pairing_id`, `device_list`, `wrapped_user_key` | `{}` | `expired`, `invalid`, `already_resolved` |
 | `device_add_reject` | počítač → relay | `pairing_id` | `{}` | `expired`, `already_resolved` |
 | `device_add_result` | relay → nové zařízení (oznámení) | `pairing_id`, `outcome`, `device_list?`, `wrapped_user_key?`, `user_public_key?` | – | – |
@@ -77,6 +77,8 @@ Limit podle IP → HTTP 429 s `Retry-After`.
 - `pairing_token` = `{pairing_id, device_id, user_id, issued_at, expires_at}` podepsaný
   `token_signing_key`, platí 5 minut (tolerance hodin ±60 s), jednorázový (R2).
 - `peer_offline`: žádný počítač účtu nemá otevřené řídicí spojení.
+- `replaces_device_id`: v účtu už je zařízení se stejným `device_name` – přidání ho **nahradí**
+  (nový seznam už starý klíč nemá; MVP nemá odebrání, R3). Počítač to ukáže při schválení.
 - `device_add_pending` dostanou všechny počítače účtu online. Platí první rozhodnutí, ostatní
   dostanou `device_add_resolved`.
 - `outcome` = `approved` | `rejected` | `expired`. Při `approved` nese `device_add_result` seznam,
