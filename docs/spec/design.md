@@ -24,6 +24,11 @@ zákony. Každý návrh a každý krok stavby se proti nim kontroluje.
 6. **Prokázání identity zařízení** (klíč v čipu).
 7. **Provoz přes běžné HTTP/S** a **použitelnost v sítích s proxy** – na drátě skutečné HTTPS /
    WebSocket na 443, nic, co by běžná síť nebo firemní proxy nepustila.
+8. **Jednoduše použitelná knihovna, i pro Python** – protokol je knihovna s malým, srozumitelným
+   API; Python je rovnocenný jazyk, ne doplněk.
+9. **Deterministické logování** – stejná událost dá vždy stejný záznam: pevná jména událostí
+   a polí, pevné pořadí, žádný volný text, který se mění; z logu jde přesně složit, co se stalo,
+   a testy ho umějí porovnat. Nikdy tajemství.
 
 ## 0.1 Dvě nezávislé vrstvy
 
