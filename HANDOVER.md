@@ -152,7 +152,7 @@ s nimi.
 | L3 | SSH (libssh nad naším kanálem), heslo OS, `exec` | **nezačato** (S4, S9, S1) |
 | L4 | `apssh_identity` (seznam zařízení, pravidla přijetí) | hotovo, ověřeno – Windows, Linux |
 | L5 | `apssh_control`: `ControlClient`, `ControlServer`, `DeviceSession` | hotovo, ověřeno – Windows; Linux; relay pytest proti jádru; živě jen `hello` |
-| L6 | C API `apssh_c.h` **1.3.0** (150 funkcí), sdílená knihovna `apssh`, Python `apssh.core` / `apssh.server` (cffi) | C API, Python, fasáda `Device` s profilem na disku a program `apssh` hotovo, ověřeno (Windows; Linux) · **rozpracováno:** místní služba s webovým rozhraním (`app/`) · **nezačato:** kola, asyncio API |
+| L6 | C API `apssh_c.h` **1.3.0** (150 funkcí), sdílená knihovna `apssh`, Python `apssh.core` / `apssh.server` (cffi) | C API, Python, fasáda `Device` s profilem na disku a program `apssh` hotovo, ověřeno (Windows; Linux) · místní služba s webovým rozhraním (`app/`, spuštění v `app/README.md`) hotovo – testy na Windows proti místnímu relay, živě jen připojení · **nezačato:** kola, asyncio API |
 | relay | `relay/apssh_relay` nad `apssh.server` (`core.py` jediný importuje `apssh`): Redis, registrace, přidání, spojení, datová noha, konzole správce, nasazení | hotovo, ověřeno – pytest (fakeredis, skutečné jádro, `test_live_tool.py`); zkušební server: rootless podman, Redis na soketu, nginx s TLS; živě `compat` a `hello` · **hotovo, neověřeno:** pošta, registrace / přidání / spojení naživo, datová noha přes nginx |
 | aplikace | návrh GUI | **nezačato:** okno, služba na pozadí, most, Remote Ready |
 
