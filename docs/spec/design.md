@@ -504,6 +504,14 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     plochu útoku. **Ručně zadaná adresa** zařízení (přesměrovaný port) je další zdroj kandidátů
     vedle seznamky na relay. Odvozené porty, časová okna bez relay a hádání portů až podle S8
     (`deferred.md`).
+    **Udržovací pakety si apssh měří samo** (klient i server): výchozí interval 25 s; na pozadí
+    zařízení z **druhého, zkušebního soketu** požádá protějšek (zařízení na přímé cestě nebo
+    seznamku relay) o **odpověď se zpožděním** N sekund a zkouší rostoucí N (30, 60, 120, 300);
+    nejdelší N, po kterém odpověď ještě prošla, je doložená doba života mapování na routeru.
+    Interval = polovina této doby, v mezích 15–120 s; hodnota se pamatuje pro síť (podle vnější
+    adresy) a měří se znovu při změně sítě nebo po ztrátě cesty. Zpožděnou odpověď dostane jen
+    ověřený protějšek (značený paket), aby nešla zneužít k odrážení provozu. Naměřené hodnoty
+    jdou do logu událostí.
     **Zkoušky:** tento Windows za NATem ↔ Linux na veřejné adrese, **oběma směry** – Windows volá
     Linux (průchod NATem ven) i **Linux volá Windows za NATem** (Windows musí vyslat první, souhru
     dá seznamka; na serveru stačí odchozí UDP, firewall pustí odpověď);
