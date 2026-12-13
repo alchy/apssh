@@ -62,6 +62,10 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
   stávající, nová volba s výchozí hodnotou = dosavadní chování. Síťová vrstva v knihovně není,
   tam se přidává volně – ale vždy **podle konvencí knihovny** (port + adaptér, vrstvy
   a `layers.json`, hlavička souboru, pojmenování, `Result`, dokumentace `docs/api/`, testy).
+- **Scénáři „Linux na veřejné adrese ↔ Windows za NATem, přímo“ se věnuj průběžně** (pokyn
+  uživatele 2026-12-13): každá vrstva, která přibude (obal mezi zařízeními, spolehlivá vrstva,
+  SSH, tunel, obrazovka), se v něm zkusí hned, ne až v M1c – nejdřív přímo mezi dvěma adresami,
+  potom se seznamkou. Měřicí skripty jsou v `tools/nat/`, výsledky se zapisují do zadání (M1c).
 - **Do `main` knihovny se slučuje po základním ověření protokolu** (pokyn uživatele 2026-12-13).
   Základní ověření = jádro protokolu (obaly, seznam zařízení, automaty řídicího spojení klient
   proti serveru v paměti, zlaté vektory) prochází celou sadou testů na Windows i na Linuxu
