@@ -58,7 +58,10 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
 - **Chybu v `ithaca-lib` oprav rovnou, bez ptaní** (pravidlo uživatele) – s testem, který ji
   hlídá, a ohlas ji ve zprávě. **Stávající API knihovny neměň:** žádné přejmenování, změna
   signatur ani chování, na které se spoléhají jiné aplikace. Co protokol potřebuje navíc, se
-  jen **přidává** (nová funkce, nová volba s výchozí hodnotou = dosavadní chování).
+  jen **přidává**: nová funkce, přetížení (overload) stávající metody, třída odvozená od
+  stávající, nová volba s výchozí hodnotou = dosavadní chování. Síťová vrstva v knihovně není,
+  tam se přidává volně – ale vždy **podle konvencí knihovny** (port + adaptér, vrstvy
+  a `layers.json`, hlavička souboru, pojmenování, `Result`, dokumentace `docs/api/`, testy).
 - Když stavba ukáže, že zadání je špatně: navrhni opravu, nech ji uživatele rozhodnout a zapiš
   ji do zadání (platný stav, žádný deník rozhodnutí).
 
