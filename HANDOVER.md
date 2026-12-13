@@ -223,9 +223,12 @@ Postup živé zkoušky po krocích: `tools/live/README.md`; měření NAT: `tool
 ## 10. Otevřené a rizika
 
 - Zkušební server relay: přístup a pravidla nejsou v repu (repo je veřejné) – řekne uživatel.
-- **Pošta relay** je nastavená (relay odevzdává zprávy místnímu poštovnímu serveru hostitele);
-  živá registrace a přidání zařízení (`tools/live/apssh_live.py`) ještě neproběhly – potřebují
-  uživatele (e-mail a autentikátor).
+- **Živá zkouška celého průběhu prošla 2026-12-13** proti relay na zkušebním serveru (nástroj
+  `tools/live/apssh_live.py`, dva profily na jednom stroji s Windows): registrace s e-mailem a TOTP,
+  přidání druhého zařízení se shodným párovacím kódem, relace přes datovou nohu za nginx,
+  16 MiB každým směrem se shodným obsahem (0,6–0,7 MiB/s, omezeno odesíláním domácí linky),
+  řádné zavření. Pošta relay jde přes místní poštovní server hostitele. Zbývá totéž fasádou
+  knihovny (program `apssh`) a mezi dvěma různými stroji (Windows ↔ Linux).
 - **S11 identita v čipu** potřebuje Mac uživatele (Secure Enclave, oprávnění macOS) a TPM na
   Windows; do té doby softwarový klíč za portem `DeviceKeys`. macOS celkově neověřený.
 - **S4 / S9 libssh nad naším kanálem** (proud apssh obalu místo soketu), ConPTY a sftp server na
