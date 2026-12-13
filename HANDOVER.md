@@ -152,17 +152,17 @@ s nimi.
 | L3 | SSH (libssh nad naším kanálem), heslo OS, `exec` | **nezačato** (S4, S9, S1) |
 | L4 | `apssh_identity` (seznam zařízení, pravidla přijetí) | hotovo, ověřeno – Windows, Linux |
 | L5 | `apssh_control`: `ControlClient`, `ControlServer`, `DeviceSession` | hotovo, ověřeno – Windows; Linux; relay pytest proti jádru; živě jen `hello` |
-| L6 | C API `apssh_c.h` **1.2.0** (102 funkcí), sdílená knihovna `apssh`, Python `apssh.core` / `apssh.server` (cffi) | C API a Python hotovo, ověřeno (Windows; Linux) · **rozpracováno:** fasáda `Client` s profilem na disku a program `apssh` · **nezačato:** kola, asyncio API |
+| L6 | C API `apssh_c.h` **1.3.0** (150 funkcí), sdílená knihovna `apssh`, Python `apssh.core` / `apssh.server` (cffi) | C API, Python, fasáda `Device` s profilem na disku a program `apssh` hotovo, ověřeno (Windows; Linux) · **rozpracováno:** místní služba s webovým rozhraním (`app/`) · **nezačato:** kola, asyncio API |
 | relay | `relay/apssh_relay` nad `apssh.server` (`core.py` jediný importuje `apssh`): Redis, registrace, přidání, spojení, datová noha, konzole správce, nasazení | hotovo, ověřeno – pytest (fakeredis, skutečné jádro, `test_live_tool.py`); zkušební server: rootless podman, Redis na soketu, nginx s TLS; živě `compat` a `hello` · **hotovo, neověřeno:** pošta, registrace / přidání / spojení naživo, datová noha přes nginx |
 | aplikace | návrh GUI | **nezačato:** okno, služba na pozadí, most, Remote Ready |
 
-Milníky: **M1a rozpracováno** (zbývá fasáda a program `apssh`, L3 SSH a `exec`, celý průběh
+Milníky: **M1a rozpracováno** (zbývá L3 SSH a `exec` – rozpracováno; celý průběh programem `apssh` mezi dvěma stroji
 naživo); **M1b nezačato**; **M1c nezačato** v knihovně – zadání doplněné (značený první paket,
 ručně zadaná adresa, samoměřený keepalive, zkoušky oběma směry), první měření NAT skripty
 `tools/nat/` (Windows za NATem ↔ Linux na veřejné adrese oběma směry bez relay); **M1d, M1e
 nezačato**. Totéž v obrázku: `docs/architektura.html`, část 6, „Stav stavby“.
 
-**Ověřeno na Linuxu (2026-12-13, Rocky Linux 10, GCC 14):** celá sada knihovny 142/142 včetně
+**Ověřeno na Linuxu (2026-12-13, Rocky Linux 10, GCC 14):** celá sada knihovny 146/146 včetně
 síťových komponent (`net`, TLS, `apssh_transport`, `apssh_connection`), síťové testy 40× za sebou
 na jednom jádře a živá zkouška `apssh-probe` proti relay (certifikát ověřený soubory CA distribuce).
 Jednotky systemd pro relay a Redis jsou na zkušebním serveru nainstalované a zapnuté.
