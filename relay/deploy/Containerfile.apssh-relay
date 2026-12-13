@@ -1,5 +1,5 @@
 # @component relay_deploy
-# @purpose Obraz relay: stage 1 prelozi jadro protokolu (libapssh) a program apssh ke stazeni ze stejneho commitu ithaca-lib, stage 2 = Python 3.12 + relay.
+# @purpose Obraz relay: stage 1 prelozi jadro protokolu (libapssh bez SSH) a program apssh s SSH ke stazeni ze stejneho commitu ithaca-lib, stage 2 = Python 3.12 + relay.
 # @depends -
 #
 # Stavi se z adresare relay/:
@@ -19,17 +19,22 @@
 # tajemstvi prijdou v promennych prostredi (--env-file ve wrapperu).
 
 # == Stage 1: jadro protokolu a program apssh ===================================
-# Sdileny cil `ithaca_apssh_shared` (alias ithaca::apssh_shared, vystup <build>/apssh/libapssh.so)
-# a instalacni komponenta `apssh` (libapssh.so + include/ithaca/apssh/apssh_c.h); program `apssh`
-# (examples/apssh) s libstdc++ a libgcc prilinkovanymi staticky - potrebuje jen glibc.
-# Cizi knihovny (mbedTLS, nlohmann_json) jsou v repozitari knihovny (3rd-party/) - sit jen pro git.
+# Dve slozky sestaveni ze STEJNYCH zdroju (jeden commit):
+#   build/        jadro pro relay: sdileny cil `ithaca_apssh_shared` (libapssh.so) a komponenta
+#                 `apssh` (libapssh.so + include/ithaca/apssh/apssh_c.h) - BEZ SSH a PAM. Relay
+#                 vzdaleny pristup nepotrebuje; libapssh s SSH by do obrazu relay zatahla libssh
+#                 a libpam (vetsi plocha utoku, zavislost na PAM v kontejneru) jen kvuli programu.
+#   build-client/ program `apssh` ke stazeni: ITHACA_LIB_WITH_APSSH_SSH=ON (exec, listen
+#                 --allow-exec), libssh zakompilovana v programu, libstdc++ a libgcc staticky;
+#                 ze systemu potrebuje jen glibc a libpam.so.0 (overeni hesla uctu OS).
+# Cizi knihovny (mbedTLS, libssh, nlohmann_json) jsou v repozitari knihovny (3rd-party/) - sit jen pro git.
 FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217 AS core
 
 ARG ITHACA_LIB_REPOSITORY=https://github.com/alchy/ithaca-lib.git
 ARG ITHACA_LIB_COMMIT=f6004a6c8fa175b3c908e98aaab242f14bcd6d41
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates \
+ && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates libpam0g-dev \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -42,37 +47,61 @@ RUN git init ithaca-lib \
 RUN cmake -S ithaca-lib -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_LIBDIR=lib \
-        "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
         -DITHACA_LIB_WITH_APSSH=ON \
+        -DITHACA_LIB_WITH_APSSH_SSH=OFF \
         -DITHACA_LIB_WITH_GUI=OFF \
         -DITHACA_LIB_WITH_AUDIO=OFF \
         -DITHACA_LIB_WITH_MIDI=OFF \
         -DITHACA_LIB_WITH_VIEW3D=OFF \
         -DITHACA_LIB_BUILD_TESTS=OFF \
- && cmake --build build --target ithaca_apssh_shared apssh \
+ && cmake --build build --target ithaca_apssh_shared \
  && cmake --install build --component apssh --prefix /opt/apssh \
  && install -d /opt/apssh/python \
  && cp -r ithaca-lib/python/apssh /opt/apssh/python/apssh \
- && rm -rf /opt/apssh/python/apssh/__pycache__
+ && rm -rf /opt/apssh/python/apssh/__pycache__ \
+ && if readelf -d /opt/apssh/lib/libapssh.so | grep -E 'NEEDED.*(libpam|libssh)'; then \
+        echo "CHYBA: jadro relay nema zaviset na PAM ani libssh" >&2; exit 1; fi
+
+RUN cmake -S ithaca-lib -B build-client -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
+        -DITHACA_LIB_WITH_APSSH=ON \
+        -DITHACA_LIB_WITH_APSSH_SSH=ON \
+        -DITHACA_LIB_WITH_GUI=OFF \
+        -DITHACA_LIB_WITH_AUDIO=OFF \
+        -DITHACA_LIB_WITH_MIDI=OFF \
+        -DITHACA_LIB_WITH_VIEW3D=OFF \
+        -DITHACA_LIB_BUILD_TESTS=OFF \
+ && cmake --build build-client --target apssh
 
 # Program ke stazeni (/opt/apssh/download + manifest.json). dist/ se kopiruje az tady, aby zmena
 # v nem neprekladala knihovnu znovu; wrapper sestaveni dist/ zalozi, kdyz chybi.
+# Kontroly: jediny soubor (zadna sdilena libssh vedle), ze systemu jen glibc a libpam, program jde
+# spustit a umi exec (neni "sestaven bez SSH").
 COPY apssh_relay/downloads.py deploy/client-readme.txt /src/package/
 COPY dist/ /src/dist/
 RUN set -eu; \
-    program=build/examples/apssh/apssh; \
+    program=build-client/examples/apssh/apssh; \
     strip "$program"; \
-    if readelf -d "$program" | grep -E 'NEEDED.*(libstdc\+\+|libgcc_s)'; then \
-        echo "CHYBA: program apssh zavisi na libstdc++ / libgcc_s (ma byt staticky)" >&2; exit 1; fi; \
     readelf -d "$program" | grep NEEDED; \
+    unexpected=$(readelf -d "$program" | sed -n 's/.*NEEDED.*\[\(.*\)\].*/\1/p' \
+        | grep -v -E '^(libc|libm|libpthread|libdl|librt|libpam|ld-linux[-a-z0-9_]*)\.so' || true); \
+    if [ -n "$unexpected" ]; then \
+        echo "CHYBA: program apssh zavisi na: $unexpected (ma potrebovat jen glibc a libpam)" >&2; exit 1; fi; \
+    readelf -d "$program" | grep -q 'NEEDED.*libpam\.so' \
+        || { echo "CHYBA: program apssh je bez PAM (chybi libpam0g-dev?) - exec by heslo neoveril" >&2; exit 1; }; \
     glibc=$(objdump -T "$program" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1); \
     test -n "$glibc"; \
     echo "apssh: nejnovejsi pozadovana verze glibc $glibc"; \
-    "$program" --profile /tmp/apssh-smoke status; \
+    mkdir -p /tmp/apssh-smoke; cp "$program" /tmp/apssh-smoke/apssh; \
+    /tmp/apssh-smoke/apssh --profile /tmp/apssh-smoke/profil status; \
+    /tmp/apssh-smoke/apssh --profile /tmp/apssh-smoke/profil exec nekdo -- hostname 2>/tmp/apssh-smoke/exec.txt || true; \
+    cat /tmp/apssh-smoke/exec.txt; \
+    if grep -q 'bez SSH' /tmp/apssh-smoke/exec.txt; then \
+        echo "CHYBA: program apssh neumi exec (sestaven bez SSH)" >&2; exit 1; fi; \
     rm -rf /tmp/apssh-smoke; \
     python /src/package/downloads.py package --out /opt/apssh/download --program "$program" \
-        --readme /src/package/client-readme.txt \
-        --version-header ithaca-lib/include/ithaca/core/version.h \
+        --readme /src/package/client-readme.txt --library-source ithaca-lib \
         --library-commit "$ITHACA_LIB_COMMIT" --glibc "$glibc" --dist /src/dist
 
 # == Stage 2: relay ============================================================

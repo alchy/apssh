@@ -196,6 +196,9 @@ podruhé.
 - **Distribuce programu přes relay:** obraz relay přibalí program `apssh` sestavený ze **stejného
   commitu `ithaca-lib`** jako jádro relay (Linux přeloží obraz sám, Windows převezme z `relay/dist/`
   a soubor z jiného commitu odmítne) s manifestem (soubor, systém, velikost, SHA-256, commit);
+  program má SSH (`exec`) a je to jediný soubor se zakompilovanou libssh (LGPL-2.1) – balík nese
+  texty licencí a postup, jak si program sestavit s vlastní libssh ze zdrojů na témže commitu;
+  jádro relay se staví bez SSH a PAM;
   relay na `/` ukáže stažení a základní návod, `GET /download/<soubor>` vydá jen soubory z manifestu
   (`relay/README.md`). **Podmínka (zákon 2):** program stažený z relay může relay podvrhnout
   i se stránkou a součtem zároveň – SHA-256 na téže stránce chrání jen proti poškození přenosu,

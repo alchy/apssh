@@ -217,7 +217,7 @@ postup v `tools/live/README.md` (potřebuje funkční poštu relay).
 ## Program ke stažení (stránka `/`)
 
 Relay na adrese bez cesty ukáže stránku se stažením programu `apssh` a základním návodem
-(`register`, `device-add` + `approve`, `listen` + `connect`) s příkazy pro tento relay
+(`register`, `device-add` + `approve`, `listen` + `connect`, `listen --allow-exec` + `exec`) s příkazy pro tento relay
 (`public_host`), PowerShell i shell. Soubory leží v obrazu v `/opt/apssh/download` s manifestem
 (`manifest.json`: soubor, systém, velikost, SHA-256, commit knihovny, verze, datum, u Linuxu
 nejvyšší potřebná verze glibc). Relay při startu každý soubor ověří proti manifestu; co neprojde,
@@ -225,16 +225,30 @@ nenabízí. `GET /download/<soubor>` vydá jen soubor z manifestu (`Content-Disp
 cokoli jiného je 404. Limity: stránka 60/min, stažení 30/h na adresu (IPv6 po /64); katalog logu
 pro stránku ani stažení událost nemá (ani hodnotu `throttle_limit`), proto se nelogují.
 
-* **Linux x86_64** přeloží obraz sám ve stage 1 ze stejného commitu knihovny jako jádro
-  (`--target apssh`, `-static-libstdc++ -static-libgcc` → potřebuje jen glibc; stavba ověří, že
-  program na libstdc++ / libgcc_s nezávisí, zjistí nejvyšší potřebnou verzi glibc a pustí
-  `apssh status` s prázdným profilem). Stage 1 je `python:3.12-slim` (Debian), ne Rocky – verzi glibc
-  proto stránka uvádí podle skutečně sestaveného programu.
+Program se staví **s SSH** (`ITHACA_LIB_WITH_APSSH_SSH=ON`: `exec`, `listen --allow-exec`)
+a balík nese **jediný spustitelný soubor** – libssh (LGPL-2.1) je v programu zakompilovaná. Balík
+obsahuje `README.txt` (požadavky, návod včetně `exec` s upozorněním, poznámka o licenci a postup,
+jak si program sestavit s vlastní verzí libssh ze zdrojů na přesném commitu) a `licenses/`
+(libssh `COPYING`, `BSD`, `AUTHORS`; Mbed TLS `LICENSE`; nlohmann/json `LICENSE.MIT` – seznam
+`LICENSE_FILES` v `apssh_relay/downloads.py` a stejný v `build-windows-client.ps1`; chybějící
+soubor = chyba stavby).
+
+* **Linux x86_64** přeloží obraz sám ve stage 1 ze stejného commitu knihovny jako jádro, ale ve
+  **druhé složce sestavení** (`build-client/`, SSH zapnuté, `-static-libstdc++ -static-libgcc`).
+  Jádro relay (`build/`, `libapssh.so`) se staví **bez SSH**: relay vzdálený přístup nepotřebuje
+  a `libapssh` s SSH by do obrazu relay zatáhla libssh a závislost na PAM jen kvůli programu
+  ke stažení (stavba ověří, že `libapssh.so` na PAM ani libssh nezávisí). Za cenu delší stavby
+  (část knihovny se překládá dvakrát) zůstává obraz relay menší a bez PAM. Stavba ověří, že program
+  potřebuje ze systému jen glibc a `libpam.so.0` (PAM ověřuje heslo účtu u `exec`; ve stavbě je
+  `libpam0g-dev`), zjistí nejvyšší potřebnou verzi glibc, pustí `apssh status` s prázdným profilem
+  a ověří, že `apssh exec` se nehlásí „sestaven bez SSH“. Stage 1 je `python:3.12-slim` (Debian),
+  ne Rocky – verzi glibc proto stránka uvádí podle skutečně sestaveného programu.
 * **Windows x86_64** obraz přeložit neumí; převezme ho z `relay/dist/`, kam ho uloží
   `deploy/build-windows-client.ps1` (zdroje stáhne z commitu `ITHACA_LIB_COMMIT` v Containerfile do
-  `%TEMP%`, MSVC se statickým CRT, `dumpbin` ověří, že nepotřebuje VCRUNTIME / MSVCP / UCRT,
-  `apssh.exe status` s prázdným profilem). **Soubor z jiného commitu stavba obrazu odmítne.**
-  Bez něj stránka nabídne jen Linux.
+  `%TEMP%`, MSVC se statickým CRT i pro libssh, `dumpbin` ověří, že nepotřebuje VCRUNTIME / MSVCP /
+  UCRT ani žádnou DLL mimo systém, `apssh.exe status` s prázdným profilem a `exec` bez hlášky
+  „sestaven bez SSH“). **Soubor z jiného commitu stavba obrazu odmítne.** Bez něj stránka nabídne
+  jen Linux.
 
 **Důvěra:** relay je nedůvěryhodný (zákon 2) – může podvrhnout program i stránku zároveň.
 SHA-256 na téže stránce chrání jen proti poškození při přenosu, ne proti podvrhu. Ověření musí

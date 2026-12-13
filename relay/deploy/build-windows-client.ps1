@@ -1,4 +1,4 @@
-# @component relay_deploy
+﻿# @component relay_deploy
 # @purpose Sestavi program apssh.exe pro Windows ze stejneho commitu knihovny jako obraz relay a ulozi ho do relay\dist\.
 # @depends -
 #
@@ -9,11 +9,15 @@
 #   1. z deploy\Containerfile.apssh-relay vezme ITHACA_LIB_REPOSITORY a ITHACA_LIB_COMMIT,
 #   2. zdroje knihovny stahne z repozitare (git fetch --depth 1 <commit>) do docasne slozky
 #      MIMO repozitar (%TEMP%\apssh-client-build\<commit>); deps\ithaca-lib nepouziva,
-#   3. prelozi cil apssh (MSVC, Ninja, Release) se STATICKY linkovanym CRT
+#   3. prelozi cil apssh s SSH (ITHACA_LIB_WITH_APSSH_SSH=ON: exec, listen --allow-exec; libssh
+#      zakompilovana v programu) (MSVC, Ninja, Release) se STATICKY linkovanym CRT
 #      (CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded) - program nepotrebuje VC++ Redistributable,
-#   4. dumpbin /dependents overi, ze program nezavisi na VCRUNTIME / MSVCP / UCRT,
-#   5. `apssh.exe status` s prazdnym profilem musi skoncit kodem 0,
-#   6. do relay\dist\ ulozi apssh-<verze>-<commit7>-windows-x86_64.zip (apssh.exe + README.txt)
+#   4. dumpbin /dependents overi, ze program nezavisi na VCRUNTIME / MSVCP / UCRT ani na zadne
+#      DLL vedle sebe (jediny soubor; libssh uvnitr),
+#   5. `apssh.exe status` s prazdnym profilem musi skoncit kodem 0 a `apssh.exe exec` se nesmi
+#      hlasit jako "sestaven bez SSH",
+#   6. do relay\dist\ ulozi apssh-<verze>-<commit7>-windows-x86_64.zip (apssh.exe, README.txt,
+#      licenses\ - libssh COPYING/BSD/AUTHORS, Mbed TLS, nlohmann/json)
 #      a apssh-windows-x86_64.json (soubor, commit, SHA-256, velikost, verze, zavislosti).
 #
 # Obraz relay soubor z dist\ pribali, jen kdyz commit v JSON odpovida ITHACA_LIB_COMMIT;
@@ -116,7 +120,7 @@ if (-not (Test-Path (Join-Path $Build 'CMakeCache.txt'))) {
     Write-Host 'konfiguruji (Ninja, MSVC, Release, staticky CRT) ...'
     $out = Invoke-Tool ("cmake -S `"$Source`" -B `"$Build`" -G Ninja -DCMAKE_BUILD_TYPE=Release " +
         '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW ' +
-        '-DITHACA_LIB_WITH_APSSH=ON -DITHACA_LIB_WITH_GUI=OFF -DITHACA_LIB_WITH_AUDIO=OFF ' +
+        '-DITHACA_LIB_WITH_APSSH=ON -DITHACA_LIB_WITH_APSSH_SSH=ON -DITHACA_LIB_WITH_GUI=OFF -DITHACA_LIB_WITH_AUDIO=OFF ' +
         '-DITHACA_LIB_WITH_MIDI=OFF -DITHACA_LIB_WITH_VIEW3D=OFF -DITHACA_LIB_BUILD_TESTS=OFF')
     if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 30 | ForEach-Object { [Console]::Error.WriteLine($_) }; Fail 'konfigurace CMake selhala' }
 }
@@ -134,6 +138,10 @@ foreach ($line in (Invoke-Tool "dumpbin /nologo /dependents `"$Exe`"")) {
 if ($deps.Count -eq 0) { Fail 'dumpbin nevypsal zadne zavislosti (vystup se nepodarilo precist)' }
 $runtime = $deps | Where-Object { $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-|concrt|vcomp)' }
 if ($runtime) { Fail "program zavisi na runtime C++: $($runtime -join ', ') (CRT neni staticky)" }
+# Jen DLL systemu: zadna knihovna, ktera by musela lezet vedle programu (napr. apssh-libssh.dll).
+$system32 = Join-Path $env:SystemRoot 'System32'
+$foreign = $deps | Where-Object { -not (Test-Path (Join-Path $system32 $_)) }
+if ($foreign) { Fail "program potrebuje DLL mimo system: $($foreign -join ', ') (libssh ma byt zakompilovana)" }
 Write-Host "zavislosti: $($deps -join ', ')"
 
 # --- 5. zkouska: status s prazdnym profilem ---------------------------------------------------
@@ -143,13 +151,36 @@ $out = Invoke-Tool "`"$Exe`" --profile `"$SmokeProfile`" status"
 $status = $LASTEXITCODE
 $out | ForEach-Object { Write-Host "  | $_" }
 if ($status -ne 0) { Fail "apssh.exe status skoncil kodem $status" }
+# exec bez uctu skonci chybou (255), ale nesmi to byt "sestaven bez SSH".
+$out = Invoke-Tool "`"$Exe`" --profile `"$SmokeProfile`" exec nekdo -- hostname"
+$out | ForEach-Object { Write-Host "  | $_" }
+if (($out -join "`n") -match 'bez SSH') { Fail 'apssh.exe neumi exec (sestaven bez SSH)' }
 Remove-Item -Recurse -Force $SmokeProfile
 
 # --- 6. balik do relay\dist\ ------------------------------------------------------------------
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force $Stage | Out-Null
 Copy-Item $Exe (Join-Path $Stage 'apssh.exe')
+# Licence zakompilovanych knihoven - stejny seznam jako LICENSE_FILES v apssh_relay/downloads.py.
+$licenses = @(
+    @('3rd-party\libssh\COPYING', 'licenses\libssh\COPYING'),
+    @('3rd-party\libssh\BSD', 'licenses\libssh\BSD'),
+    @('3rd-party\libssh\AUTHORS', 'licenses\libssh\AUTHORS'),
+    @('3rd-party\mbedtls\LICENSE', 'licenses\mbedtls\LICENSE'),
+    @('3rd-party\nlohmann_json\LICENSE.MIT', 'licenses\nlohmann_json\LICENSE.MIT'))
+foreach ($pair in $licenses) {
+    $from = Join-Path $Source $pair[0]
+    if (-not (Test-Path $from)) { Fail "ve zdrojich knihovny chybi licence $($pair[0])" }
+    $to = Join-Path $Stage $pair[1]
+    New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
+    Copy-Item $from $to
+}
+# Pozadavky v README.txt (u Linuxu je doplnuje apssh_relay/downloads.py).
+# (Soubor je UTF-8 s BOM, aby Windows PowerShell 5.1 cetl text s diakritikou spravne.)
+$requirements = "Windows 10 nebo 11, x64. Nic dalšího není potřeba: běhový modul C++ a libssh`n" +
+                "jsou v programu zakompilované (jeden soubor apssh.exe)."
 $text = (Get-Content -Raw -Encoding UTF8 $Readme).Replace('{version}', $Version).Replace('{system}', 'Windows x86_64')
+$text = $text.Replace('{requirements}', $requirements)
 $text = $text.Replace('{commit}', $Commit).Replace('{program}', '.\apssh.exe').Replace("`r`n", "`n").Replace("`n", "`r`n")
 [IO.File]::WriteAllText((Join-Path $Stage 'README.txt'), $text, (New-Object Text.UTF8Encoding($true)))
 

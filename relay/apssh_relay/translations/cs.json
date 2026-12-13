@@ -58,9 +58,9 @@
   "home.version_word": "verze",
   "home.library_commit": "commit knihovny",
   "home.field_requires": "Systém",
-  "home.requires_windows": "Windows 10 nebo 11, x64. Běhový modul C++ je přibalený staticky (není potřeba VC++ Redistributable).",
+  "home.requires_windows": "Windows 10 nebo 11, x64. Jeden soubor apssh.exe – běhový modul C++ i libssh jsou zakompilované (není potřeba VC++ Redistributable).",
   "home.requires_linux": "Linux x86_64 s glibc",
-  "home.requires_linux_tail": "nebo novější; libstdc++ a libgcc jsou přibalené staticky.",
+  "home.requires_linux_tail": "nebo novější a systémová knihovna PAM (libpam.so.0); libstdc++, libgcc a libssh jsou v programu zakompilované.",
   "home.no_windows": "Sestavení pro Windows u této verze relay není k dispozici.",
   "home.checksum_hint": "Kontrolní součet staženého souboru (porovnejte s SHA-256 výše – viz upozornění níže):",
   "home.no_builds": "Sestavení programu není u tohoto relay k dispozici. Program si můžete sestavit ze zdrojů (odkazy níže); návod níže platí stejně.",
@@ -99,5 +99,12 @@
   "home.todo_image_sign": "Podpis obrazu kontejneru relay a jeho ověření při startu.",
   "home.todo_image_record": "Záznam ID obrazu a manifestu stažení při každém vydání.",
   "home.todo_reproducible": "Reprodukovatelné sestavení (stejné zdroje → bajtově stejný program, ověřitelné kýmkoli).",
-  "home.throttled": "Příliš mnoho požadavků. Zkuste to za chvíli znovu."
+  "home.throttled": "Příliš mnoho požadavků. Zkuste to za chvíli znovu.",
+  "home.license": "Program obsahuje zakompilovanou knihovnu libssh (LGPL-2.1); můžete si ho sestavit s vlastní verzí libssh ze zdrojů na commitu",
+  "home.license_tail": " – postup a texty licencí jsou v README.txt a ve složce licenses/ v balíčku.",
+  "home.step_exec": "Příkaz na jiném zařízení (listen --allow-exec + exec)",
+  "home.step_exec_text": "Na cíli spusťte příjem s povolenými příkazy, z druhého zařízení příkaz pošlete. Cíl při prvním příkazu chce heslo účtu OS, pod kterým na něm běží listen.",
+  "home.target": "cíl",
+  "home.exec_warning_lead": "Pozor:",
+  "home.exec_warning": "--allow-exec povoluje ostatním zařízením vašeho účtu spouštět na tomto počítači příkazy pod účtem, pod kterým běží listen – po zadání hesla tohoto účtu. Povolení platí, dokud listen běží (nebo do exec --end-access). Bez --allow-exec listen vzdálené příkazy odmítne."
 }

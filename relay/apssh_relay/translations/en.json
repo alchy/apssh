@@ -58,9 +58,9 @@
   "home.version_word": "version",
   "home.library_commit": "library commit",
   "home.field_requires": "System",
-  "home.requires_windows": "Windows 10 or 11, x64. The C++ runtime is linked statically (no VC++ Redistributable needed).",
+  "home.requires_windows": "Windows 10 or 11, x64. A single apssh.exe – the C++ runtime and libssh are compiled in (no VC++ Redistributable needed).",
   "home.requires_linux": "Linux x86_64 with glibc",
-  "home.requires_linux_tail": "or newer; libstdc++ and libgcc are linked statically.",
+  "home.requires_linux_tail": "or newer and the system PAM library (libpam.so.0); libstdc++, libgcc and libssh are compiled in.",
   "home.no_windows": "No Windows build is available with this relay version.",
   "home.checksum_hint": "Checksum of the downloaded file (compare with the SHA-256 above – see the warning below):",
   "home.no_builds": "No program build is available on this relay. You can build the program from source (links below); the guide below applies all the same.",
@@ -99,5 +99,12 @@
   "home.todo_image_sign": "Signing the relay container image and verifying it at start.",
   "home.todo_image_record": "Recording the image ID and download manifest with every release.",
   "home.todo_reproducible": "Reproducible builds (same sources → byte-identical program, verifiable by anyone).",
-  "home.throttled": "Too many requests. Please try again shortly."
+  "home.throttled": "Too many requests. Please try again shortly.",
+  "home.license": "The program contains libssh compiled in (LGPL-2.1); you can build it with your own libssh version from the sources at commit",
+  "home.license_tail": " – the procedure and licence texts are in README.txt and the licenses/ folder in the package.",
+  "home.step_exec": "Command on another device (listen --allow-exec + exec)",
+  "home.step_exec_text": "Start listening with commands allowed on the target and send a command from the other device. On the first command the target asks for the password of the OS account running listen.",
+  "home.target": "target",
+  "home.exec_warning_lead": "Warning:",
+  "home.exec_warning": "--allow-exec lets the other devices of your account run commands on this computer under the account running listen – after entering that account's password. The permission lasts while listen runs (or until exec --end-access). Without --allow-exec listen refuses remote commands."
 }

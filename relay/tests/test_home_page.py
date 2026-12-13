@@ -33,11 +33,18 @@ PROGRAM = b"\x7fELF falesny program apssh"
 WINDOWS_ZIP = b"PK\x03\x04 falesny zip"
 
 
-def _version_header(directory: Path) -> Path:
-    header = directory / "version.h"
+def _library_source(directory: Path) -> Path:
+    """Falesne zdroje knihovny: hlavicka verze a licencni texty cizich knihoven."""
+    source = directory / "ithaca-lib"
+    header = source / "include" / "ithaca" / "core" / "version.h"
+    header.parent.mkdir(parents=True)
     header.write_text("#define ITHACA_LIB_VERSION_MAJOR 0\n#define ITHACA_LIB_VERSION_MINOR 1\n"
                       "#define ITHACA_LIB_VERSION_PATCH 0\n", encoding="utf-8")
-    return header
+    for relative, _ in downloads.LICENSE_FILES:
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f"licence {relative}\n".encode())
+    return source
 
 
 def _windows_dist(directory: Path, commit: str = COMMIT, data: bytes = WINDOWS_ZIP) -> Path:
@@ -52,12 +59,13 @@ def _windows_dist(directory: Path, commit: str = COMMIT, data: bytes = WINDOWS_Z
     return dist
 
 
-def _package(tmp_path: Path, dist: Path | None) -> tuple[Path, dict]:
+def _package(tmp_path: Path, dist: Path | None, source: Path | None = None) -> tuple[Path, dict]:
     program = tmp_path / "apssh"
     program.write_bytes(PROGRAM)
     out = tmp_path / "download"
     manifest = downloads.package(out, program, RELAY_ROOT / "deploy" / "client-readme.txt",
-                                 _version_header(tmp_path), COMMIT, "2.34", dist, arch="x86_64", now=START)
+                                 source or _library_source(tmp_path), COMMIT, "2.34", dist, arch="x86_64",
+                                 now=START)
     return out, manifest
 
 
@@ -100,12 +108,17 @@ def test_package_builds_linux_archive_and_takes_windows(tmp_path):
                      "glibc": "2.34"}
     with tarfile.open(out / linux["file"]) as archive:
         members = {member.name: member for member in archive.getmembers()}
-        assert sorted(members) == ["apssh-0.1.0-f6004a6-linux-x86_64/README.txt",
-                                   "apssh-0.1.0-f6004a6-linux-x86_64/apssh"]
+        stem = "apssh-0.1.0-f6004a6-linux-x86_64"
+        assert sorted(members) == sorted([f"{stem}/README.txt", f"{stem}/apssh"]
+                                         + [f"{stem}/{target}" for _, target in downloads.LICENSE_FILES])
+        assert archive.extractfile(f"{stem}/licenses/libssh/COPYING").read() == b"licence 3rd-party/libssh/COPYING\n"
         program = members["apssh-0.1.0-f6004a6-linux-x86_64/apssh"]
         assert program.mode == 0o755 and archive.extractfile(program).read() == PROGRAM
         readme = archive.extractfile("apssh-0.1.0-f6004a6-linux-x86_64/README.txt").read().decode()
     assert COMMIT in readme and "./apssh status" in readme and "{" not in readme
+    assert "glibc 2.34" in readme and "libpam.so.0" in readme
+    assert "./apssh listen --allow-exec" in readme and "./apssh exec <jméno-zařízení> -- hostname" in readme
+    assert "libssh (LGPL-2.1" in readme and f"git checkout {COMMIT}" in readme
     assert json.loads((out / "manifest.json").read_text(encoding="utf-8")) == manifest
 
 
@@ -119,6 +132,13 @@ def test_package_refuses_damaged_windows_build(tmp_path):
     next(dist.glob("*.zip")).write_bytes(b"jiny obsah")
     with pytest.raises(downloads.PackageError, match="SHA-256"):
         _package(tmp_path, dist)
+
+
+def test_package_refuses_missing_license(tmp_path):
+    source = _library_source(tmp_path)
+    (source / "3rd-party" / "libssh" / "COPYING").unlink()
+    with pytest.raises(downloads.PackageError, match="licence"):
+        _package(tmp_path, None, source)
 
 
 def test_package_without_windows(tmp_path):
@@ -161,6 +181,9 @@ async def test_home_page(site):
     assert f"./apssh --relay {HOST} --name notebook device-add &lt;e-mail&gt;" in text
     assert "./apssh approve" in text and ".\\apssh.exe listen" in text
     assert "./apssh connect pracovna --size 1048576" in text
+    assert ".\\apssh.exe listen --allow-exec" in text and "./apssh exec pracovna -- hostname" in text
+    assert "povoluje ostatním zařízením vašeho účtu spouštět" in text
+    assert "zakompilovanou knihovnu libssh (LGPL-2.1)" in text and "libpam.so.0" in text
     assert "glibc 2.34" in text
     assert "chrání jen proti poškození při přenosu, ne proti podvrhu" in text
     assert "TODO / co ještě chybí" in text and "ssh-keygen -Y verify" in text

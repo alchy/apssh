@@ -86,6 +86,7 @@ footer { text-align: center; margin: 1.5rem 0 2rem; }
     </div>
     {% endfor %}
     {% if not windows %}<p class="notice">{{ t("home.no_windows") }}</p>{% endif %}
+    <p class="muted">{{ t("home.license") }} <a href="{{ program_url }}"><code>{{ library_commit_short }}</code></a>{{ t("home.license_tail") }}</p>
     <p class="label">{{ t("home.checksum_hint") }}</p>
     <div class="pair">
       <div><p class="label">PowerShell</p><pre>Get-FileHash .\{{ win }} -Algorithm SHA256</pre></div>
@@ -147,6 +148,17 @@ cd {{ lin_dir }}
         <div><p class="label">PowerShell – notebook</p><pre>.\apssh.exe connect pracovna --size 1048576</pre></div>
         <div><p class="label">shell – notebook</p><pre>./apssh connect pracovna --size 1048576</pre></div>
       </div>
+    </li>
+    <li>
+      <h3>{{ t("home.step_exec") }}</h3>
+      <p>{{ t("home.step_exec_text") }}</p>
+      <div class="pair">
+        <div><p class="label">PowerShell – pracovna ({{ t("home.target") }})</p><pre>.\apssh.exe listen --allow-exec</pre></div>
+        <div><p class="label">shell – pracovna ({{ t("home.target") }})</p><pre>./apssh listen --allow-exec</pre></div>
+        <div><p class="label">PowerShell – notebook</p><pre>.\apssh.exe exec pracovna -- hostname</pre></div>
+        <div><p class="label">shell – notebook</p><pre>./apssh exec pracovna -- hostname</pre></div>
+      </div>
+      <p class="notice"><strong>{{ t("home.exec_warning_lead") }}</strong> {{ t("home.exec_warning") }}</p>
     </li>
   </ol>
   <p class="muted">{{ t("home.profile_note") }}</p>

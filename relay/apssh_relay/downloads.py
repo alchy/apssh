@@ -1,7 +1,7 @@
 """Programy ke stazeni pribalene v obrazu relay: manifest, jeho cteni a sestaveni pri stavbe obrazu.
 
 @component relay
-@purpose Nacte a overi manifest stazeni (jmena, velikosti, SHA-256); pri stavbe obrazu zabali program a prevezme sestaveni pro Windows z dist/.
+@purpose Nacte a overi manifest stazeni (jmena, velikosti, SHA-256); pri stavbe obrazu zabali program a prevezme sestaveni pro Windows z dist/; licence zakompilovanych knihoven.
 @depends -
 
 Modul je zamerne jen nad standardni knihovnou a bez relativnich importu: stage 1 obrazu
@@ -142,9 +142,39 @@ def library_version(header: Path) -> str:
     return ".".join(parts)
 
 
-def readme_text(template: str, *, version: str, system_label: str, commit: str, program: str) -> str:
+#: Licencni texty cizich knihoven zakompilovanych v programu: (cesta ve zdrojich knihovny, cesta v baliku).
+#: libssh (LGPL-2.1) je v programu staticky - balik nese jeji licenci a README.txt postup, jak si
+#: program sestavit s vlastni verzi libssh. Stejny seznam ma deploy/build-windows-client.ps1.
+LICENSE_FILES = (
+    ("3rd-party/libssh/COPYING", "licenses/libssh/COPYING"),
+    ("3rd-party/libssh/BSD", "licenses/libssh/BSD"),
+    ("3rd-party/libssh/AUTHORS", "licenses/libssh/AUTHORS"),
+    ("3rd-party/mbedtls/LICENSE", "licenses/mbedtls/LICENSE"),
+    ("3rd-party/nlohmann_json/LICENSE.MIT", "licenses/nlohmann_json/LICENSE.MIT"),
+)
+
+
+def license_files(library_source: Path) -> list[tuple[str, bytes]]:
+    """Licencni texty ze zdroju knihovny; chybejici = chyba stavby (balik bez licence nesmi vzniknout)."""
+    files = []
+    for source, target in LICENSE_FILES:
+        path = Path(library_source) / source
+        if not path.is_file():
+            raise PackageError(f"ve zdrojich knihovny chybi licence {source}")
+        files.append((target, path.read_bytes()))
+    return files
+
+
+def readme_text(template: str, *, version: str, system_label: str, commit: str, program: str,
+                requirements: str) -> str:
     return (template.replace("{version}", version).replace("{system}", system_label)
-            .replace("{commit}", commit).replace("{program}", program))
+            .replace("{commit}", commit).replace("{program}", program).replace("{requirements}", requirements))
+
+
+def linux_requirements(glibc: str) -> str:
+    return (f"Linux s glibc {glibc} nebo novější a se systémovou knihovnou PAM\n"
+            "(libpam.so.0 – v běžných distribucích je; ověřuje heslo účtu u exec).\n"
+            "libstdc++, libgcc a libssh jsou v programu zakompilované.")
 
 
 def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes, mode: int, mtime: int) -> None:
@@ -157,15 +187,18 @@ def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes, mode: int, mtim
     archive.addfile(info, io.BytesIO(data))
 
 
-def package_linux(out: Path, program: Path, readme: str, *, version: str, commit: str, arch: str,
-                  mtime: int) -> str:
-    """tar.gz: slozka apssh-<verze>-<commit7>-linux-<arch>/ s programem a README.txt; vrat jmeno."""
+def package_linux(out: Path, program: Path, readme: str, licenses: list[tuple[str, bytes]], *, version: str,
+                  commit: str, arch: str, glibc: str, mtime: int) -> str:
+    """tar.gz: slozka apssh-<verze>-<commit7>-linux-<arch>/ s jedinym programem, README.txt a licencemi."""
     stem = f"apssh-{version}-{commit[:7]}-linux-{arch}"
     name = f"{stem}.tar.gz"
-    text = readme_text(readme, version=version, system_label=f"Linux {arch}", commit=commit, program="./apssh")
+    text = readme_text(readme, version=version, system_label=f"Linux {arch}", commit=commit, program="./apssh",
+                       requirements=linux_requirements(glibc))
     with tarfile.open(out / name, "w:gz", format=tarfile.PAX_FORMAT) as archive:
         _add_bytes(archive, f"{stem}/apssh", Path(program).read_bytes(), 0o755, mtime)
         _add_bytes(archive, f"{stem}/README.txt", text.encode("utf-8"), 0o644, mtime)
+        for target, data in licenses:
+            _add_bytes(archive, f"{stem}/{target}", data, 0o644, mtime)
     return name
 
 
@@ -194,7 +227,7 @@ def take_windows(dist: Path, out: Path, commit: str) -> dict | None:
             "built_at": str(info.get("built_at", "")), "glibc": ""}
 
 
-def package(out: Path, program: Path, readme_template: Path, version_header: Path, commit: str,
+def package(out: Path, program: Path, readme_template: Path, library_source: Path, commit: str,
             glibc: str, dist: Path | None, arch: str | None = None, now: int | None = None) -> dict:
     """Cela slozka stazeni: program pro Linux, prevzate sestaveni pro Windows, manifest."""
     if not _COMMIT.fullmatch(commit):
@@ -204,7 +237,8 @@ def package(out: Path, program: Path, readme_template: Path, version_header: Pat
     arch = arch or {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine())
     if f"linux-{arch}" not in SYSTEMS:
         raise PackageError(f"nezname procesorove architektury: {arch}")
-    version = library_version(version_header)
+    version = library_version(Path(library_source) / "include" / "ithaca" / "core" / "version.h")
+    licenses = license_files(library_source)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     template = Path(readme_template).read_text(encoding="utf-8")
@@ -212,7 +246,8 @@ def package(out: Path, program: Path, readme_template: Path, version_header: Pat
     windows = take_windows(dist, out, commit) if dist is not None else None
     if windows is not None:
         files.append(windows)
-    name = package_linux(out, program, template, version=version, commit=commit, arch=arch, mtime=now)
+    name = package_linux(out, program, template, licenses, version=version, commit=commit, arch=arch,
+                         glibc=glibc, mtime=now)
     files.append({"file": name, "system": f"linux-{arch}", "size": (out / name).stat().st_size,
                   "sha256": sha256_of(out / name), "library_commit": commit, "version": version,
                   "built_at": built_at, "glibc": glibc})
@@ -228,13 +263,13 @@ def main(argv: list[str] | None = None) -> int:
     pack.add_argument("--out", type=Path, required=True)
     pack.add_argument("--program", type=Path, required=True)
     pack.add_argument("--readme", type=Path, required=True)
-    pack.add_argument("--version-header", type=Path, required=True)
+    pack.add_argument("--library-source", type=Path, required=True)
     pack.add_argument("--library-commit", required=True)
     pack.add_argument("--glibc", required=True)
     pack.add_argument("--dist", type=Path)
     arguments = parser.parse_args(argv)
     try:
-        manifest = package(arguments.out, arguments.program, arguments.readme, arguments.version_header,
+        manifest = package(arguments.out, arguments.program, arguments.readme, arguments.library_source,
                            arguments.library_commit, arguments.glibc, arguments.dist)
     except PackageError as error:
         print(f"CHYBA: {error}", file=sys.stderr)
