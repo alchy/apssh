@@ -176,10 +176,11 @@ podruhé.
     nastane dřív, než je znám realm (veřejné API `compat`, chybný handshake, neznámý realm);
   - **auditní stopa realmu** – jedna událost na řádek: `connect`, `disconnect`, `register`,
     `account_created`, `account_reset`, `device_add`, `device_added`, `session_open`,
-    `session_close`, `admin_login`, `admin_logout`, `write` (změna správcem); pole `kind`, `time`
-    (UTC), `device_id`, `user_id`, `client_address`, `node`, `outcome`;
+    `session_close`, `admin_login`, `admin_logout`, `write` (změna správcem); kanál `apssh.audit`, pole
+    `event`, `realm`, `node`, `device_id`, `user_id`, `client_address`, `outcome` (přesně podle
+    katalogu `apssh-log-events.md`), čas přidává logger;
     **je-li znám realm, jde událost do auditu a nikam jinam**; retence 30 dní;
-  - nikdy tajemství, tokeny, kódy ani klíče; e-mail zkráceně; délka hodnoty max. 256 znaků.
+  - nikdy tajemství, tokeny, kódy ani klíče; e-mail zkráceně; délka textové hodnoty max. 64 znaků.
   - Úložiště: audit v Redis Streams po dnech (`audit:{realm}:RRRR-MM-DD`, TTL 30 dní) –
     uzly jsou bezstavové a konzole čte jedno místo; provozní log jde i do omezeného streamu
     (posledních N řádků na uzel).
@@ -535,4 +536,4 @@ ani se připojit k počítači. Každý nový krok se proti této zásadě kontr
 
 | # | Otázka | Stav / návrh |
 |---|---|---|
-| O7 | **Externí bezpečnostní posouzení** protokolu (L2, L4, MLS) a průběžný fuzzing (OSS-Fuzz / libFuzzer). | rozhodne se později, před vydáním |
+| O7 | **Externí bezpečnostní posouzení** protokolu (L2, L4, MLS) a průběžný fuzzing (OSS-Fuzz / libFuzzer). K posouzení i: vlastní obalení tajemství vs. HPKE (RFC 9180). | rozhodne se později, před vydáním |
