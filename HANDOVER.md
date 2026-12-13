@@ -162,12 +162,11 @@ ručně zadaná adresa, samoměřený keepalive, zkoušky oběma směry), první
 `tools/nat/` (Windows za NATem ↔ Linux na veřejné adrese oběma směry bez relay); **M1d, M1e
 nezačato**. Totéž v obrázku: `docs/architektura.html`, část 6, „Stav stavby“.
 
-**Rozpory, které ověř dřív, než na ně spolehneš:** README knihovny říká, že síťové komponenty
-(`net`, TLS, `apssh_transport`, `apssh_connection`) na Linuxu nikdo nepřekládal a Linux prošel
-naposled před `DeviceSession` (134/134) – živá zkouška `apssh-probe` z Linuxu to ale předpokládá;
-sadu `ctest -R "test_net_|test_apssh_transport|test_apssh_network"` na Linuxu pusť a README
-oprav. `relay/README.md` (Co chybí) uvádí jednotky systemd jako nenainstalované – srovnej se
-stavem serveru.
+**Ověřeno na Linuxu (2026-12-13, Rocky Linux 10, GCC 14):** celá sada knihovny 142/142 včetně
+síťových komponent (`net`, TLS, `apssh_transport`, `apssh_connection`), síťové testy 40× za sebou
+na jednom jádře a živá zkouška `apssh-probe` proti relay (certifikát ověřený soubory CA distribuce).
+Jednotky systemd pro relay a Redis jsou na zkušebním serveru nainstalované a zapnuté.
+README knihovny může u stavu Linuxu zaostávat – platí tento odstavec.
 
 ## 7. Jak ověřit
 
