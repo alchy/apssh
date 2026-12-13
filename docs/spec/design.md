@@ -205,7 +205,7 @@ podruhé.
   - **server** – jen přijímá spojení (SSH server, shell a příkazy pod účtem z hesla, obrazovka
     a vstup);
   - **obojí** (výchozí pro počítač).
-  Role je v `device.json` (`role`: `client` · `server` · `both`) a zařízení ji hlásí relay
+  Role je v `apssh.device.json` (`role`: `client` · `server` · `both`) a zařízení ji hlásí relay
   v `hello`; příchozí spojení relay předá jen zařízení s rolí `server` nebo `both`. apssh běží
   **jen v přihlášené relaci uživatele** (B4). Jedno řídicí spojení na zařízení, jedna identita,
   jedna registrace.
@@ -477,7 +477,7 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     zatím **softwarovým klíčem za portem čipu** (stejný port jako falešný čip v testech, ve vydané
     aplikaci vypnutý); jen příkazová řádka. Spike S11 (čip) běží souběžně.
     **Zkušební sestavy M1a:** (1) Windows – relay – **tentýž Windows s druhým profilem**
-    (`APSSH_CONFIG_DIR`, A2); (2) Windows – relay – **Linux** v terminálovém režimu; relay místně
+    (`ITHACA_CONFIG_DIR`, A2); (2) Windows – relay – **Linux** v terminálovém režimu; relay místně
     (localhost, různé porty) i na zkušebním serveru. Na Linuxu bez čipu zůstává softwarový klíč
     (soubor `0600` v profilu) – zařízení se tak hlásí jako „bez čipu“ v `device_info`.
   - **M1b:** interaktivní shell, sftp, tunely, `apssh call` (`ssh`, `git`, VS Code),
@@ -485,7 +485,8 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     a Windows, přepis.
     **Zkušební scénář tunelů:** webový server na stroji s veřejnou adresou (Linux, terminálový
     režim) předává požadavky službě na počítači doma za NATem – `nginx` → místní port → tunel
-    `-L` v apssh → služba doma; program v Pythonu nad knihovnou tunel drží a po výpadku obnoví. Heslo se zadá
+    `-L` v apssh → služba doma; program v Pythonu nad knihovnou tunel drží a po výpadku obnoví. **Konfigurace
+    služby je JSON** (`apssh.json`, `io::LayeredConfig` z `ithaca-lib`, A2) – žádný nový formát. Heslo se zadá
     při ručním startu programu a drží se jen v paměti (B2).
   - **M1c – přímá cesta:** hole punching (A3 cesta 5) – přímé spojení přes NAT, vždy s pádem
     na relay; relay dostane port UDP pro zjištění veřejné adresy. Spike S8 před ním.

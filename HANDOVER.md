@@ -38,7 +38,7 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
 
 - **Komunikace a dokumentace česky** s diakritikou; **identifikátory anglicky**, celá slova;
   komentáře v kódu česky **bez** diakritiky.
-- **Názvy polí vždy celými slovy** – CBOR, JSON, `device.json`, klíče v Redisu (`version`, ne `v`).
+- **Názvy polí vždy celými slovy** – CBOR, JSON, `apssh.device.json`, klíče v Redisu (`version`, ne `v`).
 - Každý zdrojový soubor má hlavičku `@component`, `@purpose`, `@depends`; lint
   `python3 tools/codemap.py --root . --lint --layers docs/layers.json` musí být čistý; nové
   komponenty zapiš do `docs/layers.json`.
@@ -50,6 +50,9 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
 - **Zásada E:** napadený relay nesmí nic zmoci (jen dostupnost a metadata). Každý krok proti ní
   zkontroluj.
 - Udržuj to **jednoduché** – žádné mechanismy navíc, které zadání nechce.
+- **Nejdřív se podívej, co `ithaca-lib` už má** (A2, tabulka): `Result`, JSON / CBOR,
+  `LayeredConfig`, složka konfigurace, `ithaca::log`, `tasks`, `process`. Nové závislosti
+  a vlastní náhrady hotových komponent jen s důvodem zapsaným v zadání.
 - Když stavba ukáže, že zadání je špatně: navrhni opravu, nech ji uživatele rozhodnout a zapiš
   ji do zadání (platný stav, žádný deník rozhodnutí).
 
@@ -130,7 +133,7 @@ s nimi.
   knihovny zatím **nebyl ověřený** (HANDOVER knihovny) – počítej s opravami.
 - Relay běží v Linuxu (rootless podman) – lokálně stačí kontejner nebo WSL.
 - **Zkoušky protokolu:** tento Windows ↔ relay ↔ tentýž Windows s druhým profilem
-  (`APSSH_CONFIG_DIR`) a Windows ↔ relay ↔ Linux v terminálovém režimu (zkušební server).
+  (`ITHACA_CONFIG_DIR`) a Windows ↔ relay ↔ Linux v terminálovém režimu (zkušební server).
 - Repozitáře jsou veřejné: v kódu, testech a dokumentaci jen zástupná jména
   (`relay.example.org`, `tomas@firma.cz`, `PC-pracovna`), žádné skutečné adresy ani e-maily.
 
