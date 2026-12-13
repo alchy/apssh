@@ -195,8 +195,8 @@ podruhé.
   pojmenovaná roura s ACL účtu, macOS unixový soket `0600` v profilu). SSH klíč hostitele je
   softwarový klíč v profilu – pravost už prokázal apssh obal, proto `apssh ssh-config` vygeneruje
   blok s `HostKeyAlias <device_id>` a `StrictHostKeyChecking no` pro tento alias; jméno uživatele
-  v SSH se ignoruje (vždy účet, pod kterým apssh běží). Doporučený `ControlMaster` – VS Code pak
-  chce heslo jednou.
+  v SSH se ignoruje (vždy účet, pod kterým apssh běží). Heslo se v SSH nezadává (ověření `none`) – řeší ho
+  **odemčení cíle** v apssh (B2); `ControlMaster` není potřeba (klient OpenSSH pro Windows ho neumí).
 - Vzdálený přístup **jen mezi vlastními zařízeními uživatele** (kontakty k němu nemají přístup,
   pokud to politika výslovně nepovolí – výchozí ne).
 - **Vestavěný chat** (část C) – volitelný, výchozí vypnutý.
@@ -214,8 +214,19 @@ podruhé.
   (Windows výchozí 10 pokusů), takže cizí zařízení účet v OS nezamkne. **Žádná záložní cesta** – účet bez hesla
   (např. jen PIN Windows Hello, Microsoft účet bez hesla, Entra bez hesla) se nepřipojí; info blok
   na to upozorní. Spike S1 ověří místní, Microsoft i Entra účty.
-- **Heslo při každém spojení:** každé spojení (shell, příkaz, sftp, tunel, i z `ssh` / `git` /
-  `rsync` / VS Code přes `apssh call`) chce heslo znovu; volající si ho nepamatuje.
+- **Odemčení cíle – heslo jednou, trvá do odvolání:** při prvním spojení se volající zeptá
+  uživatele na heslo (dialog apssh; v příkazové řádce dotaz z `apssh`, ne z `ssh`), pošle ho
+  **uvnitř apssh obalu** a cíl ho ověří přes OS. Cíl si pak **v paměti** zapíše **povolení pro toto
+  volající zařízení** (zařízení se při každém spojení prokazuje čipem v apssh obalu). Další
+  spojení téhož zařízení (shell, příkaz, sftp, tunel, i z `ssh` / `git` / `rsync` / VS Code přes
+  `apssh call`) heslo nechtějí; SSH běží s ověřením `none`.
+  - **Povolení ukončuje uživatel, který se připojuje** (tlačítko Odpojit na volajícím – pošle
+    cíli „konec“ uvnitř apssh obalu a zavře spojení). **Jinak trvá do odvolání** – bez časové
+    meze, nezávisle na nečinnosti, zamčení volajícího ani jeho odpojení od relay.
+  - Odvolat ho jde i na cíli (stav · Odpojit, B5). Povolení se nikam neukládá: konec apssh na
+    cíli (odhlášení, restart) ho ruší. Volající si heslo nepamatuje.
+  - Relay povolení nevidí, nevyrobí ani neprodlouží (váže se na podpis čipu uvnitř šifry od
+    konce ke konci).
 - **TOTP z telefonu jen tam, kde se mění důvěra:** registrace, přidání zařízení a nová adresa
   (přes relay).
 - **Profil:** shell, příkazy, sftp, `-L`, `-D` zapnuto; `-R`, `-A`, ukládání přepisů vypnuto;
@@ -405,7 +416,7 @@ Apache-2.0. Repo je veřejné → zástupná jména serveru.
 
 ## D3. Spiky
 
-S1 heslo účtu OS v keyboard-interactive u ssh/git/VS Code; místní, Microsoft a Entra účty; `ODRecord` · S4 libssh + mbedTLS · S6 apssh obal
+S1 heslo účtu OS (odemčení cíle uvnitř apssh obalu, SSH `none` u ssh/git/VS Code); místní, Microsoft a Entra účty; `ODRecord` · S4 libssh + mbedTLS · S6 apssh obal
 (zlaté vektory, fuzzing) · S7 WebSocket přes nginx a **přes zásobník OS** (WinHTTP, `NSURLSession`: zpoždění malých rámců, propustnost, výpadek, přihlášení k proxy – před M1b, A3) · S9 Windows libssh + ConPTY + **sftp server na Windows** (cesty `/C:/…`, UTF-8↔UTF-16, atributy) · S10 okno ithaca-lib
 na Windows · S11 identita v čipu, offload; oprávnění macOS (TCC, odmítnutí odpovědnosti u podprocesů) · S13 latence obrazu · S14 vstup · S15 zvuk · S16 služba
 a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v čipu (podpis hashe handshaku) ·
@@ -454,7 +465,7 @@ ani se připojit k počítači. Každý nový krok se proti této zásadě kontr
 | **Útočník v LAN** | šifrovaný provoz, ohlášení (dočasné id, jméno) | podvrhnout se do párování, rušit | PAKE s kódem na obou zařízeních, měnící se identifikátory | DoS v LAN |
 | **Pozorovatel sítě / inspekce TLS** | jméno relay (SNI), velikosti, časy | nic víc | dvě vnitřní šifry (obal relay, apssh obal) | analýza provozu (kdy a kolik) |
 | **Ukradený počítač** (vypnutý / zamčený) | nic | nic bez přihlášení do OS | šifrování disku OS (FileVault / BitLocker – doporučit), klíč v čipu | **v MVP bez odvolání:** kdo se do OS přihlásí, má uživatelský klíč – trvalé riziko účtu do rotace (po MVP) |
-| **Ukradený počítač** (přihlášený) | data relací a chatu v něm, tajemství v paměti (offline doba) | spojit se s vlastními zařízeními uživatele; podepsat vlastní seznam | heslo účtu OS na cíli | **v MVP trvalé riziko účtu** (odebrání a rotace po MVP) |
+| **Ukradený počítač** (přihlášený) | data relací a chatu v něm, tajemství v paměti (offline doba) | spojit se s vlastními zařízeními uživatele; podepsat vlastní seznam | heslo účtu OS na cíli – **ne u cílů, které má počítač právě odemčené** (povolení trvá do odvolání, B2) | **v MVP trvalé riziko účtu** (odebrání a rotace po MVP); odemčené cíle jsou přístupné bez hesla, dokud povolení někdo neodvolá |
 | **Ukradený telefon** (odemčený) | chat, TOTP | číst chat, potvrzovat 2FA | telefon nepřidá zařízení, nemá uživatelský klíč ani tajemství vzdáleného přístupu | chat (odvolání po MVP) |
 | **Ukradený telefon + počítač** | vše daného uživatele | vše, co uživatel (hesla OS jen se znalostí) | heslo účtu OS na cílech | v MVP trvale (odebrání po MVP) |
 | **Malware v počítači** (práva uživatele) | vše, co uživatel | vše, co uživatel | mimo rozsah apssh (ochrana koncového zařízení) | plný přístup uživatele |
