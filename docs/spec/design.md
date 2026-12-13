@@ -11,7 +11,7 @@ Stav: 2026-12-13. Část A (protokol) je v `ithaca-lib`; tady část S (server `
 Technická specifikace níže i v `ithaca-lib` se smí **libovolně přepracovat**, pokud drží tyto
 zákony. Každý návrh a každý krok stavby se proti nim kontroluje.
 
-1. **Spojit dvě zařízení** – odkudkoli, i přes nepřátelskou síť (443, proxy).
+1. **Spojit dvě zařízení** – odkudkoli.
 2. **Prostředníkovi nevěříme.** Relay je vždy nedůvěryhodný; důvěru nenese nic, co vymáhá
    nebo podepisuje jen on.
 3. **Tři kanály, každý se svou úlohou:**
@@ -22,6 +22,8 @@ zákony. Každý návrh a každý krok stavby se proti nim kontroluje.
 4. **Silná kryptografie**, obtížně napadnutelné.
 5. **TOTP při párování k relay** (registrace, přidání zařízení).
 6. **Prokázání identity zařízení** (klíč v čipu).
+7. **Provoz přes běžné HTTP/S** a **použitelnost v sítích s proxy** – na drátě skutečné HTTPS /
+   WebSocket na 443, nic, co by běžná síť nebo firemní proxy nepustila.
 
 ## 0.1 Dvě nezávislé vrstvy
 
