@@ -406,7 +406,7 @@ Apache-2.0. Repo je veřejné → zástupná jména serveru.
 ## D3. Spiky
 
 S1 heslo účtu OS v keyboard-interactive u ssh/git/VS Code; místní, Microsoft a Entra účty; `ODRecord` · S4 libssh + mbedTLS · S6 apssh obal
-(zlaté vektory, fuzzing) · S7 WebSocket přes nginx · S9 Windows libssh + ConPTY + **sftp server na Windows** (cesty `/C:/…`, UTF-8↔UTF-16, atributy) · S10 okno ithaca-lib
+(zlaté vektory, fuzzing) · S7 WebSocket přes nginx a **přes zásobník OS** (WinHTTP, `NSURLSession`: zpoždění malých rámců, propustnost, výpadek, přihlášení k proxy – před M1b, A3) · S9 Windows libssh + ConPTY + **sftp server na Windows** (cesty `/C:/…`, UTF-8↔UTF-16, atributy) · S10 okno ithaca-lib
 na Windows · S11 identita v čipu, offload; oprávnění macOS (TCC, odmítnutí odpovědnosti u podprocesů) · S13 latence obrazu · S14 vstup · S15 zvuk · S16 služba
 a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v čipu (podpis hashe handshaku) ·
 **S21 škálování relay: Redis cluster, pub/sub mezi uzly, směrování druhé nohy, perzistence AOF** ·
