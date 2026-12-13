@@ -17,6 +17,15 @@ Dotazem se serverům STUN ukáže veřejná adresa stroje.
 Vysílá zkušební pakety na protějšek a počítá, co přišlo zpět. Spouští se na obou stranách
 zhruba současně. Strana na veřejné adrese míří na **vnější** port zjištěný `stun_probe.py`.
 
+## `lifetime_probe.py`
+
+Jak dlouho NAT drží UDP mapování bez provozu (podle toho se volí interval udržovacích paketů).
+Strana za NATem si stranu na veřejné adrese pustí sama přes zadaný příkaz (např. ssh):
+
+```
+python lifetime_probe.py relay.example.org 47475 "ssh uzivatel@relay.example.org python3 apssh/tools/nat/lifetime_probe.py serve 47475"
+```
+
 ## Postup
 
 1. Za NATem: `python stun_probe.py 47474` → vnější port `P`.
