@@ -126,7 +126,7 @@ podruhé.
     `NoNewPrivileges`; `RestrictSUIDSGID=yes`, `Delegate=yes`; `--cgroup-manager cgroupfs`;
     restart při chybě po 5 s, `TimeoutStopSec=30`, `ExecStopPost podman rm -f`;
     `SuccessExitStatus=143`.
-  - **Tajemství (CFG):** klíč služby, klíč pro podpis tokenů, heslo SMTP, tajná hlavička proxy,
+  - **Tajemství (CFG):** klíč služby, heslo SMTP, tajná hlavička proxy,
     heslo Redisu, klíč pro šifrování TOTP – jen v env souborech `0600` účtu (povinné, bez `-`), do kontejneru **jménem**
     (`--env NAME`); nikdy na příkazové řádce, v obrazu ani v gitu; chybějící proměnná = start
     selže s jejím jménem.
