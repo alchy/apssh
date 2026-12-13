@@ -1,0 +1,116 @@
+"""Slozeni relay: kontext, aplikace aiohttp (API + WebSocket, konzole) a beh uzlu.
+
+@component relay
+@purpose Postavi kontext a obe aplikace, zalozi realmy, spusti sweeper a nasloucha na dvou portech.
+@depends -
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import signal
+
+import redis.asyncio as redis_asyncio
+from aiohttp import web
+
+from . import control, expiry, leg, public_api, registration_page
+from .admin_console import create_console_app
+from .clock import Clock
+from .config import RelayConfig
+from .context import RELAY, RelayContext, Timing
+from .core import load_core
+from .core_api import RelayCore
+from .events import EventLog
+from .mailer import Mailer, SmtpMailer
+from .secret_box import SecretBox
+from .store import Store
+
+
+def build_context(config: RelayConfig, core: RelayCore, redis, mailer: Mailer, *, clock=None,
+                  timing: Timing | None = None, stdout=None, stderr=None) -> RelayContext:
+    clock = clock or Clock()
+    events = EventLog(core.log, clock, redis, node=config.node,
+                      retention_days=int(config["audit.retention_days"]),
+                      stream_lines=int(config["log.stream_lines"]), level=str(config["log.level"]),
+                      stdout=stdout, stderr=stderr)
+    return RelayContext(config=config, core=core, store=Store(redis), events=events, mailer=mailer,
+                        clock=clock, secret_box=SecretBox(config.secrets.totp_key),
+                        timing=timing or Timing())
+
+
+def create_relay_app(ctx: RelayContext) -> web.Application:
+    """Verejna strana uzlu (za nginx): API, ridici spojeni, datova noha, registracni stranka."""
+    app = web.Application(middlewares=[public_api.proxy_guard], client_max_size=64 * 1024)
+    app[RELAY] = ctx
+    app[leg.LEG_BROKER] = leg.LegBroker()
+    app.router.add_get("/healthz", public_api.healthz)
+    app.router.add_get("/apssh/v1/compat", public_api.compat)
+    app.router.add_get("/apssh/v1/realms", public_api.realms)
+    app.router.add_get("/apssh/v1/control", control.control_handler)
+    app.router.add_get("/apssh/v1/leg/{node}", leg.leg_handler)
+    app.router.add_get("/reg/{token}", registration_page.registration_get)
+    app.router.add_post("/reg/{token}", registration_page.registration_post)
+    return app
+
+
+async def prepare(ctx: RelayContext) -> None:
+    """Start uzlu: realmy z konfigurace (hodnoty ze spravy zustanou) a `relay_started`."""
+    await ctx.store.init_realms(ctx.config.realms)
+    await ctx.events.relay("relay_started", relay_version=ctx.config.relay_version)
+
+
+def redis_client(config: RelayConfig):
+    """Klient Redisu: unixovy soket (vychozi) nebo URL; ACL uzivatel a heslo z prostredi."""
+    options = {"username": str(config["redis.username"]) or None,
+               "password": config.secrets.redis_password or None}
+    if config["redis.url"]:
+        return redis_asyncio.Redis.from_url(str(config["redis.url"]), **options)
+    return redis_asyncio.Redis(unix_socket_path=str(config["redis.socket"]), **options)
+
+
+def _host_port(text: str) -> tuple[str, int]:
+    host, _, port = text.rpartition(":")
+    return host, int(port)
+
+
+async def _sweeper(ctx: RelayContext) -> None:
+    while True:
+        await asyncio.sleep(ctx.timing.sweep_interval_seconds)
+        with contextlib.suppress(Exception):
+            await expiry.sweep(ctx)
+
+
+async def serve(config: RelayConfig) -> None:
+    """Beh uzlu az do SIGTERM / SIGINT."""
+    core = load_core(config.secrets.service_key)
+    mailer = SmtpMailer(str(config["smtp.host"]), int(config["smtp.port"]),
+                        starttls=bool(config["smtp.starttls"]), username=str(config["smtp.username"]),
+                        password=config.secrets.smtp_password, sender=str(config["smtp.sender"]),
+                        timeout_seconds=int(config["smtp.timeout_seconds"]))
+    ctx = build_context(config, core, redis_client(config), mailer)
+    await prepare(ctx)
+
+    runners = []
+    for application, listen in ((create_relay_app(ctx), config["listen"]),
+                                (create_console_app(ctx), config["console.listen"])):
+        runner = web.AppRunner(application, access_log=None)
+        await runner.setup()
+        host, port = _host_port(str(listen))
+        await web.TCPSite(runner, host, port).start()
+        runners.append(runner)
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sign in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(NotImplementedError):
+            loop.add_signal_handler(sign, stop.set)
+    sweeper = asyncio.create_task(_sweeper(ctx))
+    try:
+        await stop.wait()
+    finally:
+        sweeper.cancel()
+        for session in list(ctx.hub.sessions.values()):
+            await session.close("bye_shutdown", bye="shutdown")
+        for runner in runners:
+            await runner.cleanup()
+        await ctx.redis.aclose()

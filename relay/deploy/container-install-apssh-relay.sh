@@ -1,0 +1,80 @@
+#!/bin/sh
+# @component relay_deploy
+# @purpose Pripravi stroj pro relay a Redis v kontejnerech pod jednim uctem apssh-relay (vyjimka testovaciho serveru).
+# @depends -
+#
+#     sudo deploy/container-install-apssh-relay.sh [--user JMENO] [--home CESTA]
+#
+# Co udela (idempotentne):
+#   1. systemovy ucet (nologin), adresare conf.d, secrets (0700), ipc, redis-data, logs
+#   2. subuid/subgid a linger (rootless podman bez prihlaseni)
+#   3. wrappery do /usr/local/bin, unity do /etc/systemd/system (UID a domov dosadi)
+#   4. ukazkovou konfiguraci a PRAZDNE soubory tajemstvi (jen jmena promennych)
+# Nic nespousti a nikam se nepripojuje.
+set -eu
+
+ACCOUNT=apssh-relay
+HOME_DIR=""
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --user) ACCOUNT="$2"; shift 2 ;;
+        --home) HOME_DIR="$2"; shift 2 ;;
+        --help|-h) sed -n '5,14p' "$0"; exit 0 ;;
+        *) echo "neznamy prepinac: $1" >&2; exit 2 ;;
+    esac
+done
+[ -n "$HOME_DIR" ] || HOME_DIR="/srv/$ACCOUNT"
+
+[ "$(id -u)" -eq 0 ] || { echo "spustte jako root" >&2; exit 1; }
+command -v podman >/dev/null || { echo "podman neni nainstalovan" >&2; exit 1; }
+
+if ! id "$ACCOUNT" >/dev/null 2>&1; then
+    useradd --system --home-dir "$HOME_DIR" --create-home --shell /usr/sbin/nologin \
+            --comment "apssh-relay service" "$ACCOUNT"
+fi
+ACCOUNT_UID=$(id -u "$ACCOUNT")
+
+for DIR in conf.d secrets ipc redis-data logs; do
+    install -d -o "$ACCOUNT" -g "$ACCOUNT" -m 0700 "$HOME_DIR/$DIR"
+done
+
+if ! grep -q "^$ACCOUNT:" /etc/subuid 2>/dev/null; then
+    usermod --add-subuids 300000-365535 --add-subgids 300000-365535 "$ACCOUNT"
+fi
+loginctl enable-linger "$ACCOUNT"
+
+install -m 0755 "$ROOT/deploy/apssh-relay-container" /usr/local/bin/apssh-relay-container
+install -m 0755 "$ROOT/deploy/apssh-redis-container" /usr/local/bin/apssh-redis-container
+for UNIT in apssh-relay@.service apssh-redis.service; do
+    sed -e "s#/run/user/980#/run/user/$ACCOUNT_UID#g" \
+        -e "s#user@980.service#user@$ACCOUNT_UID.service#g" \
+        -e "s#^User=apssh-relay\$#User=$ACCOUNT#" \
+        -e "s#^Group=apssh-relay\$#Group=$ACCOUNT#" \
+        -e "s#^Environment=HOME=/srv/apssh-relay\$#Environment=HOME=$HOME_DIR#" \
+        "$ROOT/deploy/$UNIT" > "/etc/systemd/system/$UNIT"
+    chmod 0644 "/etc/systemd/system/$UNIT"
+done
+
+if ! ls "$HOME_DIR/conf.d/"*.json >/dev/null 2>&1; then
+    install -o "$ACCOUNT" -g "$ACCOUNT" -m 0600 "$ROOT/deploy/conf.d/10-relay.json" "$HOME_DIR/conf.d/10-relay.json"
+fi
+for FILE in apssh-relay.env apssh-redis.env; do
+    if [ ! -f "$HOME_DIR/secrets/$FILE" ]; then
+        install -o "$ACCOUNT" -g "$ACCOUNT" -m 0600 "$ROOT/deploy/$FILE.example" "$HOME_DIR/secrets/$FILE"
+    fi
+done
+
+systemctl daemon-reload
+cat <<NEXT
+hotovo. Dal:
+  1) $HOME_DIR/conf.d/10-relay.json  (public_host, smtp.*, realmy)
+  2) $HOME_DIR/secrets/apssh-relay.env a apssh-redis.env  (hodnoty doplni spravce; heslo Redisu v obou stejne)
+  3) obrazy (jako $ACCOUNT):  deploy/container-build-apssh-redis.sh && deploy/container-build-apssh-relay.sh
+     (obraz relay potrebuje jadro protokolu z ithaca-lib - viz Containerfile.apssh-relay)
+  4) spravce konzole:  podman run --rm -it --userns keep-id:uid=1000,gid=1000 --env-file .../apssh-relay.env \\
+        -v $HOME_DIR/conf.d:/etc/apssh-relay/conf.d:ro,Z -v $HOME_DIR/ipc:/ipc:z localhost/apssh-relay:latest admin-create
+  5) start:  systemctl enable --now apssh-redis apssh-relay@1
+  6) nginx podle deploy/nginx-apssh-relay.conf; konzole jen pres SSH tunel na 127.0.0.1:23100
+NEXT

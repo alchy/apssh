@@ -1,0 +1,239 @@
+"""Konfigurace relay: plochy JSON ze slozky conf.d a tajemstvi z promennych prostredi.
+
+@component relay
+@purpose Nacte conf.d/*.json (plochy tvar A2, zvyklost access-manageru) a tajemstvi jen z prostredi.
+@depends -
+
+Fragmenty `conf.d/*.json` se ctou serazene podle jmena a scitaji; stejny klic
+s jinou hodnotou ve dvou souborech zavira start (jako access-manager).
+Neznamy klic take - preklep v konfiguraci se ma ukazat hned, ne v provozu.
+Tajemstvi v konfiguraci nikdy nejsou; jdou jen z prostredi a chybejici
+promenna zastavi start s jejim jmenem.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import __version__
+
+#: Jmena promennych prostredi s tajemstvim (CFG, cast S).
+ENV_SERVICE_KEY = "APSSH_RELAY_SERVICE_KEY"        # X25519 soukromy klic sluzby, base64 32 B
+ENV_SMTP_PASSWORD = "APSSH_RELAY_SMTP_PASSWORD"
+ENV_PROXY_SECRET = "APSSH_RELAY_PROXY_SECRET"      # hodnota hlavicky X-Apssh-Proxy
+ENV_REDIS_PASSWORD = "APSSH_RELAY_REDIS_PASSWORD"
+ENV_TOTP_KEY = "APSSH_RELAY_TOTP_KEY"              # AES-256-GCM pro tajemstvi TOTP, base64 32 B
+
+ALL_SECRETS = (ENV_SERVICE_KEY, ENV_SMTP_PASSWORD, ENV_PROXY_SECRET, ENV_REDIS_PASSWORD, ENV_TOTP_KEY)
+
+_REALM_KEY = re.compile(r"realm\.([a-z][a-z0-9-]{0,31})\.(slots_total|locked)")
+_REALM_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
+_NODE = re.compile(r"[a-z0-9]{1,16}")
+_VERSION = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
+
+#: Vychozi hodnoty vsech znamych klicu (jine klice konfigurace nezna).
+DEFAULTS: dict[str, object] = {
+    "node": "1",
+    "public_host": "relay.example.org",
+    "listen": "0.0.0.0:23101",
+    "console.listen": "0.0.0.0:23100",
+    "console.secure_cookie": False,
+    "console.session_minutes": 60,
+    "minimum_client_version": "",
+    "redis.socket": "/ipc/redis.sock",
+    "redis.url": "",
+    "redis.username": "apssh-relay",
+    "smtp.host": "",
+    "smtp.port": 587,
+    "smtp.starttls": True,
+    "smtp.username": "",
+    "smtp.sender": "",
+    "smtp.timeout_seconds": 20,
+    "log.level": "info",
+    "log.stream_lines": 10000,
+    "audit.retention_days": 30,
+    "admin.realm": "apssh",
+    "admin.name": "relay-admin",
+}
+
+
+class ConfigError(ValueError):
+    """Konfigurace nebo prostredi nedovoli start."""
+
+
+@dataclass(frozen=True)
+class RealmSettings:
+    """Realm z konfigurace. Pocet slotu a zamek pak meni spravce v konzoli
+    (hodnoty v Redisu maji prednost - konfigurace dava jen vychozi stav)."""
+
+    name: str
+    slots_total: int = 256
+    locked: bool = False
+
+
+@dataclass(frozen=True)
+class Secrets:
+    """Tajemstvi z prostredi. Nikdy se nelogují ani nevypisuji."""
+
+    service_key: bytes = b""
+    smtp_password: str = ""
+    proxy_secret: str = ""
+    redis_password: str = ""
+    totp_key: bytes = b""
+
+    def __repr__(self) -> str:  # zadne tajemstvi ve vypisu objektu
+        return "Secrets(<skryto>)"
+
+
+@dataclass(frozen=True)
+class RelayConfig:
+    """Platna konfigurace relay."""
+
+    values: Mapping[str, object]
+    realms: tuple[RealmSettings, ...]
+    secrets: Secrets
+
+    def __getitem__(self, key: str):
+        return self.values[key]
+
+    @property
+    def node(self) -> str:
+        return str(self.values["node"])
+
+    @property
+    def relay_version(self) -> str:
+        return __version__
+
+    @property
+    def minimum_client_version(self) -> str:
+        explicit = str(self.values["minimum_client_version"])
+        if explicit:
+            return explicit
+        major, minor, _patch = __version__.split(".")
+        return f"{major}.{minor}.0"
+
+    def realm(self, name: str) -> RealmSettings | None:
+        for realm in self.realms:
+            if realm.name == name:
+                return realm
+        return None
+
+
+def _merge(target: dict, fragment: dict, source: str) -> None:
+    """Sluc fragment; stejny klic s jinou hodnotou = konflikt (access-manager)."""
+    for key, value in fragment.items():
+        if key in target and target[key] != value:
+            raise ConfigError(
+                f"konflikt konfigurace u {key!r} ({source}): {target[key]!r} vs {value!r}"
+            )
+        target[key] = value
+
+
+def read_conf_dir(conf_dir: Path) -> dict[str, object]:
+    """Precti a secti vsechny `conf_dir/*.json` (ploche objekty)."""
+    conf_dir = Path(conf_dir)
+    if not conf_dir.is_dir():
+        raise ConfigError(f"slozka konfigurace neexistuje: {conf_dir}")
+    merged: dict[str, object] = {}
+    for path in sorted(conf_dir.glob("*.json")):
+        try:
+            fragment = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            raise ConfigError(f"neplatny JSON v {path.name}: {error}") from error
+        if not isinstance(fragment, dict):
+            raise ConfigError(f"{path.name}: konfigurace je plochy objekt JSON")
+        for key, value in fragment.items():
+            if isinstance(value, (dict, list)):
+                raise ConfigError(f"{path.name}: klic {key!r} - plochy tvar, hierarchie teckou")
+        _merge(merged, fragment, path.name)
+    return merged
+
+
+def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
+    """Over hodnoty, doplň vychozi a sloz realmy."""
+    values = dict(DEFAULTS)
+    realms: dict[str, dict] = {}
+    for key, value in raw.items():
+        match = _REALM_KEY.fullmatch(key)
+        if match:
+            realms.setdefault(match.group(1), {})[match.group(2)] = value
+            continue
+        if key not in DEFAULTS:
+            raise ConfigError(f"neznamy klic konfigurace: {key!r}")
+        expected = type(DEFAULTS[key])
+        if expected is int and (isinstance(value, bool) or not isinstance(value, int)):
+            raise ConfigError(f"{key} musi byt cele cislo")
+        if expected is bool and not isinstance(value, bool):
+            raise ConfigError(f"{key} musi byt true/false")
+        if expected is str and not isinstance(value, str):
+            raise ConfigError(f"{key} musi byt text")
+        values[key] = value
+
+    if not _NODE.fullmatch(str(values["node"])):
+        raise ConfigError("node musi odpovidat [a-z0-9]{1,16}")
+    minimum = str(values["minimum_client_version"])
+    if minimum and not _VERSION.fullmatch(minimum):
+        raise ConfigError("minimum_client_version ma tvar hlavni.mensi.oprava")
+    if not realms:
+        realms = {"apssh": {}}
+    settings = []
+    for name in sorted(realms):
+        if not _REALM_NAME.fullmatch(name):
+            raise ConfigError(f"neplatne jmeno realmu: {name!r}")
+        entry = realms[name]
+        slots = entry.get("slots_total", 256)
+        locked = entry.get("locked", False)
+        if isinstance(slots, bool) or not isinstance(slots, int) or not 0 <= slots <= 1_000_000:
+            raise ConfigError(f"realm.{name}.slots_total musi byt 0 ... 1 000 000")
+        if not isinstance(locked, bool):
+            raise ConfigError(f"realm.{name}.locked musi byt true/false")
+        settings.append(RealmSettings(name=name, slots_total=slots, locked=locked))
+    if len(settings) > 64:
+        raise ConfigError("nejvys 64 realmu (realms_response)")
+    if values["admin.realm"] not in realms:
+        raise ConfigError(f"admin.realm {values['admin.realm']!r} neni mezi realmy")
+    return RelayConfig(values=values, realms=tuple(settings), secrets=secrets)
+
+
+def _decode_key(name: str, text: str) -> bytes:
+    try:
+        key = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise ConfigError(f"{name} neni base64") from error
+    if len(key) != 32:
+        raise ConfigError(f"{name} musi mit 32 bajtu (base64)")
+    return key
+
+
+def load_secrets(environ: Mapping[str, str], required: tuple[str, ...] = ALL_SECRETS) -> Secrets:
+    """Tajemstvi z prostredi; chybejici povinna promenna = start selze s jejim jmenem."""
+    missing = [name for name in required if not environ.get(name)]
+    if missing:
+        raise ConfigError("chybi promenna prostredi: " + ", ".join(missing))
+
+    def get(name: str) -> str:
+        return environ.get(name, "") if name in required else ""
+
+    service_key = get(ENV_SERVICE_KEY)
+    totp_key = get(ENV_TOTP_KEY)
+    return Secrets(
+        service_key=_decode_key(ENV_SERVICE_KEY, service_key) if service_key else b"",
+        smtp_password=get(ENV_SMTP_PASSWORD),
+        proxy_secret=get(ENV_PROXY_SECRET),
+        redis_password=get(ENV_REDIS_PASSWORD),
+        totp_key=_decode_key(ENV_TOTP_KEY, totp_key) if totp_key else b"",
+    )
+
+
+def load_config(conf_dir: Path, environ: Mapping[str, str] | None = None,
+                required: tuple[str, ...] = ALL_SECRETS) -> RelayConfig:
+    """Cela konfigurace pro start relay."""
+    environ = os.environ if environ is None else environ
+    secrets = load_secrets(environ, required)
+    return build_config(read_conf_dir(conf_dir), secrets)

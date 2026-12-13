@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}apssh-relay – {{ t("console.title") }}{% endblock %}
+{% block body %}
+<div class="card">
+<nav>
+  <strong>apssh-relay</strong> ·
+  {% if session %}
+  <a href="/audit">{{ t("console.audit") }}</a>
+  <a href="/log">{{ t("console.log") }}</a>
+  <a href="/realms">{{ t("console.realms") }}</a>
+  {% endif %}
+  <a href="/lang?to=cs&amp;next={{ path | urlencode }}">CS</a>
+  <a href="/lang?to=en&amp;next={{ path | urlencode }}">EN</a>
+  {% if session %}
+  <form method="post" action="/logout" style="display:inline">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <button type="submit">{{ t("console.logout") }} ({{ session.admin }})</button>
+  </form>
+  {% endif %}
+</nav>
+</div>
+{% block content %}{% endblock %}
+<p class="muted">{{ t("console.utc") }}</p>
+{% endblock %}

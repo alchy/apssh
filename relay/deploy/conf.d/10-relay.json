@@ -1,0 +1,14 @@
+{
+  "node": "1",
+  "public_host": "relay.example.org",
+  "listen": "0.0.0.0:23101",
+  "console.listen": "0.0.0.0:23100",
+  "console.secure_cookie": false,
+  "redis.socket": "/ipc/redis.sock",
+  "smtp.host": "smtp.example.org",
+  "smtp.port": 587,
+  "smtp.username": "relay@example.org",
+  "smtp.sender": "apssh <relay@example.org>",
+  "realm.apssh.slots_total": 256,
+  "realm.apssh.locked": false
+}

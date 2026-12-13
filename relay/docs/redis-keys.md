@@ -1,0 +1,45 @@
+# Klíče Redisu relay
+
+Jediné místo, kde se klíče skládají, je `apssh_relay/keys.py`. Identifikátory
+(zařízení, registrace, párování, relace) jsou v klíčích jako hex malými písmeny.
+Tokeny (odkaz registrační stránky, token datové nohy) se do klíče dávají jen
+jako SHA-256 – výpis Redisu nedá platný odkaz ani token.
+
+Logické meze (`expires_at`) se vždy porovnávají s hodinami relay; TTL Redisu je
+jen úklid (mez + 1 h rezerva), nikdy jediná kontrola platnosti.
+
+| Klíč | Typ | Obsah | Životnost |
+|---|---|---|---|
+| `realm:<realm>` | hash | `slots_total`, `locked` (0/1). Při startu se doplní z konfigurace (`HSETNX`), změny dělá konzole. | trvale |
+| `realm:<realm>:accounts` | set | `user_id` účtů, které obsadily slot. Počet = obsazené sloty. | trvale |
+| `user:<user_id>` | hash | `realm`, `email`, `state` (`pending` → `creating` → `active`), `created_at`, `totp_secret` (AES-256-GCM, AAD = `user_id`), `user_public_key`. | trvale |
+| `email:<realm>:<e-mail>` | string | `user_id` aktivního účtu. | trvale |
+| `account_list:<user_id>` | hash | `list_bytes`, `signature` (podepsaný seznam bajt po bajtu), `version`, `list_hash`, `devices` (JSON: id, jméno, třída – jen pro rozesílání). | trvale |
+| `device:<device_id>` | hash | `user_id`, `realm` (příslušnost podle seznamu), `device_info` (JSON z posledního `hello`). | trvale |
+| `device_addresses:<device_id>` | list | posledních 5 adres `{"address","seen_at"}` (jen údaj, neověřeno). | trvale |
+| `registration:<registration_id>` | hash | `state` (`waiting_email` → `waiting_code` → `waiting_account_init` → `completed`), `realm`, `email`, `device_id`, `device_name`, `device_class`, `client_address`, `registration_code`, `page_key`, `user_id`, `reset`, `created_at`, `expires_at`; po dokončení `list_digest`, `user_public_key_hex` (idempotentní opakování `account_init`). | `expires_at` + 1 h |
+| `registration_page:<sha256(token)>` | string | `registration_id` – odkaz z e-mailu. | 31 min |
+| `registration_email:<realm>:<e-mail>` | string | `registration_id` běžící registrace (nová registrace stejné adresy starou zruší). | 31 min |
+| `pairing:<pairing_id>` | hash | `state` (`waiting_code` → `waiting_approval` → `approved` / `rejected`), `realm`, `email`, `user_id` (prázdné, když účet neexistuje), `device_id`, `signing_key`, `device_name`, `device_class`, `key_agreement_key`, `key_agreement_signature`, `client_address`, `requested_at`, `expires_at`, `user_public_key`, `replaces_device_id`, `notified` (JSON id počítačů, které dostaly žádost), po rozhodnutí `resolved_by_device_id`, `list_bytes`, `signature`, `wrapped_user_key`. | `expires_at` + 1 h |
+| `pending:<device_id>` | string | `registration:<hex>` nebo `device_add:<hex>` – rozpracovaná operace zařízení pro `hello.pending`. | do dokončení / vypršení |
+| `deadlines` | zset | člen `registration:<hex>` / `pairing:<hex>`, skóre = `expires_at`; sweeper každou sekundu vyřídí prošlé. | trvale |
+| `session:<session_id>` | hash | `realm`, `user_id`, `caller_device_id`, `target_device_id`, `application`, `caller_address`, `created_at`. | 24 h |
+| `leg_token:<sha256(token)>` | string | JSON `{session_id, side (caller/target), expires_at}`; spotřebuje se `GETDEL` (jednorázový). | 30 s + 60 s |
+| `presence:<device_id>` | hash | `node`, `connection`, `expires_at` – zařízení je online. Obnovuje se s provozem spojení. | 90 s |
+| `limit:<jméno>:<subjekt>:<okno>` | string | čítač pevného okna (`INCR` + `EXPIRE`); subjekt = adresa (IPv6 po /64) nebo `realm:e-mail`. | délka okna |
+| `totp_used:<vlastník>` | zset | použité časové kroky TOTP (anti-replay); vlastník `u_…` nebo `admin:<jméno>`. | 2 min (okno ±1 krok + rezerva) |
+| `totp_failures:<rozsah>:<subjekt>` | hash | `count`, `since` – chybné kódy. Rozsahy: `registration`, `account_address`, `pairing`, `account_device`. | 15 min |
+| `totp_block:<rozsah>:<subjekt>` | string | čas konce bloku (3 chybné kódy → 15 min). | 15 min |
+| `admin:<jméno>` | hash | `totp_secret` (AES-256-GCM, AAD = `admin:<jméno>`), `created_at`. | trvale |
+| `admin_throttle:<jméno>:<adresa>` | hash | `failures`, `level`, `until`, `last` – zámek konzole se zdvojnásobuje (60 s … 1 den). | 2 dny |
+| `traffic:<realm>:<user_id>:<den>` | string | bajty přelité datovými nohami účtu za den (UTC). | 31 dní |
+| `audit:<realm>:<RRRR-MM-DD>` | stream | auditní řádky (`line`) realmu za den UTC. | retence + 1 den (30 + 1) |
+| `log:<uzel>` | stream | provozní log uzlu (`line`), omezený na `log.stream_lines` řádků. | omezená délka |
+
+## Uživatelé Redisu (ACL)
+
+`deploy/redis-entrypoint.sh` zapíše při startu do tmpfs:
+
+* `default` vypnutý,
+* `apssh-relay` – heslo z `APSSH_RELAY_REDIS_PASSWORD`, všechny klíče, `+@all -@admin -@dangerous`,
+* `healthcheck` – jen `PING` (kontrola zdraví kontejneru).

@@ -1,0 +1,5 @@
+{
+  "relay": [],
+  "relay_tests": ["relay"],
+  "relay_deploy": []
+}

@@ -1,0 +1,60 @@
+"""Prikazova radka relay: `serve` (beh uzlu) a `admin-create` (zalozeni spravce pri instalaci).
+
+@component relay
+@purpose Vstupni bod `python -m apssh_relay serve|admin-create -c conf.d`.
+@depends -
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+from pathlib import Path
+
+from . import admin_accounts, totp
+from .app import redis_client, serve
+from .clock import Clock
+from .config import ENV_REDIS_PASSWORD, ENV_TOTP_KEY, ConfigError, load_config
+from .core import CoreUnavailable
+from .secret_box import SecretBox
+
+
+async def _admin_create(conf_dir: Path, replace: bool) -> int:
+    config = load_config(conf_dir, required=(ENV_REDIS_PASSWORD, ENV_TOTP_KEY))
+    redis = redis_client(config)
+    try:
+        enrolment = await admin_accounts.create_admin(
+            redis, SecretBox(config.secrets.totp_key), str(config["admin.name"]),
+            str(config["admin.realm"]), Clock().now(), replace=replace,
+        )
+    finally:
+        await redis.aclose()
+    if enrolment is None:
+        print(f"spravce {config['admin.name']} uz existuje (novy jen s --replace)", file=sys.stderr)
+        return 1
+    # Tajemstvi se ukaze jen jednou - tady, na terminalu spravce.
+    print(totp.qr_text(enrolment.uri))
+    print(f"spravce: {enrolment.name}")
+    print(f"tajemstvi pro rucni opsani: {enrolment.secret}")
+    print("prihlaseni do konzole: dva kody z autentikatoru, po sobe jdouci")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="apssh_relay", description="apssh-relay")
+    parser.add_argument("command", choices=("serve", "admin-create"))
+    parser.add_argument("-c", "--conf", default="/etc/apssh-relay/conf.d", help="slozka conf.d")
+    parser.add_argument("--replace", action="store_true", help="admin-create: nahradit existujiciho")
+    arguments = parser.parse_args(argv)
+    try:
+        if arguments.command == "serve":
+            asyncio.run(serve(load_config(Path(arguments.conf))))
+            return 0
+        return asyncio.run(_admin_create(Path(arguments.conf), arguments.replace))
+    except (ConfigError, CoreUnavailable) as error:
+        print(f"apssh-relay: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

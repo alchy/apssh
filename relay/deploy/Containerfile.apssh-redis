@@ -1,0 +1,28 @@
+# @component relay_deploy
+# @purpose Obraz Redisu pro relay: jen unixovy soket, AOF+RDB, ACL z promenne prostredi.
+# @depends -
+#
+# Stavi se z adresare relay/:
+#     deploy/container-build-apssh-redis.sh
+#
+# Verzi zakladniho obrazu pri sestaveni zafixujte digestem (podman pull, pak
+# FROM ...@sha256:...); tady je jen hlavni verze.
+FROM docker.io/library/redis:7.4-alpine
+
+RUN find / -xdev -perm /6000 -type f -exec chmod -s {} + 2>/dev/null || true \
+ && deluser redis 2>/dev/null || true \
+ && adduser -D -u 1000 apssh \
+ && install -d -o apssh -g apssh -m 0700 /data \
+ && install -d -o apssh -g apssh -m 0770 /ipc
+
+COPY deploy/redis.conf /etc/apssh-redis/redis.conf
+COPY deploy/redis-entrypoint.sh /usr/local/bin/apssh-redis-entrypoint
+RUN chmod 0755 /usr/local/bin/apssh-redis-entrypoint
+
+USER apssh
+VOLUME /data
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD redis-cli -s /ipc/redis.sock --user healthcheck --pass healthcheck ping | grep -q PONG
+
+ENTRYPOINT ["/usr/local/bin/apssh-redis-entrypoint"]

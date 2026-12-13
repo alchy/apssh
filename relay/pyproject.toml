@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "apssh-relay"
+version = "0.1.0"
+description = "apssh-relay: neduveryhodny prostrednik apssh (ridici spojeni, datove nohy, registrace)"
+requires-python = ">=3.12"
+dependencies = [
+    "aiohttp>=3.9,<4",
+    "redis>=5,<9",
+    "cryptography>=42",
+    "pyotp>=2.9,<3",
+    "qrcode>=7.4,<9",
+    "Jinja2>=3.1,<4",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "fakeredis>=2.23",
+    "cbor2>=5.6",
+]
+
+[tool.setuptools]
+packages = ["apssh_relay"]
+
+[tool.setuptools.package-data]
+apssh_relay = ["templates/*.html", "translations/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests", "."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

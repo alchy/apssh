@@ -1,0 +1,14 @@
+{% extends "console_base.html" %}
+{% block content %}
+<div class="card">
+<h1>{{ t("console.log") }}</h1>
+<table>
+<tr><th>{{ t("column.time") }}</th><th>{{ t("column.level") }}</th><th>{{ t("column.event") }}</th><th>{{ t("column.details") }}</th></tr>
+{% for row in rows %}
+<tr><td>{{ row.time }}</td><td>{{ row.level }}</td><td>{{ row.event }}</td><td>{{ row.details }} {{ row.client_address }}</td></tr>
+{% else %}
+<tr><td colspan="4">{{ t("console.empty") }}</td></tr>
+{% endfor %}
+</table>
+</div>
+{% endblock %}

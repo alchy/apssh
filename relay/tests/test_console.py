@@ -1,0 +1,122 @@
+"""Testy konzole spravce: zalozeni, prihlaseni dvema kody, pohledy auditu, provozni log, sloty a zamek.
+
+@component relay_tests
+@purpose Konzole jako v access-manageru (relace v pameti, CSRF, no-store) s auditem prihlaseni a zmen.
+@depends relay
+"""
+from __future__ import annotations
+
+import re
+
+import pyotp
+from fake_device import proxy_headers
+
+from apssh_relay import admin_accounts
+
+
+async def _admin(relay):
+    enrolment = await admin_accounts.create_admin(relay.ctx.redis, relay.ctx.secret_box, "relay-admin",
+                                                  "apssh", relay.clock.now())
+    assert enrolment.uri.startswith("otpauth://totp/apssh:apssh-admin-relay-admin")
+    return enrolment.secret
+
+
+async def _login(relay, secret: str, offset: int = 0):
+    now = relay.clock.now() + offset
+    totp = pyotp.TOTP(secret)
+    return await relay.console.post("/login", data={
+        "name": "relay-admin", "code1": totp.at(now), "code2": totp.at(now + 30),
+    }, allow_redirects=False)
+
+
+def _csrf(text: str) -> str:
+    return re.search(r'name="csrf" value="([^"]+)"', text).group(1)
+
+
+async def test_create_admin_only_once(relay):
+    await _admin(relay)
+    again = await admin_accounts.create_admin(relay.ctx.redis, relay.ctx.secret_box, "relay-admin",
+                                              "apssh", relay.clock.now())
+    assert again is None
+
+
+async def test_login_two_codes_and_views(relay):
+    secret = await _admin(relay)
+    response = await relay.console.get("/audit", allow_redirects=False)
+    assert response.status == 302 and response.headers["Location"] == "/login"
+    mark = relay.mark()
+    response = await _login(relay, secret)
+    assert response.status == 302 and response.headers["Location"] == "/audit"
+    # stejne kody podruhe neprojdou (anti-replay)
+    replay = await _login(relay, secret)
+    assert replay.status == 200 and "nepodařilo" in await replay.text()
+    assert relay.events(mark) == ["admin_login ok", "admin_login bad_code"]
+
+    await relay.client.get("/apssh/v1/realms", headers=proxy_headers())
+    page = await relay.console.get("/audit?view=admins")
+    text = await page.text()
+    assert page.headers["Cache-Control"] == "no-store"
+    assert "admin_login" in text and "relay-admin" in text
+    page = await relay.console.get("/log")
+    assert "realms_requested" in await page.text()
+    page = await relay.console.get("/lang?to=en&next=/audit", allow_redirects=True)
+    assert "Operations log" in await page.text()
+
+
+async def test_codes_must_be_consecutive(relay):
+    secret = await _admin(relay)
+    totp = pyotp.TOTP(secret)
+    now = relay.clock.now()
+    response = await relay.console.post("/login", data={
+        "name": "relay-admin", "code1": totp.at(now), "code2": totp.at(now + 60)})
+    assert "nepodařilo" in await response.text()
+    response = await relay.console.post("/login", data={
+        "name": "nekdo", "code1": totp.at(now), "code2": totp.at(now + 30)})
+    assert "nepodařilo" in await response.text()
+
+
+async def test_login_throttle(relay):
+    secret = await _admin(relay)
+    for _ in range(5):
+        await relay.console.post("/login", data={"name": "relay-admin", "code1": "000000", "code2": "000001"})
+    mark = relay.mark()
+    response = await _login(relay, secret)
+    assert "nepodařilo" in await response.text()
+    assert relay.events(mark) == ["admin_login throttled"]
+    relay.clock.advance(61)
+    response = await _login(relay, secret)
+    assert response.status == 302
+
+
+async def test_realm_slots_and_lock(relay):
+    secret = await _admin(relay)
+    await _login(relay, secret)
+    page = await relay.console.get("/realms")
+    csrf = _csrf(await page.text())
+    response = await relay.console.post("/realms/firma", data={"slots_total": "5"}, allow_redirects=False)
+    assert response.status == 400                       # bez CSRF
+    mark = relay.mark()
+    response = await relay.console.post("/realms/firma", data={"csrf": csrf, "slots_total": "5", "locked": "1"},
+                                        allow_redirects=False)
+    assert response.status == 302
+    assert await relay.ctx.store.realm_state("firma") == (5, True, 0)
+    assert relay.events(mark) == ["write ok setting=slots_total", "write ok setting=locked"]
+    assert '"realm":"firma"' in relay.records[mark].message
+    assert '"user_id":"relay-admin"' in relay.records[mark].message
+    response = await relay.console.post("/realms/firma", data={"csrf": csrf, "slots_total": "-1"},
+                                        allow_redirects=False)
+    assert response.headers["Location"] == "/realms?failed=1"
+    response = await relay.client.get("/apssh/v1/realms", headers=proxy_headers())
+    assert (await response.json())[1] == {"name": "firma", "slots_total": 5, "slots_free": 5, "locked": True}
+    # odhlaseni
+    mark = relay.mark()
+    response = await relay.console.post("/logout", data={"csrf": csrf}, allow_redirects=False)
+    assert response.status == 302
+    assert relay.events(mark) == ["admin_logout ok"]
+    response = await relay.console.get("/realms", allow_redirects=False)
+    assert response.status == 302
+
+
+async def test_open_redirect_blocked(relay):
+    response = await relay.console.get("/lang?to=cs&next=//evil.example.org", allow_redirects=False)
+    assert response.headers["Location"] == "/"

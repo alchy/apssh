@@ -1,0 +1,41 @@
+# @component relay_deploy
+# @purpose Obraz relay (Python 3.12, uzivatel 1000, bez setuid); jadro protokolu z knihovny zatim jen misto.
+# @depends -
+#
+# Stavi se z adresare relay/:
+#     deploy/container-build-apssh-relay.sh
+#
+# V obrazu NENI konfigurace ani tajemstvi: conf.d se montuje jen pro cteni,
+# tajemstvi prijdou v promennych prostredi (--env-file ve wrapperu).
+FROM docker.io/library/python:3.12-slim
+
+# UID napevno: rootless podman mapuje ucet sluzby na 1000 (--userns keep-id),
+# na tom stoji prava soketu Redisu ve sdilenem adresari ipc/.
+RUN useradd --create-home --uid 1000 apssh
+
+WORKDIR /app
+COPY pyproject.toml ./
+COPY apssh_relay ./apssh_relay
+RUN pip install --no-cache-dir .
+
+# == Jadro protokolu (ithaca-lib, modul apssh.server) ========================
+# ZATIM NENI. Relay bez nej odmitne start hlaskou „jadro protokolu neni
+# k dispozici“ (apssh_relay/core.py) - zadna nahrada v Pythonu neexistuje.
+# Az knihovna dodá balicek, sem patri jeho instalace, napr.:
+#     COPY dist/apssh_server-*.whl /tmp/
+#     RUN pip install --no-cache-dir /tmp/apssh_server-*.whl && rm /tmp/apssh_server-*.whl
+# ============================================================================
+
+# Zadne suid/sgid nastroje v obrazu (druha vrstva za no-new-privileges).
+RUN find / -xdev -perm /6000 -type f -exec chmod -s {} + 2>/dev/null || true \
+ && install -d -o apssh -g apssh -m 0755 /etc/apssh-relay/conf.d \
+ && install -d -o apssh -g apssh -m 0770 /ipc
+
+USER apssh
+EXPOSE 23101 23100
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:23101/healthz')"
+
+ENTRYPOINT ["python", "-m", "apssh_relay"]
+CMD ["serve", "--conf", "/etc/apssh-relay/conf.d"]

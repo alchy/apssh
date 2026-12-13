@@ -1,0 +1,23 @@
+{% extends "console_base.html" %}
+{% block content %}
+<div class="card">
+<h1>{{ t("console.realms") }}</h1>
+{% if saved %}<p>{{ t("console.saved") }}</p>{% endif %}
+{% if failed %}<p class="error">{{ t("console.failed") }}</p>{% endif %}
+<p class="muted">{{ t("console.realms_hint") }}</p>
+<table>
+<tr><th>{{ t("column.realm") }}</th><th>{{ t("column.used") }}</th><th>{{ t("column.slots") }}</th><th>{{ t("column.locked") }}</th><th></th></tr>
+{% for realm in realms %}
+<tr>
+<form method="post" action="/realms/{{ realm.name }}">
+<td>{{ realm.name }}</td>
+<td>{{ realm.slots_used }}</td>
+<td><input name="slots_total" value="{{ realm.slots_total }}" size="8"></td>
+<td><input type="checkbox" name="locked" value="1"{% if realm.locked %} checked{% endif %}></td>
+<td><input type="hidden" name="csrf" value="{{ session.csrf }}"><button type="submit">{{ t("console.save") }}</button></td>
+</form>
+</tr>
+{% endfor %}
+</table>
+</div>
+{% endblock %}

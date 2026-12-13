@@ -1,0 +1,78 @@
+#!/bin/sh
+# @component relay_deploy
+# @purpose Spusti kontejner Redisu relay (rootless podman, bez site, jen soket v ipc/).
+# @depends -
+#
+#     apssh-redis-container --help
+set -eu
+
+HOME_DIR="${HOME:-/srv/apssh-relay}"
+IMAGE="${APSSH_REDIS_IMAGE:-localhost/apssh-redis:latest}"
+NAME="${APSSH_REDIS_NAME:-apssh-redis}"
+DATA="${APSSH_REDIS_DATA:-$HOME_DIR/redis-data}"
+SECRETS="${APSSH_REDIS_SECRETS:-$HOME_DIR/secrets/apssh-redis.env}"
+IPC="${APSSH_REDIS_IPC:-$HOME_DIR/ipc}"
+LOG_DIR="${APSSH_REDIS_LOG:-$HOME_DIR/logs}"
+CGROUP_MANAGER="${APSSH_REDIS_CGROUP_MANAGER:-cgroupfs}"
+FOREGROUND=0
+
+usage() {
+    cat <<'USAGE'
+Pouziti: apssh-redis-container [prepinace]
+
+  --image TAG        obraz (APSSH_REDIS_IMAGE)         [localhost/apssh-redis:latest]
+  --name JMENO       jmeno kontejneru (APSSH_REDIS_NAME)          [apssh-redis]
+  --data CESTA       data Redisu (APSSH_REDIS_DATA)               [$HOME/redis-data]
+  --secrets SOUBOR   APSSH_RELAY_REDIS_PASSWORD (APSSH_REDIS_SECRETS) [$HOME/secrets/apssh-redis.env]
+  --ipc CESTA        adresar soketu (APSSH_REDIS_IPC)             [$HOME/ipc]
+  --log CESTA        adresar logu (APSSH_REDIS_LOG)               [$HOME/logs]
+  --foreground       nedemonizovat (pro systemd)
+  --help
+
+Redis nema zadnou sit (--network none); relay k nemu jde jen pres soket.
+USAGE
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --image) IMAGE="$2"; shift 2 ;;
+        --name) NAME="$2"; shift 2 ;;
+        --data) DATA="$2"; shift 2 ;;
+        --secrets) SECRETS="$2"; shift 2 ;;
+        --ipc) IPC="$2"; shift 2 ;;
+        --log) LOG_DIR="$2"; shift 2 ;;
+        --foreground) FOREGROUND=1; shift ;;
+        --help|-h) usage; exit 0 ;;
+        *) echo "neznamy prepinac: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+[ -d "$DATA" ] || { echo "datovy adresar neexistuje: $DATA" >&2; exit 1; }
+[ -f "$SECRETS" ] || { echo "soubor tajemstvi neexistuje: $SECRETS" >&2; exit 1; }
+[ -d "$IPC" ] || { echo "adresar soketu neexistuje: $IPC" >&2; exit 1; }
+mkdir -p "$LOG_DIR"
+
+podman --cgroup-manager "$CGROUP_MANAGER" rm -f "$NAME" >/dev/null 2>&1 || true
+
+set -- \
+    --rm \
+    --init \
+    --name "$NAME" \
+    --network none \
+    --userns "keep-id:uid=1000,gid=1000" \
+    --env-file "$SECRETS" \
+    --volume "$DATA:/data:Z,nosuid,nodev,noexec" \
+    --volume "$IPC:/ipc:z,nosuid,nodev,noexec" \
+    --log-driver k8s-file \
+    --log-opt "path=$LOG_DIR/$NAME.log" \
+    --log-opt max-size=10m \
+    --stop-timeout 30 \
+    --cap-drop ALL \
+    --security-opt no-new-privileges \
+    --read-only \
+    --tmpfs /run/apssh-redis:rw,noexec,nosuid,size=1m,mode=0700 \
+    --tmpfs /tmp:rw,noexec,nosuid,size=16m
+
+[ "$FOREGROUND" -eq 1 ] || set -- "$@" --detach
+
+exec podman --cgroup-manager "$CGROUP_MANAGER" run "$@" "$IMAGE"
