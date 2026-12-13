@@ -62,6 +62,13 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
   stávající, nová volba s výchozí hodnotou = dosavadní chování. Síťová vrstva v knihovně není,
   tam se přidává volně – ale vždy **podle konvencí knihovny** (port + adaptér, vrstvy
   a `layers.json`, hlavička souboru, pojmenování, `Result`, dokumentace `docs/api/`, testy).
+- **Stavový automat řídicího spojení je v knihovně na obou stranách** (rozhodnutí 2026-12-13):
+  knihovna drží vše, co je vidět na jednom spojení – stavy (`unregistered` / `registered`), která
+  zpráva je kdy dovolená, párování požadavků a odpovědí, meze a časy, tvary výsledků, důvody
+  `bye`. Relay drží jen to, co potřebuje stav sdílený mezi spojeními – úložiště, TOTP, e-mail,
+  limity, doručování; dostává od knihovny typované příkazy a vrací typované výsledky. Klientský
+  i serverový automat se testují proti sobě v paměti, bez sítě. Staví se v kroku L5 + C API
+  + Python; `relay/apssh_relay/core_api.py` se podle toho zúží.
 - **Dokumentaci `ithaca-lib` aktualizuj průběžně** (pravidlo uživatele): každá změna v knihovně
   jde spolu s úpravou `README.md`, `docs/README.md`, stránky komponenty v `docs/api/`,
   `docs/architecture.md`, `docs/layers.json`, `3rd-party/VERSIONS.md` a mapy kódu
