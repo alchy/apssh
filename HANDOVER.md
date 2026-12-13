@@ -55,6 +55,10 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
   `Result`, JSON / CBOR, `LayeredConfig`, složka konfigurace, `ithaca::log`, `tasks`, `process`,
   okno a widgety. Nová závislost nebo vlastní náhrada hotové komponenty jen s důvodem zapsaným
   v zadání. Platí i pro zadání úkolu agentovi: napiš mu, kterou komponentu má použít.
+- **Chybu v `ithaca-lib` oprav rovnou, bez ptaní** (pravidlo uživatele) – s testem, který ji
+  hlídá, a ohlas ji ve zprávě. **Stávající API knihovny neměň:** žádné přejmenování, změna
+  signatur ani chování, na které se spoléhají jiné aplikace. Co protokol potřebuje navíc, se
+  jen **přidává** (nová funkce, nová volba s výchozí hodnotou = dosavadní chování).
 - Když stavba ukáže, že zadání je špatně: navrhni opravu, nech ji uživatele rozhodnout a zapiš
   ji do zadání (platný stav, žádný deník rozhodnutí).
 
