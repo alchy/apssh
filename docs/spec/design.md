@@ -209,7 +209,9 @@ podruhé.
   v `hello`; příchozí spojení relay předá jen zařízení s rolí `server` nebo `both`. apssh běží
   **jen v přihlášené relaci uživatele** (B4). Jedno řídicí spojení na zařízení, jedna identita,
   jedna registrace.
-- Relace končí v nativním shellu (zsh / PowerShell). Platformy: macOS 26, Windows 11.
+- Relace končí v nativním shellu (zsh / PowerShell). Platformy: macOS 26, Windows 11; **Linux v terminálovém
+  režimu** (bez okna: `apssh` z příkazové řádky a z Pythonu, role klient i server, shell `bash`
+  účtu, sftp, tunely; bez obrazovky a Remote Ready).
 - **Příkazy (`exec`)** vykoná na cíli shell – na Macu výchozí shell účtu (zsh), na Windows
   `pwsh` 7, je-li nainstalovaný, jinak `powershell.exe -NoProfile -NonInteractive -Command`
   (jako OpenSSH `DefaultShell`); příkaz se mu předá celý jako text (citace jako OpenSSH pro
@@ -468,6 +470,10 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     443 a `exec` příkazu; relay (access-manager + `ithaca-lib`) s Redisem, jeden uzel; identita
     zatím **softwarovým klíčem za portem čipu** (stejný port jako falešný čip v testech, ve vydané
     aplikaci vypnutý); jen příkazová řádka. Spike S11 (čip) běží souběžně.
+    **Zkušební sestavy M1a:** (1) Windows – relay – **tentýž Windows s druhým profilem**
+    (`APSSH_CONFIG_DIR`, A2); (2) Windows – relay – **Linux** v terminálovém režimu; relay místně
+    (localhost, různé porty) i na zkušebním serveru. Na Linuxu bez čipu zůstává softwarový klíč
+    (soubor `0600` v profilu) – zařízení se tak hlásí jako „bez čipu“ v `device_info`.
   - **M1b:** interaktivní shell, sftp, tunely, `apssh call` (`ssh`, `git`, VS Code),
     **identita v čipu** (TPM, Secure Enclave), proxy, okno aplikace (role klient / server) na macOS
     a Windows, přepis.

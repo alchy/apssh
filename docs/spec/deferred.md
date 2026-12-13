@@ -5,7 +5,7 @@ v [design.md](design.md).
 
 | Co | Proč teď ne | Poznámka pro později |
 |---|---|---|
-| **Linux a Android** (aplikace) | zatím jen macOS a Windows; jádro `ithaca-lib` pro Linux se staví jen pro relay | porty `ithaca-lib` jsou multiplatformní, chybí adaptéry; telefon jako přijímající má malý smysl (OS omezuje běh na pozadí) |
+| **Linux – okenní aplikace; Android** | Linux je v MVP jen v terminálovém režimu (knihovna, klient i cíl, relay); okno, obrazovka a Remote Ready jen macOS a Windows | porty `ithaca-lib` jsou multiplatformní, chybí adaptéry; telefon jako přijímající má malý smysl (OS omezuje běh na pozadí) |
 | **Přímé sdílení složek mezi počítači** (mapování složek protějšku přes most) | pro začátek stačí Google Disk a ithaca-drive | návrh v historii gitu (commit `882e79c`, `docs/archive/2026-12-10-apssh-design-v7.md`, kap. 6.7.7) (proud `fs` v mostě, `fsmount`, politika co nabízím / kam mapuju) |
 | **Webové rozhraní obrazovky** (prohlížeč přes `ssh -L`, `web`, `pki`, MJPEG) | nahrazeno nativním mostem | návrh v archivu v7, kap. 6.7.8; vrátit jako pohled bez instalace aplikace |
 | **Push notifikace** (ntfy, Gotify) | schvalování mimo počítač řeší ATAP (TOTP) | push by jen zrychlil upozornění; schvalovat by stejně musel TOTP / passkey |

@@ -67,9 +67,9 @@ Mac ↔ PC odkudkoli **přes relay** (443, firemní proxy):
 
 M1 se staví v pěti krocích **M1a–M1e** (M1c = přímá cesta, hole punching) po řezech (ne po vrstvách) – viz `docs/spec/design.md`, D4.
 
-**Nestavět** (deferred): přímé spojení :2022 v LAN, hledání a párování v LAN, zvuk, schránku, odebrání
+**Nestavět** (deferred): přímé spojení :2022 v LAN, hledání a párování v LAN, zvuk, schránku, okenní aplikaci pro Linux, odebrání
 zařízení a rotaci, obnovu a záložní kódy, přístup před přihlášením, H.264, sjednocení zkratek,
-UDP media, HTTP/2–3, MLS a chat, disky, Linux aplikaci, telefon.
+UDP media, HTTP/2–3, MLS a chat, disky, telefon.
 
 ## 5. Pořadí stavby
 
@@ -129,6 +129,8 @@ s nimi.
 - `ithaca-lib`: CMake 3.22+, C++20, Ninja; `./ithaca-lib-run.sh build|test`; Windows build
   knihovny zatím **nebyl ověřený** (HANDOVER knihovny) – počítej s opravami.
 - Relay běží v Linuxu (rootless podman) – lokálně stačí kontejner nebo WSL.
+- **Zkoušky protokolu:** tento Windows ↔ relay ↔ tentýž Windows s druhým profilem
+  (`APSSH_CONFIG_DIR`) a Windows ↔ relay ↔ Linux v terminálovém režimu (zkušební server).
 - Repozitáře jsou veřejné: v kódu, testech a dokumentaci jen zástupná jména
   (`relay.example.org`, `tomas@firma.cz`, `PC-pracovna`), žádné skutečné adresy ani e-maily.
 
