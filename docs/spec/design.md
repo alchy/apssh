@@ -166,7 +166,7 @@ podruhé.
   - **provozní log** procesu – JSON na řádek, běžný provoz `stdout`, potíže `stderr`; jen to, co
     nastane dřív, než je znám realm (veřejné API `compat`, chybný handshake, neznámý realm);
   - **auditní stopa realmu** – jedna událost na řádek: `connect`, `disconnect`, `register`,
-    `account_created`, `device_add`, `device_added`, `session_open`,
+    `account_created`, `account_reset`, `device_add`, `device_added`, `session_open`,
     `session_close`, `admin_login`, `admin_logout`, `write` (změna správcem); pole `kind`, `time`
     (UTC), `device_id`, `user_id`, `client_address`, `node`, `outcome`;
     **je-li znám realm, jde událost do auditu a nikam jinam**; retence 30 dní;
