@@ -522,6 +522,13 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     na veřejné adrese prošlo oběma směry bez zásahu do firewallu serveru; domácí router
     **přepisuje zdrojový port**, ale přiděluje **stejný vnější port pro všechny cíle** – vnější port
     je tedy nutné zjistit (seznamka / STUN), pevný domluvený port bez seznamky tu neprojde;
+    **Životnost mapování (2026-12-13, `tools/nat/lifetime_probe.py`, tentýž router):** záleží na
+    tom, zda spojení před odmlkou chvíli žilo. Po jediné výměně paketů vydrží mapování 10 s, po 14 s
+    už je pryč; po 6 s provozu (paket každou sekundu) vydrží 90 s a mezi 90 a 150 s zaniká.
+    Z toho pro návrh: prvních několik sekund po navázání posílat často (≤ 2 s, aspoň 5 s), teprve
+    pak přejít na naměřený interval; výchozích 25 s platí jen pro „zahřáté“ spojení; měření
+    životnosti klientem musí probíhat na zahřátém spojení, jinak vyjde zbytečně krátké. Jeden
+    router, jedno měření – jiná zařízení se mohou chovat jinak.
     dvě zařízení za **různými** NATy (druhá síť, např. mobilní připojení) – skutečný hole punching;
     dvě zařízení v jedné síti (místní kandidáti).
   - **M1d:** vzdálená plocha (kodek „apssh dlaždice“) a ovládání – těží z přímé cesty.

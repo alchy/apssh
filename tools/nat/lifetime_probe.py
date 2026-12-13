@@ -4,6 +4,9 @@
 # Strana na verejne adrese:  python3 lifetime_probe.py serve <udp port>   (ukoly cte ze stdin)
 # Strana za NATem:           python lifetime_probe.py <jmeno serveru> <udp port> "<prikaz, ktery pusti serve>" [doby ...]
 #
+# NAT_WARMUP=N: pred tichem jeste N sekund posila paket kazdou sekundu (nektere routery daji
+# delsi zivot az spojeni, ktere chvili trvalo).
+#
 # Vnejsi adresu a port dava STUN (verejne servery), takze se jim adresa stroje ukaze.
 import os, shlex, socket, struct, subprocess, sys, threading, time
 
@@ -73,7 +76,10 @@ def measure(host, port, command, delays):
         except OSError:
             print("ticho %4d s: neprosla ani prvni odpoved" % idle)
             continue
-        sock.sendto(b"ack", server)                        # obousmerny provoz, od ted se mlci
+        sock.sendto(b"ack", server)                        # obousmerny provoz
+        for _ in range(int(os.environ.get("NAT_WARMUP", "0"))):
+            time.sleep(1)                                  # "zahrate" spojeni: paket kazdou sekundu
+            sock.sendto(b"ack", server)
         pending.append((idle, sock, time.monotonic(), sock.getsockname()[1] == mapped[1]))
     remote.stdin.write("\n")
     remote.stdin.close()
