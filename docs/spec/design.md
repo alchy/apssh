@@ -264,6 +264,12 @@ podruhé.
   - Odvolat ho jde i na cíli (stav · Odpojit, B5). Povolení se nikam neukládá: konec apssh na
     cíli (odhlášení, restart) ho ruší. Volající si heslo nepamatuje.
   - Relay povolení nevidí, nevyrobí ani neprodlouží.
+  - **Služba bez obsluhy** (program nad knihovnou, např. tunel z webového serveru): heslo se zadá
+    **při ručním startu služby** a program ho drží **jen v paměti** (nikdy na disku, v prostředí
+    ani v logu; paměť se při konci nuluje). Když spojení spadne, služba ho **sama obnovuje**
+    (opakování jako u řídicího spojení, A3) a heslem z paměti se znovu přihlásí, kdykoli ho cíl
+    chce (např. po restartu apssh na cíli). **Heslo se zadává znovu jen po restartu služby
+    / serveru.** Okenní aplikace si heslo nepamatuje vůbec.
 - **TOTP z telefonu jen tam, kde se mění důvěra:** registrace a přidání zařízení
   (přes relay). Adresa zařízení nehraje roli – připojit se jde odkudkoli (A7).
 - **Profil:** shell, příkazy, sftp, `-L`, `-D` zapnuto; `-R`, `-A`, ukládání přepisů vypnuto;
@@ -479,7 +485,8 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     a Windows, přepis.
     **Zkušební scénář tunelů:** webový server na stroji s veřejnou adresou (Linux, terminálový
     režim) předává požadavky službě na počítači doma za NATem – `nginx` → místní port → tunel
-    `-L` v apssh → služba doma; program v Pythonu nad knihovnou tunel drží a po výpadku obnoví.
+    `-L` v apssh → služba doma; program v Pythonu nad knihovnou tunel drží a po výpadku obnoví. Heslo se zadá
+    při ručním startu programu a drží se jen v paměti (B2).
   - **M1c – přímá cesta:** hole punching (A3 cesta 5) – přímé spojení přes NAT, vždy s pádem
     na relay; relay dostane port UDP pro zjištění veřejné adresy. Spike S8 před ním.
     Důvod priority: přenos obrazovky a dat přes relay je pomalý a placený (GB na serveru).
