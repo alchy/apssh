@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>apssh</title>
+<!--
+  Webove rozhrani mistni sluzby apssh. Rozlozeni, styly a texty podle navrhu docs/gui/apssh-gui.html;
+  data dava objekt `backend` v app.js (zde HTTP + proud udalosti sluzby). Zadne vnejsi zdroje,
+  zadny inline skript ani styl (CSP sluzby je nepusti).
+-->
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="gate" id="gate" hidden>
+  <h2>apssh</h2>
+  <p id="gate_text"></p>
+</div>
+
+<div class="app" id="app" hidden>
+  <header>
+    <span class="name">apssh</span>
+    <span class="state"><span class="dot" id="relay_dot"></span><span id="relay_text"></span></span>
+    <span class="spacer"></span>
+    <span class="state" id="account_text"></span>
+  </header>
+
+  <nav aria-label="Části aplikace" id="nav"></nav>
+
+  <main>
+    <div class="banner" id="banner" role="alert" hidden>
+      <span id="banner_text"></span><span class="spacer"></span>
+      <button class="btn" type="button" id="banner_close">Zavřít</button>
+    </div>
+
+    <!-- ZARIZENI -->
+    <section id="view_devices">
+      <div class="head">
+        <h2>Zařízení</h2><span class="spacer"></span>
+        <button class="btn" type="button" id="add_device_button">Přidat zařízení…</button>
+        <p>Tvoje zařízení v účtu. Připojit se dá jen k těm, která přijímají spojení a jsou online.</p>
+      </div>
+      <div id="requests"></div>
+      <div class="card onboarding" id="onboarding" hidden>
+        <h3 id="onboarding_title"></h3>
+        <p id="onboarding_text"></p>
+        <div class="actions">
+          <button class="btn primary" type="button" id="onboarding_register">Založit účet…</button>
+          <button class="btn" type="button" id="onboarding_add">Přidat k existujícímu účtu…</button>
+          <button class="btn" type="button" id="onboarding_service">Nastavit relay…</button>
+        </div>
+      </div>
+      <div class="cards" id="device_cards"></div>
+    </section>
+
+    <!-- SPOJENI -->
+    <section id="view_sessions" hidden>
+      <div class="head"><h2>Spojení</h2>
+        <p>Otevřené relace s ostatními zařízeními účtu. Šifrované od konce ke konci – relay vidí jen šifru.</p></div>
+      <div class="soon"><b>Terminál zatím není.</b> Knihovna zatím umí jen šifrovanou relaci mezi zařízeními;
+        SSH (terminál, heslo účtu na cíli) přijde v dalším kroku. Zkoušku spojení spustíš v části Zařízení – Ověřit spojení.</div>
+      <div id="sessions_empty" class="empty">Žádné otevřené spojení.</div>
+      <table id="sessions_table" hidden><thead><tr><th>Zařízení</th><th>Aplikace</th><th>Směr</th><th>Odesláno / přijato</th><th>Od</th><th></th></tr></thead>
+        <tbody id="session_rows"></tbody></table>
+    </section>
+
+    <!-- SOUBORY -->
+    <section id="view_files" hidden>
+      <div class="head"><h2>Soubory</h2>
+        <p>Přenos přes sftp. Přerušený přenos naváže tam, kde skončil.</p></div>
+      <div class="soon"><b>Soubory zatím nejsou.</b> Přenos přes sftp potřebuje SSH nad relací, které knihovna zatím nemá.</div>
+    </section>
+
+    <!-- TUNELY -->
+    <section id="view_tunnels" hidden>
+      <div class="head"><h2>Tunely</h2>
+        <p>Místní port vede na službu u vzdáleného zařízení (nebo opačně). Tunel se po výpadku sám obnoví.</p></div>
+      <div class="soon"><b>Tunely zatím nejsou.</b> Tunely <span class="mono">-L / -D / -R</span> potřebují SSH nad relací, které knihovna zatím nemá.</div>
+    </section>
+
+    <!-- PRICHOZI (role server) -->
+    <section id="view_incoming" hidden>
+      <div class="head"><h2>Příchozí</h2>
+        <p>Kdo se k tomuto zařízení chce připojit a kdo je připojen. Žádost bez odpovědi do 30 s se zamítne.</p></div>
+      <h3 class="subhead">Žádosti o spojení</h3>
+      <table><thead><tr><th>Zařízení</th><th>Aplikace</th><th>Zbývá</th><th></th></tr></thead>
+        <tbody id="incoming_rows"></tbody></table>
+      <h3 class="subhead">Připojená zařízení</h3>
+      <table><thead><tr><th>Zařízení</th><th>Co má otevřeno</th><th>Od</th><th>Cesta</th><th></th></tr></thead>
+        <tbody id="connected_rows"></tbody></table>
+      <div class="note">Povolení heslem účtu (SSH, heslo při prvním spojení) zatím není – teď jde přijmout jen zkoušku spojení (ozvěna).</div>
+    </section>
+
+    <!-- SLUZBA -->
+    <section id="view_service" hidden>
+      <div class="head"><h2>Služba</h2>
+        <p>Spojení s prostředníkem (relay) a registrace tohoto zařízení. Relay jen spojuje – obsah nevidí.</p></div>
+      <form class="form" id="service_form" autocomplete="off">
+        <label for="service_relay">Relay</label><input type="text" id="service_relay" spellcheck="false" placeholder="relay.example.org">
+        <label for="service_realm">Realm</label><input type="text" id="service_realm" spellcheck="false">
+        <span class="lbl">Role zařízení</span>
+        <div class="radios" role="radiogroup" aria-label="Role zařízení">
+          <label><input type="radio" name="role" value="client"> jen se připojuji</label>
+          <label><input type="radio" name="role" value="server"> jen přijímám</label>
+          <label><input type="radio" name="role" value="both"> obojí</label>
+        </div>
+        <label for="service_name">Jméno zařízení</label><input type="text" id="service_name" spellcheck="false" maxlength="64">
+        <span class="hint">Změna relay, realmu nebo role za běhu spojení odpojí a znovu připojí.</span>
+        <span class="lbl"></span>
+        <div class="actions" id="service_save_row">
+          <button class="btn primary" type="submit">Uložit</button>
+        </div>
+        <span class="lbl">Spojení</span>
+        <div class="actions" id="service_link_row">
+          <span id="service_link"></span>
+          <button class="btn" type="button" id="connect_button">Připojit</button>
+          <button class="btn" type="button" id="disconnect_relay_button">Odpojit</button>
+        </div>
+        <span class="lbl">Klíč služby</span><span class="mono fingerprint" id="service_pin"></span>
+        <span class="lbl">Účet</span><span id="service_account"></span>
+        <span class="lbl">Otisk účtu</span><span class="mono fingerprint" id="service_safety"></span>
+        <span class="lbl">Toto zařízení</span><span id="service_device"></span>
+        <span class="lbl">Otisk zařízení</span><span class="mono fingerprint" id="service_fingerprint"></span>
+        <span class="lbl">Klíč zařízení</span><span id="service_key_store"></span>
+        <span class="lbl">Seznam zařízení</span><span id="service_list"></span>
+        <span class="lbl"></span>
+        <div class="actions">
+          <button class="btn" type="button" id="register_button">Registrovat…</button>
+          <button class="btn" type="button" id="join_button">Přidat k účtu…</button>
+          <button class="btn danger" type="button" id="reset_button">Smazat účet z profilu…</button>
+          <button class="btn danger" type="button" id="forget_key_button">Zapomenout klíč služby…</button>
+        </div>
+      </form>
+      <h3 class="subhead">Poslední události</h3>
+      <div class="log" id="service_log" tabindex="0" aria-label="Poslední události"></div>
+    </section>
+
+    <!-- NASTAVENI -->
+    <section id="view_settings" hidden>
+      <div class="head"><h2>Nastavení</h2></div>
+      <div class="form">
+        <label for="settings_language">Jazyk</label>
+        <select id="settings_language" disabled><option>Čeština</option></select>
+        <span class="hint">Angličtina zatím není.</span>
+        <label for="settings_log">Úroveň logu</label>
+        <select id="settings_log">
+          <option value="info">INFO</option><option value="debug">DEBUG</option><option value="warning">WARNING</option>
+          <option value="error">ERROR</option><option value="off">vypnuto</option></select>
+        <span class="hint">Log je v souboru apssh.log ve složce profilu. Kódy, klíče ani e-mail do něj nejdou.</span>
+        <label for="settings_path">Přímá cesta</label>
+        <select id="settings_path" disabled><option>jen přes relay</option></select>
+        <span class="hint">Přímá cesta mezi zařízeními zatím není – vše jde přes relay (šifrované od konce ke konci).</span>
+        <span class="lbl">Složka nastavení</span><span class="mono" id="settings_dir"></span>
+        <span class="lbl">Verze</span><span id="settings_version"></span>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Registrace / pridani tohoto zarizeni k uctu -->
+<dialog id="account_dialog" aria-labelledby="account_title">
+  <form id="account_form" autocomplete="off">
+    <h3 id="account_title"></h3>
+    <div id="account_body"></div>
+    <p class="error" id="account_error" role="alert"></p>
+    <div class="btns" id="account_buttons"></div>
+  </form>
+</dialog>
+
+<!-- Pridani zarizeni: parovaci kod (schvaluje tento pocitac) -->
+<dialog id="pairing_dialog" aria-labelledby="pairing_title">
+  <form id="pairing_form">
+    <h3 id="pairing_title">Přidat zařízení</h3>
+    <p>Nové zařízení <b id="pairing_name"></b> žádá o přidání do účtu. Porovnej kód s tím, co ukazuje nové zařízení.
+      Musí být <b>úplně stejný</b>.</p>
+    <div class="code" id="pairing_code" aria-label="Párovací kód"></div>
+    <p class="small">Když se kód liší, někdo se snaží podstrčit jiné zařízení – zvol Zamítnout.</p>
+    <p class="small" id="pairing_meta"></p>
+    <div class="btns"><button class="btn" type="button" id="pairing_later">Později</button>
+      <button class="btn danger" type="button" id="pairing_reject">Zamítnout</button>
+      <button class="btn primary" type="button" id="pairing_approve">Kód souhlasí – přidat</button></div>
+  </form>
+</dialog>
+
+<!-- Jak pridat dalsi zarizeni -->
+<dialog id="add_info_dialog" aria-labelledby="add_info_title">
+  <form id="add_info_form">
+    <h3 id="add_info_title">Přidat zařízení</h3>
+    <p>Na novém zařízení spusť apssh a zvol <b>Přidat k existujícímu účtu</b>. Zadej e-mail účtu a kód z autentikátoru.</p>
+    <p>Žádost se pak objeví tady s párovacím kódem k porovnání. Schválit ji musí počítač, který už v účtu je a je online.</p>
+    <div class="btns"><button class="btn primary" type="button" id="add_info_close">Rozumím</button></div>
+  </form>
+</dialog>
+
+<!-- Prejmenovani -->
+<dialog id="rename_dialog" aria-labelledby="rename_title">
+  <form id="rename_form" autocomplete="off">
+    <h3 id="rename_title">Přejmenovat zařízení</h3>
+    <label for="rename_input">Nové jméno</label>
+    <input type="text" id="rename_input" class="field" maxlength="64" required spellcheck="false">
+    <p class="small">Jméno je v podepsaném seznamu zařízení účtu; přejmenovat jde jen z počítače, který je online.</p>
+    <div class="btns"><button class="btn" type="button" id="rename_cancel">Zrušit</button>
+      <button class="btn primary" type="submit">Přejmenovat</button></div>
+  </form>
+</dialog>
+
+<!-- Potvrzeni -->
+<dialog id="confirm_dialog" aria-labelledby="confirm_title">
+  <form id="confirm_form">
+    <h3 id="confirm_title"></h3>
+    <p id="confirm_text"></p>
+    <div class="btns"><button class="btn" type="button" id="confirm_cancel">Zrušit</button>
+      <button class="btn danger" type="button" id="confirm_ok"></button></div>
+  </form>
+</dialog>
+</body>
+</html>
