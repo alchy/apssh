@@ -497,6 +497,13 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
   - **M1c – přímá cesta:** hole punching (A3 cesta 5) – přímé spojení přes NAT, vždy s pádem
     na relay; relay dostane port UDP pro zjištění veřejné adresy. Spike S8 před ním.
     Důvod priority: přenos obrazovky a dat přes relay je pomalý a placený (GB na serveru).
+    **Značený první paket:** první paket přímé cesty nese značku odvozenou ze společného
+    tajemství dvou zařízení účtu (ECDH jejich dohodových klíčů z podepsaného seznamu, HKDF
+    s číslem časového okna); zařízení na paket bez platné značky **neodpoví** – veřejný nebo
+    přesměrovaný port vypadá pro cizí zavřený. Důvěru dál nese apssh obal, značka jen zmenšuje
+    plochu útoku. **Ručně zadaná adresa** zařízení (přesměrovaný port) je další zdroj kandidátů
+    vedle seznamky na relay. Odvozené porty, časová okna bez relay a hádání portů až podle S8
+    (`deferred.md`).
     **Zkoušky:** tento Windows za NATem ↔ Linux na veřejné adrese (průchod NATem jedním směrem);
     dvě zařízení za **různými** NATy (druhá síť, např. mobilní připojení) – skutečný hole punching;
     dvě zařízení v jedné síti (místní kandidáti).
