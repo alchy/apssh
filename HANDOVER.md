@@ -62,6 +62,10 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
   stávající, nová volba s výchozí hodnotou = dosavadní chování. Síťová vrstva v knihovně není,
   tam se přidává volně – ale vždy **podle konvencí knihovny** (port + adaptér, vrstvy
   a `layers.json`, hlavička souboru, pojmenování, `Result`, dokumentace `docs/api/`, testy).
+- **Dokumentaci `ithaca-lib` aktualizuj průběžně** (pravidlo uživatele): každá změna v knihovně
+  jde spolu s úpravou `README.md`, `docs/README.md`, stránky komponenty v `docs/api/`,
+  `docs/architecture.md`, `docs/layers.json`, `3rd-party/VERSIONS.md` a mapy kódu
+  (`docs/code-map/`). Zastaralý text, na který narazíš, oprav hned – i mimo svůj úkol.
 - Když stavba ukáže, že zadání je špatně: navrhni opravu, nech ji uživatele rozhodnout a zapiš
   ji do zadání (platný stav, žádný deník rozhodnutí).
 
