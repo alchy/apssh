@@ -1,0 +1,247 @@
+"""Testy uvodni stranky `/`, stazeni programu a slozky stazeni (manifest, sestaveni pri stavbe obrazu).
+
+@component relay_tests
+@purpose Stranka s navodem a soubory, manifest a jeho kontrola, stazeni, neznamy soubor a `..`, limit, bez souboru, odmitnuti sestaveni pro Windows z jineho commitu.
+@depends relay
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import tarfile
+from pathlib import Path
+
+import fakeredis
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from yarl import URL
+from conftest import CORE, START, TOTP_KEY, CapturingMailer, FakeClock
+from fake_device import PROXY_SECRET, proxy_headers
+
+from apssh_relay import downloads, limits
+from apssh_relay.app import build_context, create_relay_app, prepare
+from apssh_relay.config import Secrets, build_config
+from apssh_relay.context import Timing
+
+RELAY_ROOT = Path(__file__).resolve().parents[1]
+COMMIT = "f6004a6c8fa175b3c908e98aaab242f14bcd6d41"
+OTHER_COMMIT = "0" * 40
+HOST = "relay.example.org"
+PROGRAM = b"\x7fELF falesny program apssh"
+WINDOWS_ZIP = b"PK\x03\x04 falesny zip"
+
+
+def _version_header(directory: Path) -> Path:
+    header = directory / "version.h"
+    header.write_text("#define ITHACA_LIB_VERSION_MAJOR 0\n#define ITHACA_LIB_VERSION_MINOR 1\n"
+                      "#define ITHACA_LIB_VERSION_PATCH 0\n", encoding="utf-8")
+    return header
+
+
+def _windows_dist(directory: Path, commit: str = COMMIT, data: bytes = WINDOWS_ZIP) -> Path:
+    dist = directory / "dist"
+    dist.mkdir()
+    name = f"apssh-0.1.0-{commit[:7]}-windows-x86_64.zip"
+    (dist / name).write_bytes(data)
+    (dist / downloads.WINDOWS_INFO).write_text(json.dumps({
+        "file": name, "system": "windows-x86_64", "library_commit": commit, "version": "0.1.0",
+        "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "built_at": "2026-12-13T10:00:00Z",
+    }), encoding="utf-8-sig")       # PowerShell pise i s BOM
+    return dist
+
+
+def _package(tmp_path: Path, dist: Path | None) -> tuple[Path, dict]:
+    program = tmp_path / "apssh"
+    program.write_bytes(PROGRAM)
+    out = tmp_path / "download"
+    manifest = downloads.package(out, program, RELAY_ROOT / "deploy" / "client-readme.txt",
+                                 _version_header(tmp_path), COMMIT, "2.34", dist, arch="x86_64", now=START)
+    return out, manifest
+
+
+async def _client(directory: Path) -> tuple[TestClient, object]:
+    secrets_ = Secrets(service_key=bytes(32), proxy_secret=PROXY_SECRET, totp_key=TOTP_KEY)
+    config = build_config({"public_host": HOST, "download.directory": str(directory)}, secrets_)
+    ctx = build_context(config, CORE, fakeredis.FakeAsyncRedis(), CapturingMailer(), clock=FakeClock(START),
+                        timing=Timing(timers=False), stdout=io.StringIO(), stderr=io.StringIO())
+    await prepare(ctx)
+    records: list = []
+    ctx.events.subscribers.append(records.append)
+    client = TestClient(TestServer(create_relay_app(ctx)))
+    await client.start_server()
+    return client, records
+
+
+@pytest.fixture
+async def site(tmp_path):
+    out, manifest = _package(tmp_path, _windows_dist(tmp_path))
+    client, records = await _client(out)
+    try:
+        yield client, manifest, records
+    finally:
+        await client.close()
+
+
+# == slozka stazeni ==========================================================================
+
+def test_package_builds_linux_archive_and_takes_windows(tmp_path):
+    out, manifest = _package(tmp_path, _windows_dist(tmp_path))
+    assert manifest["library_commit"] == COMMIT and manifest["version"] == "0.1.0"
+    assert manifest["built_at"] == "2026-12-13T00:00:00Z"
+    windows, linux = manifest["files"]
+    assert windows["file"] == "apssh-0.1.0-f6004a6-windows-x86_64.zip"
+    assert (out / windows["file"]).read_bytes() == WINDOWS_ZIP
+    assert linux == {"file": "apssh-0.1.0-f6004a6-linux-x86_64.tar.gz", "system": "linux-x86_64",
+                     "size": (out / linux["file"]).stat().st_size,
+                     "sha256": hashlib.sha256((out / linux["file"]).read_bytes()).hexdigest(),
+                     "library_commit": COMMIT, "version": "0.1.0", "built_at": "2026-12-13T00:00:00Z",
+                     "glibc": "2.34"}
+    with tarfile.open(out / linux["file"]) as archive:
+        members = {member.name: member for member in archive.getmembers()}
+        assert sorted(members) == ["apssh-0.1.0-f6004a6-linux-x86_64/README.txt",
+                                   "apssh-0.1.0-f6004a6-linux-x86_64/apssh"]
+        program = members["apssh-0.1.0-f6004a6-linux-x86_64/apssh"]
+        assert program.mode == 0o755 and archive.extractfile(program).read() == PROGRAM
+        readme = archive.extractfile("apssh-0.1.0-f6004a6-linux-x86_64/README.txt").read().decode()
+    assert COMMIT in readme and "./apssh status" in readme and "{" not in readme
+    assert json.loads((out / "manifest.json").read_text(encoding="utf-8")) == manifest
+
+
+def test_package_refuses_windows_build_from_other_commit(tmp_path):
+    with pytest.raises(downloads.PackageError, match="jine|commitu"):
+        _package(tmp_path, _windows_dist(tmp_path, commit=OTHER_COMMIT))
+
+
+def test_package_refuses_damaged_windows_build(tmp_path):
+    dist = _windows_dist(tmp_path)
+    next(dist.glob("*.zip")).write_bytes(b"jiny obsah")
+    with pytest.raises(downloads.PackageError, match="SHA-256"):
+        _package(tmp_path, dist)
+
+
+def test_package_without_windows(tmp_path):
+    empty = tmp_path / "dist"
+    empty.mkdir()
+    _, manifest = _package(tmp_path, empty)
+    assert [entry["system"] for entry in manifest["files"]] == ["linux-x86_64"]
+
+
+def test_load_skips_bad_entries(tmp_path):
+    out, manifest = _package(tmp_path, _windows_dist(tmp_path))
+    assert [entry.file for entry in downloads.load(out).files] == [entry["file"] for entry in manifest["files"]]
+    # poskozeny soubor, cesta ven a neexistujici soubor se nenabizeji
+    (out / manifest["files"][0]["file"]).write_bytes(b"poskozeno")
+    (tmp_path / "tajne.txt").write_text("x", encoding="utf-8")
+    data = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    data["files"] += [dict(data["files"][1], file="../tajne.txt"), dict(data["files"][1], file="chybi.tar.gz")]
+    (out / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+    assert [entry.file for entry in downloads.load(out).files] == [manifest["files"][1]["file"]]
+    assert downloads.load(tmp_path / "neni") == downloads.EMPTY
+
+
+# == stranka a stazeni ======================================================================
+
+async def test_home_page(site):
+    client, manifest, records = site
+    response = await client.get("/", headers=proxy_headers())
+    assert response.status == 200
+    assert response.headers["Content-Type"].startswith("text/html")
+    assert "default-src 'none'" in response.headers["Content-Security-Policy"]
+    text = await response.text()
+    assert "<script" not in text and "http://" not in text
+    for url in re.findall(r'(?:src|href)="([^"]+)"', text):
+        assert url.startswith(("/download/", "https://github.com/")), url
+    for entry in manifest["files"]:
+        assert f'href="/download/{entry["file"]}"' in text
+        groups = " ".join(entry["sha256"][i:i + 8] for i in range(0, 64, 8))
+        assert groups in text
+    assert f".\\apssh.exe --relay {HOST} --name pracovna register &lt;e-mail&gt;" in text
+    assert f"./apssh --relay {HOST} --name notebook device-add &lt;e-mail&gt;" in text
+    assert "./apssh approve" in text and ".\\apssh.exe listen" in text
+    assert "./apssh connect pracovna --size 1048576" in text
+    assert "glibc 2.34" in text
+    assert "chrání jen proti poškození při přenosu, ne proti podvrhu" in text
+    assert "TODO / co ještě chybí" in text and "ssh-keygen -Y verify" in text
+    assert f"https://github.com/alchy/ithaca-lib/tree/{COMMIT}/examples/apssh" in text
+    assert records == []            # katalog pro stranku udalost nema
+
+
+async def test_home_page_english(site):
+    client, _, _ = site
+    response = await client.get("/", headers={**proxy_headers(), "Accept-Language": "en-US,en;q=0.9"})
+    text = await response.text()
+    assert 'lang="en"' in text and "TODO / what is still missing" in text
+
+
+async def test_download(site):
+    client, manifest, records = site
+    for entry in manifest["files"]:
+        response = await client.get(f"/download/{entry['file']}", headers=proxy_headers())
+        assert response.status == 200
+        body = await response.read()
+        assert hashlib.sha256(body).hexdigest() == entry["sha256"] and len(body) == entry["size"]
+        assert response.headers["Content-Disposition"] == f'attachment; filename="{entry["file"]}"'
+        assert response.headers["Content-Type"] in ("application/zip", "application/gzip")
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert records == []
+
+
+@pytest.mark.parametrize("path", ["/download/manifest.json", "/download/neni.zip", "/download/..%2Fmanifest.json",
+                                  "/download/%2E%2E", "/download/..", "/download/", "/download",
+                                  "/download/../manifest.json", "/download/%2E%2E/manifest.json",
+                                  "/download/..%5Cmanifest.json", "/neco", "/apssh"])
+async def test_unknown_paths_404(site, path):
+    client, _, _ = site
+    # Cesta jde na drat presne tak, jak je (bez normalizace `..` na strane klienta).
+    url = URL(str(client.make_url("/")).rstrip("/") + path, encoded=True)
+    response = await client.session.get(url, headers=proxy_headers(), allow_redirects=False)
+    assert response.status == 404, path
+
+
+async def test_needs_proxy_header(site):
+    client, manifest, records = site
+    for path in ("/", f"/download/{manifest['files'][0]['file']}"):
+        response = await client.get(path, headers={"X-Real-IP": "203.0.113.7"})
+        assert response.status == 403
+    assert [json.loads(record.message)["event"] for record in records] == ["proxy_header_rejected"] * 2
+
+
+async def test_download_limit(site):
+    client, manifest, records = site
+    name = manifest["files"][1]["file"]
+    for _ in range(limits.DOWNLOAD.count):
+        response = await client.get(f"/download/{name}", headers=proxy_headers("2001:db8:1:2::5"))
+        assert response.status == 200
+        await response.read()
+    response = await client.get(f"/download/{name}", headers=proxy_headers("2001:db8:1:2::99"))
+    assert response.status == 429 and 1 <= int(response.headers["Retry-After"]) <= 3600
+    # jina /64 a stranka maji vlastni pocitadla
+    response = await client.get(f"/download/{name}", headers=proxy_headers("2001:db8:1:3::5"))
+    assert response.status == 200
+    assert (await client.get("/", headers=proxy_headers("2001:db8:1:2::5"))).status == 200
+    assert records == []            # throttle_limit katalogu `download` nezna - neloguje se
+
+
+async def test_home_page_limit(site):
+    client, _, _ = site
+    for _ in range(limits.HOME_PAGE.count):
+        assert (await client.get("/", headers=proxy_headers("198.51.100.9"))).status == 200
+    response = await client.get("/", headers=proxy_headers("198.51.100.9"))
+    assert response.status == 429 and "Retry-After" in response.headers
+
+
+async def test_without_downloads(tmp_path):
+    client, _ = await _client(tmp_path / "neni")
+    try:
+        response = await client.get("/", headers=proxy_headers())
+        assert response.status == 200
+        text = await response.text()
+        assert "Sestavení programu není u tohoto relay k dispozici" in text
+        assert "/download/" not in text
+        assert f"./apssh --relay {HOST} --name pracovna register" in text
+        response = await client.get("/download/apssh-0.1.0-f6004a6-linux-x86_64.tar.gz", headers=proxy_headers())
+        assert response.status == 404
+    finally:
+        await client.close()

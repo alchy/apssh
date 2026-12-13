@@ -31,6 +31,10 @@ REALMS = Limit("realms", 60, 60)
 REGISTRATION_ADDRESS = Limit("registration_address", 5, 3600)
 REGISTRATION_EMAIL = Limit("registration_email", 3, 3600)
 DEVICE_ADD_ADDRESS = Limit("device_add_address", 5, 3600)
+#: Stranka `/` a stazeni programu. Vycet throttle_limit katalogu logu tyto hodnoty nezna,
+#: proto se zasah techto limitu neloguje (odpoved 429 s Retry-After ano).
+HOME_PAGE = Limit("home", 60, 60)
+DOWNLOAD = Limit("download", 30, 3600)
 
 #: Spatne kody TOTP do blokace a jeji delka (A7).
 TOTP_ATTEMPTS = 3

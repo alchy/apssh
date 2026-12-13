@@ -121,7 +121,7 @@ podruhé.
     nepřekrývající se subuid/subgid (HST-2), linger (HST-3).
     **Písemná výjimka pro zkušební server (M1a):** oba kontejnery běží pod jedním účtem
     `apssh-relay` (druhý účet až s produkčním nasazením); vše ostatní platí.
-  - **Obraz (IMG):** základ `python:3.12-slim` – relay i Redis (`redis-server` z balíčků
+  - **Obraz (IMG):** základ `python:3.12-slim` (připnutý digestem) – relay i Redis (`redis-server` z balíčků
     distribuce); jádro `ithaca-lib` pro Linux zabalené v obrazu relay; uživatel uid 1000;
     setuid/setgid odstraněné; `HEALTHCHECK` (relay `/healthz`, Redis `PING` přes soket);
     v obrazu žádná konfigurace, data ani tajemství; uvnitř poslouchá na `0.0.0.0`.
@@ -193,6 +193,30 @@ podruhé.
   `apssh`** (dva kódy TOTP z po sobě jdoucích oken, logika access-manageru); účet založí správce
   při instalaci příkazem relay (CLI); relace jen v paměti, časy v UTC, CS/EN; přihlášení
   i odhlášení správce jsou v auditu.
+- **Distribuce programu přes relay:** obraz relay přibalí program `apssh` sestavený ze **stejného
+  commitu `ithaca-lib`** jako jádro relay (Linux přeloží obraz sám, Windows převezme z `relay/dist/`
+  a soubor z jiného commitu odmítne) s manifestem (soubor, systém, velikost, SHA-256, commit);
+  relay na `/` ukáže stažení a základní návod, `GET /download/<soubor>` vydá jen soubory z manifestu
+  (`relay/README.md`). **Podmínka (zákon 2):** program stažený z relay může relay podvrhnout
+  i se stránkou a součtem zároveň – SHA-256 na téže stránce chrání jen proti poškození přenosu,
+  ne proti podvrhu. Důvěra v program smí stát jen na zdroji mimo relay: dnes vlastní sestavení ze
+  zdrojů, později podpis vydavatele klíčem, který na serveru neleží (M1e). Stránka i tato kapitola
+  to říkají věcně; relay pohodlí stažení nabízí, důvěru nenese.
+  **TODO (plán, nic z toho dnes neplatí):** (1) podpis sestavených souborů – soukromý klíč drží
+  vydavatel na svém počítači (ne na serveru, ne v DNS), chráněný heslem; podpis vedle stažení;
+  ověření `ssh-keygen -Y verify` (Windows 10+ i Linux); (2) veřejný klíč vydavatele v DNS jako TXT
+  záznam domény (zástupně `_apssh.example.org`), DNS spravuje někdo jiný než relay; ověřuje člověk
+  nástrojem systému, ne stažený program; postup ověření i v dokumentaci na GitHubu (stránku relay
+  může útočník upravit); nainstalovaný apssh má klíč zabudovaný, DNS jen pro první instalaci
+  a výměnu klíče; (3) DNSSEC domény (dnes bez něj, odpověď DNS lze cestou podvrhnout); (4) otisk
+  klíče služby relay v DNS k porovnání před prvním připnutím; (5) sestavení pro macOS a CI;
+  (6) instalátory a podpis kódu systémem (M1e); (7) podpis obrazu relay a jeho ověření při startu;
+  (8) záznam ID obrazu a manifestu stažení při vydání; (9) reprodukovatelné sestavení.
+- **Integrita obrazu relay:** základní obrazy připnuté digestem, knihovna commitem, závislosti
+  Pythonu ze zamčeného seznamu se součty (`--require-hashes`); obraz se staví na serveru. Nepřipnuté
+  zůstávají balíčky apt stavby, commit gitu je SHA-1 a obraz není podepsaný – správce hostitele ho
+  může vyměnit. Integrita obrazu chrání provoz, ne důvěrnost: ta stojí na koncových zařízeních
+  (zákon 2; podrobně `relay/README.md`, „Integrita kontejneru“).
 
 
 ---

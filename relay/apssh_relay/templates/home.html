@@ -1,0 +1,176 @@
+{% extends "base.html" %}
+{% block title %}apssh – {{ host }}{% endblock %}
+{% block head %}
+<style>
+:root { color-scheme: light dark; }
+body { line-height: 1.5; }
+main { max-width: 860px; }
+h1 { font-size: 1.6rem; margin: .2rem 0 .6rem; }
+h2 { font-size: 1.2rem; margin: 0 0 .8rem; }
+h3 { font-size: 1rem; margin: 0 0 .4rem; }
+a { color: #1d4ed8; }
+.eyebrow { font: 600 .8rem ui-monospace, monospace; color: #616e7c; margin: 0; letter-spacing: .02rem; }
+pre { margin: .3rem 0 .8rem; padding: .6rem .8rem; background: #f0f4f8; border: 1px solid #d9e2ec;
+      border-radius: 4px; overflow-x: auto; font: .85rem/1.45 ui-monospace, monospace; }
+code { font: .9em ui-monospace, monospace; }
+.mono { font-family: ui-monospace, monospace; word-break: break-all; }
+.file { border: 1px solid #d9e2ec; border-radius: 6px; padding: .9rem 1rem; margin-bottom: .8rem; }
+.file-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; margin-bottom: .5rem; }
+.file-head strong { font-size: 1.05rem; }
+.button { display: inline-block; padding: .45rem 1rem; border-radius: 4px; background: #1d4ed8; color: #fff;
+          text-decoration: none; font-weight: 600; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .9rem; margin: 0; font-size: .9rem; }
+dt { color: #616e7c; }
+dd { margin: 0; min-width: 0; }
+.notice { padding: .7rem .9rem; border-left: 4px solid #9aa5b1; background: #f0f4f8; margin: 0 0 .8rem; }
+.warn { border-left: 4px solid #b7791f; }
+.todo { border-left: 4px solid #616e7c; }
+.todo li { margin-bottom: .45rem; }
+.pair { display: grid; grid-template-columns: 1fr; gap: 0; }
+.pair > div { min-width: 0; }
+.label { font-size: .8rem; color: #616e7c; margin: .2rem 0 0; }
+ol.steps { padding-left: 1.3rem; margin: 0; }
+ol.steps > li { margin-bottom: 1.2rem; }
+footer { text-align: center; margin: 1.5rem 0 2rem; }
+@media (max-width: 640px) {
+  main { margin: 1rem auto; }
+  .card { padding: 1rem; }
+  dl { grid-template-columns: 1fr; gap: 0; }
+  dd { margin-bottom: .35rem; }
+}
+@media (prefers-color-scheme: dark) {
+  body { color: #e4e7eb; background: #14181f; }
+  .card { background: #1c222b; border-color: #323b47; }
+  a { color: #8ab4f8; }
+  pre, .notice { background: #252c37; border-color: #323b47; }
+  .file { border-color: #323b47; }
+  .button { background: #8ab4f8; color: #10151c; }
+  .muted, dt, .label, .eyebrow { color: #9aa5b1; }
+  .warn { border-left-color: #d69e2e; }
+  .todo { border-left-color: #9aa5b1; }
+}
+</style>
+{% endblock %}
+{% block body %}
+{% set win = windows.file if windows else "apssh-<" ~ t("home.version_word") ~ ">-windows-x86_64.zip" %}
+{% set win_dir = windows.folder if windows else "apssh" %}
+{% set lin = linux.file if linux else "apssh-<" ~ t("home.version_word") ~ ">-linux-x86_64.tar.gz" %}
+{% set lin_dir = linux.folder if linux else "apssh-<" ~ t("home.version_word") ~ ">-linux-x86_64" %}
+<div class="card">
+  <p class="eyebrow">apssh relay · {{ host }}</p>
+  <h1>{{ t("home.title") }}</h1>
+  <p>{{ t("home.intro") }}</p>
+  <p class="muted">{{ t("home.intro_relay") }}</p>
+</div>
+
+<div class="card" id="download">
+  <h2>{{ t("home.download") }}</h2>
+  {% if files %}
+    {% for f in files %}
+    <div class="file">
+      <div class="file-head">
+        <strong>{{ f.label }}</strong>
+        <a class="button" href="/download/{{ f.file }}" download>{{ t("home.get") }} ({{ f.size }})</a>
+      </div>
+      <dl>
+        <dt>{{ t("home.field_file") }}</dt><dd class="mono">{{ f.file }}</dd>
+        <dt>{{ t("home.field_size") }}</dt><dd>{{ f.size }} ({{ f.size_bytes }} B)</dd>
+        <dt>SHA-256</dt><dd class="mono">{{ f.sha256_groups }}</dd>
+        <dt>{{ t("home.field_build") }}</dt>
+        <dd>{{ t("home.version_word") }} {{ f.version }}, {{ t("home.library_commit") }}
+          <a href="{{ library_url }}/tree/{{ f.commit }}/examples/apssh"><code>{{ f.commit_short }}</code></a>,
+          {{ f.built_at }}</dd>
+        <dt>{{ t("home.field_requires") }}</dt>
+        <dd>{% if f.windows %}{{ t("home.requires_windows") }}{% else %}{{ t("home.requires_linux") }} {{ f.glibc }} {{ t("home.requires_linux_tail") }}{% endif %}</dd>
+      </dl>
+    </div>
+    {% endfor %}
+    {% if not windows %}<p class="notice">{{ t("home.no_windows") }}</p>{% endif %}
+    <p class="label">{{ t("home.checksum_hint") }}</p>
+    <div class="pair">
+      <div><p class="label">PowerShell</p><pre>Get-FileHash .\{{ win }} -Algorithm SHA256</pre></div>
+      <div><p class="label">shell</p><pre>sha256sum {{ lin }}</pre></div>
+    </div>
+  {% else %}
+    <p class="notice">{{ t("home.no_builds") }}</p>
+  {% endif %}
+</div>
+
+<div class="card warn" id="trust">
+  <h2>{{ t("home.trust_title") }}</h2>
+  <p>{{ t("home.trust_relay") }}</p>
+  <p><strong>{{ t("home.trust_checksum") }}</strong></p>
+  <p>{{ t("home.trust_source") }} <a href="{{ program_url }}">{{ t("home.trust_source_link") }}</a>.
+     {{ t("home.trust_later") }}</p>
+</div>
+
+<div class="card" id="guide">
+  <h2>{{ t("home.guide") }}</h2>
+  <ol class="steps">
+    <li>
+      <h3>{{ t("home.step_unpack") }}</h3>
+      <div class="pair">
+        <div><p class="label">PowerShell (Windows)</p><pre>Expand-Archive .\{{ win }} -DestinationPath .\{{ win_dir }}
+cd .\{{ win_dir }}
+.\apssh.exe status</pre></div>
+        <div><p class="label">shell (Linux)</p><pre>tar xzf {{ lin }}
+cd {{ lin_dir }}
+./apssh status</pre></div>
+      </div>
+    </li>
+    <li>
+      <h3>{{ t("home.step_register") }}</h3>
+      <p>{{ t("home.step_register_text") }}</p>
+      <div class="pair">
+        <div><p class="label">PowerShell</p><pre>.\apssh.exe --relay {{ host }} --name pracovna register &lt;e-mail&gt;</pre></div>
+        <div><p class="label">shell</p><pre>./apssh --relay {{ host }} --name pracovna register &lt;e-mail&gt;</pre></div>
+      </div>
+      <p class="muted">{{ t("home.step_register_after") }}</p>
+    </li>
+    <li>
+      <h3>{{ t("home.step_add") }}</h3>
+      <p>{{ t("home.step_add_text") }}</p>
+      <div class="pair">
+        <div><p class="label">PowerShell – {{ t("home.on_new") }}</p><pre>.\apssh.exe --relay {{ host }} --name notebook device-add &lt;e-mail&gt;</pre></div>
+        <div><p class="label">shell – {{ t("home.on_new") }}</p><pre>./apssh --relay {{ host }} --name notebook device-add &lt;e-mail&gt;</pre></div>
+        <div><p class="label">PowerShell – {{ t("home.on_first") }}</p><pre>.\apssh.exe approve</pre></div>
+        <div><p class="label">shell – {{ t("home.on_first") }}</p><pre>./apssh approve</pre></div>
+      </div>
+      <p class="muted">{{ t("home.step_add_after") }}</p>
+    </li>
+    <li>
+      <h3>{{ t("home.step_connect") }}</h3>
+      <p>{{ t("home.step_connect_text") }}</p>
+      <div class="pair">
+        <div><p class="label">PowerShell – pracovna</p><pre>.\apssh.exe listen</pre></div>
+        <div><p class="label">shell – pracovna</p><pre>./apssh listen</pre></div>
+        <div><p class="label">PowerShell – notebook</p><pre>.\apssh.exe connect pracovna --size 1048576</pre></div>
+        <div><p class="label">shell – notebook</p><pre>./apssh connect pracovna --size 1048576</pre></div>
+      </div>
+    </li>
+  </ol>
+  <p class="muted">{{ t("home.profile_note") }}</p>
+</div>
+
+<div class="card" id="sources">
+  <h2>{{ t("home.sources") }}</h2>
+  <ul>
+    <li><a href="{{ source_url }}">{{ source_url }}</a> – {{ t("home.sources_apssh") }}</li>
+    <li><a href="{{ program_url }}">{{ t("home.sources_program") }}</a>{% if library_commit %} ({{ t("home.library_commit") }} <code>{{ library_commit_short }}</code>){% endif %}</li>
+    <li><a href="{{ program_doc_url }}">{{ t("home.sources_doc") }}</a></li>
+    <li><a href="{{ design_url }}">{{ t("home.sources_design") }}</a></li>
+  </ul>
+</div>
+
+<div class="card todo" id="todo">
+  <h2>{{ t("home.todo_title") }}</h2>
+  <p class="muted">{{ t("home.todo_intro") }}</p>
+  <ol>
+    {% for key in ["sign", "dns_key", "dnssec", "service_key", "macos_ci", "installers", "image_sign", "image_record", "reproducible"] %}
+    <li>{{ t("home.todo_" ~ key) }}</li>
+    {% endfor %}
+  </ol>
+</div>
+
+<footer class="muted">apssh-relay {{ relay_version }} · {{ host }}</footer>
+{% endblock %}

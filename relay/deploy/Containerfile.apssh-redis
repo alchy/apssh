@@ -5,9 +5,11 @@
 # Stavi se z adresare relay/:
 #     deploy/container-build-apssh-redis.sh
 #
-# Verzi zakladniho obrazu pri sestaveni zafixujte digestem (podman pull, pak
-# FROM ...@sha256:...); tady je jen hlavni verze.
-FROM docker.io/library/redis:7.4-alpine
+# Zakladni obraz je pripnuty digestem (tag jen pro citelnost; plati digest). Novy digest:
+#     podman pull docker.io/library/redis:7.4-alpine
+#     podman image inspect --format '{{.Digest}}' docker.io/library/redis:7.4-alpine
+# Balicky Alpine v obrazu nejsou pripnute jinak nez timto digestem (zadny apk add).
+FROM docker.io/library/redis:7.4-alpine@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446
 
 RUN find / -xdev -perm /6000 -type f -exec chmod -s {} + 2>/dev/null || true \
  && deluser redis 2>/dev/null || true \

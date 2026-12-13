@@ -60,6 +60,8 @@ DEFAULTS: dict[str, object] = {
     "audit.retention_days": 30,
     "admin.realm": "apssh",
     "admin.name": "relay-admin",
+    # Programy ke stazeni pribalene v obrazu (manifest.json); chybejici slozka = nic ke stazeni.
+    "download.directory": "/opt/apssh/download",
 }
 
 

@@ -9,11 +9,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import signal
+from pathlib import Path
 
 import redis.asyncio as redis_asyncio
 from aiohttp import web
 
-from . import control, expiry, leg, public_api, registration_page
+from . import control, downloads, expiry, home_page, leg, public_api, registration_page
 from .admin_console import create_console_app
 from .clock import Clock
 from .config import RelayConfig
@@ -38,9 +39,13 @@ def build_context(config: RelayConfig, core: Core, redis, mailer: Mailer, *, clo
 
 
 def create_relay_app(ctx: RelayContext) -> web.Application:
-    """Verejna strana uzlu (za nginx): API, ridici spojeni, datova noha, registracni stranka."""
+    """Verejna strana uzlu (za nginx): API, ridici spojeni, datova noha, registracni stranka,
+    uvodni stranka se stazenim programu."""
     app = web.Application(middlewares=[public_api.proxy_guard], client_max_size=64 * 1024)
     app[RELAY] = ctx
+    app[home_page.DOWNLOADS] = downloads.load(Path(str(ctx.config["download.directory"])))
+    app.router.add_get("/", home_page.home)
+    app.router.add_get("/download/{name}", home_page.download)
     app[leg.LEG_BROKER] = leg.LegBroker()
     app.router.add_get("/healthz", public_api.healthz)
     app.router.add_get("/apssh/v1/compat", public_api.compat)

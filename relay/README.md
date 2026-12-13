@@ -47,12 +47,15 @@ start hláškou „jádro protokolu není k dispozici“.
 | `apssh_relay/leg.py` | Datová noha: token, spárování do 30 s (do té doby drží nejvýš 4 KiB, víc = kód 1009), přelévání se zpětným tlakem, 4001/4002, bajty a důvod konce (`peer` / `network` / `protocol_error` / `pair_timeout`) v auditu `session_close`. |
 | `apssh_relay/expiry.py` | Vypršení registrací a párování (sweeper) – oznámí zařízení i počítačům, které žádost dostaly. |
 | `apssh_relay/broadcast.py` | `device_list_update` a `devices_status` zařízením účtu. |
+| `apssh_relay/home_page.py`, `downloads.py` | Úvodní stránka `/` (stažení programu `apssh`, návod s příkazy pro tento relay, upozornění k důvěře, TODO) a `GET /download/<soubor>` jen ze souborů manifestu; `downloads.py` čte a ověřuje manifest a při stavbě obrazu balí program (sám spustitelný skript). |
 | `apssh_relay/public_api.py` | `GET /apssh/v1/compat`, `/apssh/v1/realms`, `/healthz`; strážce `X-Apssh-Proxy`. |
 | `apssh_relay/admin_accounts.py`, `admin_console.py` | Správce `relay-admin` (dva po sobě jdoucí kódy) a konzole: audit, provozní log, sloty a zámek. |
 | `apssh_relay/pages.py`, `templates/`, `translations/` | Stránky (Jinja2, autoescape), CS/EN. |
 | `apssh_relay/app.py`, `__main__.py` | Složení aplikací a CLI `serve` / `admin-create`. |
 | `tests/` | pytest proti skutečnému jádru: zařízení = `apssh.core.ControlClient` přes skutečný WebSocket, relace = dvě `apssh.core.DeviceSession` přes datovou nohu relay; fakeredis, falešné hodiny, zachytávaný e-mail. `test_live_tool.py` pustí relay na `127.0.0.1` se skutečnými hodinami a projde nástroj živé zkoušky `tools/live/apssh_live.py`. |
-| `deploy/` | Obrazy, wrappery, systemd, nginx, instalace. |
+| `deploy/` | Obrazy, wrappery, systemd, nginx, instalace; `build-windows-client.ps1` (program pro Windows do `dist/`), `client-readme.txt` (README.txt v balíčcích ke stažení). |
+| `requirements.lock` | Zamčené závislosti obrazu s kontrolními součty (Linux x86_64, CPython 3.12). |
+| `dist/` | Sestavení programu pro Windows pro příští obraz (není v gitu). |
 | `layers.json` | Vrstvy pro `codemap.py --lint` (komponenty `relay`, `relay_tests`, `relay_deploy`). |
 
 ## Konfigurace
@@ -63,7 +66,8 @@ souboru, neznámý klíč nebo špatný typ = start selže. Ukázka:
 `console.listen`, `console.secure_cookie`, `console.session_minutes`,
 `minimum_client_version`, `redis.socket` / `redis.url`, `redis.username`,
 `smtp.*`, `log.level`, `log.stream_lines`, `audit.retention_days`,
-`admin.realm`, `admin.name`, `realm.<jméno>.slots_total`, `realm.<jméno>.locked`.
+`admin.realm`, `admin.name`, `realm.<jméno>.slots_total`, `realm.<jméno>.locked`,
+`download.directory` (výchozí `/opt/apssh/download` – složka programů ke stažení v obrazu).
 
 **Realm správce musí být mezi realmy.** `admin.realm` (výchozí `apssh`, v něm účet konzole
 `relay-admin`) musí mít vlastní `realm.<jméno>.*`, jinak start skončí hláškou
@@ -210,6 +214,121 @@ curl -s 'https://<relay>/apssh/v1/realms'
 (registrace, přidání zařízení, spojení s přenosem dat, stav): `tools/live/apssh_live.py`,
 postup v `tools/live/README.md` (potřebuje funkční poštu relay).
 
+## Program ke stažení (stránka `/`)
+
+Relay na adrese bez cesty ukáže stránku se stažením programu `apssh` a základním návodem
+(`register`, `device-add` + `approve`, `listen` + `connect`) s příkazy pro tento relay
+(`public_host`), PowerShell i shell. Soubory leží v obrazu v `/opt/apssh/download` s manifestem
+(`manifest.json`: soubor, systém, velikost, SHA-256, commit knihovny, verze, datum, u Linuxu
+nejvyšší potřebná verze glibc). Relay při startu každý soubor ověří proti manifestu; co neprojde,
+nenabízí. `GET /download/<soubor>` vydá jen soubor z manifestu (`Content-Disposition: attachment`),
+cokoli jiného je 404. Limity: stránka 60/min, stažení 30/h na adresu (IPv6 po /64); katalog logu
+pro stránku ani stažení událost nemá (ani hodnotu `throttle_limit`), proto se nelogují.
+
+* **Linux x86_64** přeloží obraz sám ve stage 1 ze stejného commitu knihovny jako jádro
+  (`--target apssh`, `-static-libstdc++ -static-libgcc` → potřebuje jen glibc; stavba ověří, že
+  program na libstdc++ / libgcc_s nezávisí, zjistí nejvyšší potřebnou verzi glibc a pustí
+  `apssh status` s prázdným profilem). Stage 1 je `python:3.12-slim` (Debian), ne Rocky – verzi glibc
+  proto stránka uvádí podle skutečně sestaveného programu.
+* **Windows x86_64** obraz přeložit neumí; převezme ho z `relay/dist/`, kam ho uloží
+  `deploy/build-windows-client.ps1` (zdroje stáhne z commitu `ITHACA_LIB_COMMIT` v Containerfile do
+  `%TEMP%`, MSVC se statickým CRT, `dumpbin` ověří, že nepotřebuje VCRUNTIME / MSVCP / UCRT,
+  `apssh.exe status` s prázdným profilem). **Soubor z jiného commitu stavba obrazu odmítne.**
+  Bez něj stránka nabídne jen Linux.
+
+**Důvěra:** relay je nedůvěryhodný (zákon 2) – může podvrhnout program i stránku zároveň.
+SHA-256 na téže stránce chrání jen proti poškození při přenosu, ne proti podvrhu. Ověření musí
+stát na zdroji mimo relay: dnes vlastní sestavení ze zdrojů, později podpis vydavatele klíčem,
+který na serveru neleží (TODO níže, `docs/spec/design.md`, „Distribuce programu přes relay“).
+
+### Vydání nové verze
+
+1. V `deploy/Containerfile.apssh-relay` změnit `ARG ITHACA_LIB_COMMIT=` na nový commit
+   `ithaca-lib` (pushnutý; stejný jako podmodul `deps/ithaca-lib`) a projít testy relay.
+2. Na Windows: `relay\deploy\build-windows-client.ps1` – uloží do `relay\dist\`
+   `apssh-<verze>-<commit7>-windows-x86_64.zip` a `apssh-windows-x86_64.json` (commit, SHA-256)
+   a vypíše SHA-256.
+3. Přenést `relay/dist/` (oba soubory) na server do `relay/dist/` pracovní kopie účtu služby
+   (např. `scp`), spolu se změněným Containerfile (git pull).
+4. Na serveru pod účtem služby: `deploy/container-build-apssh-relay.sh`, pak `podman image prune`.
+   Výpis stavby ukáže soubory ke stažení a jejich SHA-256 – porovnat se SHA-256 z kroku 2.
+5. Restart: `sudo systemctl restart apssh-relay@1` (nebo ručně `podman stop apssh-relay-1` a
+   `apssh-relay-container --node 1`); kontrola `curl -s https://<relay>/ | grep sha256`
+   a stažení souboru.
+
+### CI (jen návrh, nic není zavedené)
+
+GitHub Actions v repu `apssh`, spuštění ručně nebo tagem: matice `windows-latest` (MSVC, statický
+CRT, `dumpbin`), `ubuntu` v kontejneru se starší glibc (např. `manylinux_2_28` → širší
+použitelnost) a `macos-latest` (arm64 + x86_64, `MACOSX_DEPLOYMENT_TARGET`). Každá úloha sestaví
+`apssh` z commitu v `ITHACA_LIB_COMMIT`, pustí `status` s prázdným profilem a uloží balík +
+JSON (commit, SHA-256) jako artefakt / koncept vydání. Obraz relay by si pak soubory stáhl
+z vydání a ověřil commit i SHA-256 (podpis z kroku TODO 1 – soukromý klíč v CI nesmí být,
+podepisuje vydavatel u sebe). Výhoda: soubor nevzniká na jednom stroji vývojáře; nevýhoda: GitHub
+a runnery se stávají součástí řetězu důvěry.
+
+### TODO / co ještě chybí (plán, nic z toho dnes neplatí)
+
+1. **Podpis sestavených souborů:** soukromý klíč drží vydavatel na svém počítači (ne na serveru, ne
+   v DNS), chráněný heslem; soubor s podpisem vedle stažení; ověření `ssh-keygen -Y verify` (je ve
+   Windows 10+ i v Linuxu).
+2. **Veřejný klíč v DNS** jako záznam TXT domény (zástupně `_apssh.example.org`); DNS spravuje někdo
+   jiný než relay. Ověřuje člověk nástrojem systému, ne stažený program; postup ověření musí být
+   i v dokumentaci na GitHubu (stránku relay může útočník upravit). Nainstalovaný apssh bude mít
+   klíč zabudovaný, DNS jen pro první instalaci a výměnu klíče.
+3. **DNSSEC** domény – dnes bez něj, odpověď DNS lze cestou podvrhnout.
+4. **Otisk klíče služby relay v DNS**, aby šel porovnat před prvním připnutím.
+5. **Sestavení pro macOS a automatické sestavování (CI)** – viz návrh výše.
+6. **Instalátory a podpis kódu systémem** (M1e).
+7. **Podpis obrazu kontejneru a jeho ověření při startu.**
+8. **Záznam ID obrazu a manifestu stažení** při každém vydání.
+9. **Reprodukovatelné sestavení** (stejné zdroje → bajtově stejný program).
+
+## Integrita kontejneru
+
+**Co je zajištěné:**
+
+* Knihovna (jádro protokolu i program ke stažení) je připnutá **commitem** (`ITHACA_LIB_COMMIT`);
+  stavba ověří, že stažený strom má právě ten commit.
+* Základní obrazy jsou připnuté **digestem** (`python:3.12-slim@sha256:…`, `redis:7.4-alpine@sha256:…`;
+  tag vedle jen pro čitelnost).
+* Závislosti Pythonu se instalují jen ze **zamčeného seznamu s kontrolními součty**
+  (`requirements.lock`, `pip install --require-hashes --only-binary=:all:`) – jiný soubor, než je
+  v seznamu, pip odmítne; nic se nepřekládá ze zdrojů. Relay sám se neinstaluje (žádný build
+  backend ze sítě), běží z `/app`.
+* Sestavení pro Windows z jiného commitu nebo s jiným SHA-256, než uvádí jeho JSON, stavba odmítne.
+* Obraz se **staví na serveru** pod účtem služby a nestahuje se z registru.
+* Běh: kořen jen pro čtení, `--cap-drop ALL`, `no-new-privileges`, uživatel uid 1000 (ne root),
+  bez setuid/setgid souborů.
+
+**Co zajištěné není:**
+
+* Balíčky **apt** ve stage 1 (překladač, binutils, git, cmake) připnuté nejsou – do výsledného
+  obrazu nejdou, ale ovlivňují, co se přeloží (jádro i program ke stažení).
+* Commit gitu je **SHA-1**; připnutí commitem je tak silné jako SHA-1 a důvěra v repozitář.
+* Obraz **není podepsaný** a při startu se neověřuje; správce hostitele nebo účet služby ho může
+  vyměnit (stejně jako soubory v `dist/` před stavbou).
+
+Proto platí **zákon 2: relay je nedůvěryhodný** – ochrana dat stojí na koncových zařízeních
+(klíče zařízení, podepsaný seznam, šifra od konce ke konci), ne na integritě serveru. Integrita
+obrazu chrání provoz a dostupnost, ne důvěrnost.
+
+**Obnova `requirements.lock`** (po změně závislostí v `pyproject.toml` nebo kvůli opravám), z `relay/`
+nástrojem [uv](https://github.com/astral-sh/uv) v libovolném prostředí mimo repozitář:
+
+```
+uv pip compile pyproject.toml --generate-hashes --python-version 3.12 \
+    --python-platform x86_64-manylinux_2_28 --no-header -o requirements.lock
+```
+
+Pak vrátit tři řádky hlavičky (komentář nahoře), projít testy a sestavit obraz. Kontrola součtů
+bez stavby: `pip download --no-deps --require-hashes --only-binary=:all: --platform
+manylinux_2_28_x86_64 --python-version 3.12 -r requirements.lock -d <dočasná složka>`.
+
+**Nový digest základního obrazu:** `podman pull docker.io/library/python:3.12-slim` a
+`podman image inspect --format '{{.Digest}}' docker.io/library/python:3.12-slim`; digest zapsat do
+obou `FROM` v `Containerfile.apssh-relay` (Redis obdobně).
+
 ## Co chybí do provozu
 
 * Celý průběh proti živému relay (registrace s e-mailem, přidání zařízení, datová noha přes
@@ -219,5 +338,5 @@ postup v `tools/live/README.md` (potřebuje funkční poštu relay).
   běží proti fakeredis a zachytávanému e-mailu.
 * Víc uzlů (M4): doručení zpráv a párování nohou mezi uzly (pub/sub), dnes
   jen místní rejstřík.
-* Zálohy Redisu a jejich obnova; pin obrazu Redisu digestem.
+* Zálohy Redisu a jejich obnova.
 * Zátěžové testy přelévání nohou a limitů spojení na adresu.

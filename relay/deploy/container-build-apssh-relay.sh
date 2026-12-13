@@ -4,10 +4,19 @@
 # @depends -
 #
 #     deploy/container-build-apssh-relay.sh [tag]
+#
+# Program apssh ke stazeni: Linux prelozi obraz sam, sestaveni pro Windows vezme z relay/dist/
+# (deploy/build-windows-client.ps1, musi byt ze stejneho commitu knihovny - jinak stavba skonci).
 set -eu
 
 TAG="${1:-localhost/apssh-relay:latest}"
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+# COPY dist/ v Containerfile potrebuje slozku i bez sestaveni pro Windows.
+mkdir -p "$ROOT/dist"
+if [ ! -f "$ROOT/dist/apssh-windows-x86_64.json" ]; then
+    echo "pozn.: relay/dist/ nema sestaveni pro Windows - obraz nabidne ke stazeni jen Linux" >&2
+fi
 
 # --format docker: v OCI formatu podman HEALTHCHECK zahodi.
 exec podman build --format docker -t "$TAG" -f "$ROOT/deploy/Containerfile.apssh-relay" "$ROOT"
