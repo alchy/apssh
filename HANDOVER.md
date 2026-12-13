@@ -34,7 +34,7 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
   aplikace a relay do **apssh**. Po změně v knihovně: commit a push v `deps/ithaca-lib`, pak v apssh
   posunout ukazatel submodulu a commitnout.
 - **Pracuj ve větvi** `apssh-m1` v obou repech (do `main` knihovny smí jen koordinátor – pravidlo
-  ithaca-lib). Commit a push po každém ucelené kroku; sloučení do `main` až se souhlasem uživatele.
+  ithaca-lib). Commit a push po každém ucelené kroku; po dokončené a ověřené fázi slučuj `main` sám a pushni (pravidlo níže).
 - Zprávy commitů končí řádkem `Co-Authored-By: …` podle tvého prostředí. Žádná tajemství, klíče
   ani lokální nastavení v gitu.
 
@@ -74,7 +74,7 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
   Základní ověření = jádro protokolu (obaly, seznam zařízení, automaty řídicího spojení klient
   proti serveru v paměti, zlaté vektory) prochází celou sadou testů na Windows i na Linuxu
   a lint je čistý. Do té doby se pracuje na `apssh-m1`. Slučuje koordinátor; `main` aplikace
-  (`apssh`) dál jen se souhlasem uživatele.
+  (`apssh`) slučuje koordinátor sám po dokončení fáze a rovnou pushne (pokyn uživatele 2026-12-13).
 - **Stavový automat řídicího spojení je v knihovně na obou stranách** (rozhodnutí 2026-12-13):
   knihovna drží vše, co je vidět na jednom spojení – stavy (`unregistered` / `registered`), která
   zpráva je kdy dovolená, párování požadavků a odpovědí, meze a časy, tvary výsledků, důvody
