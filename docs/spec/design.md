@@ -377,6 +377,11 @@ podruhé.
 
 ## B5. GUI
 
+**Návrh rozhraní je stránka [`docs/gui/apssh-gui.html`](../gui/apssh-gui.html)** – jedna předloha pro
+nativní okno (macOS, Windows) i pro webové rozhraní apssh v kontejneru (konfigurace a terminál,
+viz odložený modul Workbenche). Stránka bere data jen přes jeden objekt `backend`; rozložení
+a texty se drží v ní, okno je podle ní.
+
 Nativní okno (`ithaca-lib` `view`/`gui`, vzor `ithaca-legacy-wlib/app/gui`), ikona v liště /
 oznamovací oblasti. Záložky podle role: **klient** – Zařízení (seznam, Připojit), Spojení, Most
 (prohlížeč); **server** – stav (kdo je připojen, Odpojit), žádosti k potvrzení, co profil povoluje,

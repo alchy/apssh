@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>apssh – návrh GUI</title>
+<!--
+  Navrh GUI apssh. Jedna stranka, zadne vnejsi zavislosti.
+  Pouziti: (1) predloha pro nativni okno (macOS, Windows), (2) webove rozhrani apssh
+  v kontejneru (Workbench) - konfigurace a terminal.
+  Vsechna data jdou pres objekt `backend` dole ve skriptu; zde je naplneny ukazkou.
+  Ve skutecnem nasazeni ho nahradi volani knihovny apssh (Python) pres HTTP / WebSocket.
+-->
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#f6f8f7,#0b1512); --surface:light-dark(#ffffff,#111d1a);
+  --ink:light-dark(#10201c,#e4eee9); --mute:light-dark(#5b6b66,#93a59f);
+  --rule:light-dark(#d9e3df,#22332e); --accent:light-dark(#00594c,#7fd3c2);
+  --accent-ink:light-dark(#ffffff,#06201b); --soft:light-dark(#e4f3ef,#10302a);
+  --ok:light-dark(#2d7600,#8fd16a); --warn:light-dark(#9a6b00,#f0c24a);
+  --bad:light-dark(#c2412c,#ff9a87); --term:#0f1715; --term-ink:#d7e6e0;
+  --mono:"JetBrains Mono","Cascadia Mono",Consolas,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,"Segoe UI",sans-serif}
+button,input,select{font:inherit;color:inherit}
+h1,h2,h3{margin:0;font-weight:600}
+h2{font-size:18px} h3{font-size:14px}
+.app{display:grid;grid-template-columns:200px 1fr;grid-template-rows:auto 1fr;height:100%}
+header{grid-column:1/-1;display:flex;align-items:center;gap:14px;padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--rule);flex-wrap:wrap}
+header .name{font-weight:700;font-size:16px;letter-spacing:.2px}
+header .state{display:flex;gap:6px;align-items:center;color:var(--mute);font-size:13px}
+header .spacer{flex:1}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--mute);display:inline-block;flex:none}
+.dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
+nav{background:var(--surface);border-right:1px solid var(--rule);padding:10px 8px;display:flex;flex-direction:column;gap:2px;overflow:auto}
+nav button{all:unset;cursor:pointer;padding:8px 10px;border-radius:8px;display:flex;justify-content:space-between;align-items:center}
+nav button:hover{background:var(--soft)}
+nav button:focus-visible,.btn:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+nav button[aria-current="page"]{background:var(--soft);color:var(--accent);font-weight:600}
+nav .count{font-size:12px;background:var(--accent);color:var(--accent-ink);border-radius:10px;padding:0 7px}
+nav .sep{height:1px;background:var(--rule);margin:8px 4px}
+main{overflow:auto;padding:18px 22px;min-width:0}
+section[hidden]{display:none}
+.head{display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.head p{margin:0;color:var(--mute);flex-basis:100%}
+.head .spacer{flex:1}
+.btn{border:1px solid var(--rule);background:var(--surface);border-radius:8px;padding:6px 12px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+.btn.danger{color:var(--bad)}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:14px}
+.card{background:var(--surface);border:1px solid var(--rule);border-radius:12px;padding:14px}
+.card .top{display:flex;align-items:center;gap:8px}
+.card .top h3{flex:1;font-size:15px;overflow-wrap:anywhere}
+.tag{font-size:12px;border:1px solid var(--rule);border-radius:10px;padding:0 8px;color:var(--mute);white-space:nowrap}
+.tag.me{border-color:var(--accent);color:var(--accent)}
+dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:10px 0;font-size:13px}
+dt{color:var(--mute)} dd{margin:0;overflow-wrap:anywhere}
+.unverified{font-size:12px;color:var(--warn)}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+table{width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--rule);border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--rule);font-size:13px;vertical-align:middle}
+th{color:var(--mute);font-weight:500;font-size:12px}
+tr:last-child td{border-bottom:0}
+td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.mono{font-family:var(--mono);font-size:12.5px}
+.empty{color:var(--mute);padding:24px;text-align:center;background:var(--surface);border:1px dashed var(--rule);border-radius:12px}
+.sessions{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.sessions button{border:1px solid var(--rule);background:var(--surface);border-radius:8px 8px 0 0;padding:6px 12px;cursor:pointer}
+.sessions button[aria-selected="true"]{background:var(--term);color:var(--term-ink);border-color:var(--term)}
+.terminal{background:var(--term);color:var(--term-ink);border-radius:0 10px 0 0;font-family:var(--mono);font-size:13px;line-height:1.5;padding:12px;height:min(52vh,460px);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.terminal form{display:flex;gap:6px}
+.terminal input{all:unset;flex:1;font-family:var(--mono);caret-color:var(--term-ink)}
+.statusbar{display:flex;gap:16px;align-items:center;flex-wrap:wrap;background:var(--surface);border:1px solid var(--rule);border-top:0;border-radius:0 0 10px 10px;padding:7px 12px;font-size:13px;color:var(--mute)}
+.statusbar .spacer{flex:1}
+.path-direct{color:var(--ok)} .path-relay{color:var(--warn)}
+.form{display:grid;grid-template-columns:minmax(140px,220px) 1fr;gap:10px 16px;align-items:center;max-width:720px;background:var(--surface);border:1px solid var(--rule);border-radius:12px;padding:16px}
+.form label,.form .lbl{color:var(--mute)}
+.form input[type=text],.form select,.field{border:1px solid var(--rule);border-radius:7px;padding:6px 9px;background:var(--bg);width:100%}
+.form .hint{grid-column:2;font-size:12px;color:var(--mute);margin-top:-6px}
+.radios{display:flex;gap:14px;flex-wrap:wrap}
+.log{background:var(--term);color:var(--term-ink);font-family:var(--mono);font-size:12px;padding:10px;border-radius:10px;max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:14px}
+progress{width:120px;accent-color:var(--accent)}
+dialog{border:1px solid var(--rule);border-radius:14px;background:var(--surface);color:var(--ink);padding:20px;width:min(480px,92vw)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog h3{font-size:16px;margin-bottom:8px}
+dialog p{margin:8px 0;color:var(--mute)}
+dialog .btns{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.code{font-family:var(--mono);font-size:15px;letter-spacing:.5px;background:var(--soft);border-radius:10px;padding:12px;display:grid;grid-template-columns:repeat(4,auto);gap:6px 14px;justify-content:center}
+.note{background:var(--soft);border-radius:10px;padding:10px 12px;font-size:13px;margin-top:14px}
+@media (max-width:760px){
+  .app{grid-template-columns:1fr;grid-template-rows:auto auto 1fr}
+  nav{flex-direction:row;border-right:0;border-bottom:1px solid var(--rule);overflow-x:auto}
+  nav .sep{display:none} nav button{white-space:nowrap;gap:6px}
+  main{padding:14px}
+  table{display:block;overflow-x:auto}
+  .form{grid-template-columns:1fr}.form .hint{grid-column:1}
+  .code{grid-template-columns:repeat(2,auto)}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <span class="name">apssh</span>
+    <span class="state"><span class="dot" id="relay_dot"></span><span id="relay_text"></span></span>
+    <span class="spacer"></span>
+    <span class="state" id="account_text"></span>
+  </header>
+
+  <nav aria-label="Části aplikace" id="nav"></nav>
+
+  <main>
+    <!-- ZARIZENI -->
+    <section id="view_devices">
+      <div class="head">
+        <h2>Zařízení</h2><span class="spacer"></span>
+        <button class="btn" id="add_device_button">Přidat zařízení…</button>
+        <p>Tvoje zařízení v účtu. Připojit se dá jen k těm, která přijímají spojení a jsou online.</p>
+      </div>
+      <div class="cards" id="device_cards"></div>
+    </section>
+
+    <!-- SPOJENI -->
+    <section id="view_sessions" hidden>
+      <div class="head"><h2>Spojení</h2>
+        <p>Otevřené terminály. Spojení ukončíš tlačítkem Odpojit; tím skončí i povolení na cílovém zařízení.</p></div>
+      <div id="sessions_empty" class="empty">Žádné otevřené spojení. V části Zařízení zvol Terminál.</div>
+      <div id="sessions_area" hidden>
+        <div class="sessions" role="tablist" id="session_tabs"></div>
+        <div class="terminal" id="terminal" aria-label="Terminál" tabindex="0"></div>
+        <div class="statusbar">
+          <span id="session_path"></span>
+          <span id="session_bytes" class="mono"></span>
+          <span id="session_account"></span>
+          <span class="spacer"></span>
+          <button class="btn danger" id="disconnect_button">Odpojit</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SOUBORY -->
+    <section id="view_files" hidden>
+      <div class="head"><h2>Soubory</h2>
+        <label>Zařízení <select id="files_device" class="field" style="width:auto"></select></label>
+        <span class="spacer"></span><button class="btn">Nahrát…</button>
+        <p>Přenos přes sftp. Přerušený přenos naváže tam, kde skončil.</p></div>
+      <table><thead><tr><th>Název</th><th>Velikost</th><th>Změněno</th><th></th></tr></thead>
+        <tbody id="files_rows"></tbody></table>
+      <h3 style="margin:18px 0 8px">Přenosy</h3>
+      <table><thead><tr><th>Soubor</th><th>Směr</th><th>Průběh</th><th>Cesta</th></tr></thead>
+        <tbody id="transfer_rows"></tbody></table>
+    </section>
+
+    <!-- TUNELY -->
+    <section id="view_tunnels" hidden>
+      <div class="head"><h2>Tunely</h2><span class="spacer"></span>
+        <button class="btn" id="add_tunnel_button">Přidat tunel…</button>
+        <p>Místní port vede na službu u vzdáleného zařízení (nebo opačně). Tunel se po výpadku sám obnoví.</p></div>
+      <table><thead><tr><th>Název</th><th>Směr</th><th>Naslouchá</th><th>Vede na</th><th>Zařízení</th><th>Stav</th><th></th></tr></thead>
+        <tbody id="tunnel_rows"></tbody></table>
+    </section>
+
+    <!-- PRICHOZI (role server) -->
+    <section id="view_incoming" hidden>
+      <div class="head"><h2>Příchozí</h2>
+        <p>Kdo je k tomuto zařízení připojen a která zařízení mají povolení. Povolení platí do odvolání nebo do restartu apssh.</p></div>
+      <table><thead><tr><th>Zařízení</th><th>Co má otevřeno</th><th>Od</th><th>Cesta</th><th></th></tr></thead>
+        <tbody id="incoming_rows"></tbody></table>
+      <div class="note">Volající zařízení zadá heslo tohoto účtu jen při prvním spojení. Heslo se nikam neukládá.</div>
+    </section>
+
+    <!-- SLUZBA -->
+    <section id="view_service" hidden>
+      <div class="head"><h2>Služba</h2>
+        <p>Spojení s prostředníkem (relay) a registrace tohoto zařízení. Relay jen spojuje – obsah nevidí.</p></div>
+      <div class="form">
+        <span class="lbl">Relay</span><input type="text" id="service_relay" aria-label="Relay">
+        <span class="lbl">Realm</span><input type="text" id="service_realm" aria-label="Realm">
+        <span class="lbl">Role zařízení</span>
+        <div class="radios" role="radiogroup" aria-label="Role zařízení">
+          <label><input type="radio" name="role" value="client"> jen se připojuji</label>
+          <label><input type="radio" name="role" value="server"> jen přijímám</label>
+          <label><input type="radio" name="role" value="both"> obojí</label>
+        </div>
+        <span class="lbl">Účet</span><span id="service_account"></span>
+        <span class="lbl">Toto zařízení</span><span id="service_device"></span>
+        <span class="lbl">Otisk zařízení</span><span class="mono" id="service_fingerprint"></span>
+        <span class="lbl">Klíč zařízení</span><span id="service_key_store"></span>
+        <span class="lbl">Seznam zařízení</span><span id="service_list"></span>
+        <span class="lbl"></span>
+        <div class="actions" style="margin:0">
+          <button class="btn primary">Uložit</button>
+          <button class="btn" id="register_button">Registrovat znovu…</button>
+        </div>
+      </div>
+      <h3 style="margin-top:18px">Poslední události</h3>
+      <div class="log" id="service_log" tabindex="0" aria-label="Poslední události"></div>
+    </section>
+
+    <!-- NASTAVENI -->
+    <section id="view_settings" hidden>
+      <div class="head"><h2>Nastavení</h2></div>
+      <div class="form">
+        <label for="settings_language">Jazyk</label>
+        <select id="settings_language"><option>Čeština</option><option>English</option></select>
+        <label for="settings_log">Úroveň logu</label>
+        <select id="settings_log"><option>INFO</option><option>DEBUG</option><option>WARNING</option></select>
+        <label for="settings_path">Přímá cesta</label>
+        <select id="settings_path"><option>použít, když jde (výchozí)</option><option>jen přes relay</option></select>
+        <span class="hint">Přímá cesta mezi zařízeními je rychlejší a nezatěžuje relay.</span>
+        <span class="lbl">Složka nastavení</span><span class="mono" id="settings_dir"></span>
+        <span class="lbl">Verze</span><span id="settings_version"></span>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Heslo pri prvnim spojeni -->
+<dialog id="password_dialog" aria-labelledby="password_title">
+  <form method="dialog" id="password_form">
+    <h3 id="password_title"></h3>
+    <p id="password_text"></p>
+    <label for="password_input">Heslo</label>
+    <input type="password" id="password_input" class="field" autocomplete="off" required>
+    <p style="font-size:12px">Heslo jde šifrovaně až na cílové zařízení. Relay ho nevidí a nikde se neukládá.
+      Příště ho toto zařízení chtít nebude, dokud se neodpojíš.</p>
+    <div class="btns"><button class="btn" value="cancel" formnovalidate>Zrušit</button>
+      <button class="btn primary" value="ok">Připojit</button></div>
+  </form>
+</dialog>
+
+<!-- Pridani zarizeni: parovaci kod -->
+<dialog id="pairing_dialog" aria-labelledby="pairing_title">
+  <form method="dialog">
+    <h3 id="pairing_title">Přidat zařízení</h3>
+    <p>Nové zařízení <b id="pairing_name"></b> žádá o přidání do účtu. Porovnej kód s tím, co ukazuje nové zařízení.
+      Musí být <b>úplně stejný</b>.</p>
+    <div class="code" id="pairing_code" aria-label="Párovací kód"></div>
+    <p style="font-size:12px">Když se kód liší, někdo se snaží podstrčit jiné zařízení – zvol Zamítnout.</p>
+    <div class="btns"><button class="btn danger" value="reject">Zamítnout</button>
+      <button class="btn primary" value="approve">Kód souhlasí – přidat</button></div>
+  </form>
+</dialog>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------------------------------------
+// backend - jedine misto, odkud stranka bere data a kam posila akce. Zde ukazka; ve skutecnem
+// nasazeni se nahradi volanim knihovny apssh (nativni okno: primo, kontejner: HTTP + WebSocket).
+// ---------------------------------------------------------------------------------------------
+const backend = {
+  service: { relay: "relay.example.org", realm: "firma", role: "both", connected: true,
+             account: "tomas@firma.cz", device_name: "workbench-tomas",
+             fingerprint: "7F3A 91C2 0B5E D4A8 · 66E1 02CD 9A7B 13F0", key_store: "soubor v profilu (bez čipu)",
+             device_list_version: 4, config_dir: "~/.config/.ithaca-config/", version: "0.1.0" },
+  devices: [
+    { id: "a1", name: "workbench-tomas", device_class: "computer", online: true, role: "both", me: true,
+      os_account: "tomas", os_version: "Rocky Linux 10", apssh_version: "0.1.0", recent_addresses: ["203.0.113.10"], granted: false },
+    { id: "b2", name: "PC-pracovna", device_class: "computer", online: true, role: "both", me: false,
+      os_account: "tomas", os_version: "Windows 11", apssh_version: "0.1.0", recent_addresses: ["198.51.100.24", "198.51.100.7"], granted: true },
+    { id: "c3", name: "MacBook-doma", device_class: "computer", online: true, role: "server", me: false,
+      os_account: "tomas.novak", os_version: "macOS 26", apssh_version: "0.1.0", recent_addresses: ["192.0.2.55"], granted: false },
+    { id: "d4", name: "Telefon", device_class: "phone", online: false, role: "client", me: false,
+      os_account: "", os_version: "", apssh_version: "", recent_addresses: [], granted: false }
+  ],
+  sessions: [],
+  files: [ { name: "Dokumenty/", size: "", changed: "2026-12-10" }, { name: "zaloha.tar.zst", size: "1,8 GB", changed: "2026-12-12" },
+           { name: "poznamky.txt", size: "4 kB", changed: "2026-12-13" } ],
+  transfers: [ { name: "zaloha.tar.zst", direction: "stáhnout", progress: 62, path: "direct" } ],
+  tunnels: [ { name: "web", direction: "-L", listen: "127.0.0.1:8080", destination: "127.0.0.1:3000", device: "PC-pracovna", state: "ok" },
+             { name: "databáze", direction: "-L", listen: "127.0.0.1:5432", destination: "127.0.0.1:5432", device: "MacBook-doma", state: "waiting" } ],
+  incoming: [ { device: "PC-pracovna", what: "terminál, tunel web", since: "09:14", path: "direct" } ],
+  log: [ '09:02:11 INFO apssh.service {"event":"control_connected","relay":"relay.example.org"}',
+         '09:14:03 INFO apssh.session {"event":"session_opened","peer_device_id":"B2…","path":"direct"}' ],
+  pairing_request: { name: "Notebook-novy", code: "3f9a1c0e77b2d4a8915ce0f24b6a8d13c7e55a02f1b9d6e48a30c5f7192be4d6" }
+};
+
+const views = [
+  { id: "devices",  title: "Zařízení",  roles: ["client", "both", "server"] },
+  { id: "sessions", title: "Spojení",   roles: ["client", "both"], count: () => backend.sessions.length },
+  { id: "files",    title: "Soubory",   roles: ["client", "both"] },
+  { id: "tunnels",  title: "Tunely",    roles: ["client", "both"] },
+  { id: "incoming", title: "Příchozí",  roles: ["server", "both"], count: () => backend.incoming.length },
+  { separator: true },
+  { id: "service",  title: "Služba",    roles: ["client", "both", "server"] },
+  { id: "settings", title: "Nastavení", roles: ["client", "both", "server"] }
+];
+
+const $ = (id) => document.getElementById(id);
+const element = (tag, properties = {}, children = []) => {
+  const node = Object.assign(document.createElement(tag), properties);
+  for (const child of [].concat(children)) node.append(child);
+  return node;
+};
+let current_view = "devices";
+let current_session = null;
+let pending_connect = null;
+
+function show(view_id) {
+  current_view = view_id;
+  for (const view of views) if (view.id) $("view_" + view.id).hidden = view.id !== view_id;
+  render_nav();
+}
+
+function render_nav() {
+  const role = backend.service.role;
+  const nav = $("nav");
+  nav.replaceChildren();
+  for (const view of views) {
+    if (view.separator) { nav.append(element("div", { className: "sep" })); continue; }
+    if (!view.roles.includes(role)) continue;
+    const button = element("button", { type: "button" }, element("span", { textContent: view.title }));
+    const count = view.count ? view.count() : 0;
+    if (count) button.append(element("span", { className: "count", textContent: String(count) }));
+    if (view.id === current_view) button.setAttribute("aria-current", "page");
+    button.addEventListener("click", () => show(view.id));
+    nav.append(button);
+  }
+}
+
+function render_header() {
+  const service = backend.service;
+  $("relay_dot").className = "dot " + (service.connected ? "ok" : "bad");
+  $("relay_text").textContent = (service.connected ? "připojeno k " : "odpojeno od ") + service.relay + " · " + service.realm;
+  $("account_text").textContent = service.account + " · " + service.device_name;
+}
+
+function render_devices() {
+  const can_connect = backend.service.role !== "server";
+  $("device_cards").replaceChildren(...backend.devices.map((device) => {
+    const reachable = device.online && !device.me && device.role !== "client" && device.device_class === "computer";
+    const top = element("div", { className: "top" }, [
+      element("span", { className: "dot " + (device.online ? "ok" : ""), title: device.online ? "online" : "offline" }),
+      element("h3", { textContent: device.name }),
+      device.me ? element("span", { className: "tag me", textContent: "toto zařízení" })
+                : element("span", { className: "tag", textContent: device.online ? "online" : "offline" })
+    ]);
+    const info = element("dl");
+    const row = (term, value, unverified) => {
+      if (!value) return;
+      const dd = element("dd", { textContent: value });
+      if (unverified) dd.append(" ", element("span", { className: "unverified", textContent: "neověřeno" }));
+      info.append(element("dt", { textContent: term }), dd);
+    };
+    row("Účet", device.os_account, !device.me);
+    row("Systém", device.os_version);
+    row("apssh", device.apssh_version);
+    row("Poslední adresy", device.recent_addresses.join(", "), true);
+    row("Povolení", device.granted ? "heslo už zadáno" : (reachable ? "při připojení se zeptá na heslo" : ""));
+    const actions = element("div", { className: "actions" });
+    if (!device.me && device.device_class === "computer") {
+      const terminal = element("button", { className: "btn primary", type: "button", textContent: "Terminál", disabled: !(reachable && can_connect) });
+      terminal.addEventListener("click", () => connect(device));
+      const files = element("button", { className: "btn", type: "button", textContent: "Soubory", disabled: !(reachable && can_connect) });
+      files.addEventListener("click", () => show("files"));
+      const screen = element("button", { className: "btn", type: "button", textContent: "Obrazovka", disabled: true, title: "Přijde v dalším kroku" });
+      actions.append(terminal, files, screen);
+    }
+    return element("article", { className: "card" }, [top, info, actions]);
+  }));
+}
+
+function connect(device) {
+  if (device.granted) { open_session(device); return; }
+  pending_connect = device;
+  $("password_title").textContent = "Heslo účtu na zařízení " + device.name;
+  $("password_text").textContent = "Přihlašuješ se jako " + device.os_account + " (účet hlásí relay, neověřeno).";
+  $("password_input").value = "";
+  $("password_dialog").showModal();
+}
+
+function open_session(device) {
+  device.granted = true;
+  const session = { id: "s" + Date.now(), device, path: "direct", bytes: 0,
+                    lines: ["Připojeno k " + device.name + " (" + device.os_version + ")", ""] };
+  backend.sessions.push(session);
+  current_session = session;
+  render_devices(); render_sessions(); show("sessions");
+}
+
+function render_sessions() {
+  const any = backend.sessions.length > 0;
+  $("sessions_empty").hidden = any;
+  $("sessions_area").hidden = !any;
+  if (!any) { render_nav(); return; }
+  if (!backend.sessions.includes(current_session)) current_session = backend.sessions[0];
+  $("session_tabs").replaceChildren(...backend.sessions.map((session) => {
+    const tab = element("button", { type: "button", textContent: session.device.name });
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", String(session === current_session));
+    tab.addEventListener("click", () => { current_session = session; render_sessions(); });
+    return tab;
+  }));
+  // Ukazkovy terminal. Skutecny: nativni widget `term`, v prohlizeci emulator terminalu nad WebSocketem.
+  const terminal = $("terminal");
+  const input = element("input", { type: "text", ariaLabel: "Příkaz", autocomplete: "off", spellcheck: false });
+  const form = element("form", {}, [current_session.device.os_account + "@" + current_session.device.name + " $", input]);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const session = current_session;
+    session.lines.push(session.device.os_account + "@" + session.device.name + " $ " + input.value, "(ukázka – výstup příkazu)");
+    session.bytes += 180 + input.value.length;
+    render_sessions();
+    $("terminal").querySelector("input").focus();
+  });
+  terminal.replaceChildren(current_session.lines.join("\n") + "\n", form);
+  terminal.scrollTop = terminal.scrollHeight;
+  const direct = current_session.path === "direct";
+  $("session_path").className = direct ? "path-direct" : "path-relay";
+  $("session_path").textContent = direct ? "● přímá cesta" : "● přes relay";
+  $("session_bytes").textContent = current_session.bytes + " B";
+  $("session_account").textContent = "účet " + current_session.device.os_account;
+  render_nav();
+}
+
+function render_files() {
+  $("files_device").replaceChildren(...backend.devices.filter((d) => !d.me && d.device_class === "computer")
+    .map((d) => element("option", { textContent: d.name })));
+  $("files_rows").replaceChildren(...backend.files.map((file) => element("tr", {}, [
+    element("td", { textContent: file.name }), element("td", { className: "num", textContent: file.size }),
+    element("td", { className: "num", textContent: file.changed }),
+    element("td", {}, file.size ? element("button", { className: "btn", type: "button", textContent: "Stáhnout" }) : "")
+  ])));
+  $("transfer_rows").replaceChildren(...backend.transfers.map((transfer) => {
+    const bar = element("progress", { max: 100, value: transfer.progress });
+    bar.setAttribute("aria-label", "Průběh " + transfer.name);
+    return element("tr", {}, [
+      element("td", { textContent: transfer.name }), element("td", { textContent: transfer.direction }),
+      element("td", {}, [bar, " " + transfer.progress + " %"]),
+      element("td", { className: "path-" + transfer.path, textContent: transfer.path === "direct" ? "přímá" : "relay" })
+    ]);
+  }));
+}
+
+function render_tunnels() {
+  const states = { ok: ["ok", "běží"], waiting: ["warn", "čeká na zařízení"], failed: ["bad", "chyba"] };
+  $("tunnel_rows").replaceChildren(...backend.tunnels.map((tunnel) => {
+    const [dot, text] = states[tunnel.state];
+    const remove = element("button", { className: "btn danger", type: "button", textContent: "Zrušit" });
+    remove.addEventListener("click", () => { backend.tunnels.splice(backend.tunnels.indexOf(tunnel), 1); render_tunnels(); });
+    return element("tr", {}, [
+      element("td", { textContent: tunnel.name }), element("td", { className: "mono", textContent: tunnel.direction }),
+      element("td", { className: "mono", textContent: tunnel.listen }), element("td", { className: "mono", textContent: tunnel.destination }),
+      element("td", { textContent: tunnel.device }),
+      element("td", {}, [element("span", { className: "dot " + dot }), " " + text]), element("td", {}, remove)
+    ]);
+  }));
+}
+
+function render_incoming() {
+  const rows = backend.incoming.map((entry) => {
+    const revoke = element("button", { className: "btn danger", type: "button", textContent: "Odvolat" });
+    revoke.addEventListener("click", () => { backend.incoming.splice(backend.incoming.indexOf(entry), 1); render_incoming(); render_nav(); });
+    return element("tr", {}, [
+      element("td", { textContent: entry.device }), element("td", { textContent: entry.what }),
+      element("td", { className: "num", textContent: entry.since }),
+      element("td", { className: "path-" + entry.path, textContent: entry.path === "direct" ? "přímá" : "relay" }),
+      element("td", {}, revoke)
+    ]);
+  });
+  $("incoming_rows").replaceChildren(...(rows.length ? rows
+    : [element("tr", {}, element("td", { colSpan: 5, textContent: "Nikdo není připojen a žádné zařízení nemá povolení." }))]));
+}
+
+function render_service() {
+  const service = backend.service;
+  $("service_relay").value = service.relay;
+  $("service_realm").value = service.realm;
+  for (const radio of document.querySelectorAll('input[name="role"]')) radio.checked = radio.value === service.role;
+  $("service_account").textContent = service.account;
+  $("service_device").textContent = service.device_name;
+  $("service_fingerprint").textContent = service.fingerprint;
+  $("service_key_store").textContent = service.key_store;
+  $("service_list").textContent = "verze " + service.device_list_version + " · " + backend.devices.length + " zařízení";
+  $("service_log").textContent = backend.log.join("\n");
+  $("settings_dir").textContent = service.config_dir;
+  $("settings_version").textContent = "apssh " + service.version;
+}
+
+// --- udalosti ---
+$("password_dialog").addEventListener("close", () => {
+  const device = pending_connect; pending_connect = null;
+  if ($("password_dialog").returnValue === "ok" && device) open_session(device);
+  $("password_input").value = "";
+});
+$("disconnect_button").addEventListener("click", () => {
+  const session = current_session; if (!session) return;
+  backend.sessions.splice(backend.sessions.indexOf(session), 1);
+  if (!backend.sessions.some((other) => other.device === session.device)) session.device.granted = false;
+  render_devices(); render_sessions();
+});
+$("add_device_button").addEventListener("click", () => {
+  const request = backend.pairing_request;
+  $("pairing_name").textContent = request.name;
+  $("pairing_code").replaceChildren(...request.code.match(/.{4}/g).map((group) => element("span", { textContent: group })));
+  $("pairing_dialog").showModal();
+});
+$("pairing_dialog").addEventListener("close", () => {
+  if ($("pairing_dialog").returnValue !== "approve") return;
+  backend.devices.push({ id: "e5", name: backend.pairing_request.name, device_class: "computer", online: true, role: "both", me: false,
+    os_account: "tomas", os_version: "Windows 11", apssh_version: "0.1.0", recent_addresses: [], granted: false });
+  backend.service.device_list_version += 1;
+  render_devices(); render_service();
+});
+$("add_tunnel_button").addEventListener("click", () => {
+  backend.tunnels.push({ name: "nový", direction: "-L", listen: "127.0.0.1:9000", destination: "127.0.0.1:80", device: "PC-pracovna", state: "waiting" });
+  render_tunnels();
+});
+for (const radio of document.querySelectorAll('input[name="role"]')) radio.addEventListener("change", () => {
+  backend.service.role = radio.value; render_nav(); render_devices();
+});
+
+render_header(); render_devices(); render_sessions(); render_files(); render_tunnels(); render_incoming(); render_service(); show("devices");
+</script>
+</body>
+</html>
