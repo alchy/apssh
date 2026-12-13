@@ -70,7 +70,7 @@ set -- \
     --cap-drop ALL \
     --security-opt no-new-privileges \
     --read-only \
-    --tmpfs /run/apssh-redis:rw,noexec,nosuid,size=1m,mode=0700 \
+    --tmpfs /run/apssh-redis:rw,noexec,nosuid,size=1m,mode=0700,uid=1000,gid=1000 \
     --tmpfs /tmp:rw,noexec,nosuid,size=16m
 
 [ "$FOREGROUND" -eq 1 ] || set -- "$@" --detach
