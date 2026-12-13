@@ -6,7 +6,24 @@ katalog zpráv je v `ithaca-lib` (`deps/ithaca-lib/docs/protocols/apssh-messages
 
 Stav: 2026-12-13. Část A (protokol) je v `ithaca-lib`; tady část S (server `apssh-relay`), B (aplikace), C (chat), D (realizace), E (hrozby).
 
-## 0. Dvě nezávislé vrstvy
+## 0. Zákony (zadání – nemění se)
+
+Technická specifikace níže i v `ithaca-lib` se smí **libovolně přepracovat**, pokud drží tyto
+zákony. Každý návrh a každý krok stavby se proti nim kontroluje.
+
+1. **Spojit dvě zařízení** – odkudkoli, i přes nepřátelskou síť (443, proxy).
+2. **Prostředníkovi nevěříme.** Relay je vždy nedůvěryhodný; důvěru nenese nic, co vymáhá
+   nebo podepisuje jen on.
+3. **Tři kanály, každý se svou úlohou:**
+   - **kanál k prostředníkovi** (obal relay) – jen brána ke službě;
+   - **náš kanál mezi zařízeními** (apssh obal) – **důvěra mezi zařízeními**, prokázání identity
+     zařízení;
+   - **kanál SSH chráněný heslem** – účet (člověk) na cíli.
+4. **Silná kryptografie**, obtížně napadnutelné.
+5. **TOTP při párování k relay** (registrace, přidání zařízení).
+6. **Prokázání identity zařízení** (klíč v čipu).
+
+## 0.1 Dvě nezávislé vrstvy
 
 ```
  ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -195,8 +212,8 @@ podruhé.
   pojmenovaná roura s ACL účtu, macOS unixový soket `0600` v profilu). SSH klíč hostitele je
   softwarový klíč v profilu – pravost už prokázal apssh obal, proto `apssh ssh-config` vygeneruje
   blok s `HostKeyAlias <device_id>` a `StrictHostKeyChecking no` pro tento alias; jméno uživatele
-  v SSH se ignoruje (vždy účet, pod kterým apssh běží). Heslo se v SSH nezadává (ověření `none`) – řeší ho
-  **odemčení cíle** v apssh (B2); `ControlMaster` není potřeba (klient OpenSSH pro Windows ho neumí).
+  v SSH se ignoruje (vždy účet, pod kterým apssh běží). Heslo chce SSH jen při prvním spojení
+  zařízení (B2); `ControlMaster` není potřeba (klient OpenSSH pro Windows ho neumí).
 - Vzdálený přístup **jen mezi vlastními zařízeními uživatele** (kontakty k němu nemají přístup,
   pokud to politika výslovně nepovolí – výchozí ne).
 - **Vestavěný chat** (část C) – volitelný, výchozí vypnutý.
@@ -214,19 +231,21 @@ podruhé.
   (Windows výchozí 10 pokusů), takže cizí zařízení účet v OS nezamkne. **Žádná záložní cesta** – účet bez hesla
   (např. jen PIN Windows Hello, Microsoft účet bez hesla, Entra bez hesla) se nepřipojí; info blok
   na to upozorní. Spike S1 ověří místní, Microsoft i Entra účty.
-- **Odemčení cíle – heslo jednou, trvá do odvolání:** při prvním spojení se volající zeptá
-  uživatele na heslo (dialog apssh; v příkazové řádce dotaz z `apssh`, ne z `ssh`), pošle ho
-  **uvnitř apssh obalu** a cíl ho ověří přes OS. Cíl si pak **v paměti** zapíše **povolení pro toto
-  volající zařízení** (zařízení se při každém spojení prokazuje čipem v apssh obalu). Další
-  spojení téhož zařízení (shell, příkaz, sftp, tunel, i z `ssh` / `git` / `rsync` / VS Code přes
-  `apssh call`) heslo nechtějí; SSH běží s ověřením `none`.
-  - **Povolení ukončuje uživatel, který se připojuje** (tlačítko Odpojit na volajícím – pošle
-    cíli „konec“ uvnitř apssh obalu a zavře spojení). **Jinak trvá do odvolání** – bez časové
+- **Heslo v kanálu SSH, jednou, povolení trvá do odvolání** (zákon 3: identitu zařízení nese
+  apssh obal, účet na cíli heslo v SSH – vrstvy se nemíchají):
+  - **První spojení** volajícího zařízení: SSH server na cíli chce **keyboard-interactive – heslo
+    účtu OS** a ověří ho přes OS. V GUI ho apssh vyžádá dialogem a předá svému SSH klientovi;
+    `ssh` / `git` / VS Code přes `apssh call` se zeptají samy (běžná výzva SSH).
+  - Po úspěchu si cíl **v paměti** zapíše **povolení pro toto volající zařízení** (zařízení se
+    při každém spojení prokazuje čipem v apssh obalu). **Další spojení** téhož zařízení (shell,
+    příkaz, sftp, tunel, i z `ssh` / `git` / `rsync` / VS Code) SSH server přijme s ověřením
+    `none` – heslo se znovu nezadává.
+  - **Povolení ukončuje uživatel, který se připojuje** (Odpojit na volajícím – apssh pošle cíli
+    požadavek SSH `access-end@apssh` a zavře spojení). **Jinak trvá do odvolání** – bez časové
     meze, nezávisle na nečinnosti, zamčení volajícího ani jeho odpojení od relay.
   - Odvolat ho jde i na cíli (stav · Odpojit, B5). Povolení se nikam neukládá: konec apssh na
     cíli (odhlášení, restart) ho ruší. Volající si heslo nepamatuje.
-  - Relay povolení nevidí, nevyrobí ani neprodlouží (váže se na podpis čipu uvnitř šifry od
-    konce ke konci).
+  - Relay povolení nevidí, nevyrobí ani neprodlouží.
 - **TOTP z telefonu jen tam, kde se mění důvěra:** registrace, přidání zařízení a nová adresa
   (přes relay).
 - **Profil:** shell, příkazy, sftp, `-L`, `-D` zapnuto; `-R`, `-A`, ukládání přepisů vypnuto;
@@ -416,7 +435,7 @@ Apache-2.0. Repo je veřejné → zástupná jména serveru.
 
 ## D3. Spiky
 
-S1 heslo účtu OS (odemčení cíle uvnitř apssh obalu, SSH `none` u ssh/git/VS Code); místní, Microsoft a Entra účty; `ODRecord` · S4 libssh + mbedTLS · S6 apssh obal
+S1 heslo účtu OS v keyboard-interactive u ssh/git/VS Code, další spojení `none` (povolení zařízení); místní, Microsoft a Entra účty; `ODRecord` · S4 libssh + mbedTLS · S6 apssh obal
 (zlaté vektory, fuzzing) · S7 WebSocket přes nginx a **přes zásobník OS** (WinHTTP, `NSURLSession`: zpoždění malých rámců, propustnost, výpadek, přihlášení k proxy – před M1b, A3) · S9 Windows libssh + ConPTY + **sftp server na Windows** (cesty `/C:/…`, UTF-8↔UTF-16, atributy) · S10 okno ithaca-lib
 na Windows · S11 identita v čipu, offload; oprávnění macOS (TCC, odmítnutí odpovědnosti u podprocesů) · S13 latence obrazu · S14 vstup · S15 zvuk · S16 služba
 a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v čipu (podpis hashe handshaku) ·
