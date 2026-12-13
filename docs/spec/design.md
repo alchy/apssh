@@ -507,6 +507,10 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     **Zkoušky:** tento Windows za NATem ↔ Linux na veřejné adrese, **oběma směry** – Windows volá
     Linux (průchod NATem ven) i **Linux volá Windows za NATem** (Windows musí vyslat první, souhru
     dá seznamka; na serveru stačí odchozí UDP, firewall pustí odpověď);
+    **První měření (2026-12-13, bez relay, dva skripty UDP):** Windows za domácím NATem ↔ Linux
+    na veřejné adrese prošlo oběma směry bez zásahu do firewallu serveru; domácí router
+    **přepisuje zdrojový port**, ale přiděluje **stejný vnější port pro všechny cíle** – vnější port
+    je tedy nutné zjistit (seznamka / STUN), pevný domluvený port bez seznamky tu neprojde;
     dvě zařízení za **různými** NATy (druhá síť, např. mobilní připojení) – skutečný hole punching;
     dvě zařízení v jedné síti (místní kandidáti).
   - **M1d:** vzdálená plocha (kodek „apssh dlaždice“) a ovládání – těží z přímé cesty.
