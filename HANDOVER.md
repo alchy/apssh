@@ -58,10 +58,12 @@ Mac ↔ PC odkudkoli **přes relay** (443, firemní proxy):
 - `apssh-relay` (Python nad `apssh.server`, Redis – jedna instance, nginx, kontejnery).
 - Aplikace `apssh` (GUI, role klient / server / obojí, běh jen v přihlášené relaci): registrace,
   přidání zařízení, nová IP → TOTP, spojení s heslem účtu OS, shell, `exec`, sftp, tunely,
-  obrazovka (kodek „apssh dlaždice“), ovládání, schránka, Remote Ready, `apssh call` pro
-  `ssh`/`git`/VS Code.
+  obrazovka (kodek „apssh dlaždice“), ovládání, Remote Ready, `apssh call` pro
+  `ssh`/`git`/VS Code. **Schránka je až v M2.**
 
-**Nestavět** (deferred): přímé spojení :2022 v LAN, hledání a párování v LAN, zvuk, odebrání
+M1 se staví ve čtyřech krocích **M1a–M1d** po řezech (ne po vrstvách) – viz `docs/spec/design.md`, D4.
+
+**Nestavět** (deferred): přímé spojení :2022 v LAN, hledání a párování v LAN, zvuk, schránku, odebrání
 zařízení a rotaci, obnovu a záložní kódy, přístup před přihlášením, H.264, sjednocení zkratek,
 hole punching, UDP media, HTTP/2–3, MLS a chat, disky, Linux aplikaci, telefon.
 

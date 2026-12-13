@@ -189,7 +189,7 @@ podruhé.
   přes `apssh call` a musí ho mít na obou stranách. Okno Soubory zapisuje do `<jméno>.part` a přejmenuje
   až po dokončení; **přerušený přenos naváže od konce `.part`** (sftp čte a zapisuje od offsetu).
 - Funkce (MVP): **shell** a příkazy (SSH `session`), sftp, tunely `-L/-D/-R`; **most**
-  (obrazovka s ovládáním, schránka). Zvuk je po MVP, šifrované disky v M3.
+  (obrazovka s ovládáním). Schránka je v M2, zvuk po MVP, šifrované disky v M3.
 - Kompatibilita: `ssh`, `scp`, `sftp`, `rsync`, `git`, VS Code přes `ProxyCommand apssh call <cíl>`.
   `apssh call` mluví s běžícím apssh přes **místní IPC jen pro stejného uživatele** (Windows
   pojmenovaná roura s ACL účtu, macOS unixový soket `0600` v profilu). SSH klíč hostitele je
@@ -415,10 +415,18 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
 
 ## D4. Milníky
 
-- **M1 – MVP:** vrstva A: registrace (e-mail, QR, 5 min), identita v čipu, přidání zařízení,
-  2FA, nová adresa, spojení a kanály (SSH), transport přes relay 443 + proxy (napřímo po MVP), relay
-  (access-manager + `ithaca-lib`) s Redisem; vrstva B: aplikace `apssh` v relaci uživatele (role
-  klient / server) na macOS a Windows, shell, sftp, přepis, vzdálená plocha (TCP).
+- **M1 – MVP** se staví ve čtyřech krocích; každý končí celkem, který jde spustit a vyzkoušet.
+  Uvnitř kroku se postupuje **po řezech** (R1 registrace, R2 přidání zařízení, R4 spojení), ne po
+  vrstvách; pravidla vrstev (A1) platí dál.
+  - **M1a – páteř:** registrace (e-mail, QR, 5 min), přidání druhého zařízení, spojení přes relay
+    443 a `exec` příkazu; relay (access-manager + `ithaca-lib`) s Redisem, jeden uzel; identita
+    zatím **softwarovým klíčem za portem čipu** (stejný port jako falešný čip v testech, ve vydané
+    aplikaci vypnutý); jen příkazová řádka. Spike S11 (čip) běží souběžně.
+  - **M1b:** interaktivní shell, sftp, tunely, `apssh call` (`ssh`, `git`, VS Code), nová adresa,
+    **identita v čipu** (TPM, Secure Enclave), proxy, okno aplikace (role klient / server) na macOS
+    a Windows, přepis.
+  - **M1c:** vzdálená plocha (kodek „apssh dlaždice“, TCP) a ovládání.
+  - **M1d:** Remote Ready, podepsané instalátory, fuzzing (podmínka vydání).
 - **M2:** zvuk, schránka, apssh media (UDP), další cesty
   transportu, zprávy a schránka (R5), mapování kláves.
 - **M3:** sdílená tajemství (R6) a disky (trezor, Google Disk, ithaca-drive); kontakty (R7)
