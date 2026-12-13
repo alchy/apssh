@@ -50,9 +50,11 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
 - **Zásada E:** napadený relay nesmí nic zmoci (jen dostupnost a metadata). Každý krok proti ní
   zkontroluj.
 - Udržuj to **jednoduché** – žádné mechanismy navíc, které zadání nechce.
-- **Nejdřív se podívej, co `ithaca-lib` už má** (A2, tabulka): `Result`, JSON / CBOR,
-  `LayeredConfig`, složka konfigurace, `ithaca::log`, `tasks`, `process`. Nové závislosti
-  a vlastní náhrady hotových komponent jen s důvodem zapsaným v zadání.
+- **Před implementací čehokoli se podívej do `ithaca-lib`, zda to už neřeší** (pravidlo
+  uživatele). Síťovou vrstvu a kryptografii neřeší, mnoho dalšího ano – přehled je v A2 (tabulka):
+  `Result`, JSON / CBOR, `LayeredConfig`, složka konfigurace, `ithaca::log`, `tasks`, `process`,
+  okno a widgety. Nová závislost nebo vlastní náhrada hotové komponenty jen s důvodem zapsaným
+  v zadání. Platí i pro zadání úkolu agentovi: napiš mu, kterou komponentu má použít.
 - Když stavba ukáže, že zadání je špatně: navrhni opravu, nech ji uživatele rozhodnout a zapiš
   ji do zadání (platný stav, žádný deník rozhodnutí).
 
