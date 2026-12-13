@@ -215,7 +215,6 @@ postup v `tools/live/README.md` (potřebuje funkční poštu relay).
 * Celý průběh proti živému relay (registrace s e-mailem, přidání zařízení, datová noha přes
   nginx) – nástroj je připravený (`tools/live/apssh_live.py`), ověřený jen proti relay
   puštěnému místně. Na zkušebním serveru je zatím ověřené `compat` a `hello`.
-* Jednotky systemd na zkušebním serveru (instalace vyžaduje správce).
 * Ověření proti skutečnému Redisu pod zátěží (ACL, WATCH/MULTI, streamy) a SMTP – testy
   běží proti fakeredis a zachytávanému e-mailu.
 * Víc uzlů (M4): doručení zpráv a párování nohou mezi uzly (pub/sub), dnes

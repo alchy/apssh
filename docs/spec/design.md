@@ -88,8 +88,9 @@ podruhé.
   (AES-256-GCM, klíč z env souboru relay, AAD = `user_id`) – výpis Redisu ani záloha sama nestačí.
 - **Registrační stránka a e-mail:** stránky `/reg` generuje relay (QR knihovnou v Pythonu, jazyk
   CS/EN podle `Accept-Language`); e-mail posílá relay přes SMTP z konfigurace (host, STARTTLS,
-  přihlášení, odesílatel). Chyba odeslání → audit a hláška klientovi „e-mail se nepodařilo
-  odeslat“.
+  přihlášení, odesílatel). Chyba odeslání → auditní událost `email_failed`; `register` skončí
+  chybou `unavailable` s `retry_after` a zařízení to zkusí znovu (vlastní kód chyby pro neodeslaný
+  e-mail formát nemá – `apssh-messages.md`, kap. 4).
 - **Serverová role – `apssh-relay`:** Python na základu access-manageru, jádro protokolu
   z `ithaca-lib` (Linux, kontejner); **MVP: jeden uzel** (`<uzel>` = `1`; cesta `/apssh/v1/leg/<uzel>`
   a stav v Redisu zůstávají, aby další uzly nezměnily protokol; směrování mezi uzly přes pub/sub
@@ -175,8 +176,9 @@ podruhé.
   - **provozní log** procesu – JSON na řádek, běžný provoz `stdout`, potíže `stderr`; jen to, co
     nastane dřív, než je znám realm (veřejné API `compat`, chybný handshake, neznámý realm);
   - **auditní stopa realmu** – jedna událost na řádek: `connect`, `disconnect`, `register`,
-    `account_created`, `account_reset`, `device_add`, `device_added`, `session_open`,
-    `session_close`, `admin_login`, `admin_logout`, `write` (změna správcem); kanál `apssh.audit`, pole
+    `account_created`, `account_reset`, `device_add`, `device_added`, `device_list_stored`,
+    `device_list_refused`, `session_open`, `session_close` (důvod konce a bajty každým směrem),
+    `email_failed`, `admin_created`, `admin_login`, `admin_logout`, `write` (změna správcem); kanál `apssh.audit`, pole
     `event`, `realm`, `node`, `device_id`, `user_id`, `client_address`, `outcome` (přesně podle
     katalogu `apssh-log-events.md`), čas přidává logger;
     **je-li znám realm, jde událost do auditu a nikam jinam**; retence 30 dní;
@@ -485,7 +487,8 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     **Zkušební sestavy M1a:** (1) Windows – relay – **tentýž Windows s druhým profilem**
     (`ITHACA_CONFIG_DIR`, A2); (2) Windows – relay – **Linux** v terminálovém režimu; relay místně
     (localhost, různé porty) i na zkušebním serveru. Na Linuxu bez čipu zůstává softwarový klíč
-    (soubor `0600` v profilu) – zařízení se tak hlásí jako „bez čipu“ v `device_info`.
+    (soubor `0600` v profilu). Že je klíč bez čipu, ví jen zařízení samo – `device_info`
+    (`apssh-messages.md`, kap. 3) pro to pole nemá.
   - **M1b:** interaktivní shell, sftp, tunely, `apssh call` (`ssh`, `git`, VS Code),
     **identita v čipu** (TPM, Secure Enclave), proxy, okno aplikace (role klient / server) na macOS
     a Windows, přepis.
