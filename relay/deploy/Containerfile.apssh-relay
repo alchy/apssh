@@ -18,7 +18,7 @@
 FROM docker.io/library/python:3.12-slim AS core
 
 ARG ITHACA_LIB_REPOSITORY=https://github.com/alchy/ithaca-lib.git
-ARG ITHACA_LIB_COMMIT=dc83985d7cc64b197a12b2f0a93a4eacbf2fe812
+ARG ITHACA_LIB_COMMIT=52aa002e8a6e195d0d2566d0df3f0d2279a9452a
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates \
