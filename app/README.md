@@ -9,7 +9,8 @@ Python nad fasádou; žádnou logiku protokolu nemá.
 app/
   apssh_app/
     __main__.py   spuštění, přepínače, token sezení
-    service.py    fasáda Device: čerpadlo událostí, snímek stavu, registrace, přidání, zkouška spojení, ozvěna
+    service.py    fasáda Device: čerpadlo událostí, snímek stavu, registrace, přidání, zkouška spojení, ozvěna,
+                  příkazy na jiném zařízení (volající) a z mých zařízení (cíl, AccessService)
     web.py        HTTP API (aiohttp), proud událostí, bezpečnost
     static/       stránka: index.html, app.css (styly návrhu + doplňky), app.js (objekt backend)
   tests/          pytest: celý průběh dvou služeb, bezpečnost, stránka
@@ -41,6 +42,27 @@ Druhé zařízení na témže stroji: druhá konzole, jiný `--profile`. Pak v p
 kód z autentikátoru, párovací kód) a v prvním žádost schválit (párovací kódy se musí shodovat).
 Na kartě druhého zařízení pak **Ověřit spojení** – na druhé straně v části Příchozí **Přijmout**
 (do 30 s). Výsledek: doba sestavení, ozvěna (medián 5 malých bloků) a 1 MiB tam i zpět.
+
+## Příkazy na jiném zařízení (SSH uvnitř relace)
+
+Jen když je knihovna sestavená s SSH (`apssh.access_available()`); jinak je ovládání vypnuté
+s vysvětlením a příchozí relace aplikace `apssh` služba hned odmítne.
+
+- **Cíl:** Služba · Příkazy z mých zařízení · „dovolit spouštění příkazů z mých zařízení“.
+  **Výchozí vypnuto a restart služby ho zase vypne** (povolení je jen v paměti). Příchozí relace
+  aplikace `apssh` předává služba knihovně (`AccessService`) sama, bez potvrzení – rozhoduje
+  přepínač a heslo účtu, pod kterým služba běží (design B2). Vypnuto = knihovna volajícímu odpoví
+  „nepovoleno“. V části Příchozí · Povolení příkazů je vidět, která zařízení už heslo zadala,
+  a jde jim povolení odebrat (běžící příkazy skončí, příště heslo znovu).
+- **Volající:** karta zařízení · **Spustit příkaz…**: příkaz pro shell účtu na cíli, výstup
+  (stdout, stderr, návratový kód; z každého proudu nejvýš 256 KiB, jen jako text). Pole pro heslo
+  se objeví, až ho cíl vyžádá (`password_required`); **jedno spuštění = nejvýš jeden pokus**
+  s heslem (3 špatná hesla = blokace 15 min na cíli). **Ukončit povolení** – cíl zapomene
+  povolení tohoto zařízení.
+- **Heslo** jde jen v těle jednoho požadavku `POST /api/exec` na 127.0.0.1; služba ho z těla vyjme,
+  předá knihovně a zahodí. Není ve stavu, v událostech, v logu, v odpovědi ani v textu chyby;
+  stránka ho nikam neukládá a pole po odeslání hned vyprázdní (`type=password`, `autocomplete=off`).
+  Řetězec Pythonu ani JavaScriptu vynulovat nejde – drží se jen po dobu volání.
 
 | Přepínač | Význam |
 |---|---|
@@ -82,12 +104,14 @@ stejného uživatele (pojmenovaná roura s ACL / unixový soket `0600`); pro pro
 
 ## Co zatím není
 
-Fasáda umí účet, zařízení a šifrovanou relaci mezi zařízeními. V rozhraní je proto označené
+Fasáda umí účet, zařízení, šifrovanou relaci mezi zařízeními a jednotlivé příkazy přes SSH. V rozhraní je proto označené
 „zatím není“ (tlačítka vypnutá, sekce s vysvětlením), nic se nepředstírá:
 
-- **terminál, soubory (sftp), tunely, obrazovka** – potřebují SSH nad relací;
-- **heslo účtu OS při prvním spojení a povolení** (B2) – v části Příchozí jde přijmout jen zkoušku
-  spojení (aplikace `apsshtest`, ozvěna – totéž co `apssh listen`); jiné aplikace jen odmítnout;
+- **terminál, soubory (sftp), tunely, obrazovka** – knihovna umí přes SSH zatím jen jednotlivé
+  příkazy (`exec`);
+- příkaz bez vstupu (stdin) a s výstupem až po konci příkazu (knihovna vrací výstup najednou);
+- relace příkazů se v Příchozí · Připojená zařízení neukazují (jen počet běžících): knihovna
+  `dc83a41` nechává relaci `apssh` v `Device.sessions()` cíle i po konci příkazu;
 - **přímá cesta** (vše jde přes relay), **angličtina**, **e-mail účtu** v hlavičce (fasáda ho ve
   stavu nemá – ukazuje se `user_id`).
 
@@ -107,8 +131,17 @@ odmítnutá zkouška, přejmenování, žádná tajemství v logu. `tests/test_s
 velké tělo, naslouchání mimo loopback, zámek profilu. `tests/test_page.py`: `app.css` = styly návrhu,
 žádné vnější zdroje ani inline kód, žádné `innerHTML`.
 
-Proměnná `APSSH_TEST_ROOT_FILE` (cesta k certifikátu) je **jen pro testy**: certifikát relay se
-ověřuje tímto kořenem a služba to vypíše jako varování.
+`tests/test_exec.py`: příkazy přes HTTP API dvou služeb – výchozí zákaz, heslo jen poprvé,
+chybějící a špatné heslo, povolení na cíli a jeho odebrání, ukončení povolení volajícím, restart
+cíle (spouštění zase vypnuté), příkazy cíle nevidí testovací heslo v prostředí, heslo ani výstup
+příkazu nejsou v logu, výpisu služby, stavu ani v odpovědích.
+
+Proměnné **jen pro testy** (služba je vždy vypíše jako varování):
+
+- `APSSH_TEST_ROOT_FILE` (cesta k certifikátu): certifikát relay se ověřuje tímto kořenem.
+- `APSSH_TEST_ACCESS_PASSWORD`: hesla příkazů z mých zařízení ověřuje **testovací ověřovač**
+  knihovny (`AccessService.for_tests`, přijme přesně tuto hodnotu), ne systém. Služba proměnnou
+  hned smaže ze svého prostředí (příkazy ji nezdědí); rozhraní ukazuje varování.
 
 ## V kontejneru
 

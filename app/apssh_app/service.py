@@ -4,10 +4,13 @@ Vlakna:
   * cerpadlo udalosti - cte device.wait_events(), vede "Posledni udalosti", hlida mez 30 s
     prichozich zadosti a po kazde zmene zavola on_change (web z ni posle novy snimek);
   * zkouska spojeni - jedno vlakno na zkousku (connect_to, ozvena, rychlost);
-  * ozvena - jedno vlakno na prijatou prichozi relaci aplikace apsshtest (vraci vse, co prijde).
+  * ozvena - jedno vlakno na prijatou prichozi relaci aplikace apsshtest (vraci vse, co prijde);
+  * prikazy z mych zarizeni (cil) - relace aplikace apssh predava cerpadlo knihovne (AccessService),
+    ta je obslouzi ve vlastnich vlaknech; prikaz na jinem zarizeni (volajici) bezi ve vlakne pozadavku.
 Vse ostatni vola web z pomocnych vlaken (asyncio.to_thread); metody fasady smi volat vice vlaken.
 
-Tajemstvi (kody z autentikatoru) jdou jen parametrem do fasady - nikam se nezapisuji ani nelogují.
+Tajemstvi (kody z autentikatoru, heslo uctu cile) jdou jen parametrem do fasady - nikam se
+nezapisuji ani nelogují; heslo neni ve stavu, v udalostech ani v textu chyby.
 """
 from __future__ import annotations
 
@@ -23,7 +26,12 @@ import apssh
 from . import __version__
 
 TEST_APPLICATION = "apsshtest"      # stejna aplikace jako `apssh connect` / `apssh listen` (ozvena)
+ACCESS_APPLICATION = "apssh"        # vzdaleny pristup (SSH uvnitr relace) - obsluhuje AccessService
 INCOMING_LIMIT_S = 30.0             # bez odpovedi do 30 s se prichozi relace odmitne
+COMMAND_MAX = 4096                  # delka prikazu (znaky)
+PASSWORD_MAX = 1024
+EXEC_TIMEOUT_MS = 120000            # mez na jeden prikaz
+EXEC_OUTPUT_MAX = 256 * 1024        # z kazdeho proudu (stdout, stderr) jde do stranky nejvys tolik bajtu
 LOG_LINES = 200
 TEST_SIZE_DEFAULT = 1 << 20
 TEST_SIZE_MAX = 64 << 20
@@ -73,6 +81,50 @@ def api_error_text(error: apssh.ApsshError) -> str:
     return "%s: %s" % (lead, error.message) if error.message else lead
 
 
+# Duvod odmitnuti prikazu na jinem zarizeni (ApsshError.detail) -> text pro uzivatele.
+EXEC_REASONS = {
+    "password_required": "Cíl chce heslo svého účtu (první příkaz z tohoto zařízení). Zadej ho a spusť znovu.",
+    "bad_password": "Heslo nesouhlasí. Po třetím špatném hesle cíl toto zařízení na 15 minut zablokuje.",
+    "policy_denied": "Cíl spouštění příkazů z mých zařízení nepovoluje (zapíná se na cíli v části Služba).",
+    "verifier_unavailable": "Cíl neumí heslo ověřit (účet bez hesla, nebo ověřovač systému chybí).",
+    "host_key_mismatch": "Klíč hostitele SSH na cíli nesouhlasí s klíčem z ověřené relace – spojení ukončeno.",
+}
+
+
+def access_available() -> bool:
+    """True = knihovna je sestavena s SSH. Starsi knihovna funkci nema -> False."""
+    try:
+        return bool(apssh.access_available())
+    except (AttributeError, apssh.ApsshError):
+        return False
+
+
+def exec_reason(error: apssh.ApsshError) -> tuple:
+    """(duvod, text) pro chybu Device.exec / end_access. Text nikdy nenese heslo (knihovna ho do chyb nedava)."""
+    detail = error.detail
+    if detail in EXEC_REASONS:
+        return detail, EXEC_REASONS[detail]
+    if detail.startswith("blocked:"):
+        try:
+            minutes = max(1, -(-int(detail.split(":", 1)[1]) // 60))
+        except ValueError:
+            minutes = 15
+        return "blocked", ("Příliš mnoho špatných hesel – cíl toto zařízení blokuje ještě asi %d min. "
+                           "Během blokace heslo vůbec neověřuje." % minutes)
+    if error.name == "NotFound":
+        return "offline", "Cílové zařízení je offline nebo není v seznamu zařízení účtu."
+    if error.name == "Timeout":
+        return "timeout", "Vypršel čas (spojení s cílem nebo příkaz trval moc dlouho)."
+    return error.name, api_error_text(error)
+
+
+def clip_output(data: bytes, limit: int = EXEC_OUTPUT_MAX) -> tuple:
+    """Vystup prikazu pro stranku: (text UTF-8, zkraceno?). Neplatne bajty -> nahradni znak."""
+    data = bytes(data or b"")
+    clipped = len(data) > limit
+    return data[:limit].decode("utf-8", "replace"), clipped
+
+
 def to_json(value):
     """Hodnoty fasady -> JSON: bajty jako hex."""
     if isinstance(value, (bytes, bytearray)):
@@ -111,8 +163,24 @@ def _receive_exactly(session, size: int, timeout_s: float) -> bytes:
 class Service:
     """Drzi apssh.Device a vse, co rozhrani potrebuje navic (kod registrace, chyby operaci, zkousky)."""
 
-    def __init__(self, profile: str, *, transport: dict | None = None, reconnect: dict | None = None):
+    def __init__(self, profile: str, *, transport: dict | None = None, reconnect: dict | None = None,
+                 access_test_password: str | None = None):
+        """access_test_password: JEN TESTY (promenna APSSH_TEST_ACCESS_PASSWORD, viz __main__) - hesla
+        prikazu z mych zarizeni pak overuje testovaci overovac knihovny, ne operacni system."""
         self.device = apssh.Device(profile, transport=transport, reconnect=reconnect)
+        self.access = None                  # AccessService (cil prikazu); None = knihovna bez SSH nebo chyba
+        self.access_error = ""
+        self.access_available = access_available()
+        if self.access_available:
+            try:
+                # Vychozi je zakazano; povoleni (allow_exec) je jen v pameti a restart ho vypne.
+                if access_test_password is not None:
+                    self.access = apssh.AccessService.for_tests(self.device, access_test_password, allow_exec=False)
+                else:
+                    self.access = apssh.AccessService(self.device, allow_exec=False)
+            except apssh.ApsshError as error:
+                self.access_error = api_error_text(error)
+        self._remote = {}                   # device_id hex -> {"granted": bool|None, "running": bool} (volajici)
         self.on_change = lambda: None
         self._lock = threading.Lock()
         self._stopping = threading.Event()
@@ -143,6 +211,9 @@ class Service:
         for worker in list(self._workers):
             worker.join(5)
         self._pump.join(5)
+        if self.access is not None:
+            self.access.free()              # zavre relace prikazu a pocka na jejich vlakna; pred zarizenim
+            self.access = None
         self.device.free()
 
     def _connect_quietly(self) -> None:
@@ -197,6 +268,9 @@ class Service:
         fields = " ".join("%s=%s" % (key, event[key] if isinstance(event[key], str) else json.dumps(event[key]))
                           for key in LOG_FIELDS if key in event and event[key] not in ("", None))
         self._note(name + (" " + fields if fields else ""))
+        if name == "incoming_session" and event.get("application") == ACCESS_APPLICATION:
+            self._serve_access(event["session_id"])
+            return
         with self._lock:
             if name == "registration_started":
                 self._registration_code = event.get("registration_code", "")
@@ -229,6 +303,20 @@ class Service:
                 if self._failure and self._failure.get("operation") == "připojení":
                     self._failure = None
 
+    def _serve_access(self, session_id: bytes) -> None:
+        """Relace vzdaleneho pristupu: rozhoduje knihovna (povoleni prikazu, heslo, povoleni zarizeni).
+        Kdyz je spousteni vypnute, knihovna relaci prijme a volajicimu odpovi "nepovoleno" (policy_denied) -
+        volajici tak hned vi proc, misto 30 s cekani. Bez SSH v knihovne se relace odmitne."""
+        try:
+            if self.access is not None:
+                self.access.accept(session_id)
+                self._note("access_session_accepted")
+            else:
+                self.device.reject_incoming(session_id)
+                self._note("access_session_rejected reason=unavailable")
+        except apssh.ApsshError as error:
+            self._note("access_session_failed " + error.name)
+
     def _expire_incoming(self) -> bool:
         """Prichozi zadosti starsi nez 30 s odmitne (bez odpovedi = zamitnuto)."""
         now = time.monotonic()
@@ -251,20 +339,46 @@ class Service:
         status = device.status()
         devices = device.devices()
         requests = device.pending_requests()
-        incoming = device.pending_incoming()
-        sessions = device.sessions()
+        # Relace vzdaleneho pristupu vyrizuje cerpadlo hned; v okamziku mezi udalosti a prijetim se neukazuji.
+        incoming = [entry for entry in device.pending_incoming() if entry.get("application") != ACCESS_APPLICATION]
+        # Relace prikazu se neukazuji: drzi je knihovna a pocet bezicich je v access.connections. (Knihovna
+        # dc83a41 navic nechava relaci apssh v Device.sessions() i po konci prikazu - viz README.)
+        sessions = [entry for entry in device.sessions() if entry.get("application") != ACCESS_APPLICATION]
+        access = self._access_snapshot(devices)
         now = time.monotonic()
         with self._lock:
             for entry in incoming:
                 arrived = self._incoming_seen.setdefault(entry.session_id.hex(), now)
                 entry["remaining_s"] = max(0, int(INCOMING_LIMIT_S - (now - arrived)))
                 entry["supported"] = entry.get("application") == TEST_APPLICATION
+            for session in sessions:
+                session["closable"] = session.session_id.hex() in self._sessions
             return to_json({
                 "status": status, "devices": devices, "pending_requests": requests, "pending_incoming": incoming,
                 "sessions": sessions, "registration_code": self._registration_code, "failure": self._failure,
                 "outcome": self._outcome, "tests": dict(self._tests), "log": list(self._log),
-                "test_application": TEST_APPLICATION, "app_version": __version__,
+                "test_application": TEST_APPLICATION, "access_application": ACCESS_APPLICATION,
+                "access": access, "remote": {key: dict(value) for key, value in self._remote.items()},
+                "app_version": __version__,
             })
+
+    def _access_snapshot(self, devices) -> dict:
+        """Stav cile prikazu: dostupnost, povoleni spousteni, overovac a zarizeni s povolenim (bez hesel)."""
+        result = {"available": self.access_available, "error": self.access_error, "allow_exec": False, "grants": []}
+        if self.access is None:
+            return result
+        try:
+            info = self.access.info()
+            grants = self.access.grants()
+        except apssh.ApsshError as error:
+            result["error"] = api_error_text(error)
+            return result
+        names = {entry.device_id: entry.get("name", "") for entry in devices}
+        result.update({key: info.get(key) for key in ("account", "host_key_fingerprint", "allow_exec", "verifier",
+                                                       "verifier_available", "verifier_test_only", "connections")})
+        result["grants"] = [{"device_id": grant.device_id, "name": names.get(grant.device_id, ""),
+                             "granted_at_ms": grant.get("granted_at_ms")} for grant in grants]
+        return result
 
     # --- spojeni a nastaveni ---
 
@@ -427,6 +541,90 @@ class Service:
         except (apssh.ApsshError, ValueError):
             pass
         self._changed()
+
+    # --- prikazy z mych zarizeni (cil) ---
+
+    def _need_access(self):
+        if self.access is None:
+            raise ServiceError("Příkazy na jiném zařízení tato knihovna neumí (je sestavená bez SSH)."
+                               if not self.access_available else
+                               "Služba příkazů se neotevřela: %s" % (self.access_error or "neznámá chyba"), 409)
+        return self.access
+
+    def set_allow_exec(self, allow) -> None:
+        if not isinstance(allow, bool):
+            raise ServiceError("Pole allow musí být true nebo false.", 400)
+        self._call("povolení příkazů", self._need_access().set_allow_exec, allow)
+        self._note("access_allow_exec %s" % ("on" if allow else "off"))
+        self._changed()
+
+    def revoke_access(self, device_id: bytes) -> None:
+        try:
+            self._need_access().revoke(device_id)
+        except apssh.ApsshError as error:
+            if error.name == "NotFound":
+                raise ServiceError("Zařízení povolení nemá.", 404) from None
+            raise ServiceError(api_error_text(error)) from None
+        self._note("access_revoked")
+        self._changed()
+
+    # --- prikaz na jinem zarizeni (volajici) ---
+
+    def _remote_update(self, key: str, **fields) -> None:
+        with self._lock:
+            self._remote[key] = dict(self._remote.get(key, {"granted": None, "running": False}), **fields)
+        self._changed()
+
+    def exec_command(self, device_id: bytes, command: str, password: str | None) -> dict:
+        """Jeden prikaz na zarizeni uctu = nejvys jeden pokus s heslem. Vraci vysledek pro stranku:
+        ok, exit_status, exit_signal, stdout, stderr, *_truncated, used_password; nebo ok=False, reason, text.
+        Heslo jde jen parametrem do knihovny; nezapisuje se nikam, ani do textu vysledku."""
+        if not self.access_available:
+            raise ServiceError("Příkazy na jiném zařízení tato knihovna neumí (je sestavená bez SSH).", 409)
+        if self.device.status().settings.role == "server":
+            raise ServiceError("Zařízení s rolí „jen přijímám“ se nepřipojuje.", 409)
+        key = device_id.hex()
+        with self._lock:
+            if self._remote.get(key, {}).get("running"):
+                raise ServiceError("Na tomto zařízení už jeden příkaz běží.", 409)
+            self._remote[key] = dict(self._remote.get(key, {"granted": None}), running=True)
+        self._changed()
+        granted = None
+        try:
+            try:
+                done = self.device.exec(device_id, command, password=password, timeout_ms=EXEC_TIMEOUT_MS)
+            finally:
+                password = None             # knihovna heslo uz nepotrebuje; dal se nedrzi
+            granted = True
+            stdout, stdout_clipped = clip_output(done.stdout)
+            stderr, stderr_clipped = clip_output(done.stderr)
+            self._note("exec_finished exit=%s" % done.get("exit_status"))
+            return {"ok": True, "exit_status": done.get("exit_status"), "exit_signal": done.get("exit_signal") or "",
+                    "stdout": stdout, "stderr": stderr, "stdout_truncated": stdout_clipped,
+                    "stderr_truncated": stderr_clipped, "used_password": bool(done.get("used_password")),
+                    "host_key_fingerprint": done.get("host_key_fingerprint", "")}
+        except apssh.ApsshError as error:
+            reason, text = exec_reason(error)
+            if reason in ("password_required", "bad_password", "blocked"):
+                granted = False
+            self._note("exec_failed reason=%s" % reason)
+            return {"ok": False, "reason": reason, "text": text}
+        finally:
+            fields = {"running": False}
+            if granted is not None:
+                fields["granted"] = granted
+            self._remote_update(key, **fields)
+
+    def end_access(self, device_id: bytes) -> None:
+        """Zrusi na cili povoleni tohoto zarizeni (pristi prikaz chce heslo znovu)."""
+        if not self.access_available:
+            raise ServiceError("Příkazy na jiném zařízení tato knihovna neumí (je sestavená bez SSH).", 409)
+        try:
+            self.device.end_access(device_id)
+        except apssh.ApsshError as error:
+            raise ServiceError("Povolení se nepodařilo ukončit: " + exec_reason(error)[1]) from None
+        self._note("access_end_requested")
+        self._remote_update(device_id.hex(), granted=False)
 
     def _spawn(self, target, *arguments) -> None:
         worker = threading.Thread(target=target, args=arguments, daemon=True)

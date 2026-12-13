@@ -41,6 +41,26 @@ const backend = {
     return data;
   },
 
+  // Prikaz na jinem zarizeni: vraci vysledek prikazu (ne snimek stavu). Heslo (smi chybet) jde jen
+  // v tele tohoto jednoho pozadavku; nikam se neuklada a v chybe se nevraci.
+  async exec(device_id, command, password) {
+    const body = { device_id, command };
+    if (password) body.password = password;
+    let response;
+    try {
+      response = await fetch("/api/exec", { method: "POST", headers: this.headers(true), body: JSON.stringify(body),
+                                            cache: "no-store", credentials: "omit" });
+    } catch (error) {
+      throw new Error("Služba neodpovídá.");
+    } finally {
+      body.password = undefined;
+    }
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) gate("Token sezení nesouhlasí (služba se mezitím restartovala?). Otevři nový odkaz z výpisu služby.");
+    if (!response.ok) throw new Error(data.error || ("Chyba " + response.status));
+    return data;
+  },
+
   // Proud udalosti (text/event-stream pres fetch, aby token sel hlavickou, ne v adrese).
   async stream() {
     for (;;) {
@@ -139,7 +159,10 @@ function groups(hex, per_line = 4) {
   return lines.join("\n");
 }
 const short_id = (hex) => (hex || "").slice(0, 8).toUpperCase();
-const app_label = (application) => application === S().test_application ? "zkouška spojení (ozvěna)" : application;
+const app_label = (application) => application === S().test_application ? "zkouška spojení (ozvěna)"
+  : (application === S().access_application ? "příkazy (SSH)" : application);
+const EXEC_SHOWN_MAX = 256 * 1024;     // znaku z kazdeho proudu ve vystupu (sluzba uz posila nejvys 256 KiB)
+let exec_target = null;
 const outgoing_sessions = () => S().sessions.filter((session) => !session.incoming);
 const incoming_sessions = () => S().sessions.filter((session) => session.incoming);
 const role = () => S().status.settings.role;
@@ -315,15 +338,24 @@ function render_devices() {
     row("Druh", device.device_class === "phone" ? "telefon" : "počítač");
     row("V účtu od", device.added_at ? new Date(device.added_at * 1000).toLocaleDateString("cs-CZ") : "");
     row("Otisk", short_id(device.device_id));
+    const remote = S().remote[device.device_id] || {};
+    if (!me && S().access.available && reachable)
+      row("Povolení", remote.granted ? "heslo už zadáno" : (remote.granted === false ? "příkaz se zeptá na heslo" : ""));
     const actions = element("div", { className: "actions" });
     if (!me && device.device_class === "computer") {
+      const available = S().access.available;
+      const exec = element("button", { className: "btn", type: "button", textContent: remote.running ? "Příkaz běží…" : "Spustit příkaz…",
+                                       disabled: !available || !(reachable && can_connect),
+                                       title: available ? "Jeden příkaz v shellu účtu na tomto zařízení (SSH uvnitř relace)."
+                                                        : "Knihovna apssh je sestavená bez SSH – příkazy na jiném zařízení nejdou." });
+      exec.addEventListener("click", () => open_exec(device));
       const test = S().tests[device.device_id];
       const running = test && ["connecting", "waiting_peer", "measuring"].includes(test.phase);
       const check = element("button", { className: "btn primary", type: "button", textContent: running ? "Ověřuji…" : "Ověřit spojení",
                                         disabled: !(reachable && can_connect) || running,
                                         title: "Šifrovaná relace s ozvěnou: doba odezvy a rychlost. Druhá strana ji musí přijmout." });
       check.addEventListener("click", () => act("devices/test", { device_id: device.device_id, size: 1 << 20 }));
-      actions.append(check);
+      actions.append(check, exec);
       for (const label of ["Terminál", "Soubory", "Obrazovka"])
         actions.append(element("button", { className: "btn", type: "button", textContent: label, disabled: true, title: label + " – " + SOON }));
     }
@@ -341,8 +373,16 @@ function render_devices() {
       }
     }
     const result = test_line(S().tests[device.device_id]);
-    return element("article", { className: "card" }, [top, list, actions].concat(result ? [result] : []));
+    const notes = result ? [result] : [];
+    if (!me && device.device_class === "computer" && !S().access.available)
+      notes.push(element("div", { className: "test", textContent: "Příkazy na jiném zařízení nejdou: knihovna apssh je sestavená bez SSH." }));
+    return element("article", { className: "card" }, [top, list, actions].concat(notes));
   }));
+  if ($("exec_dialog").open && exec_target) {
+    const fresh = S().devices.find((device) => device.device_id === exec_target.device_id);
+    if (fresh) exec_target = fresh;
+    render_exec_buttons();
+  }
 }
 
 function render_sessions() {
@@ -357,9 +397,32 @@ function render_sessions() {
 }
 
 function session_row(session, cells) {
+  // Relace prikazu (SSH) drzi knihovna; ukonci je odebrani povoleni nebo konec prikazu.
+  if (!session.closable) return element("tr", {}, cells.concat([element("td", {})]));
   const close = element("button", { className: "btn danger", type: "button", textContent: "Odpojit" });
   close.addEventListener("click", () => act("sessions/close", { session_id: session.session_id }));
   return element("tr", {}, cells.concat([element("td", {}, close)]));
+}
+
+function render_grants() {
+  const access = S().access;
+  const grants = access.grants || [];
+  let text = "";
+  if (!access.available) text = "Knihovna apssh je sestavená bez SSH – příkazy z jiných zařízení tato služba nepřijímá.";
+  else if (access.error) text = "Služba příkazů se neotevřela: " + access.error;
+  else text = (access.allow_exec ? "Spouštění příkazů z mých zařízení je zapnuté (vypneš ho v části Služba)."
+                                 : "Spouštění příkazů z mých zařízení je vypnuté – zapíná se v části Služba.") +
+              (access.connections ? " Právě běží příkazů: " + access.connections + "." : "");
+  $("grants_state").textContent = text;
+  $("grant_rows").replaceChildren(...(grants.length ? grants.map((grant) => {
+    const remove = element("button", { className: "btn danger", type: "button", textContent: "Odebrat povolení" });
+    const name = grant.name || short_id(grant.device_id);
+    remove.addEventListener("click", () => ask("Odebrat povolení zařízení " + name + "?",
+      "Běžící příkazy zařízení skončí a příští příkaz bude chtít heslo tohoto účtu znovu.",
+      "Odebrat", () => act("access/revoke", { device_id: grant.device_id })));
+    return element("tr", {}, [element("td", { textContent: name }),
+      element("td", { className: "num", textContent: time_text(grant.granted_at_ms) }), element("td", {}, remove)]);
+  }) : [element("tr", {}, element("td", { colSpan: 3, textContent: "Žádné zařízení nemá povolení." }))]));
 }
 
 function render_incoming() {
@@ -387,6 +450,28 @@ function render_incoming() {
     element("td", { className: "path-relay", textContent: "relay" })]));
   $("connected_rows").replaceChildren(...(connected.length ? connected
     : [element("tr", {}, element("td", { colSpan: 5, textContent: "Nikdo není připojen." }))]));
+  render_grants();
+}
+
+function render_access() {
+  const access = S().access;
+  const box = $("access_allow");
+  box.disabled = !access.available || !!access.error || role() === "client";
+  box.checked = !!access.allow_exec;
+  let hint, warn = false;
+  if (!access.available) { hint = "Knihovna apssh je sestavená bez SSH – příkazy z jiných zařízení nejdou."; warn = true; }
+  else if (access.error) { hint = "Služba příkazů se neotevřela: " + access.error; warn = true; }
+  else if (role() === "client") hint = "Role „jen se připojuji“ spojení nepřijímá – změň roli výše.";
+  else if (access.verifier_test_only) { hint = "POZOR: hesla ověřuje TESTOVACÍ ověřovač (služba běží v testovacím režimu)."; warn = true; }
+  else hint = "Výchozí vypnuto; po restartu služby je zase vypnuto. Volající zařízení zadá heslo tohoto účtu jen při prvním příkazu.";
+  $("access_hint").textContent = hint;
+  $("access_hint").className = "hint" + (warn ? " warn" : "");
+  $("access_account").textContent = access.account || "–";
+  // knihovna hlasi windows_logon (hlavicka C API pise windows-logon) - bere se obojí
+  const verifiers = { windows_logon: "Windows (heslo účtu)", "windows-logon": "Windows (heslo účtu)", pam: "PAM (heslo účtu)", none: "žádné – heslo nejde ověřit", test: "testovací ověřovač" };
+  $("access_verifier").textContent = access.verifier
+    ? (verifiers[access.verifier] || access.verifier) + (access.verifier_available === false ? " · nedostupné" : "") : "–";
+  $("access_host_key").textContent = access.host_key_fingerprint || "–";
 }
 
 function render_service() {
@@ -564,6 +649,103 @@ function open_rename(device) {
   $("rename_dialog").showModal();
 }
 
+// --- prikaz na jinem zarizeni ---
+
+let exec_busy = false;
+
+function open_exec(device) {
+  exec_target = device;
+  $("exec_title").textContent = "Příkaz na zařízení " + device.name;
+  $("exec_password").value = "";
+  $("exec_password_box").hidden = true;
+  $("exec_password_label").textContent = "Heslo účtu " + ((device.device_info || {}).os_account || "") + " na zařízení " + device.name;
+  $("exec_status").textContent = "";
+  $("exec_status").className = "small";
+  $("exec_output").replaceChildren();
+  $("exec_output").hidden = true;
+  render_exec_buttons();
+  $("exec_dialog").showModal();
+  $("exec_command").focus();
+}
+
+function render_exec_buttons() {
+  $("exec_run").disabled = exec_busy;
+  $("exec_end_access").disabled = exec_busy;
+  $("exec_run").textContent = exec_busy ? "Běží…" : "Spustit";
+}
+
+function exec_status(text, kind) {
+  $("exec_status").textContent = text;
+  $("exec_status").className = "small" + (kind ? " " + kind : "");
+}
+
+function clipped(text) {
+  return text.length > EXEC_SHOWN_MAX ? text.slice(0, EXEC_SHOWN_MAX) : text;
+}
+
+function show_exec_result(command, result) {
+  const output = $("exec_output");
+  const parts = [element("span", { className: "meta", textContent: "$ " + clipped(command) + "\n" })];
+  if (result.stdout) parts.push(element("span", { textContent: clipped(result.stdout) }));
+  if (result.stdout_truncated) parts.push(element("span", { className: "meta", textContent: "\n… stdout zkrácen (víc než 256 KiB)\n" }));
+  if (result.stderr) parts.push(element("span", { className: "stderr", textContent: clipped(result.stderr) }));
+  if (result.stderr_truncated) parts.push(element("span", { className: "meta", textContent: "\n… stderr zkrácen (víc než 256 KiB)\n" }));
+  const code = result.exit_status === null || result.exit_status === undefined ? "neznámý" : String(result.exit_status);
+  const tail = (result.stdout || result.stderr) && !/\n$/.test(result.stderr || result.stdout) ? "\n" : "";
+  parts.push(element("span", { className: "meta" + (result.exit_status === 0 ? " ok" : ""),
+                               textContent: tail + "[návratový kód " + code + (result.exit_signal ? ", signál " + result.exit_signal : "") +
+                                            (result.used_password ? " · heslo přijato, zařízení má povolení" : "") + "]" }));
+  output.replaceChildren(...parts);
+  output.hidden = false;
+  output.scrollTop = output.scrollHeight;
+}
+
+async function submit_exec(event) {
+  event.preventDefault();
+  if (exec_busy || !exec_target) return;
+  const command = $("exec_command").value;
+  if (!command.trim()) return;
+  // Heslo jen pro tento jeden pozadavek: pole se hned vyprazdni, hodnota se nikam neuklada.
+  const password_field = $("exec_password");
+  const with_password = !$("exec_password_box").hidden && password_field.value !== "";
+  exec_busy = true;
+  render_exec_buttons();
+  exec_status(with_password ? "Spouštím s heslem…" : "Spouštím…", "");
+  let result;
+  try {
+    result = await backend.exec(exec_target.device_id, command, with_password ? password_field.value : null);
+  } catch (error) {
+    result = { ok: false, reason: "error", text: error.message };
+  } finally {
+    password_field.value = "";
+    exec_busy = false;
+    render_exec_buttons();
+  }
+  if (result.ok) {
+    $("exec_password_box").hidden = true;
+    exec_status("Hotovo.", "");
+    show_exec_result(command, result);
+    return;
+  }
+  if (result.reason === "password_required" || result.reason === "bad_password") {
+    $("exec_password_box").hidden = false;
+    password_field.focus();
+  }
+  exec_status(result.text || "Nepovedlo se.", "error");
+}
+
+async function end_exec_access() {
+  if (exec_busy || !exec_target) return;
+  exec_busy = true;
+  render_exec_buttons();
+  exec_status("Ukončuji povolení…", "");
+  const done = await act("devices/end-access", { device_id: exec_target.device_id });
+  exec_busy = false;
+  render_exec_buttons();
+  if (done) exec_status("Povolení ukončeno – příští příkaz bude chtít heslo.", "");
+  else { exec_status(local_error, "error"); local_error = ""; render_banner(); }
+}
+
 function ask(title, text, ok_label, action) {
   confirm_action = action;
   $("confirm_title").textContent = title;
@@ -577,6 +759,7 @@ function render() {
   $("gate").hidden = true;
   $("app").hidden = false;
   render_header(); render_banner(); render_onboarding(); render_devices(); render_sessions(); render_incoming(); render_service();
+  render_access();
   render_nav(); show(current_view);
   if ($("account_dialog").open) render_account();
   else if (S().status.pending !== "none" && account_phase_shown === "") open_account(account_mode);
@@ -625,7 +808,15 @@ function wire() {
   $("forget_key_button").addEventListener("click", () => ask("Zapomenout klíč služby?",
     "Při dalším spojení se připne klíč, kterým se relay prokáže. Dělej to jen, když víš, že relay klíč opravdu změnil.",
     "Zapomenout", () => act("service-key/forget")));
-  $("settings_log").addEventListener("change", () => act("settings", { values: { "log.level": $("settings_log").value } }));
+  $("exec_form").addEventListener("submit", submit_exec);
+  $("exec_close").addEventListener("click", () => $("exec_dialog").close());
+  $("exec_end_access").addEventListener("click", end_exec_access);
+  $("exec_dialog").addEventListener("close", () => { $("exec_password").value = ""; $("exec_password_box").hidden = true; });
+  $("access_allow").addEventListener("change", async () => {
+    await act("access/allow", { allow: $("access_allow").checked });
+    $("access_allow").checked = !!S().access.allow_exec;        // vzdy stav sluzby, i po chybe
+  });
+  $("settings_log").addEventListener("change",() => act("settings", { values: { "log.level": $("settings_log").value } }));
   backend.subscribe(render);
   setInterval(() => { if (S() && S().pending_incoming.length) render_incoming(); }, 1000);
 }

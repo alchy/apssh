@@ -59,8 +59,8 @@
     <section id="view_sessions" hidden>
       <div class="head"><h2>Spojení</h2>
         <p>Otevřené relace s ostatními zařízeními účtu. Šifrované od konce ke konci – relay vidí jen šifru.</p></div>
-      <div class="soon"><b>Terminál zatím není.</b> Knihovna zatím umí jen šifrovanou relaci mezi zařízeními;
-        SSH (terminál, heslo účtu na cíli) přijde v dalším kroku. Zkoušku spojení spustíš v části Zařízení – Ověřit spojení.</div>
+      <div class="soon"><b>Terminál zatím není.</b> Knihovna zatím umí přes SSH jen jednotlivé příkazy (Zařízení – Spustit příkaz…);
+        interaktivní shell přijde později. Zkoušku spojení spustíš v části Zařízení – Ověřit spojení.</div>
       <div id="sessions_empty" class="empty">Žádné otevřené spojení.</div>
       <table id="sessions_table" hidden><thead><tr><th>Zařízení</th><th>Aplikace</th><th>Směr</th><th>Odesláno / přijato</th><th>Od</th><th></th></tr></thead>
         <tbody id="session_rows"></tbody></table>
@@ -90,7 +90,13 @@
       <h3 class="subhead">Připojená zařízení</h3>
       <table><thead><tr><th>Zařízení</th><th>Co má otevřeno</th><th>Od</th><th>Cesta</th><th></th></tr></thead>
         <tbody id="connected_rows"></tbody></table>
-      <div class="note">Povolení heslem účtu (SSH, heslo při prvním spojení) zatím není – teď jde přijmout jen zkoušku spojení (ozvěna).</div>
+      <h3 class="subhead">Povolení příkazů</h3>
+      <p class="small muted" id="grants_state"></p>
+      <table id="grants_table"><thead><tr><th>Zařízení</th><th>Heslo zadáno</th><th></th></tr></thead>
+        <tbody id="grant_rows"></tbody></table>
+      <div class="note">Zařízení s povolením spouští příkazy bez hesla, dokud povolení neodebereš, volající ho neukončí nebo se
+        služba nerestartuje. Volající zadá heslo tohoto účtu jen při prvním příkazu; heslo se nikam neukládá.
+        Zkoušku spojení (ozvěna) přijímáš ručně výše; příkazy obsluhuje služba sama podle nastavení v části Služba.</div>
     </section>
 
     <!-- SLUZBA -->
@@ -133,6 +139,15 @@
           <button class="btn danger" type="button" id="forget_key_button">Zapomenout klíč služby…</button>
         </div>
       </form>
+      <h3 class="subhead">Příkazy z mých zařízení</h3>
+      <div class="form" id="access_form">
+        <span class="lbl">Spouštění příkazů</span>
+        <label class="check"><input type="checkbox" id="access_allow"> dovolit spouštění příkazů z mých zařízení</label>
+        <span class="hint" id="access_hint"></span>
+        <span class="lbl">Účet na tomto zařízení</span><span id="access_account"></span>
+        <span class="lbl">Ověření hesla</span><span id="access_verifier"></span>
+        <span class="lbl">Klíč hostitele SSH</span><span class="mono" id="access_host_key"></span>
+      </div>
       <h3 class="subhead">Poslední události</h3>
       <div class="log" id="service_log" tabindex="0" aria-label="Poslední události"></div>
     </section>
@@ -203,6 +218,31 @@
     <p class="small">Jméno je v podepsaném seznamu zařízení účtu; přejmenovat jde jen z počítače, který je online.</p>
     <div class="btns"><button class="btn" type="button" id="rename_cancel">Zrušit</button>
       <button class="btn primary" type="submit">Přejmenovat</button></div>
+  </form>
+</dialog>
+
+<!-- Prikaz na jinem zarizeni -->
+<dialog id="exec_dialog" class="wide" aria-labelledby="exec_title">
+  <form id="exec_form" autocomplete="off">
+    <h3 id="exec_title"></h3>
+    <p class="small">Příkaz spustí shell účtu na cílovém zařízení (Windows PowerShell, Mac zsh), bez terminálu.
+      Výstup přijde, až příkaz skončí (nejdéle 2 min).</p>
+    <label for="exec_command">Příkaz</label>
+    <input type="text" id="exec_command" class="field mono" maxlength="4096" required spellcheck="false" autocomplete="off">
+    <div id="exec_password_box" hidden>
+      <label for="exec_password" id="exec_password_label">Heslo účtu na cíli</label>
+      <input type="password" id="exec_password" class="field" autocomplete="off" maxlength="1024">
+      <p class="small">Heslo jde šifrovaně až na cílové zařízení – relay ho nevidí a nikde se neukládá. Cíl ho chce jen
+        poprvé; pak má toto zařízení povolení, dokud ho neukončíš.</p>
+    </div>
+    <p class="small" id="exec_status" role="status"></p>
+    <div class="exec-output" id="exec_output" tabindex="0" aria-label="Výstup příkazu" hidden></div>
+    <div class="btns">
+      <button class="btn danger" type="button" id="exec_end_access" title="Cíl zapomene povolení tohoto zařízení; příští příkaz bude chtít heslo">Ukončit povolení</button>
+      <span class="spacer"></span>
+      <button class="btn" type="button" id="exec_close">Zavřít</button>
+      <button class="btn primary" type="submit" id="exec_run">Spustit</button>
+    </div>
   </form>
 </dialog>
 

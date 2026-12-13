@@ -11,7 +11,8 @@ Bezpecnost (rozhrani ovlada zarizeni, proto kazda vrstva zvlast):
   * akce jen POST s application/json; telo nejvys 64 KiB;
   * CSP bez inline skriptu a stylu, bez vnejsich zdroju; stranka nesmi do ramu.
 Stranka (index.html, app.css, app.js) je staticka a bez dat; vse s daty je za tokenem.
-Pozadavky se nelogují (zadny access log): tela nesou kody z autentikatoru.
+Pozadavky se nelogují (zadny access log): tela nesou kody z autentikatoru a heslo uctu cile
+(akce exec - heslo se z tela vyjme, jde jen parametrem do knihovny a v odpovedi ani stavu neni).
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .service import Service, ServiceError, hex_bytes
+from .service import COMMAND_MAX, PASSWORD_MAX, Service, ServiceError, hex_bytes
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
@@ -194,6 +195,36 @@ def _code(body: dict) -> str:
     return code
 
 
+def _command(body: dict) -> str:
+    value = body.get("command")
+    if not isinstance(value, str) or not value.strip() or len(value) > COMMAND_MAX or "\0" in value:
+        raise ServiceError("Příkaz je povinný text do %d znaků." % COMMAND_MAX, 400)
+    return value
+
+
+def _take_password(body: dict):
+    """Heslo uctu cile vyjme z tela pozadavku (v tele dal nezustane). Prazdne = bez hesla."""
+    value = body.pop("password", None)
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or len(value) > PASSWORD_MAX or "\0" in value:
+        raise ServiceError("Heslo musí být text do %d znaků." % PASSWORD_MAX, 400)
+    return value
+
+
+def _exec(service: Service, body: dict) -> dict:
+    password = _take_password(body)
+    try:
+        return service.exec_command(hex_bytes(body.get("device_id"), 32, "device_id"), _command(body), password)
+    finally:
+        password = None
+
+
+# Akce, ktere vraceji vlastni vysledek (ne snimek stavu).
+RESULT_ACTIONS = {
+    "exec": _exec,
+}
+
 ACTIONS = {
     "connect": lambda service, body: service.connect(),
     "disconnect": lambda service, body: service.disconnect(),
@@ -216,6 +247,9 @@ ACTIONS = {
     "incoming/accept": lambda service, body: service.accept_incoming(hex_bytes(body.get("session_id"), 16, "session_id")),
     "incoming/reject": lambda service, body: service.reject_incoming(hex_bytes(body.get("session_id"), 16, "session_id")),
     "sessions/close": lambda service, body: service.close_session(hex_bytes(body.get("session_id"), 16, "session_id")),
+    "devices/end-access": lambda service, body: service.end_access(hex_bytes(body.get("device_id"), 32, "device_id")),
+    "access/allow": lambda service, body: service.set_allow_exec(body.get("allow")),
+    "access/revoke": lambda service, body: service.revoke_access(hex_bytes(body.get("device_id"), 32, "device_id")),
     "account/reset": lambda service, body: service.reset_account(),
     "service-key/forget": lambda service, body: service.forget_service_key(),
 }
@@ -223,7 +257,7 @@ ACTIONS = {
 
 async def action(request: web.Request) -> web.Response:
     name = request.match_info["name"]
-    function = ACTIONS.get(name)
+    function = ACTIONS.get(name) or RESULT_ACTIONS.get(name)
     if function is None:
         return _refuse(404, "Neznámá akce.")
     try:
@@ -234,9 +268,13 @@ async def action(request: web.Request) -> web.Response:
         return _refuse(400, "Tělo musí být objekt JSON.")
     service = request.app[SERVICE_KEY]
     try:
-        await asyncio.to_thread(function, service, body)
+        result = await asyncio.to_thread(function, service, body)
     except ServiceError as error:
         return _refuse(error.status, error.message)
+    finally:
+        body = None                         # telo muze nest heslo - nedrzet ho dele nez volani
+    if name in RESULT_ACTIONS:
+        return web.json_response(result)
     data = await request.app[HUB_KEY].snapshot_bytes()
     return web.Response(body=data, content_type="application/json", charset="utf-8")
 

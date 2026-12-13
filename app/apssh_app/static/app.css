@@ -114,3 +114,13 @@ dialog .error{color:var(--bad);font-size:13px}
 .radios input{accent-color:var(--accent)}
 @media (max-width:760px){.form .wide{grid-column:1}}
 .form .actions{margin:0;align-items:center}
+.muted{color:var(--mute)}
+.check{display:flex;gap:8px;align-items:center;color:var(--ink) !important}
+.check input{accent-color:var(--accent)}
+.form .hint.warn{color:var(--warn)}
+dialog.wide{width:min(760px,94vw)}
+dialog .btns .spacer{flex:1}
+.exec-output{background:var(--term);color:var(--term-ink);font-family:var(--mono);font-size:12.5px;padding:10px;border-radius:10px;max-height:min(46vh,420px);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px}
+.exec-output .meta{color:#93a59f}
+.exec-output .stderr{color:#ff9a87}
+.exec-output .meta.ok{color:#8fd16a}

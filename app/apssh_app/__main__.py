@@ -80,8 +80,14 @@ def main(argv=None) -> int:
         print("varování: APSSH_TEST_ROOT_FILE – certifikát relay ověřuji testovacím kořenem %s" % test_root,
               file=sys.stderr)
         transport = {"test_root": Path(test_root).read_bytes(), "connect_timeout_ms": 5000, "open_timeout_ms": 8000}
+    # Jen pro testy: hesla prikazu z mych zarizeni overuje testovaci overovac knihovny (prijme presne
+    # tuto hodnotu), ne operacni system. Hodnota se nikam nevypisuje.
+    access_test_password = os.environ.pop("APSSH_TEST_ACCESS_PASSWORD", None)
+    if access_test_password is not None:
+        print("varování: APSSH_TEST_ACCESS_PASSWORD – hesla příkazů z mých zařízení ověřuje TESTOVACÍ ověřovač, "
+              "ne systém (jen pro testy)", file=sys.stderr)
     try:
-        service = Service(arguments.profile, transport=transport)
+        service = Service(arguments.profile, transport=transport, access_test_password=access_test_password)
     except apssh.ApsshError as error:
         if error.name == "Busy":
             print("chyba: profil má otevřený jiný proces (běží už apssh nad stejnou složkou?)", file=sys.stderr)

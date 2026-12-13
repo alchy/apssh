@@ -93,20 +93,23 @@ class Running:
             self.process.wait()
 
 
-def _environment(test_root: Path | None) -> dict:
+def _environment(test_root: Path | None, extra: dict | None = None) -> dict:
     environment = dict(os.environ)
     environment["PYTHONPATH"] = os.pathsep.join([str(APP_DIR), str(LIB_DIR / "python")])
     environment["PYTHONUTF8"] = "1"
     environment.pop("ITHACA_CONFIG_DIR", None)
+    environment.pop("APSSH_TEST_ACCESS_PASSWORD", None)     # testovaci overovac jen tam, kde ho test chce
     if test_root is not None:
         environment["APSSH_TEST_ROOT_FILE"] = str(test_root)
+    environment.update(extra or {})
     return environment
 
 
-def launch(profile: Path, *arguments: str, test_root: Path | None = None, expect_start: bool = True) -> Running:
+def launch(profile: Path, *arguments: str, test_root: Path | None = None, expect_start: bool = True,
+           environment: dict | None = None) -> Running:
     process = subprocess.Popen(
         [sys.executable, "-m", "apssh_app", "--profile", str(profile), "--no-browser", *arguments],
-        cwd=str(APP_DIR), env=_environment(test_root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        cwd=str(APP_DIR), env=_environment(test_root, environment), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
     lines = []
     found = queue.Queue()
