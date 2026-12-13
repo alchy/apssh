@@ -9,7 +9,7 @@ dovolena, ping, meze spojeni, duvody `bye`, auditni zaznamy spojeni), dela jadro
   * nosi bajty mezi WebSocketem a automatem (`receive` / `take_output`),
   * vyrizuje prikazy automatu (`take_commands`) funkcemi z `HANDLERS` a vraci vysledky
     (`complete`),
-  * doruci oznameni od jinych spojeni (`post` -> `notify`) a zavreni (`post_close` -> `close`),
+  * doruci oznameni od jinych spojeni (`post` -> `offer_notification`) a zavreni (`post_close` -> `close`),
   * vola `tick` nejpozdeji v `next_wake_ms`,
   * zapise log jadra (`take_log`) a po konci uklidi rejstrik a pritomnost.
 
@@ -67,7 +67,8 @@ class ControlSession:
         self.ws = ws
         self.client_address = client_address
         self.connection_id = secrets.token_hex(8)
-        self.core = ctx.core.create_connection(client_address, ctx.clock.now_ms())
+        options = {"timing": ctx.timing.connection} if ctx.timing.connection else {}
+        self.core = ctx.core.create_connection(client_address, ctx.clock.now_ms(), **options)
         self.state = self.core.state()
         self._lock = asyncio.Lock()
         self._outbox: deque = deque()
@@ -121,7 +122,7 @@ class ControlSession:
             await self._process()
 
     async def transport_closed(self, reason: str) -> None:
-        """WebSocket skoncil (`peer` / `network`)."""
+        """WebSocket skoncil (`peer` / `network` / `protocol`)."""
         async with self._lock:
             if not self.closed:
                 self.core.transport_closed(reason)
@@ -175,13 +176,12 @@ class ControlSession:
     def _deliver(self, kind: str, value) -> None:
         if self.core.state()["closed"]:
             return
-        try:
-            if kind == "notify":
-                self.core.notify(value)
-            else:
-                self.core.close(value)
-        except self.ctx.core.ApsshError:
-            pass    # oznameni stavu zarizeni nepatri (mezitim se zmenil) - automat ho odmitl
+        if kind == "notify":
+            # False = spojeni oznameni ted neprijima (pred hello, jiny stav zarizeni) - zahodit;
+            # vadne oznameni je chyba relay a vyjimka projde.
+            self.core.offer_notification(value)
+        else:
+            self.core.close(value)
 
     async def _handle(self, command) -> None:
         ctx = self.ctx
@@ -260,15 +260,15 @@ async def control_handler(request: web.Request) -> web.WebSocketResponse:
             if message.type == WSMsgType.BINARY:
                 await session.receive(message.data)
             elif message.type == WSMsgType.TEXT:
-                # Protokol zna jen binarni zpravy. Jadro nema vstup „poruseni protokolu“, proto
-                # relay spojeni ukonci jako vypadek site (1003 = nepodporovana data).
-                reason = "network"
+                # Protokol zna jen binarni zpravy: transport porusil protokol (v auditu
+                # `protocol_error`), WebSocket konci kodem 1003 (nepodporovana data).
+                reason = "protocol"
                 await ws.close(code=1003)
                 break
             elif message.type == WSMsgType.ERROR:
                 reason = "network"
                 break
-        if ws.close_code is None or ws.close_code == 1003:
+        if ws.close_code is None:
             reason = "network"
     except (ConnectionError, asyncio.TimeoutError):
         reason = "network"

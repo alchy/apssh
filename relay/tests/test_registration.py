@@ -170,9 +170,9 @@ async def test_reconnect_sees_pending_registration(relay):
     device = await relay.device(pc)
     hello = device.events[0]
     assert hello["device_state"] == "unregistered"
-    pending = dict(hello["pending"], id=bytes.fromhex(hello["pending"]["id"]))   # `id` jde z knihovny jako hex
-    assert pending == {"kind": "registration", "id": created["registration_id"], "state": "waiting_email",
-                       "expires_at": created["expires_at"]}
+    assert hello["pending_id"] == created["registration_id"]
+    pending = {key: value for key, value in hello["pending"].items() if key != "id"}   # `pending.id` = hex text
+    assert pending == {"kind": "registration", "state": "waiting_email", "expires_at": created["expires_at"]}
     # registrace pokracuje na novem spojeni: potvrzeni e-mailu a kod
     secret = await relay.confirm_email(relay.registration_token())
     await device.wait("registration_email_confirmed")

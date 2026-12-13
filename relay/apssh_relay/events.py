@@ -17,8 +17,11 @@ Prevzato z access-manageru (`log.py`, `audit.py`) a zmeneno podle zadani:
     s TTL (retence 30 dni) - uzly jsou bezstavove a konzole cte jedno misto;
   * je-li znam realm, jde udalost do auditu a nikam jinam.
 
-Cas radku je z hodin relay (ne `timestamp_us` zaznamu jadra), aby audit i den streamu
-stal na jednech hodinach.
+Cas radku je z hodin relay v okamziku zapisu, ne `timestamp_us` zaznamu jadra. Jadro dava
+cas posledniho volani s casem; volani bez casu (`transport_closed`, `close`,
+`offer_notification`) nesou cas nekdy o desitky sekund starsi (posledni ping), takze
+`disconnect` a `bye` by v auditu stary cas mely. Na volanich s casem jsou oba casy shodne
+(relay jadru predava `clock.now_ms()` tesne pred zapisem).
 """
 from __future__ import annotations
 

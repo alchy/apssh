@@ -110,14 +110,6 @@ def _row(line: str) -> dict | None:
     }
 
 
-def write_value(realm: str, value: str) -> str:
-    """Hodnota udalosti `write`: realm, ktereho se zmena tyka, a nova hodnota (`firma=5`).
-
-    Udalosti spravce nesou v poli `realm` realm konzole; katalog nema pole pro cilovy realm.
-    """
-    return f"{realm}={value}"
-
-
 def create_console_app(ctx: RelayContext) -> web.Application:
     app = web.Application()
     sessions = ConsoleSessions()
@@ -240,12 +232,12 @@ def create_console_app(ctx: RelayContext) -> web.Application:
         new_total = int(slots_text)
         if new_total != total:
             await ctx.store.set_realm_value(name, "slots_total", new_total)
-            await audit_admin("write", request, session["admin"], setting="slots_total",
-                              value=write_value(name, str(new_total)))
+            await audit_admin("write", request, session["admin"], target_realm=name,
+                              setting="slots_total", value=str(new_total))
         if new_locked != locked:
             await ctx.store.set_realm_value(name, "locked", int(new_locked))
-            await audit_admin("write", request, session["admin"], setting="locked",
-                              value=write_value(name, "true" if new_locked else "false"))
+            await audit_admin("write", request, session["admin"], target_realm=name,
+                              setting="locked", value="true" if new_locked else "false")
         raise web.HTTPFound("/realms?saved=1")
 
     app.router.add_get("/login", login_page)

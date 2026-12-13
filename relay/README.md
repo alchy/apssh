@@ -44,14 +44,14 @@ start hláškou „jádro protokolu není k dispozici“.
 | `apssh_relay/registration_page.py` | Stránka `/reg/<token>`: GET jen ukáže, POST potvrdí; QR nebo „stávající autentikátor“. |
 | `apssh_relay/device_add.py` | R2: `start_device_add`, `verify_device_add_code`, `approve_device_add`, `reject_device_add`; rozeslání počítačům, e-mail „nové zařízení“. |
 | `apssh_relay/connect.py` | `open_session` → `incoming_session`, dva jednorázové tokeny nohy. |
-| `apssh_relay/leg.py` | Datová noha: token, spárování do 30 s, přelévání se zpětným tlakem, 4001/4002, bajty po směrech. |
+| `apssh_relay/leg.py` | Datová noha: token, spárování do 30 s (do té doby drží nejvýš 4 KiB, víc = kód 1009), přelévání se zpětným tlakem, 4001/4002, bajty a důvod konce (`peer` / `network` / `protocol_error` / `pair_timeout`) v auditu `session_close`. |
 | `apssh_relay/expiry.py` | Vypršení registrací a párování (sweeper) – oznámí zařízení i počítačům, které žádost dostaly. |
 | `apssh_relay/broadcast.py` | `device_list_update` a `devices_status` zařízením účtu. |
 | `apssh_relay/public_api.py` | `GET /apssh/v1/compat`, `/apssh/v1/realms`, `/healthz`; strážce `X-Apssh-Proxy`. |
 | `apssh_relay/admin_accounts.py`, `admin_console.py` | Správce `relay-admin` (dva po sobě jdoucí kódy) a konzole: audit, provozní log, sloty a zámek. |
 | `apssh_relay/pages.py`, `templates/`, `translations/` | Stránky (Jinja2, autoescape), CS/EN. |
 | `apssh_relay/app.py`, `__main__.py` | Složení aplikací a CLI `serve` / `admin-create`. |
-| `tests/` | pytest proti skutečnému jádru: zařízení = `apssh.core.ControlClient` přes skutečný WebSocket; fakeredis, falešné hodiny, zachytávaný e-mail. |
+| `tests/` | pytest proti skutečnému jádru: zařízení = `apssh.core.ControlClient` přes skutečný WebSocket, relace = dvě `apssh.core.DeviceSession` přes datovou nohu relay; fakeredis, falešné hodiny, zachytávaný e-mail. `test_live_tool.py` pustí relay na `127.0.0.1` se skutečnými hodinami a projde nástroj živé zkoušky `tools/live/apssh_live.py`. |
 | `deploy/` | Obrazy, wrappery, systemd, nginx, instalace. |
 | `layers.json` | Vrstvy pro `codemap.py --lint` (komponenty `relay`, `relay_tests`, `relay_deploy`). |
 
@@ -64,6 +64,20 @@ souboru, neznámý klíč nebo špatný typ = start selže. Ukázka:
 `minimum_client_version`, `redis.socket` / `redis.url`, `redis.username`,
 `smtp.*`, `log.level`, `log.stream_lines`, `audit.retention_days`,
 `admin.realm`, `admin.name`, `realm.<jméno>.slots_total`, `realm.<jméno>.locked`.
+
+**Realm správce musí být mezi realmy.** `admin.realm` (výchozí `apssh`, v něm účet konzole
+`relay-admin`) musí mít vlastní `realm.<jméno>.*`, jinak start skončí hláškou
+„admin.realm … není mezi realmy“. Ukázka proto `admin.realm` uvádí výslovně vedle
+`realm.apssh.*`; realm `apssh` zároveň slouží uživatelům. Další uživatelský realm patří do
+vlastního souboru (JSON nemá komentáře a klíč smí být jen v jednom souboru), např.
+`conf.d/20-realm-firma.json`:
+
+```json
+{
+  "realm.firma.slots_total": 16,
+  "realm.firma.locked": false
+}
+```
 
 Tajemství jen z prostředí (chybějící = start selže a chybu pojmenuje):
 
@@ -105,12 +119,105 @@ které vypíše). Na testovacím serveru běží relay i Redis pod jedním účt
 `apssh-relay`, Redis jen na unixovém soketu v `~/ipc/`, relay na
 `127.0.0.1:23101`, konzole na `127.0.0.1:23100` (jen SSH tunel).
 
+## Provoz
+
+Zkušenosti z prvního nasazení na zkušební server (Rocky Linux 10, rootless podman 6, účet
+služby `apssh-relay`, před relay nginx s TLS). Jméno serveru ani adresy sem nepatří –
+v příkladech je `<relay>`.
+
+### Obrazy
+
+Staví se napoprvé pod účtem služby z kořene `relay/` (obraz relay v první fázi přeloží
+`libapssh.so` z `ithaca-lib`, proto trvá déle):
+
+```
+deploy/container-build-apssh-redis.sh
+deploy/container-build-apssh-relay.sh
+podman image prune          # mezistupeň sestavení relay (~650 MB) už není potřeba
+```
+
+Výsledný obraz relay má asi 177 MB. Každé nové sestavení nechá nový nepojmenovaný
+mezistupeň – `podman image prune` patří za každé sestavení.
+
+### Tajemství
+
+Generují se **přímo na serveru** do souborů `0600` (nikdy přes schránku, chat ani git).
+Heslo Redisu je ve **dvou souborech se stejnou hodnotou**: `apssh-relay.env` pro relay,
+`apssh-redis.env` pro vstupní skript Redisu, který z něj zapíše ACL do tmpfs. Pod účtem služby:
+
+```sh
+umask 077
+cd ~/secrets
+REDIS_PASSWORD=$(head -c 32 /dev/urandom | base64)
+{
+  echo "APSSH_RELAY_SERVICE_KEY=$(head -c 32 /dev/urandom | base64)"
+  echo "APSSH_RELAY_TOTP_KEY=$(head -c 32 /dev/urandom | base64)"
+  echo "APSSH_RELAY_SMTP_PASSWORD="
+  echo "APSSH_RELAY_PROXY_SECRET=$(head -c 32 /dev/urandom | base64)"
+  echo "APSSH_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD"
+} > apssh-relay.env
+echo "APSSH_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD" > apssh-redis.env
+unset REDIS_PASSWORD
+chmod 0600 apssh-relay.env apssh-redis.env
+```
+
+Heslo SMTP doplní správce ručně editorem na serveru. Hodnotu `APSSH_RELAY_PROXY_SECRET`
+musí znát i nginx (hlavička `X-Apssh-Proxy` v `deploy/nginx-apssh-relay.conf`); soubor nginx
+s ní má být čitelný jen pro root. Klíč služby se po registraci prvních zařízení nemění
+(zařízení si ho pamatují); klíč TOTP se nemění vůbec (bez něj nejdou přečíst tajemství TOTP
+v Redisu).
+
+### Redis a tmpfs
+
+Rootless podman u `--tmpfs` nezná volby `uid=` / `gid=`; tmpfs `/run/apssh-redis` (ACL
+soubor s heslem) má proto `mode=1777` a vstupní skript zakládá soubor s `umask 077`
+(`deploy/apssh-redis-container`, `deploy/redis-entrypoint.sh`).
+
+### Start: systemd, nebo ručně
+
+Wrappery spouštějí kontejnery s `--rm` (vždy čistý kontejner z obrazu). **Po restartu stroje
+proto bez systemd nic nenaběhne.** Dvě cesty:
+
+1. **Jednotky systemd** – trvalý provoz, instalace vyžaduje správce:
+   `sudo deploy/container-install-apssh-relay.sh` zapíše jednotky `apssh-redis.service`
+   a `apssh-relay@.service` (UID a domov účtu dosadí), pak
+   `sudo systemctl enable --now apssh-redis apssh-relay@1`. Start při bootu, restart při
+   chybě po 5 s, `podman rm -f` po zastavení.
+2. **Ručně pod účtem služby** – bez práv správce (např. než správce jednotky nainstaluje).
+   Účet má linger, takže kontejnery běží i po odhlášení, ale jen do restartu stroje:
+
+   ```sh
+   export XDG_RUNTIME_DIR=/run/user/$(id -u)
+   apssh-redis-container            # bez --foreground běží na pozadí
+   apssh-relay-container --node 1
+   podman ps                        # oba kontejnery „healthy“ do ~30 s
+   ```
+
+   Zastavení: `podman stop apssh-relay-1 apssh-redis`. Po restartu stroje znovu ručně.
+
+### Kontrola zvenku
+
+```sh
+curl -s 'https://<relay>/healthz'
+curl -s 'https://<relay>/apssh/v1/compat?client_version=0.1.0'
+#  {"compatible": true, "relay_version": "0.1.0", "minimum_client_version": "0.1.0", "service_key": "…"}
+curl -si 'https://<relay>/apssh/v1/compat'
+#  HTTP 400 {"error":"invalid"} – bez client_version (nebo s neplatnou verzí) je to správně
+curl -s 'https://<relay>/apssh/v1/realms'
+```
+
+Řídicí spojení a `hello` nového zařízení: `tools/live/hello_probe.py <relay>`. Celý průběh
+(registrace, přidání zařízení, spojení s přenosem dat, stav): `tools/live/apssh_live.py`,
+postup v `tools/live/README.md` (potřebuje funkční poštu relay).
+
 ## Co chybí do provozu
 
-* Ověřit obraz (`deploy/Containerfile.apssh-relay`, dvě fáze: překlad
-  `libapssh.so` z ithaca-lib na daném commitu, pak relay) na serveru.
-* Ověření proti skutečnému Redisu (ACL, WATCH/MULTI, streamy), SMTP, nginx a
-  kontejnerům – zatím jen fakeredis a zachytávaný e-mail.
+* Celý průběh proti živému relay (registrace s e-mailem, přidání zařízení, datová noha přes
+  nginx) – nástroj je připravený (`tools/live/apssh_live.py`), ověřený jen proti relay
+  puštěnému místně. Na zkušebním serveru je zatím ověřené `compat` a `hello`.
+* Jednotky systemd na zkušebním serveru (instalace vyžaduje správce).
+* Ověření proti skutečnému Redisu pod zátěží (ACL, WATCH/MULTI, streamy) a SMTP – testy
+  běží proti fakeredis a zachytávanému e-mailu.
 * Víc uzlů (M4): doručení zpráv a párování nohou mezi uzly (pub/sub), dnes
   jen místní rejstřík.
 * Zálohy Redisu a jejich obnova; pin obrazu Redisu digestem.

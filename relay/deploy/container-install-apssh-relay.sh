@@ -68,13 +68,16 @@ done
 
 systemctl daemon-reload
 cat <<NEXT
-hotovo. Dal:
-  1) $HOME_DIR/conf.d/10-relay.json  (public_host, smtp.*, realmy)
-  2) $HOME_DIR/secrets/apssh-relay.env a apssh-redis.env  (hodnoty doplni spravce; heslo Redisu v obou stejne)
+hotovo. Dal (podrobne relay/README.md, oddil Provoz):
+  1) $HOME_DIR/conf.d/10-relay.json  (public_host, smtp.*, realmy; realm spravce admin.realm
+     musi byt mezi realm.<jmeno>.* - jinak start skonci "admin.realm ... neni mezi realmy")
+  2) tajemstvi vygenerovat primo na serveru do $HOME_DIR/secrets/*.env (0600), heslo Redisu
+     v obou souborech stejne; heslo SMTP a tajnou hlavicku proxy (stejna jako v nginx) doplnit
   3) obrazy (jako $ACCOUNT):  deploy/container-build-apssh-redis.sh && deploy/container-build-apssh-relay.sh
-     (obraz relay potrebuje jadro protokolu z ithaca-lib - viz Containerfile.apssh-relay)
+     (obraz relay preklada jadro protokolu z ithaca-lib; mezistupen sestaveni pak: podman image prune)
   4) spravce konzole:  podman run --rm -it --userns keep-id:uid=1000,gid=1000 --env-file .../apssh-relay.env \\
         -v $HOME_DIR/conf.d:/etc/apssh-relay/conf.d:ro,Z -v $HOME_DIR/ipc:/ipc:z localhost/apssh-relay:latest admin-create
   5) start:  systemctl enable --now apssh-redis apssh-relay@1
+     (kontejnery jsou --rm: bez jednotek systemd po restartu stroje nenabehnou)
   6) nginx podle deploy/nginx-apssh-relay.conf; konzole jen pres SSH tunel na 127.0.0.1:23100
 NEXT

@@ -24,6 +24,8 @@ class Timing:
     ticho 60 s, neregistrovane 35 min) drzi jadro (`ControlServer`), ne relay.
 
     `timers=False` (jen testy): relay nevola `tick` sam; test posune hodiny a zavola ho.
+    `connection` (jen testy): `timing` automatu spojeni (`handshake_timeout_ms` ...); None =
+    vychozi meze jadra.
     """
 
     registration_link_seconds: int = 30 * 60       # platnost odkazu z e-mailu
@@ -34,6 +36,7 @@ class Timing:
     leg_pair_seconds: float = 30.0                 # druha noha
     sweep_interval_seconds: float = 1.0
     timers: bool = True
+    connection: dict | None = None
 
 
 @dataclass

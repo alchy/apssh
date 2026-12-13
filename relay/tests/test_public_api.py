@@ -9,12 +9,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import dataclasses
+import time
 
 from aiohttp import WSMsgType
 from conftest import EMAIL
 from fake_device import Identity, proxy_headers
 
-from apssh_relay import control, limits
+from apssh_relay import limits
+from apssh_relay.clock import Clock
 
 
 async def test_compat(relay):
@@ -111,13 +113,13 @@ async def test_bad_handshake_logged(relay):
 
 
 async def test_text_frame_closes_connection(relay):
-    """Protokol zna jen binarni zpravy; textova zprava spojeni ukonci (1003)."""
+    """Protokol zna jen binarni zpravy; textova zprava spojeni ukonci (1003, `protocol_error`)."""
     device = await relay.device(Identity("pc", "PC-pracovna"))
     mark = relay.mark()
     await device.ws.send_str("ahoj")
     assert await device.closed() == 1003
     await relay.settle()
-    assert relay.events(mark) == ["disconnect ok reason=network"]
+    assert relay.events(mark) == ["disconnect ok reason=protocol_error"]
 
 
 async def test_handshake_timeout(relay):
@@ -137,7 +139,10 @@ async def _keep_alive(relay, device, seconds: int, step: int = 20) -> None:
     for _ in range(seconds // step):
         relay.clock.advance(step)
         await session.tick()
-        await device.pump(0.01)
+        # Pong musi k relay dorazit pred dalsim posunem hodin (jinak 60 s ticha = keepalive_timeout);
+        # kratsi cekani bylo pod zatizi nestabilni.
+        await device.pump(0.05)
+        await asyncio.sleep(0.01)
         await session.settle()
 
 
@@ -201,15 +206,19 @@ async def test_network_drop(relay):
     assert not relay.ctx.hub.connections
 
 
-async def test_connection_timer_runs_without_test_ticks(relay, monkeypatch):
-    """V provozu si spojeni casovac ridi samo (`next_wake_ms`): handshake bez zarizeni skonci po limitu."""
-    monkeypatch.setattr(control, "TIMER_MAX_SLEEP_SECONDS", 0.1)   # falesne hodiny skoci, skutecne ne
-    relay.ctx.timing = dataclasses.replace(relay.ctx.timing, timers=True)
-    ws = await relay.client.ws_connect("/apssh/v1/control", headers=proxy_headers())
-    await asyncio.sleep(0.1)
+async def test_connection_timer_runs_without_test_ticks(relay):
+    """V provozu si spojeni casovac ridi samo (`next_wake_ms`): handshake bez zarizeni skonci po limitu.
+
+    Skutecne hodiny a mez handshaku zkracena volbou jadra (`timing.handshake_timeout_ms`).
+    """
+    relay.ctx.clock = Clock()
+    relay.ctx.timing = dataclasses.replace(relay.ctx.timing, timers=True,
+                                           connection={"handshake_timeout_ms": 300})
     mark = relay.mark()
-    relay.clock.advance(31)                 # casovac spi nejvys do next_wake_ms; pak tick s novym casem
+    started = time.monotonic()
+    ws = await relay.client.ws_connect("/apssh/v1/control", headers=proxy_headers())
     message = await ws.receive(timeout=5)
+    assert 0.25 < time.monotonic() - started < 3
     assert message.type in (WSMsgType.CLOSE, WSMsgType.CLOSED)
     await relay.settle()
     assert relay.events(mark) == ["relay_handshake_rejected reason=timeout"]

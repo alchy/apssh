@@ -105,10 +105,10 @@ async def test_realm_slots_and_lock(relay):
     assert response.status == 302
     assert await relay.ctx.store.realm_state("firma") == (5, True, 0)
     assert relay.events(mark) == ["write ok setting=slots_total", "write ok setting=locked"]
-    # udalost spravce: realm konzole, ucet spravce, bez zarizeni; zmeneny realm je v hodnote
+    # udalost spravce: realm konzole, ucet spravce, bez zarizeni; zmeneny realm v `target_realm`
     written = relay.messages(mark)
     assert (written[0]["realm"], written[0]["user_id"], written[0]["device_id"]) == ("apssh", "relay-admin", "")
-    assert [item["value"] for item in written] == ["firma=5", "firma=true"]
+    assert [(item["target_realm"], item["value"]) for item in written] == [("firma", "5"), ("firma", "true")]
     response = await relay.console.post("/realms/firma", data={"csrf": csrf, "slots_total": "-1"},
                                         allow_redirects=False)
     assert response.headers["Location"] == "/realms?failed=1"

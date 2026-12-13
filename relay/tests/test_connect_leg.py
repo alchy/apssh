@@ -17,19 +17,6 @@ from apssh_relay import keys
 from apssh_relay.events import utc_day
 
 
-async def _two_devices(relay):
-    """Ucet s PC (both) a notebookem (client), oba online."""
-    pc, user_id, secret = await relay.register(Identity("pc", "PC-pracovna"))
-    await pc.pump()
-    pc.inbox.clear()
-    laptop = await relay.add_device(Identity("laptop", "PC-notebook", role="client"), secret, pc)
-    await laptop.pump()
-    laptop.inbox.clear()
-    await pc.pump()
-    pc.inbox.clear()
-    return pc, laptop, user_id
-
-
 async def _connect(caller, target):
     """`connect` z volajiciho; vrat (prijato, prichozi u cile)."""
     await caller.do("connect", target.identity.device_id, "ssh")
@@ -45,7 +32,7 @@ async def _leg(relay, token: bytes):
 
 
 async def test_connect_and_pipe(relay):
-    pc, laptop, user_id = await _two_devices(relay)
+    pc, laptop, user_id = await relay.two_devices()
     mark = relay.mark()
     accepted, incoming = await _connect(laptop, pc)
     assert accepted["leg_node"] == "1" and len(accepted["session_token"]) == 32
@@ -65,7 +52,7 @@ async def test_connect_and_pipe(relay):
     message = await target.receive(timeout=5)
     assert message.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING)
     await target.close()
-    await relay.settle()
+    await relay.wait_event("session_close", mark)
     assert relay.events(mark) == ["session_open ok", "session_close ok reason=peer"]
     closed = relay.messages(mark)[-1]
     assert (closed["bytes_to_target"], closed["bytes_to_caller"]) == (50, 7)
@@ -74,7 +61,7 @@ async def test_connect_and_pipe(relay):
 
 
 async def test_token_is_single_use_and_invalid_closes_4001(relay):
-    pc, laptop, user_id = await _two_devices(relay)
+    pc, laptop, user_id = await relay.two_devices()
     accepted, _incoming = await _connect(laptop, pc)
     token = accepted["session_token"]
     first = await _leg(relay, token)
@@ -91,14 +78,14 @@ async def test_token_is_single_use_and_invalid_closes_4001(relay):
     # prvni noha bez protejsku: 4002 po limitu sparovani (v testu 0,5 s)
     message = await first.receive(timeout=5)
     assert message.type == WSMsgType.CLOSE and first.close_code == 4002
-    await relay.settle()
+    await relay.wait_event("session_close", mark)
     assert relay.events()[-1] == "session_close ok reason=pair_timeout"
     closed = relay.messages()[-1]
     assert (closed["bytes_to_target"], closed["bytes_to_caller"]) == (0, 0)
 
 
 async def test_expired_token(relay):
-    pc, laptop, user_id = await _two_devices(relay)
+    pc, laptop, user_id = await relay.two_devices()
     accepted, _incoming = await _connect(laptop, pc)
     relay.clock.advance(31)
     leg = await _leg(relay, accepted["session_token"])
@@ -107,7 +94,7 @@ async def test_expired_token(relay):
 
 
 async def test_target_role_and_offline(relay):
-    pc, laptop, user_id = await _two_devices(relay)
+    pc, laptop, user_id = await relay.two_devices()
     mark = relay.mark()
     # notebook ma roli client: na nej se pripojit nelze
     await pc.do("connect", laptop.identity.device_id, "ssh")
@@ -139,10 +126,12 @@ async def test_leg_on_other_node_is_not_found(relay):
 
 async def test_pipe_backpressure_large_transfer(relay):
     """Vetsi prenos v mnoha zpravach dorazi cely a ve spravnem poradi."""
-    pc, laptop, user_id = await _two_devices(relay)
+    pc, laptop, user_id = await relay.two_devices()
     accepted, incoming = await _connect(laptop, pc)
     caller = await _leg(relay, accepted["session_token"])
     target = await _leg(relay, incoming["session_token"])
+    await target.send_bytes(b"!")                   # sparovano: do te doby smi volajici poslat jen 4 KiB
+    assert (await caller.receive(timeout=5)).data == b"!"
     chunks = [bytes([index % 256]) * 16384 for index in range(64)]
 
     async def send():
@@ -157,3 +146,53 @@ async def test_pipe_backpressure_large_transfer(relay):
     assert received == b"".join(chunks)
     await caller.close()
     await target.close()
+
+
+async def test_bytes_before_pairing_are_held_up_to_4_kib(relay):
+    """Volajici posle za tokenem hned dalsi bajty (handshake); relay je do sparovani podrzi a preda."""
+    pc, laptop, user_id = await relay.two_devices()
+    accepted, incoming = await _connect(laptop, pc)
+    caller = await _leg(relay, accepted["session_token"])
+    await caller.send_bytes(b"a" * 4000)
+    await caller.send_bytes(b"b" * 96)               # presne 4 KiB
+    await asyncio.sleep(0.1)
+    target = await _leg(relay, incoming["session_token"])
+    received = b""
+    while len(received) < 4096:
+        received += (await target.receive(timeout=5)).data
+    assert received == b"a" * 4000 + b"b" * 96
+    await caller.close()
+    await target.receive(timeout=5)
+    closed = await relay.wait_event("session_close")
+    assert (closed["reason"], closed["bytes_to_target"], closed["bytes_to_caller"]) == ("peer", 4096, 0)
+
+
+async def test_more_than_4_kib_before_pairing_closes_the_leg(relay):
+    pc, laptop, user_id = await relay.two_devices()
+    accepted, incoming = await _connect(laptop, pc)
+    caller = await _leg(relay, accepted["session_token"])
+    mark = relay.mark()
+    await caller.send_bytes(b"a" * 4097)
+    message = await caller.receive(timeout=5)
+    assert message.type == WSMsgType.CLOSE and caller.close_code == 1009
+    closed = await relay.wait_event("session_close", mark)
+    assert (closed["reason"], closed["bytes_to_target"], closed["bytes_to_caller"]) == ("protocol_error", 0, 0)
+    # druha noha uz protejsek nema: ceka do limitu sparovani a dostane 4002
+    target = await _leg(relay, incoming["session_token"])
+    await target.receive(timeout=5)
+    assert target.close_code == 4002
+
+
+async def test_text_message_ends_the_session_as_protocol_error(relay):
+    pc, laptop, user_id = await relay.two_devices()
+    accepted, incoming = await _connect(laptop, pc)
+    caller = await _leg(relay, accepted["session_token"])
+    target = await _leg(relay, incoming["session_token"])
+    await target.send_bytes(b"!")
+    assert (await caller.receive(timeout=5)).data == b"!"
+    mark = relay.mark()
+    await caller.send_str("text")
+    message = await target.receive(timeout=5)
+    assert message.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING)
+    closed = await relay.wait_event("session_close", mark)
+    assert (closed["reason"], closed["bytes_to_target"], closed["bytes_to_caller"]) == ("protocol_error", 0, 1)

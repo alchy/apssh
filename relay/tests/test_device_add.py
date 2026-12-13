@@ -230,6 +230,7 @@ async def test_reconnect_sees_approved_pending(relay):
     hello = await phone.wait("hello_completed")
     assert hello["device_state"] == "unregistered"
     assert hello["pending"]["kind"] == "device_add" and hello["pending"]["state"] == "approved"
+    assert hello["pending_id"] == pairing_id
     # automat zarizeni obnovi parovani; uzivatel potvrdi kod a zarizeni posle hello se seznamem
     await phone.wait("device_add_code_ready")
     await phone.do("confirm_pairing_code")
@@ -242,6 +243,7 @@ async def test_reconnect_sees_approved_pending(relay):
     await relay.settle()
     phone = await relay.device(phone_identity)
     assert phone.events[0]["device_state"] == "registered" and phone.events[0]["pending"] is None
+    assert phone.events[0]["pending_id"] == b""
 
 
 async def test_device_added_email_failure(relay):

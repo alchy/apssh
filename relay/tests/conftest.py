@@ -120,6 +120,17 @@ class RelayEnvironment:
                 await session.settle()
             await asyncio.sleep(0.02)
 
+    async def wait_event(self, event: str, since: int = 0, timeout: float = 5) -> dict:
+        """Prvni udalost relay daneho jmena od znacky `since` (datova noha pise audit az po zavreni nohou)."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            for message in self.messages(since):
+                if message["event"] == event:
+                    return message
+            assert loop.time() < deadline, f"udalost {event} neprisla; prisly: {self.events(since)}"
+            await asyncio.sleep(0.02)
+
     async def tick(self) -> None:
         """Casove meze vsech spojeni (relay v testu sam `tick` nevola)."""
         for session in list(self.ctx.hub.connections):
@@ -153,6 +164,18 @@ class RelayEnvironment:
         await self.settle()
         self.clock.advance(30)          # dalsi kod TOTP az v dalsim okne (anti-replay)
         return device, completed["user_id"], secret
+
+    async def two_devices(self) -> tuple[DeviceClient, DeviceClient, str]:
+        """Ucet s PC (both) a notebookem (client), oba online a bez nevyzvednutych udalosti."""
+        pc, user_id, secret = await self.register(Identity("pc", "PC-pracovna"))
+        await pc.pump()
+        pc.inbox.clear()
+        laptop = await self.add_device(Identity("laptop", "PC-notebook", role="client"), secret, pc)
+        await laptop.pump()
+        laptop.inbox.clear()
+        await pc.pump()
+        pc.inbox.clear()
+        return pc, laptop, user_id
 
     async def request_device_add(self, identity: Identity, secret: str, email: str = EMAIL,
                                  address: str = "203.0.113.7") -> tuple[DeviceClient, bytes]:
