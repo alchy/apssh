@@ -62,6 +62,11 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
   stávající, nová volba s výchozí hodnotou = dosavadní chování. Síťová vrstva v knihovně není,
   tam se přidává volně – ale vždy **podle konvencí knihovny** (port + adaptér, vrstvy
   a `layers.json`, hlavička souboru, pojmenování, `Result`, dokumentace `docs/api/`, testy).
+- **Do `main` knihovny se slučuje po základním ověření protokolu** (pokyn uživatele 2026-12-13).
+  Základní ověření = jádro protokolu (obaly, seznam zařízení, automaty řídicího spojení klient
+  proti serveru v paměti, zlaté vektory) prochází celou sadou testů na Windows i na Linuxu
+  a lint je čistý. Do té doby se pracuje na `apssh-m1`. Slučuje koordinátor; `main` aplikace
+  (`apssh`) dál jen se souhlasem uživatele.
 - **Stavový automat řídicího spojení je v knihovně na obou stranách** (rozhodnutí 2026-12-13):
   knihovna drží vše, co je vidět na jednom spojení – stavy (`unregistered` / `registered`), která
   zpráva je kdy dovolená, párování požadavků a odpovědí, meze a časy, tvary výsledků, důvody
