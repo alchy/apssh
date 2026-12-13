@@ -57,7 +57,7 @@ Mac ↔ PC odkudkoli **přes relay** (443, firemní proxy):
   L1–L6 protokolu, C API, Python balíček a kola (macOS, Windows, Linux).
 - `apssh-relay` (Python nad `apssh.server`, Redis – jedna instance, nginx, kontejnery).
 - Aplikace `apssh` (GUI, role klient / server / obojí, běh jen v přihlášené relaci): registrace,
-  přidání zařízení, nová IP → TOTP, spojení s heslem účtu OS, shell, `exec`, sftp, tunely,
+  přidání zařízení, spojení s heslem účtu OS, shell, `exec`, sftp, tunely,
   obrazovka (kodek „apssh dlaždice“), ovládání, Remote Ready, `apssh call` pro
   `ssh`/`git`/VS Code. **Schránka je až v M2.**
 

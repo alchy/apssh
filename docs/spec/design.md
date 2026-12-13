@@ -141,7 +141,7 @@ podruhé.
     (i WebSocket a `/reg`) a nikdy ji neloguje; `X-Forwarded-Proto $scheme`; adresa klienta viz nginx výše;
     vlastní jméno hostu (bez podcesty); bezpečnostní hlavičky na úrovni serveru s `always`, žádné
     `add_header` v `location`; `client_max_body_size 64k` (JSON API; WebSocket se netýká);
-    `limit_req` na registraci, přidání zařízení a ověření adresy (vedle limitů v Redisu);
+    `limit_req` na registraci a přidání zařízení (vedle limitů v Redisu);
     WebSocket: `Upgrade`, `proxy_read_timeout 1h` (řídicí spojení má keepalive).
   - **Logy (LOG):** `--log-driver k8s-file` do `$HOME/logs` účtu; audit v Redis Streams (TTL 30
     dní); případné souborové logy rotují po 10 MiB.
@@ -166,7 +166,7 @@ podruhé.
   - **provozní log** procesu – JSON na řádek, běžný provoz `stdout`, potíže `stderr`; jen to, co
     nastane dřív, než je znám realm (veřejné API `compat`, chybný handshake, neznámý realm);
   - **auditní stopa realmu** – jedna událost na řádek: `connect`, `disconnect`, `register`,
-    `account_created`, `device_add`, `device_added`, `new_address`, `session_open`,
+    `account_created`, `device_add`, `device_added`, `session_open`,
     `session_close`, `admin_login`, `admin_logout`, `write` (změna správcem); pole `kind`, `time`
     (UTC), `device_id`, `user_id`, `client_address`, `node`, `outcome`;
     **je-li znám realm, jde událost do auditu a nikam jinam**; retence 30 dní;
@@ -253,8 +253,8 @@ podruhé.
   - Odvolat ho jde i na cíli (stav · Odpojit, B5). Povolení se nikam neukládá: konec apssh na
     cíli (odhlášení, restart) ho ruší. Volající si heslo nepamatuje.
   - Relay povolení nevidí, nevyrobí ani neprodlouží.
-- **TOTP z telefonu jen tam, kde se mění důvěra:** registrace, přidání zařízení a nová adresa
-  (přes relay).
+- **TOTP z telefonu jen tam, kde se mění důvěra:** registrace a přidání zařízení
+  (přes relay). Adresa zařízení nehraje roli – připojit se jde odkudkoli (A7).
 - **Profil:** shell, příkazy, sftp, `-L`, `-D` zapnuto; `-R`, `-A`, ukládání přepisů vypnuto;
   most podle politiky v B3 (obrazovka *povolit s indikátorem*).
   Co profil nepovoluje, SSH odmítne. Relace bez zděděných fd/handle, ve vlastní skupině procesů /
@@ -459,7 +459,7 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     443 a `exec` příkazu; relay (access-manager + `ithaca-lib`) s Redisem, jeden uzel; identita
     zatím **softwarovým klíčem za portem čipu** (stejný port jako falešný čip v testech, ve vydané
     aplikaci vypnutý); jen příkazová řádka. Spike S11 (čip) běží souběžně.
-  - **M1b:** interaktivní shell, sftp, tunely, `apssh call` (`ssh`, `git`, VS Code), nová adresa,
+  - **M1b:** interaktivní shell, sftp, tunely, `apssh call` (`ssh`, `git`, VS Code),
     **identita v čipu** (TPM, Secure Enclave), proxy, okno aplikace (role klient / server) na macOS
     a Windows, přepis.
   - **M1c:** vzdálená plocha (kodek „apssh dlaždice“, TCP) a ovládání.
@@ -478,7 +478,7 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
 Kdo může útočit, co vidí, co zmůže, co ho zastaví a co zbývá.
 
 **Zásada: ovládnutí relay nesmí nic způsobit.** Relay není
-kotva důvěry: všechno, co relay drží nebo rozhoduje (účty, tajemství TOTP, sloty, známé adresy,
+kotva důvěry: všechno, co relay drží nebo rozhoduje (účty, tajemství TOTP, sloty,
 tokeny), je jen **brána proti cizím**. Důvěru mezi zařízeními nesou jen věci, které relay
 nepodvrhne: klíče v čipu, seznamy podepsané uživatelským klíčem, kódy bezpečnosti porovnané
 očima, heslo účtu OS na cíli a šifra od konce ke konci. Napadený relay smí ublížit jen
