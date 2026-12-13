@@ -477,6 +477,9 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
   - **M1b:** interaktivní shell, sftp, tunely, `apssh call` (`ssh`, `git`, VS Code),
     **identita v čipu** (TPM, Secure Enclave), proxy, okno aplikace (role klient / server) na macOS
     a Windows, přepis.
+    **Zkušební scénář tunelů:** webový server na stroji s veřejnou adresou (Linux, terminálový
+    režim) předává požadavky službě na počítači doma za NATem – `nginx` → místní port → tunel
+    `-L` v apssh → služba doma; program v Pythonu nad knihovnou tunel drží a po výpadku obnoví.
   - **M1c – přímá cesta:** hole punching (A3 cesta 5) – přímé spojení přes NAT, vždy s pádem
     na relay; relay dostane port UDP pro zjištění veřejné adresy. Spike S8 před ním.
     Důvod priority: přenos obrazovky a dat přes relay je pomalý a placený (GB na serveru).
