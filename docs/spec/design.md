@@ -91,7 +91,9 @@ podruhé.
   přihlášení, odesílatel). Chyba odeslání → audit a hláška klientovi „e-mail se nepodařilo
   odeslat“.
 - **Serverová role – `apssh-relay`:** Python na základu access-manageru, jádro protokolu
-  z `ithaca-lib` (Linux, kontejner); **bezstavové uzly** za nginx, veškerý stav v **Redisu**
+  z `ithaca-lib` (Linux, kontejner); **MVP: jeden uzel** (`<uzel>` = `1`; cesta `/apssh/v1/leg/<uzel>`
+  a stav v Redisu zůstávají, aby další uzly nezměnily protokol; směrování mezi uzly přes pub/sub
+  se staví až s M4); **bezstavové uzly** za nginx, veškerý stav v **Redisu**
   (jediná databáze): trvalý registr s AOF + RDB
   (`appendfsync always`), dočasné s TTL (přítomnost, umístění řídicích spojení, okna registrace,
   žádosti, limity), schránka (Streams), směrování mezi uzly přes pub/sub (druhá noha spojení na
@@ -116,6 +118,8 @@ podruhé.
   - **Kontejnery a účty (HST-4):** `apssh-relay` (uzly, šablona jednotky `apssh-relay@<uzel>`,
     jeden obraz) pod účtem `apssh-relay`; `apssh-redis` pod účtem `apssh-redis`. Rootless podman,
     nepřekrývající se subuid/subgid (HST-2), linger (HST-3).
+    **Písemná výjimka pro zkušební server (M1a):** oba kontejnery běží pod jedním účtem
+    `apssh-relay` (druhý účet až s produkčním nasazením); vše ostatní platí.
   - **Obraz (IMG):** základ `python:3.12-slim` – relay i Redis (`redis-server` z balíčků
     distribuce); jádro `ithaca-lib` pro Linux zabalené v obrazu relay; uživatel uid 1000;
     setuid/setgid odstraněné; `HEALTHCHECK` (relay `/healthz`, Redis `PING` přes soket);
@@ -163,6 +167,8 @@ podruhé.
     rozhodne a zapíše s ním.
 - **Logy relay:** relay loguje vše – kdo se připojil, odkud, čím, s jakým výsledkem; logování
   převzaté z access-manageru (`log.py`, `audit.py`) a rozšířené:
+  - **tvar řádku je deterministický log událostí z `ithaca-lib`** (zákon 9, A2): pevné pořadí
+    klíčů, události z katalogu `apssh-log-events.md`, stejný kodér jako klient;
   - **provozní log** procesu – JSON na řádek, běžný provoz `stdout`, potíže `stderr`; jen to, co
     nastane dřív, než je znám realm (veřejné API `compat`, chybný handshake, neznámý realm);
   - **auditní stopa realmu** – jedna událost na řádek: `connect`, `disconnect`, `register`,
@@ -366,7 +372,7 @@ Most (co dovolím); vždy Nastavení · Služba (relay, realm, **role**, registr
 přidání zařízení) a info blok. Dále: Spojení (kanály, **přepis** přes `term` s maskováním při vypnutém ECHO), Historie,
 Profil, Zařízení, Most, Disky, **Chat** (je-li zapnutý), Služba (stav), Nastavení (mapování
 kláves – placeholder, displej, oprávnění OS). **Info blok**: uživatelský
-účet OS zařízení, verze apssh, verze OS a **registrované (známé) adresy** zařízení z relay; totéž vidí vlastní zařízení účtu v seznamu zařízení
+účet OS zařízení, verze apssh, verze OS a **poslední adresy** zařízení z relay; totéž vidí vlastní zařízení účtu v seznamu zařízení
 (zařízení ho hlásí relay jako metadata), aby volající věděl, heslem kterého účtu se přihlásí.
 Údaje dodané relayem (účet, adresy) jsou označené jako **neověřené**.
 

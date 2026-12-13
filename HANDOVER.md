@@ -2,8 +2,12 @@
 
 Předávací zpráva pro implementačního agenta. Stav k 2026-12-13. Návrh je hotový, revidovaný
 (kritická revize bezpečnost + vývoj zapracovaná) a rozdělený do dvou repozitářů. Tvůj úkol:
-**postavit M1** podle zadání níže. Nic z návrhu nevymýšlej znovu – když zadání nestačí nebo si
-odporuje, **zeptej se uživatele** (rozhoduje on), nehádej.
+**postavit M1** podle zadání níže.
+
+**Zadání uživatele jsou zákony** (`docs/spec/design.md`, kap. 0 – devět bodů). Technickou
+specifikaci smíš **přepracovat**, kdykoli to zákony udrží lépe nebo jednodušeji: rozhodni, zapiš
+platný stav do zadání a zdůvodni v popisu commitu. Uživatele se ptej jen na to, co zákony
+nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování viditelné uživateli).
 
 ## 1. Kde je zadání (zdroj pravdy)
 
@@ -67,20 +71,37 @@ M1 se staví ve čtyřech krocích **M1a–M1d** po řezech (ne po vrstvách) �
 zařízení a rotaci, obnovu a záložní kódy, přístup před přihlášením, H.264, sjednocení zkratek,
 hole punching, UDP media, HTTP/2–3, MLS a chat, disky, Linux aplikaci, telefon.
 
-## 5. Doporučené pořadí
+## 5. Pořadí stavby
 
-1. **Spiky** (každý = malý program + zápis výsledku do zadání; když spike zadání vyvrátí,
-   zastav se a zeptej se): **S11** identita v čipu (2 klíče P-256 v TPM / Secure Enclave, podpis,
-   ECDH dohodovým klíčem, oprávnění macOS) · **S20** podpis hashe handshaku · **S6** apssh obal (zlaté vektory) · **S4** libssh
-   + mbedTLS · **S9** ConPTY a sftp server na Windows · **S1** heslo OS (místní, Microsoft, Entra
-   účty; `ODRecord`) · **S26** soket Redisu mezi rootless účty · **S27** Remote Ready.
-2. **Formáty napřed:** `docs/protocols/apssh-messages.cddl` (CDDL) a zlaté vektory (otisky,
-   seznam zařízení v deterministickém CBOR, podpisy s kontextem, obalení) – v C++ i Pythonu.
-3. **Knihovna zdola:** L0 → L2 (sans-I/O, fuzzing je podmínka vydání) → L4 → L5 kodeky → L1 → L3
-   → L6 + C API + Python.
-4. **Relay** v `apssh/relay/` nad `apssh.server`, nasazení podle S a `CONTAINER-RULEZ`.
-5. **Aplikace** `apssh` po krocích sheetu K (0 → 8 registrace, P1–P4 přidání, V1–V3 spojení,
-   A1–A11).
+M1 se staví ve čtyřech krocích **M1a → M1d** (D4); každý končí celkem, který jde spustit. Uvnitř
+kroku se jde **po řezech** (R1 registrace → R2 přidání zařízení → R4 spojení), ne po vrstvách.
+
+**M1a – páteř** (cíl: program v Pythonu nad knihovnou zaregistruje účet, přidá druhé zařízení,
+spojí se přes relay a pustí `exec`; totéž z C++):
+
+1. **Základ:** překlad `ithaca-lib` na Windows (MSVC) a Linuxu bez GUI; volba
+   `ITHACA_LIB_WITH_APSSH`; cizí knihovny (mbedTLS, libssh, CBOR) do `3rd-party/`.
+2. **Formáty napřed:** `docs/protocols/apssh-messages.cddl`, katalog `apssh-log-events.md`
+   a zlaté vektory (otisky, párovací kód, seznam zařízení, podpisy s kontextem, obalení).
+3. **Jádro bez I/O:** `crypto` (softwarový klíč za portem čipu) → L2 → L4 → kodeky L5; ke každé
+   části hned C API a Python (cffi) a test shody se zlatými vektory.
+4. **Relay** v `apssh/relay/` nad `apssh.server` (základ access-manager, Redis, jeden uzel);
+   zkouška celku: klient v procesu proti relay v kontejneru.
+5. **L1** (vlastní WebSocket, bez proxy) → **L6** (`Client`, registrace, přidání, spojení) →
+   **L3** (SSH, heslo v keyboard-interactive, `exec`).
+
+**Souběžně s M1a – spiky**, jejichž výsledek může změnit zadání (malý program + zápis výsledku):
+**S11** identita v čipu (2 klíče P-256 v TPM / Secure Enclave, podpis, ECDH dohodovým klíčem,
+oprávnění macOS) · **S4 + S9** libssh nad vlastním proudem, ConPTY a sftp server na Windows ·
+**S1** heslo OS (místní, Microsoft, Entra účty; `ODRecord`) · **S7** WebSocket přes zásobník OS
+a proxy (zákon 7 – musí být rozhodnuto před M1b).
+
+**M1b – M1d:** podle D4; aplikace `apssh` po krocích sheetu K (0 → 8 registrace, P1–P4 přidání,
+V1–V3 spojení, A1–A11). Spiky **S26** (soket Redisu mezi účty) a **S27** (Remote Ready) až
+s nimi.
+
+**Kdo co staví:** knihovnu (`deps/ithaca-lib`) agenti na modelu **Fable**, relay a aplikaci
+(`apssh`) agenti na modelu **Opus**; koordinátor drží zadání, slučuje a kontroluje proti zákonům.
 
 ## 6. Bezpečnostní body z revize, které se nesmí ztratit
 
@@ -90,9 +111,14 @@ hole punching, UDP media, HTTP/2–3, MLS a chat, disky, Linux aplikaci, telefon
 - Obalení tajemství jen na dohodový klíč s ověřeným `key_agreement_signature` (`apssh-ka/1`).
 - Seznam zařízení: `previous_list_hash`, stejná verze jen se shodnými bajty, `[list_bytes,
   signature]` bez překódování, výměna `(version, hash)` mezi zařízeními, seznam v `hello`.
-- Relay: TOTP v Redisu šifrované, `noeviction`, token nohy v prvním rámci (nikdy v URL / logu),
-  blokace nikdy jen na e-mail, `X-Apssh-Proxy`, ACL Redisu ze souboru v tmpfs.
-- Heslo OS: `LOGON32_LOGON_NETWORK`, blokace v profilu dřív než zamykání OS; `exec` přes roury.
+- Relay: **nic nepodepisuje** (žádný klíč pro tokeny), TOTP v Redisu šifrované, `noeviction`,
+  token nohy v prvním rámci (nikdy v URL / logu), blokace nikdy jen na e-mail, `X-Apssh-Proxy`,
+  ACL Redisu ze souboru v tmpfs. Na adrese zařízení žádné rozhodnutí nestojí.
+- Přidání zařízení: jeden **párovací kód** (64 hex, nikdy nezkracovat), potvrzení na obou.
+- Heslo OS **v kanálu SSH** (keyboard-interactive) při prvním spojení zařízení, pak povolení
+  v paměti cíle do odvolání; `LOGON32_LOGON_NETWORK`, blokace v profilu dřív než zamykání OS;
+  `exec` přes roury.
+- Uživatelský klíč **ECDSA P-256, deterministický podpis**; porovnává se jen `list_bytes`.
 - Remote Ready: pomocník `uiAccess`, spolknout veškerý místní vstup, tajná značka vlastních
   událostí, hlídací proces s pulsem mimo Job Object; Mac: „heslo ihned“ + uspání displeje.
 
@@ -108,5 +134,6 @@ hole punching, UDP media, HTTP/2–3, MLS a chat, disky, Linux aplikaci, telefon
 
 ## 8. Otevřené
 
+- Zkušební server relay: přístup a pravidla nejsou v repu (repo je veřejné) – řekne uživatel.
 - **O7** externí bezpečnostní posouzení a fuzzing – před vydáním.
 - Výsledky spiků mohou otevřít nové otázky – vždy k rozhodnutí uživateli.
