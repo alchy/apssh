@@ -30,3 +30,4 @@ v [design.md](design.md).
 | **Odebrání zařízení z účtu** (`Device.remove()`, smazání kopií tajemství, rotace) | mimo MVP – v MVP se zařízení přepíše novým přidáním se stejným jménem | R3 |
 | **Vlastní zařízení v místním režimu** (O1: bez účtu u relay neexistuje „stejný uživatel“; možnost „místní uživatel“ = uživatelský klíč bez služby, párování kódem v LAN, při registraci se klíč přenese) | M3 (místní režim, párování v LAN) | do té doby jde v LAN bez relay spárovat jen přítele |
 | **Knihovna MLS** (O8: mlspp s vlastním poskytovatelem kryptografie nad `crypto`, nebo OpenMLS v Rustu) | M3 (chat) | spike S25 |
+| **Přímé spojení v LAN (:2022)** (`Listener`, odkud přijímat, pravidlo firewallu) | po MVP – bez hledání v LAN nikdo nezná adresu; MVP jde jen přes relay | A3 cesta 1, R8 |

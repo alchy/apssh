@@ -157,13 +157,14 @@ službě; nic neví o identitě ani obsahu.
 
 | # | Cesta | Kdy |
 |---|---|---|
-| 1 | napřímo TCP (+ UDP) na port protokolu (výchozí 2022) | LAN, VPN, přesměrovaný port |
+| 1 | napřímo TCP (+ UDP) na port protokolu (výchozí 2022) | **po MVP** (deferred) – bez hledání v LAN nikdo nezná adresu |
 | 2 | služba: WebSocket přes TLS :443 | běžné sítě |
 | 3 | služba přes HTTP proxy: `CONNECT :443` | firemní sítě |
 | 4 | tunel v HTTP/2–3 (RFC 8441, MASQUE) | po MVP |
 | 5 | hole punching (napřímo přes NAT, s pádem na službu) | M4 |
 
-- Zkouší souběžně, drží první funkční, na pozadí hledá lepší (`Dialer`); `Listener` pro port 2022.
+- Zkouší souběžně, drží první funkční, na pozadí hledá lepší (`Dialer`). **MVP: jen cesty 2 a 3**
+  (přes relay); `Listener` pro port 2022 přijde s přímou cestou po MVP.
 - **Inspekce TLS po cestě nevadí:** vnější TLS je jen dopravní obal, systémová důvěra, bez
   pinování; důvěra stojí na identitách v L2. Skutečné HTTPS / WebSocket, nic se nepřestrojuje.
 - **Ověření TLS přes OS** (Windows `CertGetCertificateChain`, macOS `SecTrustEvaluateWithError`),
@@ -360,7 +361,9 @@ role téže logiky.
   připojilo (IPv4 přesně, IPv6 jako prefix /64). První známá adresa = ta, ze které prošel kód
   z telefonu při registraci nebo přidání. Řídicí spojení z **nové adresy** → relay chce **kód
   z telefonu** (`address_verify`); po ověření adresu přidá ke známým, bez kódu zařízení nepustí dál.
-  Pravidlo je vlastnost realmu (konfigurace), pro realm `apssh` zapnuté.
+  Pravidlo je vlastnost realmu (konfigurace), pro realm `apssh` zapnuté. Platí **i pro cíl**:
+  změna adresy cílového počítače je podezřelá, takže cíl z nové adresy zůstane nedostupný, dokud
+  někdo kód nezadá **na něm** (záměr, ne chyba).
 - **Přítomnost (soukromá):** online jen tomu, komu uživatel dovolil, pro každou aplikaci zvlášť;
   „offline“ a „skrytý“ vypadají stejně.
 - **Schránka zpráv** (delivery service MLS): TTL 30 dní, strop velikosti, potvrzení doručení,
@@ -654,7 +657,7 @@ Vrstvy: L6 přidání (R2) · L5 rozeslání · L4 seznam (odebrání a rotace p
 na cíli, B2; jiné aplikace: panel / 2FA) → kanály.
 
 Vrstvy: L6 politika, `Request`, `Connection` · L5 `connect`, token nohy · L4 je volající registrovaný
-a neodvolaný? · L3 SSH, háček · L2 apssh obal · L1 cesta (napřímo / 443 / proxy).
+a neodvolaný? · L3 SSH, háček · L2 apssh obal · L1 cesta (443 / proxy; napřímo po MVP).
 
 ### R5 – Zprávy (i offline)
 
@@ -705,7 +708,7 @@ v LAN · L0 `discovery`.
 | **L4 identity** | uživatelský klíč | podpis seznamu, třída | nahrazení (rotace po MVP) | registrován? | komu | výběr, offline | pravidla důvěry | místní identity |
 | **L3 session** | – | – | – | SSH, háček | živý kanál | – | – | – |
 | **L2 secure** | obal relay | MLS, obalení | – | apssh obal | MLS | obalení | – | PAKE |
-| **L1 transport** | ke službě | ke službě | ke službě | napřímo / 443 / proxy | řídicí spojení | ke službě | ke službě | napřímo v LAN |
+| **L1 transport** | ke službě | ke službě | ke službě | 443 / proxy | řídicí spojení | ke službě | ke službě | napřímo v LAN |
 | **L0 platforma** | čip | čip | – | čip | – | čip | – | discovery |
 
 ---
@@ -778,8 +781,7 @@ v LAN · L0 `discovery`.
   adres a portů), kde naslouchá `-R` (127.0.0.1 · rozhraní). Role klient: uložené tunely
   k zařízením (místní port, cíl, zapnout / vypnout). Výchozí: `-L` a `-D` jen na PC samo
   (localhost), `-R` vypnuto, naslouchání jen na 127.0.0.1.
-- **Odkud přijímat** (napřímo): jen důvěryhodné sítě (výchozí; identita sítě = rozsah, prefixy,
-  MAC brány) / + VPN / všechna rozhraní.
+- **Odkud přijímat** (napřímo) přijde s přímou cestou po MVP; v MVP jde vše přes relay.
 
 ## B3. Most
 
@@ -852,7 +854,9 @@ v LAN · L0 `discovery`.
     `CGDisplayRegisterReconfigurationCallback`) ho apssh hned položí i na nový; přenos na dálku
     zůstává na původních monitorech;
   - **macOS:** režim kiosku platí jen pro aplikaci v popředí, proto se na něj nespoléhá – chrání
-    spolknutí vstupu a hlídací proces; programový zámek Macu nemá veřejné API (otevřené, sheet A9);
+    spolknutí vstupu a hlídací proces; programový zámek Macu nemá veřejné API, proto apssh při
+    zapnutí ověří nastavení **„vyžadovat heslo ihned“** a „zámek“ = **uspání displeje**; bez
+    tohoto nastavení Remote Ready na Macu nezapne a řekne proč;
   - k počítači nemá nikdo co chodit – zámek aplikace je slabší než zámek systému, proto každý
     pokus u počítače končí skutečným zámkem. **Bez časového omezení** – trvá, dokud ho uživatel
     neukončí. Výchozí vypnuto; konfigurace na kartě Obrazovka.
@@ -865,17 +869,17 @@ v LAN · L0 `discovery`.
     počítače bez obsluhy klient ukáže „obrazovka není povolena“);
   - **Zpřístupnění** (vstup, event tap v Remote Ready);
   - **Místní síť** (macOS 15+);
-  - bez **Plného přístupu k disku** shell a sftp nevidí chráněné složky (Dokumenty, Plocha,
-    Stažené) – otevřené, sheet A1.
+  - **Plný přístup k disku** – průvodce o něj požádá (bez něj shell a sftp nevidí Dokumenty,
+    Plochu a Stažené; stav ukáže Nastavení · oprávnění OS).
 
 ## B5. GUI
 
 Nativní okno (`ithaca-lib` `view`/`gui`, vzor `ithaca-legacy-wlib/app/gui`), ikona v liště /
 oznamovací oblasti. Záložky podle role: **klient** – Zařízení (seznam, Připojit), Spojení, Most
 (prohlížeč); **server** – stav (kdo je připojen, Odpojit), žádosti k potvrzení, co profil povoluje,
-odkud přijímat, Most (co dovolím); vždy Nastavení · Služba (relay, realm, **role**, registrace,
+Most (co dovolím); vždy Nastavení · Služba (relay, realm, **role**, registrace,
 přidání zařízení) a info blok. Dále: Spojení (kanály, **přepis** přes `term` s maskováním při vypnutém ECHO), Historie,
-Profil, Zařízení, Most, Disky, **Chat** (je-li zapnutý), Sítě, Služba (stav), Nastavení (port, odkud přijímat, mapování
+Profil, Zařízení, Most, Disky, **Chat** (je-li zapnutý), Služba (stav), Nastavení (mapování
 kláves – placeholder, displej, oprávnění OS). **Info blok**: uživatelský
 účet OS zařízení, verze apssh, verze OS a **registrované (známé) adresy** zařízení z relay; totéž vidí vlastní zařízení účtu v seznamu zařízení
 (zařízení ho hlásí relay jako metadata), aby volající věděl, heslem kterého účtu se přihlásí.
@@ -978,7 +982,7 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
 ## D4. Milníky
 
 - **M1 – MVP:** vrstva A: registrace (e-mail, QR, 5 min), identita v čipu, přidání zařízení,
-  2FA, nová adresa, spojení a kanály (SSH), transport napřímo a 443 + proxy, relay
+  2FA, nová adresa, spojení a kanály (SSH), transport přes relay 443 + proxy (napřímo po MVP), relay
   (access-manager + `ithaca-lib`) s Redisem; vrstva B: aplikace `apssh` v relaci uživatele (role
   klient / server) na macOS a Windows, shell, sftp, přepis, vzdálená plocha (TCP).
 - **M2:** zvuk, schránka, apssh media (UDP), další cesty
