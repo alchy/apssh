@@ -11,7 +11,6 @@ v [design.md](design.md).
 | **Push notifikace** (ntfy, Gotify) | schvalování mimo počítač řeší ATAP (TOTP) | push by jen zrychlil upozornění; schvalovat by stejně musel TOTP / passkey |
 | **MIDI přes most** | odloženo uživatelem | `ithaca-lib` má MIDI vstup (RtMidi), výstup ne; Windows WinMM bez virtuálních portů (Windows MIDI Services) |
 | **Mikrofon k protějšku** | potřebuje virtuální zvukové zařízení = ovladač | macOS AudioServerPlugIn, Windows ovladač zvuku; instalátor se správcem už bude |
-| **Hole punching** | až po relay a apssh media (M4) | jen s pádem na relay; symetrický NAT (CGNAT) neprojde; spike S8 |
 | **Tunel v HTTP/2–3** | po MVP (M2) | RFC 8441, MASQUE `CONNECT-UDP`, dlouhé dotazování |
 | **apssh media (UDP)** | po MVP (M2); MVP jede přes TCP v mostě | rozhodnuto: vlastní tenký protokol, FEC, šifrování jako WireGuard |
 | **ATAP fáze 2 (passkey)** | po MVP (M4) | WebAuthn passkey registrovaný na počítačích, podpis výzvy |

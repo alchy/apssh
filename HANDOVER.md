@@ -65,15 +65,15 @@ Mac ↔ PC odkudkoli **přes relay** (443, firemní proxy):
   obrazovka (kodek „apssh dlaždice“), ovládání, Remote Ready, `apssh call` pro
   `ssh`/`git`/VS Code. **Schránka je až v M2.**
 
-M1 se staví ve čtyřech krocích **M1a–M1d** po řezech (ne po vrstvách) – viz `docs/spec/design.md`, D4.
+M1 se staví v pěti krocích **M1a–M1e** (M1c = přímá cesta, hole punching) po řezech (ne po vrstvách) – viz `docs/spec/design.md`, D4.
 
 **Nestavět** (deferred): přímé spojení :2022 v LAN, hledání a párování v LAN, zvuk, schránku, odebrání
 zařízení a rotaci, obnovu a záložní kódy, přístup před přihlášením, H.264, sjednocení zkratek,
-hole punching, UDP media, HTTP/2–3, MLS a chat, disky, Linux aplikaci, telefon.
+UDP media, HTTP/2–3, MLS a chat, disky, Linux aplikaci, telefon.
 
 ## 5. Pořadí stavby
 
-M1 se staví ve čtyřech krocích **M1a → M1d** (D4); každý končí celkem, který jde spustit. Uvnitř
+M1 se staví v pěti krocích **M1a → M1e** (D4); každý končí celkem, který jde spustit. Uvnitř
 kroku se jde **po řezech** (R1 registrace → R2 přidání zařízení → R4 spojení), ne po vrstvách.
 
 **M1a – páteř** (cíl: program v Pythonu nad knihovnou zaregistruje účet, přidá druhé zařízení,
@@ -96,7 +96,7 @@ oprávnění macOS) · **S4 + S9** libssh nad vlastním proudem, ConPTY a sftp s
 **S1** heslo OS (místní, Microsoft, Entra účty; `ODRecord`) · **S7** WebSocket přes zásobník OS
 a proxy (zákon 7 – musí být rozhodnuto před M1b).
 
-**M1b – M1d:** podle D4; aplikace `apssh` po krocích sheetu K (0 → 8 registrace, P1–P4 přidání,
+**M1b – M1e:** podle D4 (M1c = hole punching, spike **S8** před ním); aplikace `apssh` po krocích sheetu K (0 → 8 registrace, P1–P4 přidání,
 V1–V3 spojení, A1–A11). Spiky **S26** (soket Redisu mezi účty) a **S27** (Remote Ready) až
 s nimi.
 

@@ -163,8 +163,11 @@ podruhé.
   - **SELinux (SEL):** data Redisu `:Z` (jen jeho), adresář `ipc/` `:z` (sdílený), stejné
     písmeno pro stejný adresář všude.
   - **Neplatí:** SEG-1…4 (relay nemá úložiště vzorků ani jejich parser).
-  - **Po MVP:** media relay (UDP) musí naslouchat na veřejné adrese – odchylka od RUN-5 se
-    rozhodne a zapíše s ním.
+  - **Port UDP pro hole punching (M1c):** relay naslouchá na **jednom veřejném portu UDP**
+    (výchozí 443/udp, nastavitelný) jen proto, aby zařízení zjistilo svou veřejnou adresu –
+    odpovídá malým paketem, nic nepřeposílá. Je to **písemná odchylka od RUN-5** (publikace
+    mimo `127.0.0.1`) a potřebuje pravidlo ve firewallu hostu.
+  - **Po MVP:** media relay (UDP, přeposílání) – odchylka od RUN-5 se rozhodne a zapíše s ním.
 - **Logy relay:** relay loguje vše – kdo se připojil, odkud, čím, s jakým výsledkem; logování
   převzaté z access-manageru (`log.py`, `audit.py`) a rozšířené:
   - **tvar řádku je deterministický log událostí z `ithaca-lib`** (zákon 9, A2): pevné pořadí
@@ -458,7 +461,7 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
 
 ## D4. Milníky
 
-- **M1 – MVP** se staví ve čtyřech krocích; každý končí celkem, který jde spustit a vyzkoušet.
+- **M1 – MVP** se staví v pěti krocích; každý končí celkem, který jde spustit a vyzkoušet.
   Uvnitř kroku se postupuje **po řezech** (R1 registrace, R2 přidání zařízení, R4 spojení), ne po
   vrstvách; pravidla vrstev (A1) platí dál.
   - **M1a – páteř:** registrace (e-mail, QR, 5 min), přidání druhého zařízení, spojení přes relay
@@ -468,14 +471,16 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
   - **M1b:** interaktivní shell, sftp, tunely, `apssh call` (`ssh`, `git`, VS Code),
     **identita v čipu** (TPM, Secure Enclave), proxy, okno aplikace (role klient / server) na macOS
     a Windows, přepis.
-  - **M1c:** vzdálená plocha (kodek „apssh dlaždice“, TCP) a ovládání.
-  - **M1d:** Remote Ready, podepsané instalátory, fuzzing (podmínka vydání).
+  - **M1c – přímá cesta:** hole punching (A3 cesta 5) – přímé spojení přes NAT, vždy s pádem
+    na relay; relay dostane port UDP pro zjištění veřejné adresy. Spike S8 před ním.
+  - **M1d:** vzdálená plocha (kodek „apssh dlaždice“) a ovládání – těží z přímé cesty.
+  - **M1e:** Remote Ready, podepsané instalátory, fuzzing (podmínka vydání).
 - **M2:** zvuk, schránka, apssh media (UDP), další cesty
   transportu, zprávy a schránka (R5), mapování kláves.
 - **M3:** sdílená tajemství (R6) a disky (trezor, Google Disk, ithaca-drive); kontakty (R7)
   a **vestavěný chat** (vlastní zařízení a přátelé, volby svícení), **hledání a párování v LAN,
   místní režim bez služby**.
-- **M4:** passkey (fáze 2), hole punching, škálování relay na víc uzlů v provozu (S21 ověřeno už v M1).
+- **M4:** passkey (fáze 2), škálování relay na víc uzlů v provozu (S21 ověřeno už v M1).
 
 ---
 
