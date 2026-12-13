@@ -504,7 +504,9 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     plochu útoku. **Ručně zadaná adresa** zařízení (přesměrovaný port) je další zdroj kandidátů
     vedle seznamky na relay. Odvozené porty, časová okna bez relay a hádání portů až podle S8
     (`deferred.md`).
-    **Zkoušky:** tento Windows za NATem ↔ Linux na veřejné adrese (průchod NATem jedním směrem);
+    **Zkoušky:** tento Windows za NATem ↔ Linux na veřejné adrese, **oběma směry** – Windows volá
+    Linux (průchod NATem ven) i **Linux volá Windows za NATem** (Windows musí vyslat první, souhru
+    dá seznamka; na serveru stačí odchozí UDP, firewall pustí odpověď);
     dvě zařízení za **různými** NATy (druhá síť, např. mobilní připojení) – skutečný hole punching;
     dvě zařízení v jedné síti (místní kandidáti).
   - **M1d:** vzdálená plocha (kodek „apssh dlaždice“) a ovládání – těží z přímé cesty.
