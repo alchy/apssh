@@ -16,6 +16,16 @@ import hashlib
 DEADLINES = "deadlines"
 
 
+def deadline_registration(registration_id: bytes) -> str:
+    """Clen ZSET `deadlines` pro mez registrace."""
+    return f"registration:{registration_id.hex()}"
+
+
+def deadline_pairing(pairing_id: bytes) -> str:
+    """Clen ZSET `deadlines` pro mez parovani."""
+    return f"pairing:{pairing_id.hex()}"
+
+
 def token_digest(token: bytes) -> str:
     """SHA-256 tokenu jako hex - jen tak smi token do klice."""
     return hashlib.sha256(token).hexdigest()

@@ -6,258 +6,254 @@
 """
 from __future__ import annotations
 
-from conftest import EMAIL, assert_messages_match_fixtures
-from fake_device import Identity, UserKey
+from conftest import EMAIL
+from fake_device import Identity
 
-from apssh_relay import expiry
+from apssh_relay import device_add, expiry, limits
 
-PC = Identity("pc", "PC-pracovna")
-LAPTOP = Identity("laptop", "PC-notebook")
-PHONE = Identity("phone", "Telefon", device_class="phone", role="client")
-WRAPPED = bytes(113)
+
+def _pc() -> Identity:
+    return Identity("pc", "PC-pracovna")
+
+
+def _laptop() -> Identity:
+    return Identity("laptop", "PC-notebook")
+
+
+def _phone() -> Identity:
+    return Identity("phone", "Telefon", device_class="phone", role="client")
 
 
 async def _account_with_two_computers(relay):
-    """Ucet s PC a notebookem (oba online); vrat (pc, laptop, user_id, secret, user_key, seznam)."""
-    user_key = UserKey()
-    pc, user_id, secret = await relay.register(PC, user_key)
-    first = (await relay.ctx.store.get_account_list(user_id)).list_bytes
-    laptop = await relay.device(LAPTOP)
-    await laptop.hello()
-    request = await laptop.call("device_add_request", email=EMAIL, device_name=LAPTOP.name,
-                                device_class="computer", key_agreement_key=LAPTOP.key_agreement_key,
-                                key_agreement_signature=LAPTOP.key_agreement_signature)
-    pairing_id = request["result"]["pairing_id"]
-    await laptop.call("device_add_confirm", pairing_id=pairing_id, totp_code=relay.code(secret))
-    await pc.notification("device_add_pending")
-    added_at = {"pc": relay.clock.now() - 30}
-    device_list = user_key.signed_list(version=2, user_id=user_id, realm="apssh",
-                                       issued_at=relay.clock.now(), devices=[PC, LAPTOP], previous=first,
-                                       added_at=added_at)
-    await pc.call("device_add_approve", pairing_id=pairing_id, device_list=list(device_list),
-                  wrapped_user_key=WRAPPED)
-    await laptop.notification("device_add_result")
-    await pc.drain()
-    await laptop.drain()
+    """Ucet s PC a notebookem (oba online); vrat (pc, laptop, user_id, secret)."""
+    pc, user_id, secret = await relay.register(_pc())
+    await pc.pump()
     pc.inbox.clear()
+    laptop = await relay.add_device(_laptop(), secret, pc)
+    await laptop.pump()
     laptop.inbox.clear()
-    relay.clock.advance(30)
-    return pc, laptop, user_id, secret, user_key, device_list
+    return pc, laptop, user_id, secret
 
 
 async def test_phone_added_with_two_computers(relay):
-    pc, laptop, user_id, secret, user_key, current = await _account_with_two_computers(relay)
-    phone = await relay.device(PHONE, address="198.51.100.9")
-    hello = await phone.hello()
-    assert hello["result"]["device_state"] == "unregistered"
+    pc, laptop, user_id, secret = await _account_with_two_computers(relay)
+    assert (await relay.ctx.store.get_account_list(user_id)).version == 2
+    phone_identity = _phone()
     mark = relay.mark()
-    request = await phone.call("device_add_request", email=EMAIL, device_name=PHONE.name,
-                               device_class="phone", key_agreement_key=PHONE.key_agreement_key,
-                               key_agreement_signature=PHONE.key_agreement_signature)
-    pairing_id = request["result"]["pairing_id"]
-    confirm = await phone.call("device_add_confirm", pairing_id=pairing_id, totp_code=relay.code(secret))
-    assert confirm["result"] == {"user_public_key": user_key.public_key}
-    # zadost dostanou oba pocitace online
-    pending_pc = await pc.notification("device_add_pending")
-    pending_laptop = await laptop.notification("device_add_pending")
-    assert pending_pc == pending_laptop
-    assert pending_pc["client_address"] == "198.51.100.9" and pending_pc["signing_key"] == PHONE.signing_key
-    assert "replaces_device_id" not in pending_pc
-    # telefon po pripojeni znovu vidi cekani na schvaleni
-    device_list = user_key.signed_list(version=3, user_id=user_id, realm="apssh",
-                                       issued_at=relay.clock.now(), devices=[PC, LAPTOP, PHONE],
-                                       previous=current[0])
-    # telefon nesmi dostat zabaleny klic (neni pocitac)
-    wrong = await laptop.call("device_add_approve", pairing_id=pairing_id, device_list=list(device_list),
-                              wrapped_user_key=WRAPPED)
-    assert wrong["error"] == {"code": "invalid"}
-    approve = await laptop.call("device_add_approve", pairing_id=pairing_id, device_list=list(device_list))
-    assert approve["result"] == {}
-    result = await phone.notification("device_add_result")
-    assert result == {"type": "device_add_result", "pairing_id": pairing_id, "outcome": "approved",
-                      "device_list": list(device_list)}
-    resolved = await pc.notification("device_add_resolved")
-    assert resolved["resolved_by_device_id"] == LAPTOP.device_id and resolved["outcome"] == "approved"
-    update = await pc.notification("device_list_update")
-    assert update["device_list"] == list(device_list)
-    # druhe rozhodnuti uz neplati
-    late = await pc.call("device_add_reject", pairing_id=pairing_id)
-    assert late["error"] == {"code": "already_resolved"}
+    phone, pairing_id = await relay.request_device_add(phone_identity, secret, address="198.51.100.9")
+    # zadost dostanou oba pocitace online, se stejnym parovacim kodem jako telefon
+    code = (phone.events[-1])["pairing_code"]
+    pending_pc = await pc.wait("device_add_requested", pairing_id=pairing_id)
+    pending_laptop = await laptop.wait("device_add_requested", pairing_id=pairing_id)
+    assert pending_pc["pairing_code"] == pending_laptop["pairing_code"] == code
+    assert pending_pc["client_address"] == "198.51.100.9" and pending_pc["new_device_id"] == phone_identity.device_id
+    assert pending_pc["expires_at"] == relay.clock.now() + 300
+    assert not pending_pc.get("replaces_device_id")
+    # schvali notebook
+    await laptop.do("approve_device_add", pairing_id)
+    assert (await laptop.wait("device_add_decided"))["approved"]
+    await relay.settle()
+    await phone.do("confirm_pairing_code")
+    completed = await phone.wait("device_add_completed")
+    assert not completed.get("wrapped_user_key")          # telefon (klient) klic uctu nedostava
+    resolved = await pc.wait("device_add_resolved_elsewhere")
+    assert resolved["resolved_by_device_id"] == laptop.identity.device_id and resolved["outcome"] == "approved"
+    changed = await pc.wait("device_list_changed")
+    assert changed["version"] == 3
+    await relay.settle()
     assert relay.events(mark) == [
-        "device_add ok step=request", "device_add ok step=confirm", "device_add invalid step=approve",
+        "connect ok device_state=unregistered",
+        "device_add ok step=request", "device_add ok step=confirm",
         "device_add ok step=approve", "device_list_stored ok", "device_added ok",
-        "device_add already_resolved step=reject",
+        "connect ok device_state=registered",
     ]
     # e-mail „nove zarizeni“ s adresou zadatele
     recipient, _subject, body = relay.mailer.sent[-1]
     assert recipient == EMAIL and "Telefon" in body and "198.51.100.9" in body
-    # telefon je ted registrovany: muze se spojit
-    await phone.drain()
     assert (await relay.ctx.store.get_account_list(user_id)).version == 3
-    checked = assert_messages_match_fixtures(relay.devices)
-    assert {"device_add_request", "device_add_confirm", "device_add_pending", "device_add_result",
-            "device_add_resolved", "error"} <= checked
+    # druhe rozhodnuti uz neplati (jadro zna rozhodnuti z device_add_resolved)
+    await phone.wait("hello_completed", device_state="registered")
 
 
 async def test_reject(relay):
-    pc, user_id, secret = await relay.register(PC, UserKey())
-    phone = await relay.device(PHONE)
-    await phone.hello()
-    request = await phone.call("device_add_request", email=EMAIL, device_name=PHONE.name,
-                               device_class="phone", key_agreement_key=PHONE.key_agreement_key,
-                               key_agreement_signature=PHONE.key_agreement_signature)
-    pairing_id = request["result"]["pairing_id"]
-    await phone.call("device_add_confirm", pairing_id=pairing_id, totp_code=relay.code(secret))
-    await pc.notification("device_add_pending")
+    pc, user_id, secret = await relay.register(_pc())
+    phone, pairing_id = await relay.request_device_add(_phone(), secret)
+    await pc.wait("device_add_requested", pairing_id=pairing_id)
     mark = relay.mark()
-    assert (await pc.call("device_add_reject", pairing_id=pairing_id))["result"] == {}
-    result = await phone.notification("device_add_result")
-    assert result["outcome"] == "rejected"
+    await pc.do("reject_device_add", pairing_id)
+    assert not (await pc.wait("device_add_decided"))["approved"]
+    ended = await phone.wait("device_add_ended")
+    assert ended["end"] == "rejected"
+    await relay.settle()
     assert relay.events(mark) == ["device_add ok step=reject"]
-    # telefon zustava neregistrovany
-    connect = await phone.call("connect", target_device_id=PC.device_id, application="ssh")
-    assert connect["error"] == {"code": "not_allowed"}
+    assert not phone.client.state()["registered"]
 
 
-async def test_expiry_and_peer_offline(relay):
-    pc, user_id, secret = await relay.register(PC, UserKey())
-    phone = await relay.device(PHONE)
-    await phone.hello()
-    request = await phone.call("device_add_request", email=EMAIL, device_name=PHONE.name,
-                               device_class="phone", key_agreement_key=PHONE.key_agreement_key,
-                               key_agreement_signature=PHONE.key_agreement_signature)
-    pairing_id = request["result"]["pairing_id"]
-    await phone.call("device_add_confirm", pairing_id=pairing_id, totp_code=relay.code(secret))
-    await pc.notification("device_add_pending")
+async def test_expiry_announced_to_computers(relay):
+    pc, laptop, user_id, secret = await _account_with_two_computers(relay)
+    phone, pairing_id = await relay.request_device_add(_phone(), secret)
+    await pc.wait("device_add_requested", pairing_id=pairing_id)
+    await laptop.wait("device_add_requested", pairing_id=pairing_id)
     mark = relay.mark()
     relay.clock.advance(5 * 60)
     await expiry.sweep(relay.ctx)
-    result = await phone.notification("device_add_result")
-    assert result == {"type": "device_add_result", "pairing_id": pairing_id, "outcome": "expired"}
+    ended = await phone.wait("device_add_ended")
+    assert ended["end"] == "expired"
+    for computer in (pc, laptop):
+        resolved = await computer.wait("device_add_resolved_elsewhere")
+        assert resolved["outcome"] == "expired" and not resolved.get("resolved_by_device_id")
     assert relay.events(mark) == ["device_add expired step=expired"]
-    late = await pc.call("device_add_approve", pairing_id=pairing_id,
-                         device_list=list(UserKey().signed_list(version=2, user_id=user_id, realm="apssh",
-                                                                issued_at=1, devices=[PC, PHONE])))
-    assert late["error"] == {"code": "expired"}
+    # prosla zadost se uz neda schvalit - pocitac ji po oznameni nezna
+    assert await relay.ctx.store.load_pairing(pairing_id) is None
 
-    # zadny pocitac online -> peer_offline (az po overeni kodu)
+
+async def test_peer_offline(relay):
+    pc, user_id, secret = await relay.register(_pc())
     await pc.close()
     await relay.settle()
-    relay.clock.advance(30)
-    request = await phone.call("device_add_request", email=EMAIL, device_name=PHONE.name,
-                               device_class="phone", key_agreement_key=PHONE.key_agreement_key,
-                               key_agreement_signature=PHONE.key_agreement_signature)
-    confirm = await phone.call("device_add_confirm", pairing_id=request["result"]["pairing_id"],
-                               totp_code=relay.code(secret))
-    assert confirm["error"] == {"code": "peer_offline"}
+    phone = await relay.device(_phone())
+    await phone.do("start_device_add", EMAIL)
+    await phone.wait("device_add_created")
+    mark = relay.mark()
+    await phone.do("confirm_device_add", relay.code(secret))
+    failed = await phone.wait("operation_failed")
+    assert failed["error_code"] == "peer_offline"
+    assert relay.events(mark) == ["device_add peer_offline step=confirm"]
 
 
 async def test_stale_list(relay):
-    pc, laptop, user_id, secret, user_key, current = await _account_with_two_computers(relay)
-    phone = await relay.device(PHONE)
-    await phone.hello()
-    request = await phone.call("device_add_request", email=EMAIL, device_name=PHONE.name,
-                               device_class="phone", key_agreement_key=PHONE.key_agreement_key,
-                               key_agreement_signature=PHONE.key_agreement_signature)
-    pairing_id = request["result"]["pairing_id"]
-    await phone.call("device_add_confirm", pairing_id=pairing_id, totp_code=relay.code(secret))
-    # seznam navazany na starou verzi (verze 2 je uz drzena)
-    stale = user_key.signed_list(version=2, user_id=user_id, realm="apssh", issued_at=relay.clock.now(),
-                                 devices=[PC, LAPTOP, PHONE], previous=b"jina vetev")
-    mark = relay.mark()
-    result = await pc.call("device_add_approve", pairing_id=pairing_id, device_list=list(stale))
-    assert result["error"] == {"code": "stale_list"}
-    assert relay.events(mark) == ["device_add stale_list step=approve"]
+    """Schvaleni se seznamem navazanym na jiny drzeny seznam: relay neulozi (porovnani a ulozeni atomicky)."""
+    pc, laptop, user_id, secret = await _account_with_two_computers(relay)
+    phone, pairing_id = await relay.request_device_add(_phone(), secret)
+    await pc.wait("device_add_requested", pairing_id=pairing_id)
+    session = relay.ctx.hub.get(pc.identity.device_id)
+    account = await relay.ctx.store.get_account_list(user_id)
+    command = {"pairing_id": pairing_id, "user_id": user_id, "realm": "apssh",
+               "new_device_id": phone.identity.device_id, "signed_device_list": account.signed_device_list,
+               "version": account.version + 1, "list_hash": bytes(32), "held_list_hash": bytes(32)}
+    result = await device_add.approve_device_add(relay.ctx, session, command)
+    assert result["status"] == "stale_list"
+    assert (await relay.ctx.store.get_account_list(user_id)).version == account.version
+    # zadost dal ceka - skutecne schvaleni projde
+    await pc.do("approve_device_add", pairing_id)
+    assert (await pc.wait("device_add_decided"))["approved"]
 
 
 async def test_unknown_account_gives_bad_code(relay):
-    phone = await relay.device(PHONE)
-    await phone.hello()
-    request = await phone.call("device_add_request", email="nikdo@firma.cz", device_name=PHONE.name,
-                               device_class="phone", key_agreement_key=PHONE.key_agreement_key,
-                               key_agreement_signature=PHONE.key_agreement_signature)
-    assert "result" in request            # odpoved neprozradi, zda ucet existuje
-    confirm = await phone.call("device_add_confirm", pairing_id=request["result"]["pairing_id"],
-                               totp_code="123456")
-    assert confirm["error"] == {"code": "bad_code"}
+    phone = await relay.device(_phone())
+    mark = relay.mark()
+    await phone.do("start_device_add", "nikdo@firma.cz")
+    await phone.wait("device_add_created")           # odpoved neprozradi, zda ucet existuje
+    await phone.do("confirm_device_add", "123456")
+    failed = await phone.wait("operation_failed")
+    assert failed["error_code"] == "bad_code"
+    assert relay.events(mark) == ["device_add ok step=request", "device_add bad_code step=confirm"]
 
 
 async def test_three_bad_codes_block_pairing(relay):
-    pc, user_id, secret = await relay.register(PC, UserKey())
-    phone = await relay.device(PHONE)
-    await phone.hello()
-    request = await phone.call("device_add_request", email=EMAIL, device_name=PHONE.name,
-                               device_class="phone", key_agreement_key=PHONE.key_agreement_key,
-                               key_agreement_signature=PHONE.key_agreement_signature)
-    pairing_id = request["result"]["pairing_id"]
+    pc, user_id, secret = await relay.register(_pc())
+    phone = await relay.device(_phone())
+    await phone.do("start_device_add", EMAIL)
+    await phone.wait("device_add_created")
     good = relay.code(secret)
     bad = "000000" if good != "000000" else "111111"
+    mark = relay.mark()
     for _ in range(3):
-        assert (await phone.call("device_add_confirm", pairing_id=pairing_id,
-                                 totp_code=bad))["error"] == {"code": "bad_code"}
-    blocked = await phone.call("device_add_confirm", pairing_id=pairing_id, totp_code=good)
-    assert blocked["error"]["code"] == "throttled"
+        await phone.do("confirm_device_add", bad)
+        assert (await phone.wait("operation_failed"))["error_code"] == "bad_code"
+    await phone.do("confirm_device_add", good)
+    assert (await phone.wait("operation_failed"))["error_code"] == "throttled"
     # blok plati i pro novy pairing_id stejneho zarizeni (ucet x zarizeni)
-    request = await phone.call("device_add_request", email=EMAIL, device_name=PHONE.name,
-                               device_class="phone", key_agreement_key=PHONE.key_agreement_key,
-                               key_agreement_signature=PHONE.key_agreement_signature)
-    blocked = await phone.call("device_add_confirm", pairing_id=request["result"]["pairing_id"],
-                               totp_code=good)
-    assert blocked["error"]["code"] == "throttled"
+    phone.client.discard_device_add()
+    await phone.do("start_device_add", EMAIL)
+    await phone.wait("device_add_created")
+    await phone.do("confirm_device_add", good)
+    assert (await phone.wait("operation_failed"))["error_code"] == "throttled"
+    assert relay.events(mark) == ["device_add bad_code step=confirm"] * 3 + [
+        "device_add throttled step=confirm limit=totp",
+        "device_add expired step=expired",          # nova zadost nahradila predchozi rozpracovanou
+        "device_add ok step=request", "device_add throttled step=confirm limit=totp"]
+
+
+async def test_no_email_only_limit(relay):
+    """Pridani zarizeni nema limit na samotny e-mail: cizi zadosti na adresu uctu vlastnika nezablokuji."""
+    pc, user_id, secret = await relay.register(_pc())
+    for index in range(limits.DEVICE_ADD_ADDRESS.count):
+        stranger = await relay.device(Identity(f"cizi{index}", "Cizi"), address=f"192.0.2.{index + 1}")
+        await stranger.do("start_device_add", EMAIL)
+        await stranger.wait("device_add_created")
+        await stranger.close()
+    # vlastnik z jine adresy projde
+    phone, pairing_id = await relay.request_device_add(_phone(), secret, address="198.51.100.77")
+    await pc.wait("device_add_requested", pairing_id=pairing_id)
+    # limit adresy plati dal (adresa 192.0.2.1 uz jednu zadost ma)
+    blocked = await relay.device(Identity("dalsi", "Dalsi"), address="192.0.2.1")
+    for _ in range(limits.DEVICE_ADD_ADDRESS.count - 1):
+        await blocked.do("start_device_add", EMAIL)
+        await blocked.wait("device_add_created")
+    mark = relay.mark()
+    await blocked.do("start_device_add", EMAIL)
+    failed = await blocked.wait("operation_failed")
+    assert failed["error_code"] == "throttled"
+    assert relay.events(mark) == ["device_add throttled step=request limit=device_add_address"]
 
 
 async def test_replaces_hint_and_revocation(relay):
     """Preinstalovany notebook se stejnym jmenem: napoveda replaces_device_id, stary dostane bye revoked."""
-    pc, laptop, user_id, secret, user_key, current = await _account_with_two_computers(relay)
+    pc, laptop, user_id, secret = await _account_with_two_computers(relay)
     new_laptop = Identity("laptop-new", "pc-NOTEBOOK")
-    device = await relay.device(new_laptop)
-    await device.hello()
-    request = await device.call("device_add_request", email=EMAIL, device_name=new_laptop.name,
-                                device_class="computer", key_agreement_key=new_laptop.key_agreement_key,
-                                key_agreement_signature=new_laptop.key_agreement_signature)
-    pairing_id = request["result"]["pairing_id"]
-    await device.call("device_add_confirm", pairing_id=pairing_id, totp_code=relay.code(secret))
-    pending = await pc.notification("device_add_pending")
-    assert pending["replaces_device_id"] == LAPTOP.device_id
-    device_list = user_key.signed_list(version=3, user_id=user_id, realm="apssh", issued_at=relay.clock.now(),
-                                       devices=[PC, new_laptop], previous=current[0])
-    assert (await pc.call("device_add_approve", pairing_id=pairing_id, device_list=list(device_list),
-                          wrapped_user_key=WRAPPED))["result"] == {}
-    assert (await laptop.notification("bye"))["reason"] == "revoked"
+    device, pairing_id = await relay.request_device_add(new_laptop, secret)
+    pending = await pc.wait("device_add_requested", pairing_id=pairing_id)
+    assert pending["replaces_device_id"] == laptop.identity.device_id
+    await pc.do("approve_device_add", pairing_id)
+    await pc.wait("device_add_decided")
+    closed = await laptop.wait("connection_closed")
+    assert closed["reason"] == "bye_revoked"
     await relay.settle()
     assert "disconnect ok reason=bye_revoked" in relay.events()
+    account = await relay.ctx.store.get_account_list(user_id)
+    assert account.device_ids() == {pc.identity.device_id, new_laptop.device_id}
 
 
 async def test_reconnect_sees_approved_pending(relay):
-    """Telefon se odpoji pred vysledkem: po pripojeni ho najde v `pending`, pak hello se seznamem."""
-    user_key = UserKey()
-    pc, user_id, secret = await relay.register(PC, user_key)
-    first = (await relay.ctx.store.get_account_list(user_id)).list_bytes
-    phone = await relay.device(PHONE)
-    await phone.hello()
-    request = await phone.call("device_add_request", email=EMAIL, device_name=PHONE.name,
-                               device_class="phone", key_agreement_key=PHONE.key_agreement_key,
-                               key_agreement_signature=PHONE.key_agreement_signature)
-    pairing_id = request["result"]["pairing_id"]
-    await phone.call("device_add_confirm", pairing_id=pairing_id, totp_code=relay.code(secret))
-    await pc.notification("device_add_pending")
+    """Telefon se odpoji pred vysledkem: po pripojeni ho najde v `pending` a dokonci pridani."""
+    pc, user_id, secret = await relay.register(_pc())
+    phone_identity = _phone()
+    phone, pairing_id = await relay.request_device_add(phone_identity, secret)
+    await pc.wait("device_add_requested", pairing_id=pairing_id)
+    await phone.drop()
+    await relay.settle()
+    await pc.do("approve_device_add", pairing_id)
+    await pc.wait("device_add_decided")
+    await relay.settle()
+    phone = await relay.device(phone_identity, hello=False)
+    hello = await phone.wait("hello_completed")
+    assert hello["device_state"] == "unregistered"
+    assert hello["pending"]["kind"] == "device_add" and hello["pending"]["state"] == "approved"
+    # automat zarizeni obnovi parovani; uzivatel potvrdi kod a zarizeni posle hello se seznamem
+    await phone.wait("device_add_code_ready")
+    await phone.do("confirm_pairing_code")
+    await phone.wait("device_add_completed")
+    hello = await phone.wait("hello_completed", device_state="registered")
+    assert hello["user_id"] == user_id
+    await relay.settle()
+    # rozpracovana operace je pryc: dalsi spojeni uz pending nehlasi
     await phone.close()
     await relay.settle()
-    device_list = user_key.signed_list(version=2, user_id=user_id, realm="apssh", issued_at=relay.clock.now(),
-                                       devices=[PC, PHONE], previous=first)
-    assert (await pc.call("device_add_approve", pairing_id=pairing_id,
-                          device_list=list(device_list)))["result"] == {}
-    phone = await relay.device(PHONE)
-    hello = await phone.hello()
-    assert hello["result"] == {
-        "device_state": "unregistered", "protocol_version": 1,
-        "pending": {"kind": "device_add", "id": pairing_id, "state": "approved",
-                    "expires_at": request["result"]["expires_at"], "user_public_key": user_key.public_key,
-                    "device_list": list(device_list)},
-    }
-    hello = await phone.hello(device_list=device_list)
-    assert hello["result"] == {"device_state": "registered", "protocol_version": 1, "user_id": user_id}
-    # dalsi hello uz pending nehlasi
-    hello = await phone.hello()
-    assert "pending" not in hello["result"]
-    assert "hello" in assert_messages_match_fixtures(relay.devices)
+    phone = await relay.device(phone_identity)
+    assert phone.events[0]["device_state"] == "registered" and phone.events[0]["pending"] is None
+
+
+async def test_device_added_email_failure(relay):
+    """Upozorneni „nove zarizeni“ neodeslo: zarizeni pridano, audit `email_failed` (druh device_added)."""
+    pc, user_id, secret = await relay.register(_pc())
+    phone, pairing_id = await relay.request_device_add(_phone(), secret)
+    await pc.wait("device_add_requested", pairing_id=pairing_id)
+    relay.mailer.fail = True
+    mark = relay.mark()
+    await pc.do("approve_device_add", pairing_id)
+    await pc.wait("device_add_decided")
+    await relay.settle()
+    assert relay.events(mark) == ["device_add ok step=approve", "device_list_stored ok", "device_added ok",
+                                  "email_failed ok email_kind=device_added"]
+    assert (await relay.ctx.store.get_account_list(user_id)).version == 2

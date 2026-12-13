@@ -1,28 +1,20 @@
-"""Testovaci zarizeni: identita s falesnymi klici a klient ridiciho spojeni pres WebSocket.
+"""Testovaci zarizeni: skutecny automat zarizeni z knihovny (`apssh.core.ControlClient`) pres WebSocket.
 
 @component relay_tests
-@purpose Strana zarizeni pro testy toku (falesny obal z fake_core, CBOR pres cbor2); NIKDY DO PROVOZU.
+@purpose Strana zarizeni pro testy toku: klice DeviceKeys, ControlClient, bajty pres aiohttp WebSocket k relay v testu.
 @depends -
+
+Zarizeni nic nesimuluje: obal relay, zpravy, podpisy seznamu i parovaci kod dela automat
+knihovny. Test jen nosi bajty (`flush`, `pump`) a ceka na udalosti automatu (`wait`).
 """
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from dataclasses import dataclass, field
 
-import cbor2
+import apssh
+import apssh.core
 from aiohttp import WSMsgType
-
-from fake_core import (
-    FAKE_TAG,
-    RELAY_CONTEXT,
-    canonical,
-    device_id_of,
-    fake_public_key,
-    fake_sign,
-    handshake_hash,
-    key_agreement_signature,
-)
 
 PROXY_SECRET = "proxy-secret-pro-testy"
 
@@ -33,50 +25,33 @@ def proxy_headers(address: str = "203.0.113.7") -> dict[str, str]:
 
 @dataclass
 class Identity:
-    """Zarizeni: podpisovy a dohodovy klic (falesne), id = skutecny otisk."""
+    """Zarizeni: softwarove klice z knihovny a ucet, jak by ho zarizeni ulozilo na disk."""
 
     label: str
     name: str
     device_class: str = "computer"
     role: str = "both"
+    account: dict | None = None      # user_id, user_public_key, signed_device_list, wrapped_user_key
 
     def __post_init__(self) -> None:
-        self.signing_key = fake_public_key(self.label + "/signing")
-        self.key_agreement_key = fake_public_key(self.label + "/agreement")
-        self.device_id = device_id_of(self.signing_key)
-        self.key_agreement_signature = key_agreement_signature(self.signing_key, self.key_agreement_key)
+        self.keys = apssh.core.DeviceKeys.generate()
+        described = self.keys.describe()
+        self.device_id = described["device_id"]
+        self.signing_key = described["signing_key"]
 
     def device_info(self) -> dict:
         return {"device_name": self.name, "device_class": self.device_class, "role": self.role,
                 "os_account": ".\\tomas", "os_version": "Windows 11 26100", "apssh_version": "1.0.0"}
 
-    def entry(self, added_at: int) -> dict:
-        return {"device_id": self.device_id, "name": self.name, "device_class": self.device_class,
-                "signing_key": self.signing_key, "key_agreement_key": self.key_agreement_key,
-                "key_agreement_signature": self.key_agreement_signature, "added_at": added_at}
-
-
-@dataclass
-class UserKey:
-    label: str = "user"
-
-    def __post_init__(self) -> None:
-        self.public_key = fake_public_key(self.label + "/user")
-
-    def signed_list(self, *, version: int, user_id: str, realm: str, issued_at: int,
-                    devices: list[Identity], previous: bytes | None = None,
-                    added_at: dict | None = None) -> tuple[bytes, bytes]:
-        """Podepsany seznam `(list_bytes, signature)`; zarizeni serazena podle device_id."""
-        added_at = added_at or {}
-        content = {
-            "version": version,
-            "previous_list_hash": hashlib.sha256(previous).digest() if previous else bytes(32),
-            "user_id": user_id, "realm": realm, "issued_at": issued_at,
-            "devices": [device.entry(added_at.get(device.label, issued_at))
-                        for device in sorted(devices, key=lambda item: item.device_id)],
-        }
-        list_bytes = canonical(content)
-        return list_bytes, fake_sign(self.public_key, b"apssh-list/1" + list_bytes)
+    def remember(self, event) -> None:
+        """Co by vrstva nad automatem ulozila (udalosti registrace, pridani a zmeny seznamu)."""
+        name = event["event"]
+        if name in ("registration_completed", "device_add_completed"):
+            self.account = {"user_id": event["user_id"], "user_public_key": event["user_public_key"],
+                            "signed_device_list": event["signed_device_list"],
+                            "wrapped_user_key": event.get("wrapped_user_key") or None}
+        elif name == "device_list_changed" and self.account is not None:
+            self.account["signed_device_list"] = event["signed_device_list"]
 
 
 @dataclass
@@ -85,105 +60,121 @@ class DeviceClient:
 
     identity: Identity
     ws: object
-    inbox: list = field(default_factory=list)
-    received: list = field(default_factory=list)     # (pravidlo, zprava) vsech prijatych zprav
-    request_types: dict = field(default_factory=dict)
-    next_id: int = 1
+    client: object
+    clock: object
+    events: list = field(default_factory=list)       # vsechny udalosti automatu v poradi
+    inbox: list = field(default_factory=list)        # udalosti, ktere test jeste nevyzvedl
+    log: list = field(default_factory=list)          # log automatu zarizeni
 
     @classmethod
-    async def open(cls, client, identity: Identity, address: str = "203.0.113.7") -> DeviceClient:
-        ws = await client.ws_connect("/apssh/v1/control", headers=proxy_headers(address))
-        device = cls(identity, ws)
-        await device.handshake()
+    async def open(cls, http, identity: Identity, service_key: bytes, clock, realm: str = "apssh",
+                   address: str = "203.0.113.7") -> DeviceClient:
+        ws = await http.ws_connect("/apssh/v1/control", headers=proxy_headers(address))
+        config = {"service_key": service_key, "realm": realm, "device_info": identity.device_info(),
+                  "account": identity.account}
+        client = apssh.core.ControlClient(config, identity.keys, clock.now_ms())
+        device = cls(identity, ws, client, clock)
+        await device.flush()
         return device
 
-    async def handshake(self) -> None:
-        message1 = hashlib.sha256(self.identity.label.encode()).digest() + bytes(16)
-        await self.ws.send_bytes(len(message1).to_bytes(2, "big") + message1)
-        reply = await self.ws.receive(timeout=5)
-        message2 = reply.data[2:]
-        auth = canonical({
-            "signing_key": self.identity.signing_key,
-            "signature": fake_sign(self.identity.signing_key,
-                                   RELAY_CONTEXT + handshake_hash(message1, message2)),
-            "protocol_versions": [1],
-        })
-        await self.send_frame(auth)
+    # == bajty ==============================================================
 
-    async def send_frame(self, plaintext: bytes) -> None:
-        frame = plaintext + FAKE_TAG
-        await self.ws.send_bytes(len(frame).to_bytes(2, "big") + frame)
+    def _collect(self) -> None:
+        for event in self.client.take_events():
+            self.identity.remember(event)
+            self.events.append(event)
+            self.inbox.append(event)
+        self.log += self.client.take_log()
 
-    async def send(self, message: dict) -> None:
-        await self.send_frame(canonical(message))
+    async def flush(self) -> None:
+        data = self.client.take_output()
+        if data and not self.ws.closed:
+            await self.ws.send_bytes(data)
+        self._collect()
 
-    async def _receive_one(self, timeout: float = 5) -> dict | None:
+    async def _receive_one(self, timeout: float) -> bool:
+        """Jedna zprava WebSocketu do automatu; False = spojeni skoncilo."""
         message = await self.ws.receive(timeout=timeout)
-        if message.type != WSMsgType.BINARY:
-            return None
-        data = message.data
-        assert int.from_bytes(data[:2], "big") == len(data) - 2
-        assert data[-16:] == FAKE_TAG
-        decoded = cbor2.loads(data[2:-16])
-        if "reply_to" in decoded:
-            rule = self.request_types.get(decoded["reply_to"], "?")
-            self.received.append(("error" if "error" in decoded else rule, decoded))
-        else:
-            self.received.append((decoded["type"], decoded))
-        return decoded
+        if message.type == WSMsgType.BINARY:
+            try:
+                self.client.receive(message.data, self.clock.now_ms())
+            except apssh.ApsshError:
+                pass                       # automat chybu sam zapsal a spojeni zavrel
+            await self.flush()
+            return True
+        if self.client.state()["state"] != "closed":
+            self.client.transport_closed("peer")
+        self._collect()
+        return False
 
-    async def call(self, message_type: str, **fields) -> dict:
-        """Posli pozadavek a vrat odpoved (`result` nebo `error`); oznameni jdou do `inbox`."""
-        request_id = self.next_id
-        self.next_id += 1
-        self.request_types[request_id] = message_type
-        await self.send({"type": message_type, "request_id": request_id, **fields})
-        while True:
-            message = await self._receive_one()
-            assert message is not None, "spojeni skoncilo bez odpovedi"
-            if message.get("reply_to") == request_id:
-                return message
-            self.inbox.append(message)
-
-    async def notification(self, message_type: str, timeout: float = 5) -> dict:
-        for index, message in enumerate(self.inbox):
-            if message.get("type") == message_type:
-                return self.inbox.pop(index)
-        while True:
-            message = await self._receive_one(timeout)
-            assert message is not None, f"spojeni skoncilo, cekalo se na {message_type}"
-            if message.get("type") == message_type:
-                return message
-            self.inbox.append(message)
-
-    async def drain(self, timeout: float = 0.05) -> None:
-        """Nacti vse, co uz doslo (do `inbox`)."""
+    async def pump(self, timeout: float = 0.05) -> None:
+        """Zpracuj vse, co uz doslo."""
         while True:
             try:
-                message = await self._receive_one(timeout)
+                if not await self._receive_one(timeout):
+                    return
             except asyncio.TimeoutError:
                 return
-            if message is None:
-                return
-            self.inbox.append(message)
 
-    async def hello(self, realm: str = "apssh", device_list=None) -> dict:
-        fields = {"realm": realm, "protocol_versions": [1], "device_info": self.identity.device_info()}
-        if device_list is not None:
-            fields["device_list"] = list(device_list)
-        return await self.call("hello", **fields)
+    # == udalosti ===========================================================
+
+    async def wait(self, event: str, timeout: float = 5, **match):
+        """Prvni nevyzvednuta udalost daneho jmena (a hodnot poli); jinak cekej na sit."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            for index, item in enumerate(self.inbox):
+                if item["event"] == event and all(item.get(key) == value for key, value in match.items()):
+                    return self.inbox.pop(index)
+            remaining = deadline - loop.time()
+            assert remaining > 0, f"udalost {event} neprisla; prisly: {[e['event'] for e in self.inbox]}"
+            try:
+                alive = await self._receive_one(remaining)
+            except asyncio.TimeoutError:
+                continue
+            assert alive or any(item["event"] == event for item in self.inbox), \
+                f"spojeni skoncilo, cekalo se na {event}; prisly: {[e['event'] for e in self.inbox]}"
+
+    async def wait_any(self, *events: str, timeout: float = 5):
+        """Prvni nevyzvednuta udalost z vyctu (napr. vysledek nebo chyba operace)."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            for index, item in enumerate(self.inbox):
+                if item["event"] in events:
+                    return self.inbox.pop(index)
+            remaining = deadline - loop.time()
+            assert remaining > 0, f"zadna z {events} neprisla; prisly: {[e['event'] for e in self.inbox]}"
+            try:
+                if not await self._receive_one(remaining):
+                    remaining = 0
+            except asyncio.TimeoutError:
+                continue
+
+    def names(self) -> list[str]:
+        return [event["event"] for event in self.events]
+
+    async def do(self, operation: str, *arguments) -> None:
+        """Operace automatu (`start_registration`, `approve_device_add` ...) a odeslani vystupu."""
+        getattr(self.client, operation)(*arguments, self.clock.now_ms())
+        await self.flush()
 
     async def closed(self, timeout: float = 5) -> int | None:
-        """Pockej na zavreni spojeni relayem; vrat kod zavreni."""
-        while True:
-            message = await self.ws.receive(timeout=timeout)
-            if message.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING):
-                return self.ws.close_code
-            if message.type == WSMsgType.BINARY:
-                data = message.data
-                decoded = cbor2.loads(data[2:-16])
-                self.received.append((decoded.get("type", "?"), decoded))
-                self.inbox.append(decoded)
+        """Pockej na zavreni spojeni relayem; vrat kod zavreni WebSocketu."""
+        while await self._receive_one(timeout):
+            pass
+        return self.ws.close_code
 
     async def close(self) -> None:
+        """Zarizeni konci (`bye shutdown`)."""
+        if self.client.state()["state"] != "closed":
+            self.client.close()
+            await self.flush()
         await self.ws.close()
+
+    async def drop(self) -> None:
+        """Vypadek site: WebSocket zmizi bez `bye`."""
+        await self.ws.close()
+        if self.client.state()["state"] != "closed":
+            self.client.transport_closed("network")
+        self._collect()

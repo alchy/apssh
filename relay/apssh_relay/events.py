@@ -5,41 +5,42 @@
 @depends -
 
 Prevzato z access-manageru (`log.py`, `audit.py`) a zmeneno podle zadani:
-  * zpravu udalosti sklada koder z knihovny (`core_api.LogEncoder`) - stejny
-    jako klient; relay jen prida cas, uroven a kanal (`relay_line`,
-    apssh-log-events.md kap. 4);
+  * zpravu udalosti sklada koder z knihovny (`apssh.core.encode_event`) - stejny jako
+    klient; radek dela `apssh.core.relay_line` (apssh-log-events.md kap. 4);
+  * udalosti ridiciho spojeni (connect, register, device_add ...) zakoduje uz jadro
+    (`ControlServer.take_log`); relay je jen zapise (`write_core`) - sam pise jen to, co
+    nevznika na spojeni (stranka z e-mailu, vyprseni, datova noha, sprava, verejne API);
   * provozni log jde jako u access-manageru: bezny provoz `stdout`, potize
     (`WARNING`, `ERROR`) `stderr`; navic do omezeneho streamu `log:<uzel>`,
     aby ho konzole precetla na jednom miste;
   * auditni stopa realmu jde do Redis Streams `audit:<realm>:RRRR-MM-DD`
     s TTL (retence 30 dni) - uzly jsou bezstavove a konzole cte jedno misto;
   * je-li znam realm, jde udalost do auditu a nikam jinam.
+
+Cas radku je z hodin relay (ne `timestamp_us` zaznamu jadra), aby audit i den streamu
+stal na jednech hodinach.
 """
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import NamedTuple
 
 from . import keys
-from .core_api import LogEncoder, LogRecord
 
 RELAY_CHANNEL = "apssh.relay"
 AUDIT_CHANNEL = "apssh.audit"
 _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
 
 
-def relay_line(record: LogRecord, timestamp_us: int) -> str:
-    """Radek relay: `{"time","level","component",` + zprava od `"event"` dal + LF.
+class LogRecord(NamedTuple):
+    """Zaznam loggeru: kanal, uroven (`INFO` ...) a zprava (kompaktni JSON z koderu)."""
 
-    Zprava se nekoduje znovu - vlozi se tak, jak ji dal koder.
-    """
-    if not record.message.startswith('{"event":'):
-        raise ValueError("zprava udalosti musi zacinat klicem event")
-    head = '{"time":%d,"level":"%s","component":"%s",' % (
-        timestamp_us // 1000, record.level.lower(), record.channel,
-    )
-    return head + record.message[1:] + "\n"
+    channel: str
+    level: str
+    message: str
 
 
 def utc_day(timestamp_seconds: int) -> str:
@@ -49,10 +50,9 @@ def utc_day(timestamp_seconds: int) -> str:
 class EventLog:
     """Jedine misto, kudy relay pise udalosti."""
 
-    def __init__(self, encoder: LogEncoder, clock, redis, *, node: str,
-                 retention_days: int = 30, stream_lines: int = 10000, level: str = "info",
-                 stdout=None, stderr=None) -> None:
-        self.encoder = encoder
+    def __init__(self, core, clock, redis, *, node: str, retention_days: int = 30,
+                 stream_lines: int = 10000, level: str = "info", stdout=None, stderr=None) -> None:
+        self.core = core
         self.clock = clock
         self.redis = redis
         self.node = node
@@ -61,31 +61,30 @@ class EventLog:
         self.minimum_level = _LEVELS.get(level.upper(), 20)
         self._stdout = stdout
         self._stderr = stderr
-        #: Odberatele (testy): dostanou kazdy zaznam (kanal, uroven, zprava).
+        #: Odberatele (testy): dostanou kazdy zaznam v poradi zapisu.
         self.subscribers: list[Callable[[LogRecord], None]] = []
 
     def email_hint(self, email: str) -> str:
-        return self.encoder.email_hint(email)
+        return self.core.email_hint(email)
 
-    def _emit(self, record: LogRecord) -> None:
-        for subscriber in self.subscribers:
-            subscriber(record)
-
-    def _stream(self, record: LogRecord):
-        if _LEVELS[record.level] >= _LEVELS["WARNING"]:
+    def _stream(self, level: str):
+        if _LEVELS[level] >= _LEVELS["WARNING"]:
             return self._stderr or sys.stderr
         return self._stdout or sys.stdout
 
-    async def relay(self, event: str, **fields) -> None:
-        """Provozni log - jen co nastane driv, nez je znam realm."""
-        record = self.encoder.encode(event, {"node": self.node, **fields})
-        if record.channel != RELAY_CHANNEL:
-            raise ValueError(f"udalost {event} nepatri do provozniho logu")
-        self._emit(record)
+    async def write(self, record: LogRecord) -> None:
+        """Zapis zakodovany zaznam: audit do streamu realmu, provozni log na vystup a do streamu uzlu."""
+        for subscriber in self.subscribers:
+            subscriber(record)
+        timestamp_us = self.clock.now_us()
+        line = self.core.relay_line(timestamp_us, record.level, record.channel, record.message)
+        if record.channel == AUDIT_CHANNEL:
+            realm = json.loads(record.message)["realm"]
+            await self._audit_line(realm, line, timestamp_us)
+            return
         if _LEVELS[record.level] < self.minimum_level:
             return
-        line = relay_line(record, self.clock.now_us())
-        stream = self._stream(record)
+        stream = self._stream(record.level)
         stream.write(line)
         stream.flush()
         try:
@@ -94,18 +93,7 @@ class EventLog:
         except Exception:  # noqa: BLE001 - provozni log nesmi shodit pozadavek
             pass
 
-    async def audit(self, event: str, *, realm: str, device_id: bytes = b"", user_id: str = "",
-                    client_address: str = "", outcome: str = "ok", **fields) -> None:
-        """Auditni stopa realmu - spolecna pole v poradi katalogu, pak pole udalosti."""
-        record = self.encoder.encode(event, {
-            "realm": realm, "node": self.node, "device_id": device_id, "user_id": user_id,
-            "client_address": client_address, "outcome": outcome, **fields,
-        })
-        if record.channel != AUDIT_CHANNEL:
-            raise ValueError(f"udalost {event} nepatri do auditu")
-        self._emit(record)
-        timestamp_us = self.clock.now_us()
-        line = relay_line(record, timestamp_us)
+    async def _audit_line(self, realm: str, line: str, timestamp_us: int) -> None:
         key = keys.audit(realm, utc_day(timestamp_us // 1_000_000))
         try:
             async with self.redis.pipeline(transaction=True) as pipe:
@@ -117,3 +105,26 @@ class EventLog:
             stream = self._stderr or sys.stderr
             stream.write(line)
             stream.flush()
+
+    async def write_core(self, entries) -> None:
+        """Zaznamy z `ControlServer.take_log()` (jadro je uz zakodovalo)."""
+        for entry in entries:
+            await self.write(LogRecord(entry["channel"], entry["level"], entry["message"]))
+
+    async def relay(self, event: str, **fields) -> None:
+        """Provozni log - jen co nastane driv, nez je znam realm."""
+        record = self.core.encode_event(event, {"node": self.node, **fields})
+        if record["channel"] != RELAY_CHANNEL:
+            raise ValueError(f"udalost {event} nepatri do provozniho logu")
+        await self.write(LogRecord(record["channel"], record["level"], record["message"]))
+
+    async def audit(self, event: str, *, realm: str, device_id: bytes = b"", user_id: str = "",
+                    client_address: str = "", outcome: str = "ok", **fields) -> None:
+        """Auditni stopa realmu - spolecna pole a pole udalosti (poradi dava koder)."""
+        record = self.core.encode_event(event, {
+            "realm": realm, "node": self.node, "device_id": device_id, "user_id": user_id,
+            "client_address": client_address, "outcome": outcome, **fields,
+        })
+        if record["channel"] != AUDIT_CHANNEL:
+            raise ValueError(f"udalost {event} nepatri do auditu")
+        await self.write(LogRecord(record["channel"], record["level"], record["message"]))

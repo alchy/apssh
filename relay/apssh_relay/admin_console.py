@@ -27,9 +27,9 @@ COOKIE = "apssh_console"
 #: Pohledy auditu: jmeno -> udalosti (None = vse).
 VIEWS = {
     "connections": ("connect", "disconnect", "session_open", "session_close"),
-    "registrations": ("register", "account_created", "account_reset", "device_add", "device_added",
+    "registrations": ("register", "account_created", "account_reset", "device_add", "device_added", "email_failed",
                       "device_list_stored", "device_list_refused"),
-    "admins": ("admin_login", "admin_logout", "write"),
+    "admins": ("admin_created", "admin_login", "admin_logout", "write"),
     "all": None,
 }
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -110,6 +110,14 @@ def _row(line: str) -> dict | None:
     }
 
 
+def write_value(realm: str, value: str) -> str:
+    """Hodnota udalosti `write`: realm, ktereho se zmena tyka, a nova hodnota (`firma=5`).
+
+    Udalosti spravce nesou v poli `realm` realm konzole; katalog nema pole pro cilovy realm.
+    """
+    return f"{realm}={value}"
+
+
 def create_console_app(ctx: RelayContext) -> web.Application:
     app = web.Application()
     sessions = ConsoleSessions()
@@ -135,9 +143,9 @@ def create_console_app(ctx: RelayContext) -> web.Application:
             raise web.HTTPBadRequest(text="csrf")
         return dict(form)
 
-    async def audit_admin(event: str, request: web.Request, admin: str, outcome: str = "ok",
-                          realm: str | None = None, **fields) -> None:
-        await ctx.events.audit(event, realm=realm or admin_realm, user_id=admin,
+    async def audit_admin(event: str, request: web.Request, admin: str, outcome: str = "ok", **fields) -> None:
+        """Udalost spravce: realm konzole, ucet spravce, bez zarizeni (apssh-log-events.md)."""
+        await ctx.events.audit(event, realm=admin_realm, user_id=admin,
                                client_address=_address(request), outcome=outcome, **fields)
 
     async def login_page(request: web.Request) -> web.Response:
@@ -232,12 +240,12 @@ def create_console_app(ctx: RelayContext) -> web.Application:
         new_total = int(slots_text)
         if new_total != total:
             await ctx.store.set_realm_value(name, "slots_total", new_total)
-            await audit_admin("write", request, session["admin"], realm=name, setting="slots_total",
-                              value=str(new_total))
+            await audit_admin("write", request, session["admin"], setting="slots_total",
+                              value=write_value(name, str(new_total)))
         if new_locked != locked:
             await ctx.store.set_realm_value(name, "locked", int(new_locked))
-            await audit_admin("write", request, session["admin"], realm=name, setting="locked",
-                              value="true" if new_locked else "false")
+            await audit_admin("write", request, session["admin"], setting="locked",
+                              value=write_value(name, "true" if new_locked else "false"))
         raise web.HTTPFound("/realms?saved=1")
 
     app.router.add_get("/login", login_page)

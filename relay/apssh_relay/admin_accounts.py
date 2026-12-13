@@ -37,8 +37,11 @@ class Enrolment:
 
 
 async def create_admin(redis, box: SecretBox, name: str, realm: str, now: int,
-                       replace: bool = False) -> Enrolment | None:
-    """Zaloz spravce; existujiciho jen s `replace`. Tajemstvi se ukaze jen jednou (CLI)."""
+                       replace: bool = False, events=None) -> Enrolment | None:
+    """Zaloz spravce; existujiciho jen s `replace`. Tajemstvi se ukaze jen jednou (CLI).
+
+    `events` (EventLog) dostane audit `admin_created` (realm konzole, ucet spravce).
+    """
     key = keys.admin(name)
     if await redis.exists(key) and not replace:
         return None
@@ -46,6 +49,8 @@ async def create_admin(redis, box: SecretBox, name: str, realm: str, now: int,
     await redis.delete(key, keys.totp_used(admin_owner(name)))
     await redis.hset(key, mapping={"totp_secret": box.seal(secret, admin_owner(name)), "created_at": now})
     uri = totp.provisioning_uri(secret, label=f"{realm}-admin-{name}", issuer=realm)
+    if events is not None:
+        await events.audit("admin_created", realm=realm, user_id=name)
     return Enrolment(name=name, secret=secret, uri=uri)
 
 

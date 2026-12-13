@@ -51,32 +51,38 @@ async def _copy(source: web.WebSocketResponse, target: web.WebSocketResponse, co
         await target.send_bytes(message.data)
 
 
-async def _pipe(first: web.WebSocketResponse, second: web.WebSocketResponse) -> int:
-    """Prelevej oba smery, dokud jedna noha neskonci; pak zavri obe. Vraci pocet bajtu."""
-    counter = [0]
-    tasks = [asyncio.create_task(_copy(first, second, counter)),
-             asyncio.create_task(_copy(second, first, counter))]
+async def _pipe(caller: web.WebSocketResponse, target: web.WebSocketResponse) -> tuple[int, int]:
+    """Prelevej oba smery, dokud jedna noha neskonci; pak zavri obe.
+
+    Vraci (bajty k cili, bajty k volajicimu).
+    """
+    to_target, to_caller = [0], [0]
+    tasks = [asyncio.create_task(_copy(caller, target, to_target)),
+             asyncio.create_task(_copy(target, caller, to_caller))]
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        for ws in (first, second):
+        for ws in (caller, target):
             if not ws.closed:
                 await ws.close()
-    return counter[0]
+    return to_target[0], to_caller[0]
 
 
-async def _session_closed(ctx: RelayContext, session_id: bytes, reason: str, byte_count: int) -> None:
+async def _session_closed(ctx: RelayContext, session_id: bytes, reason: str, to_target: int, to_caller: int) -> None:
+    """Audit `session_close` (nevznika na ridicim spojeni - pise ho relay) a provoz uctu za den."""
     record = await ctx.store.get_session(session_id)
     if record is None:
         return
-    if byte_count:
-        await ctx.store.add_traffic(record["realm"], record["user_id"], utc_day(ctx.clock.now()), byte_count)
+    if to_target + to_caller:
+        await ctx.store.add_traffic(record["realm"], record["user_id"], utc_day(ctx.clock.now()),
+                                    to_target + to_caller)
     await ctx.events.audit("session_close", realm=record["realm"], device_id=record["caller_device_id"],
                            user_id=record["user_id"], client_address=record["caller_address"],
-                           session_id=session_id, reason=reason)
+                           session_id=session_id, reason=reason, bytes_to_target=to_target,
+                           bytes_to_caller=to_caller)
 
 
 async def leg_handler(request: web.Request) -> web.WebSocketResponse:
@@ -114,7 +120,7 @@ async def leg_handler(request: web.Request) -> web.WebSocketResponse:
         except asyncio.TimeoutError:
             broker.waiting.pop(session_id, None)
             await ws.close(code=CLOSE_PAIR_TIMEOUT)
-            await _session_closed(ctx, session_id, "pair_timeout", 0)
+            await _session_closed(ctx, session_id, "pair_timeout", 0, 0)
             return ws
         await waiting.done
         return ws
@@ -123,8 +129,9 @@ async def leg_handler(request: web.Request) -> web.WebSocketResponse:
     broker.waiting.pop(session_id, None)
     other.paired.set_result(True)
     try:
-        byte_count = await _pipe(other.ws, ws)
-        await _session_closed(ctx, session_id, "peer", byte_count)
+        caller, target = (other.ws, ws) if other.side == "caller" else (ws, other.ws)
+        to_target, to_caller = await _pipe(caller, target)
+        await _session_closed(ctx, session_id, "peer", to_target, to_caller)
     finally:
         if not other.done.done():
             other.done.set_result(None)

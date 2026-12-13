@@ -18,18 +18,17 @@ from .admin_console import create_console_app
 from .clock import Clock
 from .config import RelayConfig
 from .context import RELAY, RelayContext, Timing
-from .core import load_core
-from .core_api import RelayCore
+from .core import Core, load_core
 from .events import EventLog
 from .mailer import Mailer, SmtpMailer
 from .secret_box import SecretBox
 from .store import Store
 
 
-def build_context(config: RelayConfig, core: RelayCore, redis, mailer: Mailer, *, clock=None,
+def build_context(config: RelayConfig, core: Core, redis, mailer: Mailer, *, clock=None,
                   timing: Timing | None = None, stdout=None, stderr=None) -> RelayContext:
     clock = clock or Clock()
-    events = EventLog(core.log, clock, redis, node=config.node,
+    events = EventLog(core, clock, redis, node=config.node,
                       retention_days=int(config["audit.retention_days"]),
                       stream_lines=int(config["log.stream_lines"]), level=str(config["log.level"]),
                       stdout=stdout, stderr=stderr)
@@ -82,7 +81,7 @@ async def _sweeper(ctx: RelayContext) -> None:
 
 async def serve(config: RelayConfig) -> None:
     """Beh uzlu az do SIGTERM / SIGINT."""
-    core = load_core(config.secrets.service_key)
+    core = load_core(config.secrets.service_key, config.node)
     mailer = SmtpMailer(str(config["smtp.host"]), int(config["smtp.port"]),
                         starttls=bool(config["smtp.starttls"]), username=str(config["smtp.username"]),
                         password=config.secrets.smtp_password, sender=str(config["smtp.sender"]),
@@ -109,8 +108,11 @@ async def serve(config: RelayConfig) -> None:
         await stop.wait()
     finally:
         sweeper.cancel()
-        for session in list(ctx.hub.sessions.values()):
-            await session.close("bye_shutdown", bye="shutdown")
+        sessions = list(ctx.hub.connections)
+        for session in sessions:
+            session.post_close("shutdown")
+        for session in sessions:
+            await session.settle()
         for runner in runners:
             await runner.cleanup()
         await ctx.redis.aclose()

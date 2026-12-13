@@ -15,17 +15,21 @@ from . import admin_accounts, totp
 from .app import redis_client, serve
 from .clock import Clock
 from .config import ENV_REDIS_PASSWORD, ENV_TOTP_KEY, ConfigError, load_config
-from .core import CoreUnavailable
+from .core import CoreUnavailable, load_core
+from .events import EventLog
 from .secret_box import SecretBox
 
 
 async def _admin_create(conf_dir: Path, replace: bool) -> int:
     config = load_config(conf_dir, required=(ENV_REDIS_PASSWORD, ENV_TOTP_KEY))
+    core = load_core(None, config.node)          # jen koder logu; klic sluzby neni potreba
     redis = redis_client(config)
+    clock = Clock()
+    events = EventLog(core, clock, redis, node=config.node, retention_days=int(config["audit.retention_days"]))
     try:
         enrolment = await admin_accounts.create_admin(
             redis, SecretBox(config.secrets.totp_key), str(config["admin.name"]),
-            str(config["admin.realm"]), Clock().now(), replace=replace,
+            str(config["admin.realm"]), clock.now(), replace=replace, events=events,
         )
     finally:
         await redis.aclose()

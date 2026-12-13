@@ -1,23 +1,33 @@
 """Testy R1 (registrace) a R3 (reset uctu) vcetne posloupnosti udalosti auditu.
 
 @component relay_tests
-@purpose Cela registrace, vyprseni, spatny kod 3x, plny a zamceny realm, zruseni, reset uctu.
+@purpose Cela registrace, vyprseni, spatny kod 3x, plny a zamceny realm, zruseni, pending po vypadku, e-mail neodesel, reset uctu.
 @depends relay
 """
 from __future__ import annotations
 
-import pyotp
-from conftest import EMAIL, assert_messages_match_fixtures
-from fake_device import Identity, UserKey, proxy_headers
+from conftest import EMAIL
+from fake_device import Identity, proxy_headers
 
-from apssh_relay import keys
+from apssh_relay import expiry, keys
 
-PC = Identity("pc", "PC-pracovna")
+
+def _pc() -> Identity:
+    return Identity("pc", "PC-pracovna")
+
+
+async def _started(relay, identity: Identity, realm: str = "apssh", address: str = "203.0.113.7"):
+    """Zarizeni po `register` (ceka na potvrzeni e-mailu)."""
+    device = await relay.device(identity, realm=realm, address=address)
+    await device.do("start_registration", EMAIL)
+    created = await device.wait("registration_created")
+    return device, created
 
 
 async def test_full_registration(relay):
+    pc = _pc()
     mark = relay.mark()
-    device, user_id, _secret = await relay.register(PC, UserKey())
+    device, user_id, _secret = await relay.register(pc)
     assert user_id.startswith("u_")
     assert relay.events(mark) == [
         "connect ok device_state=unregistered",
@@ -34,34 +44,34 @@ async def test_full_registration(relay):
     assert recipient == EMAIL and "https://relay.example.org/reg/" in body
     assert all(EMAIL not in record.message for record in relay.records)
     assert any('"email_hint":"t***@firma.cz"' in record.message for record in relay.records)
-    # ucet obsadil slot
-    total, locked, used = await relay.ctx.store.realm_state("apssh")
-    assert (total, locked, used) == (256, False, 1)
-    # po novem hello je zarizeni registrovane a dostane seznam a stav
+    # ucet obsadil slot, relay drzi seznam, ktery podepsalo zarizeni
+    assert await relay.ctx.store.realm_state("apssh") == (256, False, 1)
+    account = await relay.ctx.store.get_account_list(user_id)
+    assert account.version == 1 and account.device_ids() == {pc.device_id}
+    assert account.signed_device_list == pc.account["signed_device_list"]
+    # stav zarizeni prisel po dokonceni registrace
+    status = await device.wait("devices_status_received")
+    assert status["devices"][0]["device_id"] == pc.device_id and status["devices"][0]["online"]
+    # po novem spojeni je zarizeni registrovane a dostane stav uctu
     await device.close()
-    device = await relay.device(PC)
-    reply = await device.hello()
-    assert reply["result"] == {"device_state": "registered", "protocol_version": 1, "user_id": user_id}
-    await device.notification("device_list_update")
-    status = await device.notification("devices_status")
-    assert status["devices"][0]["device_id"] == PC.device_id and status["devices"][0]["online"]
-    checked = assert_messages_match_fixtures(relay.devices)
-    assert {"hello", "register", "register_confirm", "empty", "register_email_confirmed",
-            "device_list_update", "devices_status"} <= checked
+    await relay.settle()
+    mark = relay.mark()
+    device = await relay.device(pc)
+    hello = device.events[0]
+    assert (hello["event"], hello["device_state"], hello["user_id"]) == ("hello_completed", "registered", user_id)
+    await device.wait("devices_status_received")
+    assert relay.events(mark) == ["connect ok device_state=registered"]
 
 
 async def test_registration_page_get_does_not_confirm(relay):
-    device = await relay.device(PC)
-    await device.hello()
-    reply = await device.call("register", email=EMAIL, device_name=PC.name, device_class="computer",
-                              realm="apssh")
+    device, created = await _started(relay, _pc())
     token = relay.registration_token()
     for _ in range(2):          # skener odkazu v e-mailu
         response = await relay.client.get(f"/reg/{token}", headers=proxy_headers())
         text = await response.text()
-        assert response.status == 200 and reply["result"]["registration_code"] in text
+        assert response.status == 200 and created["registration_code"] in text
         assert response.headers["Cache-Control"] == "no-store"
-    record = await relay.ctx.store.load_registration(reply["result"]["registration_id"])
+    record = await relay.ctx.store.load_registration(created["registration_id"])
     assert record["state"] == "waiting_email"
     # anglicky podle Accept-Language
     response = await relay.client.get(f"/reg/{token}", headers={**proxy_headers(),
@@ -72,150 +82,165 @@ async def test_registration_page_get_does_not_confirm(relay):
 
 
 async def test_registration_link_expires(relay):
-    device = await relay.device(PC)
-    await device.hello()
-    reply = await device.call("register", email=EMAIL, device_name=PC.name, device_class="computer",
-                              realm="apssh")
-    registration_id = reply["result"]["registration_id"]
+    pc = _pc()
+    device, created = await _started(relay, pc)
     mark = relay.mark()
     relay.clock.advance(30 * 60)
-    from apssh_relay import expiry
     await expiry.sweep(relay.ctx)
-    expired = await device.notification("register_expired")
-    assert expired == {"type": "register_expired", "registration_id": registration_id}
+    expired = await device.wait("registration_expired")
+    assert expired["registration_id"] == created["registration_id"]
     assert relay.events(mark) == ["register expired step=expired"]
-    assert await relay.ctx.store.load_registration(registration_id) is None
-    assert await relay.ctx.redis.get(keys.pending(PC.device_id)) is None
+    assert await relay.ctx.store.load_registration(created["registration_id"]) is None
+    assert await relay.ctx.redis.get(keys.pending(pc.device_id)) is None
 
 
 async def test_code_expires_after_email_confirmation(relay):
-    device = await relay.device(PC)
-    await device.hello()
-    reply = await device.call("register", email=EMAIL, device_name=PC.name, device_class="computer",
-                              realm="apssh")
-    secret = await relay.confirm_email(relay.registration_token())
-    await device.notification("register_email_confirmed")
+    device, created = await _started(relay, _pc())
+    await relay.confirm_email(relay.registration_token())
+    await device.wait("registration_email_confirmed")
     relay.clock.advance(5 * 60)
-    from apssh_relay import expiry
     await expiry.sweep(relay.ctx)
-    await device.notification("register_expired")
-    result = await device.call("register_confirm", registration_id=reply["result"]["registration_id"],
-                               totp_code=relay.code(secret))
-    assert result["error"] == {"code": "expired"}
+    await device.wait("registration_expired")
     # rozpracovany ucet zmizel, slot neobsazen
     assert (await relay.ctx.store.realm_state("apssh"))[2] == 0
+    assert relay.events()[-1] == "register expired step=expired"
 
 
 async def test_three_bad_codes_block(relay):
-    device = await relay.device(PC, address="203.0.113.50")
-    await device.hello()
-    reply = await device.call("register", email=EMAIL, device_name=PC.name, device_class="computer",
-                              realm="apssh")
-    registration_id = reply["result"]["registration_id"]
+    device, created = await _started(relay, _pc(), address="203.0.113.50")
     secret = await relay.confirm_email(relay.registration_token())
+    await device.wait("registration_email_confirmed")
     good = relay.code(secret)
     bad = "000000" if good != "000000" else "111111"
     mark = relay.mark()
     for _ in range(3):
-        result = await device.call("register_confirm", registration_id=registration_id, totp_code=bad)
-        assert result["error"] == {"code": "bad_code"}
-    result = await device.call("register_confirm", registration_id=registration_id, totp_code=good)
-    assert result["error"]["code"] == "throttled" and 1 <= result["error"]["retry_after"] <= 900
-    assert relay.events(mark) == ["register bad_code step=confirm"] * 3 + ["register throttled step=confirm"]
+        await device.do("confirm_registration", bad)
+        failed = await device.wait("operation_failed")
+        assert (failed["operation"], failed["error_code"]) == ("register_confirm", "bad_code")
+    await device.do("confirm_registration", good)
+    failed = await device.wait("operation_failed")
+    assert failed["error_code"] == "throttled" and 1 <= failed["retry_after"] <= 900
+    assert relay.events(mark) == ["register bad_code step=confirm"] * 3 + ["register throttled step=confirm limit=totp"]
 
 
 async def test_full_and_locked_realm(relay):
     # realm firma ma jediny slot
-    await relay.register(PC, UserKey(), realm="firma")
+    await relay.register(_pc(), realm="firma")
     other = Identity("laptop", "PC-notebook")
-    device = await relay.device(other)
-    await device.hello("firma")
-    result = await device.call("register", email="jana@firma.cz", device_name=other.name,
-                               device_class="computer", realm="firma")
-    assert result["error"] == {"code": "realm_full"}
-    # realm v register musi byt realm z hello
-    result = await device.call("register", email="jana@firma.cz", device_name=other.name,
-                               device_class="computer", realm="apssh")
-    assert result["error"] == {"code": "invalid"}
+    device = await relay.device(other, realm="firma")
+    mark = relay.mark()
+    await device.do("start_registration", "jana@firma.cz")
+    failed = await device.wait("operation_failed")
+    assert (failed["operation"], failed["error_code"]) == ("register", "realm_full")
     await relay.ctx.store.set_realm_value("apssh", "locked", 1)
     await device.close()
-    device = await relay.device(other)
-    await device.hello("apssh")
-    result = await device.call("register", email="jana@firma.cz", device_name=other.name,
-                               device_class="computer", realm="apssh")
-    assert result["error"] == {"code": "realm_locked"}
+    device = await relay.device(other, realm="apssh")
+    await device.do("start_registration", "jana@firma.cz")
+    failed = await device.wait("operation_failed")
+    assert failed["error_code"] == "realm_locked"
+    assert relay.events(mark) == ["register realm_full step=register", "disconnect ok reason=bye_shutdown",
+                                  "connect ok device_state=unregistered", "register realm_locked step=register"]
 
 
 async def test_unknown_realm(relay):
-    device = await relay.device(PC)
+    device = await relay.device(_pc(), realm="neznamy", hello=False)
     mark = relay.mark()
-    reply = await device.hello("neznamy")
-    assert reply["error"] == {"code": "realm_unknown"}
+    failed = await device.wait("operation_failed")
+    assert (failed["operation"], failed["error_code"]) == ("hello", "realm_unknown")
     assert relay.events(mark) == ["hello_rejected error_code=realm_unknown"]
 
 
 async def test_register_cancel(relay):
-    device = await relay.device(PC)
-    await device.hello()
-    reply = await device.call("register", email=EMAIL, device_name=PC.name, device_class="computer",
-                              realm="apssh")
+    device, created = await _started(relay, _pc())
     mark = relay.mark()
-    result = await device.call("register_cancel", registration_id=reply["result"]["registration_id"])
-    assert result["result"] == {}
+    await device.do("cancel_registration")
+    await device.wait("registration_cancelled")
+    await relay.settle()
     assert relay.events(mark) == ["register ok step=cancelled"]
     response = await relay.client.get(f"/reg/{relay.registration_token()}", headers=proxy_headers())
     assert response.status == 404
+    assert await relay.ctx.store.load_registration(created["registration_id"]) is None
 
 
 async def test_reconnect_sees_pending_registration(relay):
-    device = await relay.device(PC)
-    await device.hello()
-    reply = await device.call("register", email=EMAIL, device_name=PC.name, device_class="computer",
-                              realm="apssh")
-    await device.close()
-    device = await relay.device(PC)
-    hello = await device.hello()
-    assert hello["result"]["device_state"] == "unregistered"
-    assert hello["result"]["pending"] == {"kind": "registration", "id": reply["result"]["registration_id"],
-                                          "state": "waiting_email",
-                                          "expires_at": reply["result"]["expires_at"]}
+    pc = _pc()
+    device, created = await _started(relay, pc)
+    await device.drop()
+    await relay.settle()
+    device = await relay.device(pc)
+    hello = device.events[0]
+    assert hello["device_state"] == "unregistered"
+    pending = dict(hello["pending"], id=bytes.fromhex(hello["pending"]["id"]))   # `id` jde z knihovny jako hex
+    assert pending == {"kind": "registration", "id": created["registration_id"], "state": "waiting_email",
+                       "expires_at": created["expires_at"]}
+    # registrace pokracuje na novem spojeni: potvrzeni e-mailu a kod
+    secret = await relay.confirm_email(relay.registration_token())
+    await device.wait("registration_email_confirmed")
+    await device.do("confirm_registration", relay.code(secret))
+    await device.wait("registration_completed")
+
+
+async def test_email_failure(relay):
+    relay.mailer.fail = True
+    device = await relay.device(_pc())
+    mark = relay.mark()
+    await device.do("start_registration", EMAIL)
+    failed = await device.wait("operation_failed")
+    assert (failed["error_code"], failed["retry_after"]) == ("unavailable", 60)
+    assert relay.events(mark) == ["register ok step=register", "register email_failed step=email_sent",
+                                  "email_failed ok email_kind=registration"]
+    # registrace nevznikla: zadny odkaz ani rozpracovana operace
+    assert await relay.ctx.redis.get(keys.pending(device.identity.device_id)) is None
+    assert await relay.ctx.store.due(relay.clock.now() + 3600) == []
 
 
 async def test_account_reset(relay):
-    user_key = UserKey()
-    old_device, user_id, secret = await relay.register(PC, user_key)
+    pc = _pc()
+    old_device, user_id, secret = await relay.register(pc)
+    old_list = pc.account["signed_device_list"]
     # nove zarizeni (napr. po ztrate) zaklada ucet znovu se stavajicim autentikatorem
     laptop = Identity("laptop", "PC-notebook")
     device = await relay.device(laptop)
-    await device.hello()
     mark = relay.mark()
-    reply = await device.call("register", email=EMAIL, device_name=laptop.name, device_class="computer",
-                              realm="apssh")
+    await device.do("start_registration", EMAIL)
+    await device.wait("registration_created")
     token = relay.registration_token()
     assert await relay.confirm_email(token) == ""          # zadne nove QR
     response = await relay.client.get(f"/reg/{token}", headers=proxy_headers())
     assert "stávajícího autentikátoru" in await response.text()
-    await device.notification("register_email_confirmed")
-    result = await device.call("register_confirm", registration_id=reply["result"]["registration_id"],
-                               totp_code=pyotp.TOTP(secret).at(relay.clock.now()))
-    assert result["result"] == {"user_id": user_id}
-    new_key = UserKey("new-user")
-    device_list = new_key.signed_list(version=1, user_id=user_id, realm="apssh",
-                                      issued_at=relay.clock.now(), devices=[laptop])
-    result = await device.call("account_init", user_public_key=new_key.public_key,
-                               device_list=list(device_list))
-    assert result["result"] == {}
-    bye = await old_device.notification("bye")
-    assert bye["reason"] == "revoked"
+    await device.wait("registration_email_confirmed")
+    await device.do("confirm_registration", relay.code(secret))
+    completed = await device.wait("registration_completed")
+    assert completed["user_id"] == user_id
+    closed = await old_device.wait("connection_closed")
+    assert closed["reason"] == "bye_revoked"
     await relay.settle()
-    events = relay.events(mark)
-    assert events[:7] == [
+    assert relay.events(mark) == [
         "register ok step=register", "register ok step=email_sent", "register ok step=email_confirmed",
         "register ok step=confirm", "register ok step=account_init", "device_list_stored ok",
-        "account_reset ok",
+        "account_reset ok", "disconnect ok reason=bye_revoked",
     ]
-    assert "disconnect ok reason=bye_revoked" in events
-    assert relay.mailer.sent[-1][0] == EMAIL                 # upozorneni na reset
+    assert relay.mailer.sent[-1][0] == EMAIL and "znovu" in relay.mailer.sent[-1][1]   # upozorneni na reset
     account = await relay.ctx.store.get_account_list(user_id)
-    assert account.device_ids() == {laptop.device_id}
+    assert account.device_ids() == {laptop.device_id} and account.signed_device_list != old_list
     assert (await relay.ctx.store.realm_state("apssh"))[2] == 1
+    # stare zarizeni po novem spojeni: ucet uz nezna (registration_lost)
+    again = await relay.device(pc)
+    hello = again.events[0]
+    assert hello["device_state"] == "unregistered" and hello["registration_lost"]
+
+
+async def test_reset_notice_email_failure(relay):
+    old_device, user_id, secret = await relay.register(_pc())
+    laptop = Identity("laptop", "PC-notebook")
+    device = await relay.device(laptop)
+    await device.do("start_registration", EMAIL)
+    await device.wait("registration_created")
+    await relay.confirm_email(relay.registration_token())
+    await device.wait("registration_email_confirmed")
+    relay.mailer.fail = True
+    mark = relay.mark()
+    await device.do("confirm_registration", relay.code(secret))
+    await device.wait("registration_completed")
+    await relay.settle()
+    assert "email_failed ok email_kind=account_reset" in relay.events(mark)

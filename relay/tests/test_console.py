@@ -16,7 +16,7 @@ from apssh_relay import admin_accounts
 
 async def _admin(relay):
     enrolment = await admin_accounts.create_admin(relay.ctx.redis, relay.ctx.secret_box, "relay-admin",
-                                                  "apssh", relay.clock.now())
+                                                  "apssh", relay.clock.now(), events=relay.ctx.events)
     assert enrolment.uri.startswith("otpauth://totp/apssh:apssh-admin-relay-admin")
     return enrolment.secret
 
@@ -34,7 +34,11 @@ def _csrf(text: str) -> str:
 
 
 async def test_create_admin_only_once(relay):
+    mark = relay.mark()
     await _admin(relay)
+    assert relay.events(mark) == ["admin_created ok"]
+    created = relay.messages(mark)[0]
+    assert (created["realm"], created["user_id"], created["device_id"]) == ("apssh", "relay-admin", "")
     again = await admin_accounts.create_admin(relay.ctx.redis, relay.ctx.secret_box, "relay-admin",
                                               "apssh", relay.clock.now())
     assert again is None
@@ -101,8 +105,10 @@ async def test_realm_slots_and_lock(relay):
     assert response.status == 302
     assert await relay.ctx.store.realm_state("firma") == (5, True, 0)
     assert relay.events(mark) == ["write ok setting=slots_total", "write ok setting=locked"]
-    assert '"realm":"firma"' in relay.records[mark].message
-    assert '"user_id":"relay-admin"' in relay.records[mark].message
+    # udalost spravce: realm konzole, ucet spravce, bez zarizeni; zmeneny realm je v hodnote
+    written = relay.messages(mark)
+    assert (written[0]["realm"], written[0]["user_id"], written[0]["device_id"]) == ("apssh", "relay-admin", "")
+    assert [item["value"] for item in written] == ["firma=5", "firma=true"]
     response = await relay.console.post("/realms/firma", data={"csrf": csrf, "slots_total": "-1"},
                                         allow_redirects=False)
     assert response.headers["Location"] == "/realms?failed=1"

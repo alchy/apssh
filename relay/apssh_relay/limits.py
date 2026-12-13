@@ -5,7 +5,9 @@
 @depends -
 
 Okno je v klici (`limit:<jmeno>:<subjekt>:<cislo okna>`), takze rozhodnuti
-stoji jen na hodinach relay; TTL klice je uklid. Blokace po spatnych kodech
+stoji jen na hodinach relay; TTL klice je uklid. Registrace ma limit adresy
+i e-mailu; pridani zarizeni jen limit adresy (limit na samotny e-mail by cizimu
+cloveku dovolil zablokovat vlastnika). Blokace po spatnych kodech
 je VZDY na registraci / zadosti a na dvojici ucet x zarizeni (u registrace
 ucet x adresa) - nikdy jen na e-mail, aby cizi clovek se znalosti e-mailu
 nezablokoval vlastnika.
@@ -19,7 +21,7 @@ from . import keys
 
 @dataclass(frozen=True)
 class Limit:
-    name: str          # hodnota vyctu throttle_limit katalogu logu
+    name: str          # hodnota vyctu throttle_limit / audit_limit katalogu logu
     count: int
     window_seconds: int
 
@@ -29,7 +31,6 @@ REALMS = Limit("realms", 60, 60)
 REGISTRATION_ADDRESS = Limit("registration_address", 5, 3600)
 REGISTRATION_EMAIL = Limit("registration_email", 3, 3600)
 DEVICE_ADD_ADDRESS = Limit("device_add_address", 5, 3600)
-DEVICE_ADD_EMAIL = Limit("device_add_email", 3, 3600)
 
 #: Spatne kody TOTP do blokace a jeji delka (A7).
 TOTP_ATTEMPTS = 3

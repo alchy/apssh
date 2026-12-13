@@ -1,8 +1,12 @@
-"""Rozeslani stavu uctu zarizenim online: `device_list_update` a `devices_status`.
+"""Doruceni mezi spojenimi: oznameni zarizenim uctu, `device_list_update`, `devices_status`, odvolani.
 
 @component relay
-@purpose Komu z uctu poslat seznam zarizeni a stav (online, device_info, posledni adresy - neovereno).
+@purpose Komu z uctu poslat oznameni a stav (online, device_info, posledni adresy - neovereno); zavreni odvolanych.
 @depends -
+
+Oznameni jde do fronty ciloveho spojeni (`ControlSession.post`); jeho automat ho zakoduje,
+nebo odmitne, kdyz stavu zarizeni nepatri. Registrovane zarizeni uctu = spojeni, jehoz automat
+ma `user_id` uctu (rozhodlo jadro).
 """
 from __future__ import annotations
 
@@ -12,26 +16,36 @@ from .context import RelayContext
 MAXIMUM_STATUS_DEVICES = 64
 
 
-def account_sessions(ctx: RelayContext, user_id: str, device_ids) -> list:
-    """Ridici spojeni registrovanych zarizeni uctu na tomto uzlu."""
-    sessions = []
+def account_sessions(ctx: RelayContext, user_id: str, exclude=()) -> list:
+    """Ridici spojeni registrovanych zarizeni uctu na tomto uzlu (podle device_id)."""
+    return [session for device_id, session in sorted(ctx.hub.sessions.items())
+            if session.user_id == user_id and not session.closed and device_id not in exclude]
+
+
+def notify_device(ctx: RelayContext, device_id: bytes, notification: dict) -> bool:
+    """Oznameni jednomu zarizeni, je-li na tomto uzlu pripojene."""
+    session = ctx.hub.get(device_id)
+    if session is None or session.closed:
+        return False
+    session.post(notification)
+    return True
+
+
+def revoke(ctx: RelayContext, device_ids) -> None:
+    """Zarizeni vypadla ze seznamu: jejich spojeni konci `bye revoked`."""
     for device_id in sorted(device_ids):
         session = ctx.hub.get(device_id)
-        if session is not None and not session.closed and session.user_id == user_id:
-            sessions.append(session)
-    return sessions
+        if session is not None and not session.closed:
+            session.post_close("revoked")
 
 
-async def send_device_list_update(ctx: RelayContext, user_id: str, exclude: tuple[bytes, ...] = ()) -> None:
-    """Aktualni podepsany seznam vsem zarizenim uctu online (po kazde zmene)."""
+async def send_device_list_update(ctx: RelayContext, user_id: str, exclude=()) -> None:
+    """Aktualni podepsany seznam zarizenim uctu online (po kazde zmene)."""
     account = await ctx.store.get_account_list(user_id)
     if account is None:
         return
-    for session in account_sessions(ctx, user_id, account.device_ids()):
-        if session.device_id in exclude:
-            continue
-        await session.notify("device_list_update",
-                             {"device_list": (account.list_bytes, account.signature)})
+    for session in account_sessions(ctx, user_id, exclude):
+        session.post({"type": "device_list_update", "device_list": account.signed_device_list})
 
 
 async def devices_status_payload(ctx: RelayContext, user_id: str) -> list[dict]:
@@ -61,6 +75,5 @@ async def send_devices_status(ctx: RelayContext, user_id: str) -> None:
     devices = await devices_status_payload(ctx, user_id)
     if not devices:
         return
-    account = await ctx.store.get_account_list(user_id)
-    for session in account_sessions(ctx, user_id, account.device_ids()):
-        await session.notify("devices_status", {"devices": devices})
+    for session in account_sessions(ctx, user_id):
+        session.post({"type": "devices_status", "devices": devices})

@@ -1,18 +1,20 @@
 """Testy verejneho API, hlavicky proxy, limitu a obecneho chovani ridiciho spojeni.
 
 @component relay_tests
-@purpose compat, realms, healthz, 403 bez X-Apssh-Proxy, 429 s Retry-After, limity registrace, handshake, ping, 35 min.
-@depends -
+@purpose compat, realms, healthz, 403 bez X-Apssh-Proxy, 429 s Retry-After, limity registrace, handshake, ping, ticho, 35 min, konec spojeni.
+@depends relay
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+import dataclasses
 
 from aiohttp import WSMsgType
 from conftest import EMAIL
-from fake_device import DeviceClient, Identity, proxy_headers
+from fake_device import Identity, proxy_headers
 
-PC = Identity("pc", "PC-pracovna")
+from apssh_relay import control, limits
 
 
 async def test_compat(relay):
@@ -70,36 +72,32 @@ async def test_public_limit_429(relay):
     assert response.status == 200
 
 
+async def _register_attempt(device, email: str) -> dict:
+    """Jeden pokus `register`; uspesny hned zrusi, aby slo zkusit znovu."""
+    await device.do("start_registration", email)
+    while True:
+        event = await device.wait_any("registration_created", "operation_failed")
+        if event["event"] == "operation_failed":
+            return event
+        await device.do("cancel_registration")
+        await device.wait("registration_cancelled")
+        return event
+
+
 async def test_registration_limit_per_email_and_address(relay):
-    device = await relay.device(PC, address="203.0.113.80")
-    await device.hello()
-    for _ in range(3):
-        reply = await device.call("register", email=EMAIL, device_name=PC.name, device_class="computer",
-                                  realm="apssh")
-        assert "result" in reply
-    reply = await device.call("register", email=EMAIL, device_name=PC.name, device_class="computer",
-                              realm="apssh")
-    assert reply["error"]["code"] == "throttled" and reply["error"]["retry_after"] >= 1
-    # i odmitnuty pokus se pocita do limitu adresy (5/h): zbyva jeden
-    for index in range(1):
-        reply = await device.call("register", email=f"jana{index}@firma.cz", device_name=PC.name,
-                                  device_class="computer", realm="apssh")
-        assert "result" in reply
-    reply = await device.call("register", email="petr@firma.cz", device_name=PC.name,
-                              device_class="computer", realm="apssh")
-    assert reply["error"]["code"] == "throttled"
-    assert relay.events()[-1] == "register throttled step=register"
-
-
-async def test_email_failure(relay):
-    relay.mailer.fail = True
-    device = await relay.device(PC)
-    await device.hello()
+    device = await relay.device(Identity("pc", "PC-pracovna"), address="203.0.113.80")
+    for _ in range(limits.REGISTRATION_EMAIL.count):
+        assert (await _register_attempt(device, EMAIL))["event"] == "registration_created"
     mark = relay.mark()
-    reply = await device.call("register", email=EMAIL, device_name=PC.name, device_class="computer",
-                              realm="apssh")
-    assert reply["error"] == {"code": "unavailable", "retry_after": 60}
-    assert relay.events(mark) == ["register ok step=register", "register email_failed step=email_sent"]
+    refused = await _register_attempt(device, EMAIL)
+    assert refused["error_code"] == "throttled" and refused["retry_after"] >= 1
+    assert relay.events(mark) == ["register throttled step=register limit=registration_email"]
+    # i odmitnuty pokus se pocita do limitu adresy (5/h): zbyva jeden
+    assert (await _register_attempt(device, "jana@firma.cz"))["event"] == "registration_created"
+    mark = relay.mark()
+    refused = await _register_attempt(device, "petr@firma.cz")
+    assert refused["error_code"] == "throttled"
+    assert relay.events(mark) == ["register throttled step=register limit=registration_address"]
 
 
 async def test_bad_handshake_logged(relay):
@@ -112,78 +110,106 @@ async def test_bad_handshake_logged(relay):
     assert relay.events(mark) == ["relay_handshake_rejected reason=message_length"]
 
 
-async def test_message_before_hello_not_allowed(relay):
-    device = await relay.device(PC)
-    reply = await device.call("register", email=EMAIL, device_name=PC.name, device_class="computer",
-                              realm="apssh")
-    assert reply["error"] == {"code": "not_allowed"}
-    reply = await device.call("ping")
-    assert reply["result"] == {}
+async def test_text_frame_closes_connection(relay):
+    """Protokol zna jen binarni zpravy; textova zprava spojeni ukonci (1003)."""
+    device = await relay.device(Identity("pc", "PC-pracovna"))
+    mark = relay.mark()
+    await device.ws.send_str("ahoj")
+    assert await device.closed() == 1003
+    await relay.settle()
+    assert relay.events(mark) == ["disconnect ok reason=network"]
 
 
-async def test_unknown_type_and_invalid(relay):
-    device = await relay.device(PC)
-    await device.hello()
-    reply = await device.call("neco_noveho")
-    assert reply["error"] == {"code": "unknown_type"}
-    reply = await device.call("register", email="NE-EMAIL", device_name=PC.name, device_class="computer",
-                              realm="apssh")
-    assert reply["error"] == {"code": "invalid"}
+async def test_handshake_timeout(relay):
+    ws = await relay.client.ws_connect("/apssh/v1/control", headers=proxy_headers())
+    await asyncio.sleep(0.05)
+    mark = relay.mark()
+    relay.clock.advance(31)
+    await relay.tick()
+    message = await ws.receive(timeout=5)
+    assert message.type in (WSMsgType.CLOSE, WSMsgType.CLOSED)
+    assert relay.events(mark) == ["relay_handshake_rejected reason=timeout"]
+
+
+async def _keep_alive(relay, device, seconds: int, step: int = 20) -> None:
+    """Posun hodin po krocich; relay pinga, zarizeni odpovida."""
+    session = relay.ctx.hub.get(device.identity.device_id)
+    for _ in range(seconds // step):
+        relay.clock.advance(step)
+        await session.tick()
+        await device.pump(0.01)
+        await session.settle()
 
 
 async def test_unregistered_connection_limit(relay):
-    device = await relay.device(PC)
-    await device.hello()
+    device = await relay.device(Identity("pc", "PC-pracovna"))
     mark = relay.mark()
-    session = relay.ctx.hub.get(PC.device_id)
-    relay.clock.advance(35 * 60)
-    session.last_received = relay.clock.now()       # spojeni je zive (pongy), ale neregistrovane
-    await session.check_timers(relay.clock.now())
-    bye = await device.notification("bye")
-    assert bye["reason"] == "expired"
+    await _keep_alive(relay, device, 35 * 60 - 20)
+    assert not device.ws.closed                    # spojeni je zive (pongy)
+    await _keep_alive(relay, device, 40)
+    closed = await device.wait("connection_closed")
+    assert closed["reason"] == "bye_expired"
     await relay.settle()
     assert relay.events(mark) == ["disconnect ok reason=bye_expired"]
 
 
+async def test_registered_connection_stays(relay):
+    device, user_id, _secret = await relay.register(Identity("pc", "PC-pracovna"))
+    await _keep_alive(relay, device, 40 * 60)
+    assert not device.ws.closed and device.client.state()["state"] == "ready"
+
+
 async def test_replaced_connection(relay):
-    first = await relay.device(PC)
-    await first.hello()
-    second = await relay.device(PC)
-    await second.hello()
-    assert (await first.notification("bye"))["reason"] == "replaced"
-
-
-async def test_relay_ping(relay):
-    device = await relay.device(PC)
-    await device.hello()
-    session = relay.ctx.hub.get(PC.device_id)
-    relay.clock.advance(25)
-    await session.check_timers(relay.clock.now())
-    ping = await device.notification("ping")
-    assert set(ping) == {"type", "request_id"}
-    await device.send({"reply_to": ping["request_id"], "result": {}})
+    identity = Identity("pc", "PC-pracovna")
+    first = await relay.device(identity)
+    mark = relay.mark()
+    await relay.device(identity)
+    closed = await first.wait("connection_closed")
+    assert closed["reason"] == "bye_replaced"
     await relay.settle()
-    assert session.open_pings == {} or not session.open_pings
+    assert relay.events(mark) == ["connect ok device_state=unregistered", "disconnect ok reason=bye_replaced"]
 
 
 async def test_keepalive_timeout(relay):
-    device = await relay.device(PC)
-    await device.hello()
-    session = relay.ctx.hub.get(PC.device_id)
+    device = await relay.device(Identity("pc", "PC-pracovna"))
     mark = relay.mark()
     relay.clock.advance(61)
-    await session.check_timers(relay.clock.now())
+    await relay.tick()
     assert await device.closed() is not None
     await relay.settle()
     assert relay.events(mark) == ["disconnect ok reason=keepalive_timeout"]
 
 
-async def test_device_client_closes_cleanly(relay):
-    device: DeviceClient = await relay.device(PC)
-    await device.hello()
+async def test_device_closes_cleanly(relay):
+    identity = Identity("pc", "PC-pracovna")
+    device = await relay.device(identity)
     mark = relay.mark()
-    await device.send({"type": "bye", "reason": "shutdown"})
-    await device.closed()
+    await device.close()
     await relay.settle()
     assert relay.events(mark) == ["disconnect ok reason=bye_shutdown"]
-    assert relay.ctx.hub.get(PC.device_id) is None
+    assert relay.ctx.hub.get(identity.device_id) is None
+
+
+async def test_network_drop(relay):
+    identity = Identity("pc", "PC-pracovna")
+    device = await relay.device(identity)
+    mark = relay.mark()
+    await device.drop()
+    await relay.settle()
+    assert relay.events(mark)[0].startswith("disconnect ok reason=")
+    assert relay.ctx.hub.get(identity.device_id) is None
+    assert not relay.ctx.hub.connections
+
+
+async def test_connection_timer_runs_without_test_ticks(relay, monkeypatch):
+    """V provozu si spojeni casovac ridi samo (`next_wake_ms`): handshake bez zarizeni skonci po limitu."""
+    monkeypatch.setattr(control, "TIMER_MAX_SLEEP_SECONDS", 0.1)   # falesne hodiny skoci, skutecne ne
+    relay.ctx.timing = dataclasses.replace(relay.ctx.timing, timers=True)
+    ws = await relay.client.ws_connect("/apssh/v1/control", headers=proxy_headers())
+    await asyncio.sleep(0.1)
+    mark = relay.mark()
+    relay.clock.advance(31)                 # casovac spi nejvys do next_wake_ms; pak tick s novym casem
+    message = await ws.receive(timeout=5)
+    assert message.type in (WSMsgType.CLOSE, WSMsgType.CLOSED)
+    await relay.settle()
+    assert relay.events(mark) == ["relay_handshake_rejected reason=timeout"]

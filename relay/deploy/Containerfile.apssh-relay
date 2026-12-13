@@ -1,30 +1,70 @@
 # @component relay_deploy
-# @purpose Obraz relay (Python 3.12, uzivatel 1000, bez setuid); jadro protokolu z knihovny zatim jen misto.
+# @purpose Obraz relay: stage 1 prelozi jadro protokolu (libapssh z ithaca-lib), stage 2 = Python 3.12 + relay.
 # @depends -
 #
 # Stavi se z adresare relay/:
-#     deploy/container-build-apssh-relay.sh
+#     deploy/container-build-apssh-relay.sh [tag]
+# Commit knihovny (build argument; vychozi = commit ithaca-lib, se kterym relay prosla testy - drzet
+# stejny jako podmodul deps/ithaca-lib):
+#     podman build --build-arg ITHACA_LIB_COMMIT=<commit> ...
 #
 # V obrazu NENI konfigurace ani tajemstvi: conf.d se montuje jen pro cteni,
 # tajemstvi prijdou v promennych prostredi (--env-file ve wrapperu).
+
+# == Stage 1: jadro protokolu ==================================================
+# Sdileny cil `ithaca_apssh_shared` (alias ithaca::apssh_shared, vystup <build>/apssh/libapssh.so)
+# a instalacni komponenta `apssh` (libapssh.so + include/ithaca/apssh/apssh_c.h).
+# Cizi knihovny (mbedTLS, nlohmann_json) jsou v repozitari knihovny (3rd-party/) - sit jen pro git.
+FROM docker.io/library/python:3.12-slim AS core
+
+ARG ITHACA_LIB_REPOSITORY=https://github.com/alchy/ithaca-lib.git
+ARG ITHACA_LIB_COMMIT=dc83985d7cc64b197a12b2f0a93a4eacbf2fe812
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN git init ithaca-lib \
+ && git -C ithaca-lib remote add origin "$ITHACA_LIB_REPOSITORY" \
+ && git -C ithaca-lib fetch --depth 1 origin "$ITHACA_LIB_COMMIT" \
+ && git -C ithaca-lib checkout --detach FETCH_HEAD
+
+RUN cmake -S ithaca-lib -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DITHACA_LIB_WITH_APSSH=ON \
+        -DITHACA_LIB_WITH_GUI=OFF \
+        -DITHACA_LIB_WITH_AUDIO=OFF \
+        -DITHACA_LIB_WITH_MIDI=OFF \
+        -DITHACA_LIB_WITH_VIEW3D=OFF \
+        -DITHACA_LIB_BUILD_TESTS=OFF \
+ && cmake --build build --target ithaca_apssh_shared \
+ && cmake --install build --component apssh --prefix /opt/apssh \
+ && install -d /opt/apssh/python \
+ && cp -r ithaca-lib/python/apssh /opt/apssh/python/apssh \
+ && rm -rf /opt/apssh/python/apssh/__pycache__
+
+# == Stage 2: relay ============================================================
 FROM docker.io/library/python:3.12-slim
 
 # UID napevno: rootless podman mapuje ucet sluzby na 1000 (--userns keep-id),
 # na tom stoji prava soketu Redisu ve sdilenem adresari ipc/.
 RUN useradd --create-home --uid 1000 apssh
 
+# Jadro: jen sdilena knihovna, hlavicka C API (cffi z ni cte deklarace) a balicek apssh.
+COPY --from=core /opt/apssh/lib/libapssh.so /opt/apssh/lib/libapssh.so
+COPY --from=core /opt/apssh/include/ithaca/apssh/apssh_c.h /opt/apssh/include/apssh_c.h
+COPY --from=core /opt/apssh/python/apssh /opt/apssh/python/apssh
+ENV APSSH_LIBRARY=/opt/apssh/lib/libapssh.so \
+    APSSH_HEADER=/opt/apssh/include/apssh_c.h \
+    PYTHONPATH=/opt/apssh/python
+
 WORKDIR /app
 COPY pyproject.toml ./
 COPY apssh_relay ./apssh_relay
-RUN pip install --no-cache-dir .
-
-# == Jadro protokolu (ithaca-lib, modul apssh.server) ========================
-# ZATIM NENI. Relay bez nej odmitne start hlaskou „jadro protokolu neni
-# k dispozici“ (apssh_relay/core.py) - zadna nahrada v Pythonu neexistuje.
-# Az knihovna dodá balicek, sem patri jeho instalace, napr.:
-#     COPY dist/apssh_server-*.whl /tmp/
-#     RUN pip install --no-cache-dir /tmp/apssh_server-*.whl && rm /tmp/apssh_server-*.whl
-# ============================================================================
+RUN pip install --no-cache-dir . \
+ && python -c "import apssh.server, apssh.core; apssh.core.event_catalog()"
 
 # Zadne suid/sgid nastroje v obrazu (druha vrstva za no-new-privileges).
 RUN find / -xdev -perm /6000 -type f -exec chmod -s {} + 2>/dev/null || true \

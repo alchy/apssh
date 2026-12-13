@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from aiohttp import web
 
 from .config import RelayConfig
-from .core_api import RelayCore
+from .core import Core
 from .events import EventLog
 from .mailer import Mailer
 from .secret_box import SecretBox
@@ -20,8 +20,11 @@ from .store import Store
 
 @dataclass(frozen=True)
 class Timing:
-    """Meze protokolu (apssh-messages.md, A7, R1, R2). Testy smi zkratit jen cekani
-    na sit (`leg_pair_seconds`, `handshake_seconds`); logicke meze jdou pres hodiny."""
+    """Meze, ktere drzi relay (R1, R2, R4). Meze jednoho spojeni (handshake 30 s, ping 25 s,
+    ticho 60 s, neregistrovane 35 min) drzi jadro (`ControlServer`), ne relay.
+
+    `timers=False` (jen testy): relay nevola `tick` sam; test posune hodiny a zavola ho.
+    """
 
     registration_link_seconds: int = 30 * 60       # platnost odkazu z e-mailu
     registration_code_seconds: int = 5 * 60        # od potvrzeni e-mailu do kodu z telefonu
@@ -29,21 +32,21 @@ class Timing:
     pairing_seconds: int = 5 * 60                  # pairing_id
     session_token_seconds: int = 30                # session_token
     leg_pair_seconds: float = 30.0                 # druha noha
-    handshake_seconds: float = 30.0                # od otevreni do overeni zarizeni
-    unregistered_connection_seconds: int = 35 * 60
-    ping_interval_seconds: int = 25
-    keepalive_timeout_seconds: int = 60
     sweep_interval_seconds: float = 1.0
+    timers: bool = True
 
 
 @dataclass
 class Hub:
-    """Ridici spojeni zarizeni na TOMTO uzlu (device_id -> sezeni).
+    """Ridici spojeni na TOMTO uzlu.
 
+    `sessions`: device_id -> spojeni, ktere pro zarizeni plati (zapise ho `session_ready`);
+    `connections`: vsechna otevrena spojeni vcetne tech pred `hello`.
     MVP ma jeden uzel; doruceni na jiny uzel (pub/sub) prijde s M4.
     """
 
     sessions: dict[bytes, object] = field(default_factory=dict)
+    connections: set = field(default_factory=set)
 
     def get(self, device_id: bytes):
         return self.sessions.get(device_id)
@@ -53,15 +56,18 @@ class Hub:
         self.sessions[device_id] = session
         return previous
 
-    def remove(self, device_id: bytes, session) -> None:
+    def remove(self, device_id: bytes, session) -> bool:
+        """Odeber spojeni, jen kdyz pro zarizeni stale plati; True = platilo."""
         if self.sessions.get(device_id) is session:
             del self.sessions[device_id]
+            return True
+        return False
 
 
 @dataclass
 class RelayContext:
     config: RelayConfig
-    core: RelayCore
+    core: Core
     store: Store
     events: EventLog
     mailer: Mailer

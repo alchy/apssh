@@ -17,7 +17,7 @@ import secrets
 
 from aiohttp import web
 
-from . import expiry, keys, pages, totp
+from . import keys, pages, totp
 from .context import CLIENT_ADDRESS, RELAY, RelayContext
 
 TOKEN_BYTES = 32
@@ -98,14 +98,14 @@ async def registration_post(request: web.Request) -> web.Response:
         if not record["reset"]:
             await ctx.store.delete_user(user_id)
         return await _show(ctx, request, await _registration(ctx, token))
-    await ctx.store.schedule(expiry.registration_member(registration_id), expires_at)
+    await ctx.store.schedule(keys.deadline_registration(registration_id), expires_at)
     await ctx.events.audit(
         "register", realm=record["realm"], device_id=record["device_id"], user_id="",
         client_address=request[CLIENT_ADDRESS], registration_id=registration_id,
-        step="email_confirmed", email_hint=ctx.events.email_hint(record["email"]),
+        step="email_confirmed", email_hint=ctx.events.email_hint(record["email"]), limit="",
     )
     session = ctx.hub.get(record["device_id"])
-    if session is not None and not session.closed:
-        await session.notify("register_email_confirmed",
-                             {"registration_id": registration_id, "expires_at": expires_at})
+    if session is not None and not session.closed and not session.user_id:
+        session.post({"type": "register_email_confirmed", "registration_id": registration_id,
+                      "expires_at": expires_at})
     return await _show(ctx, request, await _registration(ctx, token))

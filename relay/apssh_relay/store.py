@@ -19,7 +19,6 @@ from redis.exceptions import WatchError
 
 from . import keys
 from .config import RealmSettings
-from .core_api import ListDecision
 
 #: Rezerva TTL za `expires_at` (s) - uklid, ne rozhodnuti.
 TTL_SLACK = 3600
@@ -51,10 +50,12 @@ def decode_hash(raw: Mapping[bytes, bytes], binary: Iterable[str] = (),
 
 @dataclass(frozen=True)
 class AccountList:
-    """Podepsany seznam, ktery relay drzi pro ucet, a souhrn jeho zarizeni."""
+    """Podepsany seznam, ktery relay drzi pro ucet (bajt po bajtu), a souhrn jeho zarizeni.
 
-    list_bytes: bytes
-    signature: bytes
+    Seznam overilo jadro (pravidla prijeti); relay si z nej drzi jen souhrn pro doruceni.
+    """
+
+    signed_device_list: bytes
     version: int
     list_hash: bytes
     devices: tuple[dict, ...]     # {device_id: bytes, name: str, device_class: str}
@@ -69,10 +70,58 @@ class AccountList:
         return None
 
 
-REGISTRATION_BINARY = ("device_id", "registration_id")
+@dataclass(frozen=True)
+class NewList:
+    """Seznam k ulozeni: bajty, verze a hash od jadra, souhrn zarizeni (`device_id`, `name`, `device_class`)."""
+
+    signed_device_list: bytes
+    version: int
+    list_hash: bytes
+    devices: tuple[dict, ...]
+
+
+def _account_list(raw: Mapping[bytes, bytes]) -> AccountList:
+    data = decode_hash(raw, binary=("signed_device_list", "list_hash"), integers=("version",))
+    devices = tuple(
+        {"device_id": bytes.fromhex(entry["device_id"]), "name": entry["name"],
+         "device_class": entry["device_class"]}
+        for entry in json.loads(data["devices"])
+    )
+    return AccountList(data["signed_device_list"], data["version"], data["list_hash"], devices)
+
+
+def _write_list(pipe, user_id: str, realm: str, new_list: NewList, old: AccountList | None) -> set[bytes]:
+    """Zapis seznamu a prislusnosti zarizeni do transakce; vrat zarizeni, ktera vypadla."""
+    old_ids = old.device_ids() if old else set()
+    new_ids = {entry["device_id"] for entry in new_list.devices}
+    summary = [{"device_id": entry["device_id"].hex(), "name": entry["name"],
+                "device_class": entry["device_class"]} for entry in new_list.devices]
+    pipe.hset(keys.account_list(user_id), mapping={
+        "signed_device_list": new_list.signed_device_list, "version": new_list.version,
+        "list_hash": new_list.list_hash, "devices": json.dumps(summary),
+    })
+    for device_id in new_ids:
+        pipe.hset(keys.device(device_id), mapping={"user_id": user_id, "realm": realm})
+    for device_id in old_ids - new_ids:
+        pipe.hdel(keys.device(device_id), "user_id")
+    return old_ids - new_ids
+
+
+def _pairing_failure(record: dict | None, expected_user: str) -> str | None:
+    """Proc parovani nejde rozhodnout (stav zaznamu relay), nebo None."""
+    if record is None or record.get("user_id") != expected_user:
+        return "expired"
+    if record["state"] in ("approved", "rejected"):
+        return "already_resolved"
+    if record["state"] != "waiting_approval":
+        return "not_allowed"
+    return None
+
+
+REGISTRATION_BINARY =("device_id", "registration_id")
 REGISTRATION_INTEGERS = ("expires_at", "created_at", "reset")
 PAIRING_BINARY = ("pairing_id", "device_id", "signing_key", "key_agreement_key",
-                  "key_agreement_signature", "list_bytes", "signature", "wrapped_user_key",
+                  "key_agreement_signature", "signed_device_list", "wrapped_user_key",
                   "replaces_device_id", "resolved_by_device_id", "user_public_key")
 PAIRING_INTEGERS = ("expires_at", "requested_at")
 
@@ -168,34 +217,66 @@ class Store:
         raw = await self.redis.hgetall(keys.account_list(user_id))
         if not raw:
             return None
-        data = decode_hash(raw, binary=("list_bytes", "signature", "list_hash"), integers=("version",))
-        devices = tuple(
-            {"device_id": bytes.fromhex(entry["device_id"]), "name": entry["name"],
-             "device_class": entry["device_class"]}
-            for entry in json.loads(data["devices"])
-        )
-        return AccountList(data["list_bytes"], data["signature"], data["version"], data["list_hash"],
-                           devices)
+        return _account_list(raw)
 
-    async def store_account_list(self, user_id: str, realm: str, decision: ListDecision,
-                                 list_bytes: bytes, signature: bytes) -> set[bytes]:
-        """Uloz prijaty seznam a prepis prislusnost zarizeni; vrat id zarizeni, ktera z uctu vypadla."""
-        old = await self.get_account_list(user_id)
-        old_ids = old.device_ids() if old else set()
-        new_ids = {entry.device_id for entry in decision.devices}
-        summary = [{"device_id": entry.device_id.hex(), "name": entry.name,
-                    "device_class": entry.device_class} for entry in decision.devices]
+    async def store_account_list(self, user_id: str, realm: str, new_list: NewList,
+                                 held_list_hash: bytes | None = None) -> set[bytes] | None:
+        """Uloz seznam, ktery jadro prijalo, a prepis prislusnost zarizeni.
+
+        `held_list_hash` = ulozit jen, kdyz relay stale drzi seznam s timto hashem (atomicky,
+        WATCH); jinak None (`stale_list`). Vraci id zarizeni, ktera z uctu vypadla.
+        """
+        key = keys.account_list(user_id)
         async with self.redis.pipeline(transaction=True) as pipe:
-            pipe.hset(keys.account_list(user_id), mapping={
-                "list_bytes": list_bytes, "signature": signature, "version": decision.version,
-                "list_hash": decision.list_hash, "devices": json.dumps(summary),
-            })
-            for device_id in new_ids:
-                pipe.hset(keys.device(device_id), mapping={"user_id": user_id, "realm": realm})
-            for device_id in old_ids - new_ids:
-                pipe.hdel(keys.device(device_id), "user_id")
-            await pipe.execute()
-        return old_ids - new_ids
+            while True:
+                try:
+                    await pipe.watch(key)
+                    raw = await pipe.hgetall(key)
+                    old = _account_list(raw) if raw else None
+                    if held_list_hash is not None and (old is None or old.list_hash != held_list_hash):
+                        await pipe.reset()
+                        return None
+                    pipe.multi()
+                    removed = _write_list(pipe, user_id, realm, new_list, old)
+                    await pipe.execute()
+                    return removed
+                except WatchError:
+                    continue
+
+    async def resolve_pairing(self, pairing_id: bytes, expected_user: str, fields: Mapping[str, object],
+                              list_change: tuple[str, NewList, bytes] | None = None) -> tuple[str, set[bytes]]:
+        """Rozhodni parovani (plati prvni rozhodnuti) a pripadne ve stejne transakci uloz seznam.
+
+        `list_change` = (realm, novy seznam, held_list_hash). Vraci (`ok` | `expired` |
+        `already_resolved` | `not_allowed` | `stale_list`, odebrana zarizeni).
+        """
+        pairing_key = keys.pairing(pairing_id)
+        account_key = keys.account_list(expected_user)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(pairing_key, account_key)
+                    raw = await pipe.hgetall(pairing_key)
+                    record = decode_hash(raw, PAIRING_BINARY, PAIRING_INTEGERS) if raw else None
+                    failure = _pairing_failure(record, expected_user)
+                    old = None
+                    if failure is None and list_change is not None:
+                        account_raw = await pipe.hgetall(account_key)
+                        old = _account_list(account_raw) if account_raw else None
+                        if old is None or old.list_hash != list_change[2]:
+                            failure = "stale_list"
+                    if failure is not None:
+                        await pipe.reset()
+                        return failure, set()
+                    pipe.multi()
+                    pipe.hset(pairing_key, mapping=dict(fields))
+                    removed: set[bytes] = set()
+                    if list_change is not None:
+                        removed = _write_list(pipe, expected_user, list_change[0], list_change[1], old)
+                    await pipe.execute()
+                    return "ok", removed
+                except WatchError:
+                    continue
 
     async def delete_account_registry(self, user_id: str) -> set[bytes]:
         """Reset uctu: smaz seznam a odpoj jeho zarizeni; vrat jejich id."""
@@ -279,6 +360,12 @@ class Store:
                     return True
                 except WatchError:
                     continue
+
+    async def delete_pairing(self, pairing_id: bytes, device_id: bytes) -> None:
+        """Parovani je u konce (zarizeni vysledek ulozilo): zaznam, mez a ukazatel pryc."""
+        await self.redis.delete(keys.pairing(pairing_id))
+        await self.unschedule(keys.deadline_pairing(pairing_id))
+        await self.clear_pending(device_id, "device_add", pairing_id)
 
     async def schedule(self, member: str, expires_at: int) -> None:
         await self.redis.zadd(keys.DEADLINES, {member: expires_at})

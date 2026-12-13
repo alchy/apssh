@@ -1,21 +1,30 @@
-"""Zprava `hello`: realm, verze, stav zarizeni, rozpracovana operace (`pending`), prevzeti seznamu.
+"""Prikazy jadra kolem `hello`: `lookup_device`, `store_device_list`, `session_ready`, `refresh_presence`.
 
 @component relay
-@purpose Vyrizeni `hello` - urci `unregistered` / `registered`, nabidne `pending` a prevezme vyssi platny seznam.
+@purpose Co relay vi o zarizeni (ucet, rozpracovana operace), ulozeni novejsiho seznamu, zapis spojeni a pritomnosti.
 @depends -
 
-`hello` jde na spojeni poslat znovu (napr. po ulozeni vysledku pridani
-zarizeni z `pending`); kazde `hello` stav zarizeni vyhodnoti znovu.
+O stavu zarizeni (`unregistered` / `registered`), o pravidlech seznamu i o tom, co z `pending`
+zarizeni dostane, rozhoduje jadro (`ControlServer`); relay jen vyda, co drzi, a ulozi, co jadro
+prijalo.
 """
 from __future__ import annotations
 
 from . import broadcast
 from .context import RelayContext
-from .core_api import SUPPORTED_PROTOCOL_VERSIONS
+from .store import NewList
 
 #: Stavy zaznamu, ktere se v `pending` hlasi (apssh-messages.md kap. 3).
 REGISTRATION_PENDING = ("waiting_email", "waiting_code", "waiting_account_init")
 PAIRING_PENDING = ("waiting_code", "waiting_approval", "approved", "rejected")
+
+
+def new_list(ctx: RelayContext, signed_device_list: bytes, version: int, list_hash: bytes) -> NewList:
+    """Seznam z prikazu jadra se souhrnem zarizeni pro doruceni."""
+    described = ctx.core.describe_device_list(signed_device_list)
+    devices = tuple({"device_id": entry["device_id"], "name": entry["name"], "device_class": entry["device_class"]}
+                    for entry in described["devices"])
+    return NewList(signed_device_list, version, list_hash, devices)
 
 
 async def build_pending(ctx: RelayContext, device_id: bytes, now: int) -> dict | None:
@@ -41,107 +50,63 @@ async def build_pending(ctx: RelayContext, device_id: bytes, now: int) -> dict |
     if record["state"] in ("waiting_approval", "approved"):
         pending["user_public_key"] = record["user_public_key"]
     if record["state"] == "approved":
-        pending["device_list"] = (record["list_bytes"], record["signature"])
+        pending["device_list"] = record["signed_device_list"]
         if record.get("wrapped_user_key"):
             pending["wrapped_user_key"] = record["wrapped_user_key"]
     return pending
 
 
-async def take_device_list(ctx: RelayContext, session, user_id: str, device_list) -> bool:
-    """Pouzij pravidla prijeti na seznam z `hello`; prevezmi jen `accepted`. Vraci True pri zmene."""
-    user = await ctx.store.get_user(user_id)
-    held = await ctx.store.get_account_list(user_id)
-    list_bytes, signature = device_list
-    decision = ctx.core.device_lists.accept(
-        list_bytes, signature, user_public_key=user["user_public_key"], user_id=user_id,
-        realm=session.realm, held_list_bytes=held.list_bytes if held else None,
-    )
-    common = {"realm": session.realm, "device_id": session.device_id, "user_id": user_id,
-              "client_address": session.client_address}
-    if decision.result == "accepted":
-        await ctx.store.store_account_list(user_id, session.realm, decision, list_bytes, signature)
-        await ctx.events.audit("device_list_stored", **common, version=decision.version,
-                               list_hash=decision.list_hash)
-        return True
-    if decision.result != "unchanged":
-        await ctx.events.audit("device_list_refused", **common, version=decision.version,
-                               list_hash=decision.list_hash, reason=decision.result)
-    return False
+async def lookup_device(ctx: RelayContext, session, command) -> dict:
+    if ctx.config.realm(command["realm"]) is None:
+        return ctx.core.result("realm_unknown")
+    device_id = session.device_id
+    fields = {}
+    record = await ctx.store.get_device(device_id)
+    user_id = record.get("user_id", "") if record.get("realm") == command["realm"] else ""
+    if user_id:
+        user = await ctx.store.get_user(user_id)
+        account = await ctx.store.get_account_list(user_id)
+        if user is not None and user["state"] == "active" and account is not None:
+            fields["account"] = {"user_id": user_id, "user_public_key": user["user_public_key"],
+                                 "signed_device_list": account.signed_device_list}
+    fields["pending"] = await build_pending(ctx, device_id, ctx.clock.now())
+    return ctx.core.result("ok", **fields)
 
 
-async def handle_hello(ctx: RelayContext, session, request_id: int, fields: dict) -> None:
-    realm = fields["realm"]
-    info = dict(fields["device_info"])
+async def store_device_list(ctx: RelayContext, session, command) -> dict:
+    """Zarizeni prineslo novejsi seznam (jadro ho overilo): ulozit, drzi-li relay stale ten predchozi."""
+    removed = await ctx.store.store_account_list(
+        command["user_id"], command["realm"],
+        new_list(ctx, command["signed_device_list"], command["version"], command["list_hash"]),
+        held_list_hash=command["held_list_hash"])
+    if removed is None:
+        return ctx.core.result("stale_list")
+    broadcast.revoke(ctx, removed)
+    return ctx.core.result("ok")
+
+
+async def session_ready(ctx: RelayContext, session, command) -> dict:
+    """`hello` proslo: zapsat spojeni (predchozi tehoz zarizeni konci `replaced`), pritomnost, adresu."""
     device_id = session.device_id
     now = ctx.clock.now()
-
-    if ctx.config.realm(realm) is None:
-        await ctx.events.relay("hello_rejected", client_address=session.client_address,
-                               device_id=device_id, error_code="realm_unknown")
-        await session.error(request_id, "realm_unknown")
-        return
-    if session.hello_done and realm != session.realm:
-        await session.error(request_id, "invalid")
-        return
-    common = set(fields["protocol_versions"]) & set(SUPPORTED_PROTOCOL_VERSIONS)
-
-    record = await ctx.store.get_device(device_id)
-    user_id = record.get("user_id", "") if record.get("realm") == realm else ""
-    account = await ctx.store.get_account_list(user_id) if user_id else None
-    registered = account is not None and device_id in account.device_ids()
-
-    if not common:
-        await ctx.events.audit("connect", realm=realm, device_id=device_id,
-                               user_id=user_id if registered else "",
-                               client_address=session.client_address, outcome="version_incompatible",
-                               device_state="registered" if registered else "unregistered",
-                               apssh_version=info["apssh_version"], os_version=info["os_version"])
-        await session.error(request_id, "version_incompatible")
-        return
-
-    session.realm = realm
-    session.device_info = info
-    list_changed = False
-    if registered and "device_list" in fields:
-        list_changed = await take_device_list(ctx, session, user_id, fields["device_list"])
-
-    pending = await build_pending(ctx, device_id, now)
-    if registered and pending is not None:
-        if pending["kind"] == "device_add" and pending["state"] == "approved" and "device_list" not in fields:
-            # Vysledek pridani zarizeni jeste neni ulozeny na zarizeni: hlasime ho
-            # v `pending` a zarizeni zustava neregistrovane, dokud seznam nepotvrdi
-            # dalsim `hello` se seznamem (fixture hello_result_pending_device_add_approved).
-            registered = False
-        else:
-            if pending["kind"] == "device_add":
-                await ctx.store.clear_pending(device_id, "device_add", pending["id"])
-            pending = None
-
-    session.user_id = user_id if registered else ""
-    session.hello_done = True
     previous = ctx.hub.put(device_id, session)
     if previous is not None and previous is not session:
-        await previous.close("bye_replaced", bye="replaced")
-    await ctx.store.save_device_info(device_id, info)
+        previous.post_close("replaced")
+    await ctx.store.save_device_info(device_id, command["device_info"])
     await ctx.store.add_address(device_id, session.client_address, now)
     await ctx.store.set_presence(device_id, ctx.node, session.connection_id, now)
+    if command.get("finished_device_add") is not None:
+        await ctx.store.delete_pairing(command["finished_device_add"], device_id)
+    user_id = command["user_id"]
+    if user_id:
+        if command["list_changed"]:
+            await broadcast.send_device_list_update(ctx, user_id, exclude=(device_id,))
+        # Stav zarizeni az po odpovedi na `hello` (zarizeni je pak registrovane i v jadre).
+        session.later(lambda: broadcast.send_devices_status(ctx, user_id))
+    return ctx.core.result("ok")
 
-    await ctx.events.audit("connect", realm=realm, device_id=device_id, user_id=session.user_id,
-                           client_address=session.client_address, outcome="ok",
-                           device_state=session.state, apssh_version=info["apssh_version"],
-                           os_version=info["os_version"])
-    result = {"device_state": session.state, "protocol_version": max(common)}
-    if session.user_id:
-        result["user_id"] = session.user_id
-    if pending is not None:
-        result["pending"] = pending
-    await session.reply("hello", request_id, result)
 
-    if session.user_id:
-        if list_changed:
-            await broadcast.send_device_list_update(ctx, session.user_id)
-        else:
-            current = await ctx.store.get_account_list(session.user_id)
-            await session.notify("device_list_update",
-                                 {"device_list": (current.list_bytes, current.signature)})
-        await broadcast.send_devices_status(ctx, session.user_id)
+async def refresh_presence(ctx: RelayContext, session, command) -> None:
+    """`ping` nebo odpoved na nej: zarizeni zije."""
+    if ctx.hub.get(session.device_id) is session:
+        await ctx.store.set_presence(session.device_id, ctx.node, session.connection_id, ctx.clock.now())
