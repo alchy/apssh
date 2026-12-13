@@ -447,7 +447,7 @@ S1 heslo účtu OS v keyboard-interactive u ssh/git/VS Code, další spojení `n
 na Windows · S11 identita v čipu, offload; oprávnění macOS (TCC, odmítnutí odpovědnosti u podprocesů) · S13 latence obrazu · S14 vstup · S15 zvuk · S16 služba
 a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v čipu (podpis hashe handshaku) ·
 **S21 škálování relay: Redis cluster, pub/sub mezi uzly, směrování druhé nohy, perzistence AOF** ·
-**S22 API vrstvy A na referenčním chatu (testovací aplikace v testech knihovny)** · **S23 vazba do Pythonu: nanobind vs. cffi nad C API, asyncio, kola pro macOS / Windows / Linux, `apssh.server` pro relay** · **S24 hledání v LAN: DNS-SD na macOS a Windows, multicast, izolace klientů, firewall, PAKE (CPace vs. SPAKE2)** · **S25 MLS: mlspp nad `crypto` (bez OpenSSL) vs. OpenMLS** · S8 hole punching · **S26 soket Redisu mezi dvěma rootless účty** · **S27 Remote Ready: pomocník
+**S22 API vrstvy A na referenčním chatu (testovací aplikace v testech knihovny)** · **S24 hledání v LAN: DNS-SD na macOS a Windows, multicast, izolace klientů, firewall, PAKE (CPace vs. SPAKE2)** · **S25 MLS: mlspp nad `crypto` (bez OpenSSL) vs. OpenMLS** · S8 hole punching · **S26 soket Redisu mezi dvěma rootless účty** · **S27 Remote Ready: pomocník
 `uiAccess`, spolknutí vstupu, hlídací proces, zámek Macu**.
 
 ## D4. Milníky

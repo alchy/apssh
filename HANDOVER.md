@@ -71,8 +71,7 @@ hole punching, UDP media, HTTP/2–3, MLS a chat, disky, Linux aplikaci, telefon
 
 1. **Spiky** (každý = malý program + zápis výsledku do zadání; když spike zadání vyvrátí,
    zastav se a zeptej se): **S11** identita v čipu (2 klíče P-256 v TPM / Secure Enclave, podpis,
-   ECDH dohodovým klíčem, oprávnění macOS) · **S20** podpis hashe handshaku · **S23** vazba do
-   Pythonu (nanobind vs. cffi, asyncio, kola) · **S6** apssh obal (zlaté vektory) · **S4** libssh
+   ECDH dohodovým klíčem, oprávnění macOS) · **S20** podpis hashe handshaku · **S6** apssh obal (zlaté vektory) · **S4** libssh
    + mbedTLS · **S9** ConPTY a sftp server na Windows · **S1** heslo OS (místní, Microsoft, Entra
    účty; `ODRecord`) · **S26** soket Redisu mezi rootless účty · **S27** Remote Ready.
 2. **Formáty napřed:** `docs/protocols/apssh-messages.cddl` (CDDL) a zlaté vektory (otisky,
