@@ -160,13 +160,12 @@ s nimi.
 
 **Rozpracováno:** (1) nový vzhled GUI – jen návrh mimo repozitář, zatím nepřevedený; (2) okno terminálu v GUI nad `ClientConnection::shell` (xterm.js přibalit do programu, pozor na CSP).
 
-**Dohodnuto, zatím nenaprogramováno – cesty k relay v mapě:**
-- Nová aplikace `route` v `connect` (vedle `apssh`), uvnitř apssh obalu jedno CBOR sdělení; relay se nemění, přístupové heslo se nevyžaduje (v rámci účtu jsou údaje otevřené).
-- Co nejméně logiky: žádný dotaz. Každý běžící apssh po X minutách (návrh 5) změří svou cestu a s každým online zařízením otevře spojení `route`; obě strany pošlou stejnou zprávu se svými skoky (ttl, adresa 4/16 B nebo chybí, rtt), přijmou jednu, zkontrolují, uloží a zavřou. Příchozí zpráva nic nespouští.
-- Měří se systémovým voláním (ne příkazem), přísné deterministické CBOR, nejvýš 64 skoků. Jména dohledává zobrazující počítač a do stránky je vkládá jen jako text.
-- Mapa bude samostatná položka menu GUI (stávající stránky se nemění). Relay se v mapě kreslí jen tehdy, když přes něj nějaké zobrazené spojení skutečně vede. Návrh je mimo repozitář, zatím neschválený.
-- Vzhled mapy (návrh, uživateli sedí nejvíc): jednoduchý graf rozložený silami – tenké čáry bez rour, body, kuličky podle přenosu, společné routery sloučené (jen veřejné adresy), odezvy na přání, popisky routerů vynášecí čárou se zalomením (IP a pod ní [jméno]), bez překryvů, hladké křivky; názvy počítačů a přenos u nich. Rozložení: počítače na neviditelné elipse po obvodu (N počítačů = N stejných dílů, kotva pevná uprostřed dílu, tento vlevo), relay a routery volně plují. Vzhled uživatel schválil. Vlastní kód bez knihoven.
-- Graf přenosu počítá veškerý provoz, tedy i `route`. Účet má mít méně než 5 počítačů.
+**Hotovo a nasazeno (a736ace) – cesty k relay v mapě:**
+- Komponenty: `ithaca/net/route.h` (měření systémovým voláním, Windows `IcmpSendEcho`, Linux ICMP soket nebo UDP s `IP_RECVERR`; macOS nepodporováno), `ithaca/apssh/device/route_share.h` (aplikace `route`, popis zprávy v `docs/protocols/apssh-messages.md`, kap. 7.1), stránka „Mapa“ v GUI, příkaz `apssh route [host]`. Relay se neměnil.
+- Domluvená pravidla: žádný dotaz (každý běžící `apssh` po 5 minutách změří cestu a obě strany si pošlou stejnou zprávu), bez přístupového hesla, nejvýš 64 skoků, jména se vkládají jen jako text, graf přenosu počítá veškerý provoz. Relay se kreslí jen tehdy, když přes něj spojení vede.
+- Vzhled: graf rozložený silami, počítače na neviditelné elipse, soukromé skoky před první veřejnou adresou na vnitřních elipsách (k-tý skok na k-té), čára vychází z počítače směrem k prvnímu routeru.
+- Oba počítače potřebují novou verzi: starší by cestu neposlal a ukazoval by nepodporovanou příchozí žádost.
+- Ověřeno: Windows 158/158; Linux 157/158 při e96a6ba a opravený test cesty zvlášť (ICMP i UDP). Neověřeno: mapa mezi dvěma skutečnými počítači, macOS.
 
 **Stav 2026-12-14:** okno aplikace je přímo v programu `apssh` (`apssh gui`, komponenta knihovny `apssh_local_ui`; služba v Pythonu `app/` je nahrazená, zůstává jako předloha); texty programu, okna, stránky a návodu jsou ve výchozím stavu anglicky, čeština volbou. Bezpečnostní revize knihovny (control, local_ui, secure, ssh, access, osauth) našla 10 nálezů, všechny opraveny; Windows i Linux 154/154; knihovna `77d5aa7` je v `main`, balíčky nasazené na zkušebním relay. Tabulka výše popisuje stav z 2026-12-13.
 
