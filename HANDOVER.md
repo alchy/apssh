@@ -165,6 +165,7 @@ s nimi.
 - Co nejméně logiky: žádný dotaz. Každý běžící apssh po X minutách (návrh 5) změří svou cestu a s každým online zařízením otevře spojení `route`; obě strany pošlou stejnou zprávu se svými skoky (ttl, adresa 4/16 B nebo chybí, rtt), přijmou jednu, zkontrolují, uloží a zavřou. Příchozí zpráva nic nespouští.
 - Měří se systémovým voláním (ne příkazem), přísné deterministické CBOR, nejvýš 64 skoků. Jména dohledává zobrazující počítač a do stránky je vkládá jen jako text.
 - Mapa bude samostatná položka menu GUI (stávající stránky se nemění). Relay se v mapě kreslí jen tehdy, když přes něj nějaké zobrazené spojení skutečně vede. Návrh je mimo repozitář, zatím neschválený.
+- Vzhled mapy (návrh, uživateli sedí nejvíc): jednoduchý graf rozložený silami – tenké čáry bez rour, body, kuličky podle přenosu, společné routery sloučené (jen veřejné adresy), odezvy na přání. Vlastní kód bez knihoven.
 - Graf přenosu počítá veškerý provoz, tedy i `route`. Účet má mít méně než 5 počítačů.
 
 **Stav 2026-12-14:** okno aplikace je přímo v programu `apssh` (`apssh gui`, komponenta knihovny `apssh_local_ui`; služba v Pythonu `app/` je nahrazená, zůstává jako předloha); texty programu, okna, stránky a návodu jsou ve výchozím stavu anglicky, čeština volbou. Bezpečnostní revize knihovny (control, local_ui, secure, ssh, access, osauth) našla 10 nálezů, všechny opraveny; Windows i Linux 154/154; knihovna `77d5aa7` je v `main`, balíčky nasazené na zkušebním relay. Tabulka výše popisuje stav z 2026-12-13.
