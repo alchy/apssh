@@ -31,7 +31,7 @@
 FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217 AS core
 
 ARG ITHACA_LIB_REPOSITORY=https://github.com/alchy/ithaca-lib.git
-ARG ITHACA_LIB_COMMIT=b74d979292be889b8fcb29afeb643d6739ea930f
+ARG ITHACA_LIB_COMMIT=77d5aa77fb1ecac4bcffabc5efc965346ce8fc20
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates libpam0g-dev \
