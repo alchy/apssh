@@ -156,6 +156,10 @@ s nimi.
 | relay | `relay/apssh_relay` nad `apssh.server` (`core.py` jediný importuje `apssh`): Redis, registrace, přidání, spojení, datová noha, konzole správce, nasazení | hotovo, ověřeno – pytest (fakeredis, skutečné jádro, `test_live_tool.py`); zkušební server: rootless podman, Redis na soketu, nginx s TLS; živě `compat` a `hello` · živě ověřena pošta, registrace, přidání a spojení (`tools/live`) · jádro relay se staví bez SSH, stahovaný program (jeden soubor, s `exec`) se SSH – oba z knihovny f16829a, nasazeno; webová služba `app/` umí `exec` (14 testů) |
 | aplikace | návrh GUI | **nezačato:** okno, služba na pozadí, most, Remote Ready |
 
+**Nasazeno 3f01682:** `apssh gui` chce při startu v terminálu přístupové heslo (stejné pro stránku a pro příkazy z jiných zařízení, neukládá se), na kartách je graf přenosu.
+
+**Rozpracováno:** (1) nový vzhled GUI – jen návrh mimo repozitář, zatím nepřevedený; (2) terminál: `process::PtyProcess` hotový v knihovně (větev `apssh-m1`), dál SSH `pty-req`/`shell`, příkaz `apssh shell <zařízení>` a okno terminálu v GUI.
+
 **Stav 2026-12-14:** okno aplikace je přímo v programu `apssh` (`apssh gui`, komponenta knihovny `apssh_local_ui`; služba v Pythonu `app/` je nahrazená, zůstává jako předloha); texty programu, okna, stránky a návodu jsou ve výchozím stavu anglicky, čeština volbou. Bezpečnostní revize knihovny (control, local_ui, secure, ssh, access, osauth) našla 10 nálezů, všechny opraveny; Windows i Linux 154/154; knihovna `77d5aa7` je v `main`, balíčky nasazené na zkušebním relay. Tabulka výše popisuje stav z 2026-12-13.
 
 Milníky: **M1a rozpracováno** (zbývá živá zkouška `apssh exec` s heslem a celý průběh programem `apssh` mezi dvěma stroji
