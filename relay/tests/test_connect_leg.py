@@ -99,6 +99,10 @@ async def test_target_role_and_offline(relay):
     # notebook ma roli client: na nej se pripojit nelze
     await pc.do("connect", laptop.identity.device_id, "ssh")
     assert (await pc.wait("operation_failed"))["error_code"] == "not_allowed"
+    # zpravy a domluva prime cesty se na zarizeni s roli client dostanou
+    for application in ("chat", "direct"):
+        await pc.do("connect", laptop.identity.device_id, application)
+        assert (await pc.wait("connect_accepted"))["session_id"]
     # sam na sebe a cizi zarizeni odmitne uz automat zarizeni (pred odeslanim); kdyby zprava prisla,
     # odmitne ji jadro relay (invalid / not_allowed) - pokryto testy knihovny, relay je neopakuje
     for target in (pc.identity.device_id, bytes(32)):

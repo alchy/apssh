@@ -14,13 +14,17 @@ import secrets
 
 from .context import RelayContext
 
+# Na zarizeni s roli `client` se nikdo nepripojuje (shell, soubory); vyjimkou jsou zpravy mezi
+# vlastnimi zarizenimi a pomocna relace, ktera pro ne domlouva primou cestu.
+CLIENT_APPLICATIONS = frozenset({"chat", "direct"})
+
 
 async def open_session(ctx: RelayContext, session, command) -> dict:
     target_id, application = command["target_device_id"], command["application"]
     user_id = command["user_id"]
     now = ctx.clock.now()
     target_record = await ctx.store.get_device(target_id)
-    if target_record.get("device_info", {}).get("role") == "client":
+    if target_record.get("device_info", {}).get("role") == "client" and application not in CLIENT_APPLICATIONS:
         return ctx.core.result("not_allowed")
     target = ctx.hub.get(target_id)
     if (target is None or target.closed or target.user_id != user_id

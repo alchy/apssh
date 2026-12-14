@@ -236,7 +236,8 @@ podruhé.
     a vstup);
   - **obojí** (výchozí pro počítač).
   Role je v `apssh.device.json` (`role`: `client` · `server` · `both`) a zařízení ji hlásí relay
-  v `hello`; příchozí spojení relay předá jen zařízení s rolí `server` nebo `both`. apssh běží
+  v `hello`; příchozí spojení relay předá jen zařízení s rolí `server` nebo `both`
+  (výjimka: aplikace `chat` a její pomocná relace `direct` mezi vlastními zařízeními). apssh běží
   **jen v přihlášené relaci uživatele** (B4). Jedno řídicí spojení na zařízení, jedna identita,
   jedna registrace.
 - Relace končí v nativním shellu (zsh / PowerShell). Platformy: macOS 26, Windows 11; **Linux v terminálovém
