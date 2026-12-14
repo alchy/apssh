@@ -51,6 +51,8 @@ Command line (the relay name is on the page you downloaded from):
   Command on another device of the account:
   {program} listen --allow-exec                    on the target
   {program} exec <device-name> -- hostname         on the caller
+  {program} shell <device-name>                    interactive terminal, like ssh
+      End it with exit, or type ~. at the start of a line.
       At start listen asks for an access password of your choice (at least
       6 characters). It is not your system password or PIN and it is kept
       only in memory.
