@@ -162,8 +162,8 @@ s nimi.
 
 **Dohodnuto, zatím nenaprogramováno – cesty k relay v mapě:**
 - Nová aplikace `route` v `connect` (vedle `apssh`), uvnitř apssh obalu jedno CBOR sdělení; relay se nemění, přístupové heslo se nevyžaduje (v rámci účtu jsou údaje otevřené).
-- Symetrická výměna: obě strany pošlou stejnou zprávu se svými skoky (ttl, adresa 4/16 B nebo chybí, rtt). Vyvolá ji počítač s otevřeným GUI jednou za X minut (návrh 5) se všemi online zařízeními, pokud nemá mladší údaje; posílá se poslední hotové měření.
-- Měří se systémovým voláním (ne příkazem), dotaz bez parametrů, přísné CBOR, nejvýš 30 skoků. Jména dohledává zobrazující počítač a do stránky je vkládá jen jako text.
+- Co nejméně logiky: žádný dotaz. Každý běžící apssh po X minutách (návrh 5) změří svou cestu a s každým online zařízením otevře spojení `route`; obě strany pošlou stejnou zprávu se svými skoky (ttl, adresa 4/16 B nebo chybí, rtt), přijmou jednu, zkontrolují, uloží a zavřou. Příchozí zpráva nic nespouští.
+- Měří se systémovým voláním (ne příkazem), přísné deterministické CBOR, nejvýš 30 skoků. Jména dohledává zobrazující počítač a do stránky je vkládá jen jako text.
 - Graf přenosu počítá veškerý provoz, tedy i `route`. Účet má mít méně než 5 počítačů.
 
 **Stav 2026-12-14:** okno aplikace je přímo v programu `apssh` (`apssh gui`, komponenta knihovny `apssh_local_ui`; služba v Pythonu `app/` je nahrazená, zůstává jako předloha); texty programu, okna, stránky a návodu jsou ve výchozím stavu anglicky, čeština volbou. Bezpečnostní revize knihovny (control, local_ui, secure, ssh, access, osauth) našla 10 nálezů, všechny opraveny; Windows i Linux 154/154; knihovna `77d5aa7` je v `main`, balíčky nasazené na zkušebním relay. Tabulka výše popisuje stav z 2026-12-13.
