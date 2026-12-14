@@ -43,6 +43,9 @@ DEFAULTS: dict[str, object] = {
     "public_host": "relay.example.org",
     "listen": "0.0.0.0:23101",
     "console.listen": "0.0.0.0:23100",
+    # STUN (UDP) pro prostup NATem: adresa, na ktere relay odpovida; "" = vypnuto. Ven vede jen,
+    # kdyz ho spousteci skript kontejneru zverejni.
+    "stun.listen": "0.0.0.0:3478",
     "console.secure_cookie": False,
     "console.session_minutes": 60,
     "minimum_client_version": "",

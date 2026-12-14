@@ -165,7 +165,7 @@ podruhé.
     písmeno pro stejný adresář všude.
   - **Neplatí:** SEG-1…4 (relay nemá úložiště vzorků ani jejich parser).
   - **Port UDP pro hole punching (M1c):** relay naslouchá na **jednom veřejném portu UDP**
-    (výchozí 443/udp, nastavitelný) jen proto, aby zařízení zjistilo svou veřejnou adresu –
+    (výchozí 3478/udp, obvyklý port STUN; rootless kontejner porty pod 1024 neotevře; nastavitelný) jen proto, aby zařízení zjistilo svou veřejnou adresu –
     odpovídá malým paketem, nic nepřeposílá. Je to **písemná odchylka od RUN-5** (publikace
     mimo `127.0.0.1`) a potřebuje pravidlo ve firewallu hostu.
   - **Po MVP:** media relay (UDP, přeposílání) – odchylka od RUN-5 se rozhodne a zapíše s ním.

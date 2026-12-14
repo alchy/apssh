@@ -31,7 +31,7 @@
 FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217 AS core
 
 ARG ITHACA_LIB_REPOSITORY=https://github.com/alchy/ithaca-lib.git
-ARG ITHACA_LIB_COMMIT=a736aceff87f7146102134a062809a574b12e8fa
+ARG ITHACA_LIB_COMMIT=6a6c7f33541da0ee0827e3d41a3caeca5ae0edd9
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates libpam0g-dev \
@@ -136,7 +136,7 @@ RUN find / -xdev -perm /6000 -type f -exec chmod -s {} + 2>/dev/null || true \
  && install -d -o apssh -g apssh -m 0770 /ipc
 
 USER apssh
-EXPOSE 23101 23100
+EXPOSE 23101 23100 3478/udp
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:23101/healthz')"

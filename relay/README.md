@@ -354,3 +354,9 @@ obou `FROM` v `Containerfile.apssh-relay` (Redis obdobně).
   jen místní rejstřík.
 * Zálohy Redisu a jejich obnova.
 * Zátěžové testy přelévání nohou a limitů spojení na adresu.
+
+## STUN pro prostup NATem
+
+Relay odpovídá na UDP 3478 na dotaz STUN (RFC 8489, jen Binding) adresou odesílatele (`apssh_relay/stun.py`,
+`stun.listen`, `""` = vypnuto). Spouštěcí skript port zveřejňuje na `0.0.0.0` (`APSSH_RELAY_STUN_PUBLISH`,
+prázdné = nezveřejnit) – to je odchylka od publikace jen na `127.0.0.1`; hostitel musí port povolit ve firewallu.

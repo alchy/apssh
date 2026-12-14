@@ -19,6 +19,8 @@ IPC="${APSSH_RELAY_IPC:-$HOME_DIR/ipc}"
 LOG_DIR="${APSSH_RELAY_LOG:-$HOME_DIR/logs}"
 BIND="${APSSH_RELAY_BIND:-127.0.0.1}"
 RELAY_PORT="${APSSH_RELAY_PORT:-23101}"
+# STUN (UDP) pro prostup NATem musi byt dostupny zvenku (odchylka od publikace na 127.0.0.1); "" = nezverejnit.
+STUN_PUBLISH="${APSSH_RELAY_STUN_PUBLISH-0.0.0.0:3478}"
 CONSOLE_PORT="${APSSH_RELAY_CONSOLE_PORT:-23100}"
 CGROUP_MANAGER="${APSSH_RELAY_CGROUP_MANAGER:-cgroupfs}"
 FOREGROUND=0
@@ -90,6 +92,8 @@ set -- \
     --security-opt no-new-privileges \
     --read-only \
     --tmpfs /tmp:rw,noexec,nosuid,size=16m
+
+[ -z "$STUN_PUBLISH" ] || set -- "$@" --publish "$STUN_PUBLISH:3478/udp"
 
 [ "$FOREGROUND" -eq 1 ] || set -- "$@" --detach
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import redis.asyncio as redis_asyncio
 from aiohttp import web
 
-from . import control, downloads, expiry, home_page, leg, public_api, registration_page
+from . import control, downloads, expiry, home_page, leg, public_api, registration_page, stun
 from .admin_console import create_console_app
 from .clock import Clock
 from .config import RelayConfig
@@ -103,6 +103,10 @@ async def serve(config: RelayConfig) -> None:
         await web.TCPSite(runner, host, port).start()
         runners.append(runner)
 
+    stun_transport = None
+    if config["stun.listen"]:
+        stun_transport = await stun.start(*_host_port(str(config["stun.listen"])))
+
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sign in (signal.SIGTERM, signal.SIGINT):
@@ -113,6 +117,8 @@ async def serve(config: RelayConfig) -> None:
         await stop.wait()
     finally:
         sweeper.cancel()
+        if stun_transport is not None:
+            stun_transport.close()
         sessions = list(ctx.hub.connections)
         for session in sessions:
             session.post_close("shutdown")
