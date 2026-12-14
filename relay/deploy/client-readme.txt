@@ -51,11 +51,16 @@ Command line (the relay name is on the page you downloaded from):
   Command on another device of the account:
   {program} listen --allow-exec                    on the target
   {program} exec <device-name> -- hostname         on the caller
+      At start listen asks for an access password of your choice (at least
+      6 characters). It is not your system password or PIN and it is kept
+      only in memory.
       WARNING: --allow-exec lets the other devices of your account run
       commands on this computer under the account running listen - after
-      entering the password of that OS account. The permission lasts while
-      listen runs (or until exec --end-access). Without --allow-exec listen
-      refuses remote commands.
+      entering that access password. The permission lasts while listen runs
+      (or until exec --end-access). Without --allow-exec listen refuses
+      remote commands.
+      "apssh gui" asks for the same kind of password in the terminal at start;
+      the web page asks for it too.
 
   {program} --help lists all commands.
 

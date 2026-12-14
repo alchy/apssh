@@ -73,7 +73,7 @@
   "home.guide": "Základní návod",
   "home.step_unpack": "Rozbalit a vyzkoušet",
   "home.step_gui": "Okno v prohlížeči (gui)",
-  "home.step_gui_text": "Program má vlastní okno: spustí místní službu na 127.0.0.1 a otevře prohlížeč. Kroky níže jdou udělat v něm, nebo na příkazové řádce (česky s volbou --lang cs). Konec klávesami Ctrl+C; odkaz nese token sezení, nesdílej ho.",
+  "home.step_gui_text": "Program má vlastní okno: spustí místní službu na 127.0.0.1 a otevře prohlížeč. Kroky níže jdou udělat v něm, nebo na příkazové řádce (česky s volbou --lang cs). Konec klávesami Ctrl+C; odkaz nese token sezení, nesdílej ho. Po startu se v terminálu zeptá na přístupové heslo, které si zvolíte (ne heslo ani PIN do systému); chce ho stránka i vaše další zařízení.",
   "home.step_register": "První zařízení: založení účtu (register)",
   "home.step_register_text": "Na prvním počítači založte účet. Jméno relay a zařízení se uloží do profilu, příště je není třeba zadávat.",
   "home.step_register_after": "Relay pošle e-mail s odkazem. Na stránce z odkazu porovnejte kód s kódem v programu a potvrďte; pak naskenujte QR kód autentikátorem v telefonu a šestimístný kód z telefonu zadejte do programu (do 5 minut).",
@@ -105,8 +105,8 @@
   "home.license": "Program obsahuje zakompilovanou knihovnu libssh (LGPL-2.1); můžete si ho sestavit s vlastní verzí libssh ze zdrojů na commitu",
   "home.license_tail": " – postup a texty licencí jsou v README.txt a ve složce licenses/ v balíčku.",
   "home.step_exec": "Příkaz na jiném zařízení (listen --allow-exec + exec)",
-  "home.step_exec_text": "Na cíli spusťte příjem s povolenými příkazy, z druhého zařízení příkaz pošlete. Cíl při prvním příkazu chce heslo účtu OS, pod kterým na něm běží listen.",
+  "home.step_exec_text": "Na cíli spusťte příjem s povolenými příkazy, z druhého zařízení příkaz pošlete. listen se nejdřív zeptá na přístupové heslo, které si zvolíte (ne heslo ani PIN do systému); volající ho zadá u prvního příkazu.",
   "home.target": "cíl",
   "home.exec_warning_lead": "Pozor:",
-  "home.exec_warning": "--allow-exec povoluje ostatním zařízením vašeho účtu spouštět na tomto počítači příkazy pod účtem, pod kterým běží listen – po zadání hesla tohoto účtu. Povolení platí, dokud listen běží (nebo do exec --end-access). Bez --allow-exec listen vzdálené příkazy odmítne."
+  "home.exec_warning": "--allow-exec povoluje ostatním zařízením vašeho účtu spouštět na tomto počítači příkazy pod účtem, pod kterým běží listen – po zadání přístupového hesla, které jste zvolili. Povolení platí, dokud listen běží (nebo do exec --end-access). Bez --allow-exec listen vzdálené příkazy odmítne."
 }

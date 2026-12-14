@@ -73,7 +73,7 @@
   "home.guide": "Quick guide",
   "home.step_unpack": "Unpack and try",
   "home.step_gui": "The window in the browser (gui)",
-  "home.step_gui_text": "The program has a window of its own: it starts a local service on 127.0.0.1 and opens your browser. The steps below can be done there, or on the command line. Quit with Ctrl+C; the link carries a session token, do not share it.",
+  "home.step_gui_text": "The program has a window of its own: it starts a local service on 127.0.0.1 and opens your browser. The steps below can be done there, or on the command line. At start it asks in the terminal for an access password of your choice (not your system password or PIN); the page and your other devices ask for it. Quit with Ctrl+C.",
   "home.step_register": "First device: create the account (register)",
   "home.step_register_text": "Create the account on the first computer. The relay and device name are saved in the profile; next time they are not needed.",
   "home.step_register_after": "The relay sends an e-mail with a link. On the linked page compare the code with the one in the program and confirm; then scan the QR code with the authenticator on your phone and enter the six-digit code in the program (within 5 minutes).",
@@ -105,8 +105,8 @@
   "home.license": "The program contains libssh compiled in (LGPL-2.1); you can build it with your own libssh version from the sources at commit",
   "home.license_tail": " – the procedure and licence texts are in README.txt and the licenses/ folder in the package.",
   "home.step_exec": "Command on another device (listen --allow-exec + exec)",
-  "home.step_exec_text": "Start listening with commands allowed on the target and send a command from the other device. On the first command the target asks for the password of the OS account running listen.",
+  "home.step_exec_text": "Start listening with commands allowed on the target and send a command from the other device. listen first asks you to choose an access password (not your system password or PIN); the caller enters it on the first command.",
   "home.target": "target",
   "home.exec_warning_lead": "Warning:",
-  "home.exec_warning": "--allow-exec lets the other devices of your account run commands on this computer under the account running listen – after entering that account's password. The permission lasts while listen runs (or until exec --end-access). Without --allow-exec listen refuses remote commands."
+  "home.exec_warning": "--allow-exec lets the other devices of your account run commands on this computer under the account running listen – after entering the access password you chose. The permission lasts while listen runs (or until exec --end-access). Without --allow-exec listen refuses remote commands."
 }
