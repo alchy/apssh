@@ -57,7 +57,7 @@ footer { text-align: center; margin: 1.5rem 0 2rem; }
 {% set lin = linux.file if linux else "apssh-<" ~ t("home.version_word") ~ ">-linux-x86_64.tar.gz" %}
 {% set lin_dir = linux.folder if linux else "apssh-<" ~ t("home.version_word") ~ ">-linux-x86_64" %}
 <div class="card">
-  <p class="eyebrow">apssh relay · {{ host }}</p>
+  <p class="eyebrow">apssh relay · {{ host }} · {% if lang == "cs" %}<a href="/">English</a>{% else %}<a href="/?lang=cs">Česky</a>{% endif %}</p>
   <h1>{{ t("home.title") }}</h1>
   <p>{{ t("home.intro") }}</p>
   <p class="muted">{{ t("home.intro_relay") }}</p>
@@ -117,6 +117,14 @@ cd .\{{ win_dir }}
         <div><p class="label">shell (Linux)</p><pre>tar xzf {{ lin }}
 cd {{ lin_dir }}
 ./apssh status</pre></div>
+      </div>
+    </li>
+    <li>
+      <h3>{{ t("home.step_gui") }}</h3>
+      <p>{{ t("home.step_gui_text") }}</p>
+      <div class="pair">
+        <div><p class="label">PowerShell</p><pre>.\apssh.exe gui</pre></div>
+        <div><p class="label">shell</p><pre>./apssh gui</pre></div>
       </div>
     </li>
     <li>

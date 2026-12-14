@@ -1,71 +1,82 @@
-apssh {version} pro {system}
+apssh {version} for {system}
 =================================
 
-apssh spojí dvě vaše zařízení přes relay. Relay vidí jen šifrovaná data:
-důvěru mezi zařízeními nesou klíče zařízení a seznam zařízení podepsaný
-klíčem účtu, ne relay.
+apssh connects two of your devices through a relay. The relay sees only
+encrypted data: trust between the devices rests on device keys and on the
+device list signed by your account key, not on the relay.
 
-Sestaveno ze zdrojů knihovny ithaca-lib, commit {commit}:
+Built from the sources of the ithaca-lib library, commit {commit}:
   https://github.com/alchy/ithaca-lib/tree/{commit}/examples/apssh
 
-Požadavky:
+Requirements:
 {requirements}
 
-POZOR – odkud program máte
-  Tento soubor jste nejspíš stáhli ze stránky relay. Relay je podle návrhu
-  apssh nedůvěryhodný, a tak mohl podvrhnout i program. Kontrolní součet
-  SHA-256 na téže stránce chrání jen proti poškození při přenosu, ne proti
-  podvrhu. Jistotu dá jen zdroj mimo relay: vlastní sestavení ze zdrojů
-  (odkaz výše), později podpis vydavatele klíčem, který na serveru neleží.
+WARNING - where this program came from
+  You probably downloaded this file from the relay's page. By design the
+  apssh relay is untrusted, so it could have replaced the program. The
+  SHA-256 checksum on that page only protects against transfer damage, not
+  against substitution. Only a source outside the relay gives certainty:
+  your own build from the sources (link above), later a publisher signature
+  made with a key that is not on the server.
 
-Základní použití (jméno relay najdete na stránce, odkud jste program stáhli):
+The window in the browser:
+  {program} gui
+      starts a local service on 127.0.0.1 and opens your browser; everything
+      below can be done there. Quit with Ctrl+C. The printed link carries a
+      session token - do not share it.
+
+Language: English by default; for Czech add --lang cs (remembered in the
+profile) or set APSSH_LANGUAGE=cs.
+
+Command line (the relay name is on the page you downloaded from):
 
   {program} status
-      profil, účet a stav spojení
+      profile, account and connection state
 
-  První zařízení – založení účtu:
-  {program} --relay <relay> --name <jméno-zařízení> register <e-mail>
-      v e-mailu otevřete odkaz, porovnejte kód, naskenujte QR kód
-      autentikátorem v telefonu a zadejte šestimístný kód
+  First device - create the account:
+  {program} --relay <relay> --name <device-name> register <e-mail>
+      open the link in the e-mail, compare the code, scan the QR code with the
+      authenticator on your phone and enter the six-digit code
 
-  Další zařízení – přidání k účtu:
-  {program} --relay <relay> --name <jméno-zařízení> device-add <e-mail>
-      a na prvním zařízení:
+  Another device - add it to the account:
+  {program} --relay <relay> --name <device-name> device-add <e-mail>
+      and on the first device:
   {program} approve
-      párovací kódy na obou zařízeních se musí shodovat
+      the pairing codes on both devices must match
 
-  Spojení mezi zařízeními (zkouška):
-  {program} listen                                 na jednom zařízení
-  {program} connect <jméno-zařízení> --size 1048576   na druhém
+  Connection between devices (test):
+  {program} listen                                 on one device
+  {program} connect <device-name> --size 1048576   on the other
 
-  Příkaz na jiném zařízení účtu:
-  {program} listen --allow-exec                    na cíli
-  {program} exec <jméno-zařízení> -- hostname      na volajícím
-      POZOR: --allow-exec povoluje ostatním zařízením vašeho účtu spouštět
-      na tomto počítači příkazy pod účtem, pod kterým běží listen – po
-      zadání hesla tohoto účtu OS. Povolení platí, dokud listen běží (nebo
-      do exec --end-access). Bez --allow-exec listen vzdálené příkazy odmítne.
+  Command on another device of the account:
+  {program} listen --allow-exec                    on the target
+  {program} exec <device-name> -- hostname         on the caller
+      WARNING: --allow-exec lets the other devices of your account run
+      commands on this computer under the account running listen - after
+      entering the password of that OS account. The permission lasts while
+      listen runs (or until exec --end-access). Without --allow-exec listen
+      refuses remote commands.
 
-  {program} bez argumentů vypíše všechny příkazy.
+  {program} --help lists all commands.
 
-Profil zařízení (klíč zařízení, účet) leží ve výchozí složce uživatele;
-jinou složku určí --profile <složka>. Jedna složka = jedno zařízení.
+The device profile (device key, account) lives in the user's default folder;
+--profile <folder> selects another one. One folder = one device.
 
-Licence
-  Program obsahuje zakompilovanou knihovnu libssh (LGPL-2.1, texty ve složce
-  licenses/libssh: COPYING, BSD, AUTHORS), dále Mbed TLS (Apache-2.0) a
-  nlohmann/json (MIT) – texty v licenses/.
-  Program si můžete sestavit s vlastní verzí libssh ze zdrojů na commitu
-  {commit}:
+Licences
+  The program contains libssh (LGPL-2.1, compiled in; texts in
+  licenses/libssh: COPYING, BSD, AUTHORS), and also Mbed TLS (Apache-2.0) and
+  nlohmann/json (MIT) - texts in licenses/.
+  You can build the program with your own version of libssh from the sources
+  at commit {commit}:
     git clone https://github.com/alchy/ithaca-lib.git
     cd ithaca-lib
     git checkout {commit}
-    (nahraďte zdroje v 3rd-party/libssh vlastní verzí libssh; seznam
-     překládaných souborů libssh je v cmake/ThirdParty.cmake)
+    (replace the sources in 3rd-party/libssh with your own libssh version; the
+     list of compiled libssh files is in cmake/ThirdParty.cmake)
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DITHACA_LIB_WITH_APSSH=ON
           -DITHACA_LIB_WITH_APSSH_SSH=ON -DITHACA_LIB_WITH_GUI=OFF
           -DITHACA_LIB_WITH_AUDIO=OFF -DITHACA_LIB_WITH_MIDI=OFF
           -DITHACA_LIB_WITH_VIEW3D=OFF -DITHACA_LIB_BUILD_TESTS=OFF
     cmake --build build --target apssh
-  Program vznikne v build/examples/apssh/. Na Linuxu je k překladu potřeba
-  hlavičky PAM (např. libpam0g-dev / pam-devel).
+  The program appears in build/examples/apssh/. On Linux the build needs the
+  PAM headers (e.g. libpam0g-dev / pam-devel).

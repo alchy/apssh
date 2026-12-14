@@ -31,7 +31,7 @@
 FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217 AS core
 
 ARG ITHACA_LIB_REPOSITORY=https://github.com/alchy/ithaca-lib.git
-ARG ITHACA_LIB_COMMIT=f16829a7e86c45bc21397095835f651dde620a19
+ARG ITHACA_LIB_COMMIT=b74d979292be889b8fcb29afeb643d6739ea930f
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates libpam0g-dev \
@@ -95,9 +95,9 @@ RUN set -eu; \
     echo "apssh: nejnovejsi pozadovana verze glibc $glibc"; \
     mkdir -p /tmp/apssh-smoke; cp "$program" /tmp/apssh-smoke/apssh; \
     /tmp/apssh-smoke/apssh --profile /tmp/apssh-smoke/profil status; \
-    /tmp/apssh-smoke/apssh --profile /tmp/apssh-smoke/profil exec nekdo -- hostname 2>/tmp/apssh-smoke/exec.txt || true; \
+    /tmp/apssh-smoke/apssh --lang en --profile /tmp/apssh-smoke/profil exec nekdo -- hostname 2>/tmp/apssh-smoke/exec.txt || true; \
     cat /tmp/apssh-smoke/exec.txt; \
-    if grep -q 'bez SSH' /tmp/apssh-smoke/exec.txt; then \
+    if grep -q 'without SSH' /tmp/apssh-smoke/exec.txt; then \
         echo "CHYBA: program apssh neumi exec (sestaven bez SSH)" >&2; exit 1; fi; \
     rm -rf /tmp/apssh-smoke; \
     python /src/package/downloads.py package --out /opt/apssh/download --program "$program" \

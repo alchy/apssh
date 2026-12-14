@@ -72,6 +72,8 @@
   "home.trust_later": "A publisher signature with a key that is not on the server will follow (see \"what is missing\").",
   "home.guide": "Quick guide",
   "home.step_unpack": "Unpack and try",
+  "home.step_gui": "The window in the browser (gui)",
+  "home.step_gui_text": "The program has a window of its own: it starts a local service on 127.0.0.1 and opens your browser. The steps below can be done there, or on the command line. Quit with Ctrl+C; the link carries a session token, do not share it.",
   "home.step_register": "First device: create the account (register)",
   "home.step_register_text": "Create the account on the first computer. The relay and device name are saved in the profile; next time they are not needed.",
   "home.step_register_after": "The relay sends an e-mail with a link. On the linked page compare the code with the one in the program and confirm; then scan the QR code with the authenticator on your phone and enter the six-digit code in the program (within 5 minutes).",

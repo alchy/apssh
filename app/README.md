@@ -1,5 +1,10 @@
 # apssh – místní služba s webovým rozhraním
 
+> **Nahrazeno příkazem `apssh gui`.** Stejné rozhraní je přímo v programu `apssh` (jeden soubor,
+> bez Pythonu); zdroj pravdy je `deps/ithaca-lib/src/apssh/local_ui/`, popis v
+> `deps/ithaca-lib/docs/api/apssh_local_ui.md`. Služba v Pythonu zde zůstává jen jako předloha.
+
+
 Jeden proces, který **drží profil zařízení a jeho spojení s relay** (jediný vlastník profilu –
 `apssh.Device` z `deps/ithaca-lib`) a nabízí rozhraní podle návrhu
 [`docs/gui/apssh-gui.html`](../docs/gui/apssh-gui.html) v prohlížeči. Aplikační vrstva je jen

@@ -72,6 +72,8 @@
   "home.trust_later": "Později přibude podpis vydavatele klíčem, který na serveru neleží (viz „co ještě chybí“).",
   "home.guide": "Základní návod",
   "home.step_unpack": "Rozbalit a vyzkoušet",
+  "home.step_gui": "Okno v prohlížeči (gui)",
+  "home.step_gui_text": "Program má vlastní okno: spustí místní službu na 127.0.0.1 a otevře prohlížeč. Kroky níže jdou udělat v něm, nebo na příkazové řádce (česky s volbou --lang cs). Konec klávesami Ctrl+C; odkaz nese token sezení, nesdílej ho.",
   "home.step_register": "První zařízení: založení účtu (register)",
   "home.step_register_text": "Na prvním počítači založte účet. Jméno relay a zařízení se uloží do profilu, příště je není třeba zadávat.",
   "home.step_register_after": "Relay pošle e-mail s odkazem. Na stránce z odkazu porovnejte kód s kódem v programu a potvrďte; pak naskenujte QR kód autentikátorem v telefonu a šestimístný kód z telefonu zadejte do programu (do 5 minut).",

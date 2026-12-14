@@ -117,7 +117,7 @@ def test_package_builds_linux_archive_and_takes_windows(tmp_path):
         readme = archive.extractfile("apssh-0.1.0-f6004a6-linux-x86_64/README.txt").read().decode()
     assert COMMIT in readme and "./apssh status" in readme and "{" not in readme
     assert "glibc 2.34" in readme and "libpam.so.0" in readme
-    assert "./apssh listen --allow-exec" in readme and "./apssh exec <jméno-zařízení> -- hostname" in readme
+    assert "./apssh listen --allow-exec" in readme and "./apssh exec <device-name> -- hostname" in readme and "./apssh gui" in readme
     assert "libssh (LGPL-2.1" in readme and f"git checkout {COMMIT}" in readme
     assert json.loads((out / "manifest.json").read_text(encoding="utf-8")) == manifest
 
@@ -163,20 +163,29 @@ def test_load_skips_bad_entries(tmp_path):
 
 # == stranka a stazeni ======================================================================
 
-async def test_home_page(site):
+@pytest.mark.parametrize("path,switch", [("/", "/?lang=cs"), ("/?lang=cs", "/")])
+async def test_home_page_safety(site, path, switch):
     client, manifest, records = site
-    response = await client.get("/", headers=proxy_headers())
+    response = await client.get(path, headers=proxy_headers())
     assert response.status == 200
     assert response.headers["Content-Type"].startswith("text/html")
     assert "default-src 'none'" in response.headers["Content-Security-Policy"]
     text = await response.text()
     assert "<script" not in text and "http://" not in text
     for url in re.findall(r'(?:src|href)="([^"]+)"', text):
-        assert url.startswith(("/download/", "https://github.com/")), url
+        assert url == switch or url.startswith(("/download/", "https://github.com/")), url
     for entry in manifest["files"]:
         assert f'href="/download/{entry["file"]}"' in text
-        groups = " ".join(entry["sha256"][i:i + 8] for i in range(0, 64, 8))
-        assert groups in text
+        assert " ".join(entry["sha256"][i:i + 8] for i in range(0, 64, 8)) in text
+    assert records == []            # katalog pro stranku udalost nema
+
+
+async def test_home_page(site):
+    client, _, _ = site
+    response = await client.get("/?lang=cs", headers=proxy_headers())
+    assert response.status == 200
+    text = await response.text()
+    assert ".\\apssh.exe gui" in text and "./apssh gui" in text
     assert f".\\apssh.exe --relay {HOST} --name pracovna register &lt;e-mail&gt;" in text
     assert f"./apssh --relay {HOST} --name notebook device-add &lt;e-mail&gt;" in text
     assert "./apssh approve" in text and ".\\apssh.exe listen" in text
@@ -188,12 +197,11 @@ async def test_home_page(site):
     assert "chrání jen proti poškození při přenosu, ne proti podvrhu" in text
     assert "TODO / co ještě chybí" in text and "ssh-keygen -Y verify" in text
     assert f"https://github.com/alchy/ithaca-lib/tree/{COMMIT}/examples/apssh" in text
-    assert records == []            # katalog pro stranku udalost nema
 
 
 async def test_home_page_english(site):
     client, _, _ = site
-    response = await client.get("/", headers={**proxy_headers(), "Accept-Language": "en-US,en;q=0.9"})
+    response = await client.get("/", headers={**proxy_headers(), "Accept-Language": "cs-CZ,cs;q=0.9"})
     text = await response.text()
     assert 'lang="en"' in text and "TODO / what is still missing" in text
 
@@ -258,7 +266,7 @@ async def test_home_page_limit(site):
 async def test_without_downloads(tmp_path):
     client, _ = await _client(tmp_path / "neni")
     try:
-        response = await client.get("/", headers=proxy_headers())
+        response = await client.get("/?lang=cs", headers=proxy_headers())
         assert response.status == 200
         text = await response.text()
         assert "Sestavení programu není u tohoto relay k dispozici" in text

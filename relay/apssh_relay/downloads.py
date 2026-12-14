@@ -172,9 +172,9 @@ def readme_text(template: str, *, version: str, system_label: str, commit: str, 
 
 
 def linux_requirements(glibc: str) -> str:
-    return (f"Linux s glibc {glibc} nebo novější a se systémovou knihovnou PAM\n"
-            "(libpam.so.0 – v běžných distribucích je; ověřuje heslo účtu u exec).\n"
-            "libstdc++, libgcc a libssh jsou v programu zakompilované.")
+    return (f"Linux with glibc {glibc} or newer and the system PAM library\n"
+            "(libpam.so.0 - present in common distributions; it checks the account password for exec).\n"
+            "libstdc++, libgcc and libssh are compiled into the program.")
 
 
 def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes, mode: int, mtime: int) -> None:

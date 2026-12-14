@@ -42,12 +42,16 @@ def _security_headers(response: web.StreamResponse) -> None:
     response.headers["X-Frame-Options"] = "DENY"
 
 
+def _language(request: web.Request) -> str:
+    """Vychozi je anglictina (stejne jako program a jeho okno); cestina jen volbou v odkazu."""
+    return "cs" if request.query.get("lang") == "cs" else "en"
+
+
 async def _throttled(ctx: RelayContext, request: web.Request, limit: limits.Limit) -> web.Response | None:
     retry_after = await limits.hit(ctx.redis, limit, limit_subject(request[CLIENT_ADDRESS]), ctx.clock.now())
     if retry_after is None:
         return None
-    language = pages.language_from_header(request.headers.get("Accept-Language"))
-    response = web.Response(text=pages.translate(language, "home.throttled"), status=429,
+    response = web.Response(text=pages.translate(_language(request), "home.throttled"), status=429,
                             headers={"Retry-After": str(retry_after)})
     _security_headers(response)
     return response
@@ -92,7 +96,7 @@ async def home(request: web.Request) -> web.Response:
     windows = next((item for item in files if item["windows"]), None)
     linux = next((item for item in files if not item["windows"]), None)
     commit = available.library_commit
-    language = pages.language_from_header(request.headers.get("Accept-Language"))
+    language = _language(request)
     text = pages.render(
         "home.html", language,
         host=str(ctx.config["public_host"]), files=files, windows=windows, linux=linux,

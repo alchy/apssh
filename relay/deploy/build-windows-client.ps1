@@ -70,7 +70,10 @@ function Get-ContainerArg($name) {
 }
 
 function Get-Sha256($path) {
-    return (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
+    # Bez Get-FileHash: z prostredi PowerShellu 7 se jeho modul ve Windows PowerShellu nenacte.
+    $stream = [IO.File]::OpenRead((Resolve-Path -LiteralPath $path).ProviderPath)
+    try { $hash = [Security.Cryptography.SHA256]::Create().ComputeHash($stream) } finally { $stream.Dispose() }
+    return ([BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
 }
 
 # --- 1. commit knihovny z Containerfile ------------------------------------------------------
@@ -152,9 +155,9 @@ $status = $LASTEXITCODE
 $out | ForEach-Object { Write-Host "  | $_" }
 if ($status -ne 0) { Fail "apssh.exe status skoncil kodem $status" }
 # exec bez uctu skonci chybou (255), ale nesmi to byt "sestaven bez SSH".
-$out = Invoke-Tool "`"$Exe`" --profile `"$SmokeProfile`" exec nekdo -- hostname"
+$out = Invoke-Tool "`"$Exe`" --lang en --profile `"$SmokeProfile`" exec nekdo -- hostname"
 $out | ForEach-Object { Write-Host "  | $_" }
-if (($out -join "`n") -match 'bez SSH') { Fail 'apssh.exe neumi exec (sestaven bez SSH)' }
+if (($out -join "`n") -match 'without SSH') { Fail 'apssh.exe neumi exec (sestaven bez SSH)' }
 Remove-Item -Recurse -Force $SmokeProfile
 
 # --- 6. balik do relay\dist\ ------------------------------------------------------------------
@@ -177,8 +180,8 @@ foreach ($pair in $licenses) {
 }
 # Pozadavky v README.txt (u Linuxu je doplnuje apssh_relay/downloads.py).
 # (Soubor je UTF-8 s BOM, aby Windows PowerShell 5.1 cetl text s diakritikou spravne.)
-$requirements = "Windows 10 nebo 11, x64. Nic dalšího není potřeba: běhový modul C++ a libssh`n" +
-                "jsou v programu zakompilované (jeden soubor apssh.exe)."
+$requirements = "Windows 10 or 11, x64. Nothing else is needed: the C++ runtime and libssh`n" +
+                "are compiled into the program (a single apssh.exe)."
 $text = (Get-Content -Raw -Encoding UTF8 $Readme).Replace('{version}', $Version).Replace('{system}', 'Windows x86_64')
 $text = $text.Replace('{requirements}', $requirements)
 $text = $text.Replace('{commit}', $Commit).Replace('{program}', '.\apssh.exe').Replace("`r`n", "`n").Replace("`n", "`r`n")
