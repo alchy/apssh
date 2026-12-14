@@ -160,6 +160,13 @@ s nimi.
 
 **Rozpracováno:** (1) nový vzhled GUI – jen návrh mimo repozitář, zatím nepřevedený; (2) okno terminálu v GUI nad `ClientConnection::shell` (xterm.js přibalit do programu, pozor na CSP).
 
+**Hotovo a nasazeno (knihovna ed6bd51, 2026-12-14) – proxy a přímá cesta** (nahrazuje údaje „nezačato: proxy, UDP“ v tabulce výše):
+- S7 proxy: nastavení systému i ruční (`--proxy`), PAC, ověření Negotiate/NTLM/Basic, tunel CONNECT (`docs/apssh/proxy.md`).
+- STUN na relay (UDP 3478, otevřeno ve firewallu) a zkouška průchodu NATem `apssh punch <zařízení>`.
+- Přímá cesta UDP + KCP se záložní cestou přes relay, nastavení `direct` (`docs/apssh/direct.md`).
+- Ověřeno: Windows a Linux 162/162; `punch` mezi dvěma počítači v jedné LAN. **Neověřeno:** skutečná firemní proxy, průchod mezi dvěma různými NATy (hotspot), macOS.
+- Rozpracováno: chat (návrh v `chat.html`).
+
 **Hotovo a nasazeno (a736ace) – cesty k relay v mapě:**
 - Komponenty: `ithaca/net/route.h` (měření systémovým voláním, Windows `IcmpSendEcho`, Linux ICMP soket nebo UDP s `IP_RECVERR`; macOS nepodporováno), `ithaca/apssh/device/route_share.h` (aplikace `route`, popis zprávy v `docs/protocols/apssh-messages.md`, kap. 7.1), stránka „Mapa“ v GUI, příkaz `apssh route [host]`. Relay se neměnil.
 - Domluvená pravidla: žádný dotaz (každý běžící `apssh` po 5 minutách změří cestu a obě strany si pošlou stejnou zprávu), bez přístupového hesla, nejvýš 64 skoků, jména se vkládají jen jako text, graf přenosu počítá veškerý provoz. Relay se kreslí jen tehdy, když přes něj spojení vede.
