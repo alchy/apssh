@@ -2,12 +2,12 @@
 
 Služba `LocalService` nad fasádou zařízení a stránka `apssh gui` (`apssh_page.h`: `apsshPage()`,
 `findAsset()`), za obecným místním webovým rozhraním knihovny ithaca-lib (komponenta
-`apssh_local_web`: `HttpServer`, `UiBackend`, `LocalUi`; popis ochrany a cest v
+`ap_local_web`: `HttpServer`, `UiBackend`, `LocalUi`; popis ochrany a cest v
 `deps/ithaca-lib/docs/api/ap_local_ui.md`).
 
 Cíl CMake `ithaca::apssh_local_ui` (statická knihovna v `apssh/CMakeLists.txt`, veřejně připojuje
-`apssh_local_web`). S `APSSH_WITH_SSH=ON` (výchozí) umí navíc příkazy na jiném zařízení. Vrstva L6
-nad fasádou `apssh_device` (a volitelně [`apssh_access`](apssh_access.md)).
+`ap_local_web`). S `APSSH_WITH_SSH=ON` (výchozí) umí navíc příkazy na jiném zařízení. Vrstva L6
+nad fasádou `ap_device` (a volitelně [`apssh_access`](apssh_access.md)).
 
 ## Účel
 
@@ -21,8 +21,8 @@ událostí, zkouška spojení s ozvěnou, příchozí relace s mezí 30 s, pří
 
 ## Závislosti
 
-- Komponenty `apssh_local_web`, `apssh_device`, `net`, `crypto` (náhoda, mazání tajemství),
-  `apssh_codec` / `apssh_identity` / `apssh_control` / `apssh_secure` (převody do JSON); s SSH
+- Komponenty `ap_local_web`, `ap_device`, `net`, `crypto` (náhoda, mazání tajemství),
+  `ap_codec` / `ap_identity` / `ap_control` / `ap_secure` (převody do JSON); s SSH
   `apssh_access`, `apssh_ssh`, `osauth`. JSON: vložená `nlohmann/json` (jen uvnitř zdrojů).
 - Vložení stránky: `cmake/ApsshLocalUiAssets.cmake` knihovny; generovaný zdroj
   `<sestavení>/local_ui_assets.cpp`.

@@ -172,17 +172,17 @@ a stejné heslo chce i stránka <code>gui</code>.</div>
 <h2><span class="n">6</span>Komponenty a API</h2>
 <div class="scroll"><table>
 <tr><th>Komponenta</th><th>Úloha</th><th>Stojí na</th></tr>
-<tr><td><code>apssh_ssh</code></td><td>klient a server SSH nad proudem bajtů, klíč hostitele, povolení a blokace, spouštěč příkazů a terminálu</td><td><code>apssh_secure</code>; process, osauth; libssh. O relay ani o <code>Device</code> neví.</td></tr>
-<tr><td><code>apssh_access</code></td><td><code>AccessService</code> (cíl), <code>RemoteConnection</code> / <code>exec</code> (volající), <code>AccessPassword</code></td><td><code>apssh_device</code> + <code>apssh_ssh</code></td></tr>
-<tr><td><code>apssh_local_web</code></td><td>server HTTP na 127.0.0.1 a ochrana (používá i apchat)</td><td>core, crypto, net</td></tr>
+<tr><td><code>apssh_ssh</code></td><td>klient a server SSH nad proudem bajtů, klíč hostitele, povolení a blokace, spouštěč příkazů a terminálu</td><td><code>ap_secure</code>; process, osauth; libssh. O relay ani o <code>Device</code> neví.</td></tr>
+<tr><td><code>apssh_access</code></td><td><code>AccessService</code> (cíl), <code>RemoteConnection</code> / <code>exec</code> (volající), <code>AccessPassword</code></td><td><code>ap_device</code> + <code>apssh_ssh</code></td></tr>
+<tr><td><code>ap_local_web</code></td><td>server HTTP na 127.0.0.1 a ochrana (používá i apchat)</td><td>core, crypto, net</td></tr>
 <tr><td><code>apssh_local_ui</code></td><td>služba nad zařízením (snímek, akce) a stránka</td><td><code>local_web</code>, <code>device</code>, <code>ssh</code>, <code>access</code></td></tr>
 <tr><td><code>apssh/app/main.cpp</code></td><td>sám program <code>apssh</code></td><td>vše výše</td></tr>
 </table></div>
-<p>Sestavení ze složky <code>apssh/</code> (vlastní CMake nad <code>deps/ithaca-lib</code>): <code>cmake -S apssh -B build-apssh</code>, volba <code>APSSH_WITH_SSH</code> (výchozí zapnuto). Komponenty <code>apssh_ssh</code>, <code>apssh_access</code>, <code>apssh_local_ui</code> a <code>osauth</code> jsou v aplikaci, <code>apssh_local_web</code> v knihovně. libssh (LGPL-2.1) je zakompilovaná staticky; bez volby SSH program příkazy neumí.</p>
+<p>Sestavení ze složky <code>apssh/</code> (vlastní CMake nad <code>deps/ithaca-lib</code>): <code>cmake -S apssh -B build-apssh</code>, volba <code>APSSH_WITH_SSH</code> (výchozí zapnuto). Komponenty <code>apssh_ssh</code>, <code>apssh_access</code>, <code>apssh_local_ui</code> a <code>osauth</code> jsou v aplikaci, <code>ap_local_web</code> v knihovně. libssh (LGPL-2.1) je zakompilovaná staticky; bez volby SSH program příkazy neumí.</p>
 <h3>Totéž z kódu (heslo účtu OS)</h3>
 <pre>
 # Python – cíl
-service = apssh.AccessService(device, allow_exec=True)        # výchozí je zakázáno
+service = apssh_app.AccessService(device, allow_exec=True)    # výchozí je zakázáno; device = apssh_app.Device(...)
 # u události incoming_session s application == "apssh":
 service.accept(event.session_id)
 
@@ -198,7 +198,7 @@ auto done = access::exec(*device, target_id, {.command = "hostname"}, options);
 // done.value().result.exit_status, .output, .error_output
 </pre>
 <p>C: <code>apssh_access_available</code>, <code>apssh_access_service_open / accept / revoke</code>, <code>apssh_device_exec</code>, <code>apssh_device_end_access</code>. Interaktivní shell C API ani Python nenabízejí; je jen v C++ (<code>ssh::ClientConnection::shell</code>).</p>
-<p class="mute">Po přejmenování knihovny bude SSH pod <code>ithaca::ap::ssh</code> (tabulka v <a href="ap.html#nazvy">ap.html</a>); zatím neproběhlo.</p>
+<p class="mute">Knihovna se přejmenovala na <code>ap</code> (tabulka v <a href="ap.html#nazvy">ap.html</a>); SSH zůstává v aplikaci pod <code>ithaca::apssh::ssh</code> a <code>ithaca::apssh::access</code>.</p>
 </section>
 
 <section id="relay">

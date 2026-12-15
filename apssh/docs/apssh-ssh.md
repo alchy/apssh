@@ -2,7 +2,7 @@
 
 Závazný popis toho, co teče **uvnitř relace mezi zařízeními** s aplikací `apssh` (pole `application`
 zprávy `connect`, [`ap-messages.md`](../../deps/ithaca-lib/docs/protocols/ap-messages.md)): krátká úvodní výměna a za ní běžný
-protokol SSH-2. Vše v tomto dokumentu je uvnitř apssh obalu
+protokol SSH-2. Vše v tomto dokumentu je uvnitř ap obalu
 ([`ap-protocol.md`](../../deps/ithaca-lib/docs/protocols/ap-protocol.md), kap. 5) – relay vidí jen šifrované rámce.
 Návrh a důvody: [`ap/design.md`](../../deps/ithaca-lib/docs/ap/design.md), A5 (L3). Implementace: komponenta
 [`apssh_ssh`](apssh_ssh.md).
@@ -11,7 +11,7 @@ Návrh a důvody: [`ap/design.md`](../../deps/ithaca-lib/docs/ap/design.md), A5 
 
 SSH se spoléhá na to, že klient zná klíč hostitele předem (`known_hosts`), nebo mu při prvním
 spojení uvěří. apssh žádné „uvěřit při prvním použití“ nemá: obě zařízení se už **vzájemně ověřila
-apssh obalem** (klíče zařízení z podepsaného seznamu zařízení účtu). Úvodní výměna tuto důvěru
+ap obalem** (klíče zařízení z podepsaného seznamu zařízení účtu). Úvodní výměna tuto důvěru
 přenese na SSH: cíl pošle svůj klíč hostitele ověřeným kanálem a volající pak v SSH přijme
 **jen přesně tento klíč**. Klíč hostitele SSH tak nemusí být nikde předem uložen a smí se kdykoli
 změnit.
@@ -68,7 +68,7 @@ Návratový kód: příkaz, který cíl neumí spustit, končí kódem `126` a h
 
 ## 4. Heslo a povolení
 
-- Heslo teče **jen uvnitř SSH** (které je uvnitř apssh obalu). Mimo SSH – v úvodní výměně, v řídicích
+- Heslo teče **jen uvnitř SSH** (které je uvnitř ap obalu). Mimo SSH – v úvodní výměně, v řídicích
   zprávách, v logu – se nikdy neobjeví.
 - Po prvním správném hesle má volající **zařízení** povolení: další spojení projdou metodou `none`.
   Povolení je jen v paměti cíle; končí žádostí `access-end@apssh`, odvoláním na cíli nebo koncem

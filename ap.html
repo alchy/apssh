@@ -55,7 +55,7 @@ th{color:var(--mute);font-weight:600}
   <h1>ap – šifrovaný proud bajtů mezi vlastními zařízeními</h1>
   <p><b>ap</b> (access protocol) je protokol v knihovně <code>deps/ithaca-lib</code>. Nad ním běží dvě aplikace:
   <a href="apssh.html">apssh</a> (SSH přes ap) a <a href="apchat.html">apchat</a> (chat přes ap). Sám ap o SSH ani o chatu neví.</p>
-  <p>V kódu se dnes všechno jmenuje <code>apssh_*</code> (přejmenování na <code>ap</code> zatím neproběhlo, viz kap. 0).</p>
+  <p>Vrstva protokolu se dříve jmenovala <code>apssh</code>; přejmenování na <code>ap</code> proběhlo bez zpětné kompatibility (viz kap. 0).</p>
   <nav class="toc">
     <a href="#nazvy">0 Názvy</a><a href="#co">1 Co aplikace dostane</a><a href="#vrstvy">2 Vrstvy</a><a href="#drat">3 Na drátě</a>
     <a href="#api">4 API a příklad</a><a href="#nova">5 Nová aplikace</a><a href="#bezpecnost">6 Bezpečnost a meze</a><a href="#stav">7 Stav</a>
@@ -65,18 +65,19 @@ th{color:var(--mute);font-weight:600}
 <main>
 
 <section id="nazvy">
-<h2><span class="n">0</span>Názvy: dnes a po přejmenování</h2>
-<div class="warn"><b>Přejmenování neproběhlo.</b> Všude na této plachtě jsou skutečné dnešní identifikátory. Plánované názvy jsou jen v této tabulce.</div>
+<h2><span class="n">0</span>Názvy: dříve a dnes</h2>
+<div class="warn"><b>Přejmenování proběhlo (větev <code>ap-cut</code>), bez zpětné kompatibility.</b> Všude na této plachtě jsou dnešní identifikátory. Profily, data relay (Redis) i přidaná zařízení ze starých jmen neplatí – zařízení se registrují a přidávají znovu.</div>
 <div class="scroll"><table>
-<tr><th>Co</th><th>Dnes (platí)</th><th>Po přejmenování (plán)</th></tr>
+<tr><th>Co</th><th>Dříve (apssh)</th><th>Dnes (ap)</th></tr>
 <tr><td>C++</td><td><code>ithaca::apssh</code></td><td><code>ithaca::ap</code></td></tr>
-<tr><td>SSH část v C++</td><td><code>ithaca::apssh::ssh</code>, <code>ithaca::apssh::access</code></td><td>pod <code>ithaca::ap::ssh</code></td></tr>
-<tr><td>Python</td><td><code>import apssh</code></td><td><code>from ithaca import ap</code></td></tr>
-<tr><td>C</td><td><code>apssh_device_open</code> (<code>apssh_c.h</code>)</td><td><code>ap_device_open</code> (předpona <code>ap_</code>)</td></tr>
-<tr><td>Komponenty a hlavičky</td><td><code>apssh_device</code>, <code>ithaca/apssh/…</code></td><td><code>ap_device</code>, <code>ithaca/ap/…</code></td></tr>
-<tr><td>Jména aplikací</td><td><code>apssh</code>, <code>chat</code> (program <code>apchat</code>)</td><td>beze změny</td></tr>
-<tr><td>Jména na drátě a na disku (<code>apssh/1 e2e</code>, adresy <code>/apssh/v1/…</code>, soubory profilu <code>apssh.*</code>)</td>
-<td colspan="2">beze změny, aby se přidaná zařízení nemusela přidávat znovu</td></tr>
+<tr><td>SSH část v C++</td><td colspan="2"><code>ithaca::apssh::ssh</code>, <code>ithaca::apssh::access</code> – patří aplikaci apssh (nadřazený repozitář, složka <code>apssh/</code>)</td></tr>
+<tr><td>Python</td><td><code>import apssh</code></td><td><code>from ithaca import ap</code> (aplikace apssh: balíček <code>apssh_app</code>)</td></tr>
+<tr><td>C</td><td><code>apssh_device_open</code> (<code>apssh_c.h</code>)</td><td><code>ap_device_open</code> (<code>ap_c.h</code>, předpona <code>ap_</code>, kódy <code>AP_*</code>)</td></tr>
+<tr><td>Komponenty, hlavičky, sdílená knihovna</td><td><code>apssh_device</code>, <code>ithaca/apssh/…</code>, <code>apssh.dll</code></td><td><code>ap_device</code>, <code>ithaca/ap/…</code>, <code>ap.dll</code> / <code>libap.so</code></td></tr>
+<tr><td>Jména aplikací</td><td colspan="2"><code>apssh</code>, <code>chat</code> (program <code>apchat</code>) – beze změny</td></tr>
+<tr><td>Na drátě</td><td><code>apssh/1 e2e</code>, <code>/apssh/v1/…</code>, <code>apssh-list/1</code> …, <code>X-Apssh-Proxy</code></td><td><code>ap/1 e2e</code>, <code>/ap/v1/…</code>, <code>ap-list/1</code> …, <code>X-Ap-Proxy</code></td></tr>
+<tr><td>Na disku a v logu</td><td>profil <code>apssh.*</code>, kanály <code>apssh.*</code>, realm <code>apssh</code>, proměnné <code>APSSH_&lt;KLÍČ&gt;</code></td><td>profil <code>ap.*</code>, kanály <code>ap.*</code>, realm <code>ap</code>, proměnné <code>AP_&lt;KLÍČ&gt;</code></td></tr>
+<tr><td>Relay</td><td><code>apssh-relay</code>, balíček <code>apssh_relay</code></td><td><code>ap-relay</code>, balíček <code>ap_relay</code> (účet služby na serveru se zatím jmenuje <code>apssh-relay</code>)</td></tr>
 </table></div>
 </section>
 
@@ -102,43 +103,43 @@ th{color:var(--mute);font-weight:600}
   aplikace:   <b>apssh</b> (exec, shell, gui)                 <b>apchat</b> (chat)
               apssh_ssh + apssh_access (SSH, volitelné)    vlastní protokol zpráv
                          └──────────────────┬──────────────────┘
-  <b>ap</b>                        apssh_device (fasáda)  +  apssh_c (C API) → Python
-                        apssh_profile      apssh_connection (řídicí spojení, relace)
-                        apssh_control      apssh_transport (WebSocket/TLS, proxy, UDP+KCP)
-                        apssh_identity → apssh_secure → apssh_events → apssh_codec
+  <b>ap</b>                        ap_device (fasáda)  +  ap_c (C API) → Python
+                        ap_profile      ap_connection (řídicí spojení, relace)
+                        ap_control      ap_transport (WebSocket/TLS, proxy, UDP+KCP)
+                        ap_identity → ap_secure → ap_events → ap_codec
   knihovna:             core · log · util · io · crypto · net
 </pre>
 <p>Zdroj pravdy závislostí je <code>deps/ithaca-lib/docs/layers.json</code>. Závislost vede jen dolů.</p>
 <div class="scroll"><table>
-<tr><th>Komponenta</th><th>Co dělá</th><th>Závisí na (z apssh_* a podstatné z knihovny)</th><th>Síť / disk</th></tr>
-<tr><td><code>apssh_codec</code></td><td>přísné deterministické CBOR, hex, UTF-8</td><td>core</td><td>ne</td></tr>
-<tr><td><code>apssh_events</code></td><td>deterministický log událostí</td><td>codec; core, log</td><td>ne</td></tr>
-<tr><td><code>apssh_secure</code></td><td>Noise NK a NN, rámce, otisky, obalení tajemství</td><td>codec, events; crypto</td><td>ne</td></tr>
-<tr><td><code>apssh_identity</code></td><td>seznam zařízení, podpis, pravidla přijetí</td><td>secure a níž</td><td>ne</td></tr>
-<tr><td><code>apssh_control</code></td><td>řídicí zprávy, automat zařízení i relay</td><td>identity a níž</td><td>ne</td></tr>
-<tr><td><code>apssh_transport</code></td><td>WebSocket přes TLS, proxy, UDP linka s KCP</td><td>core, crypto, net</td><td>síť</td></tr>
-<tr><td><code>apssh_connection</code></td><td><code>compat</code>, řídicí spojení, relace nad datovou nohou</td><td>control, transport a níž</td><td>síť</td></tr>
-<tr><td><code>apssh_profile</code></td><td>klíče, nastavení, účet, připnutý klíč relay, zámek</td><td>control, identity, secure, transport; io</td><td>disk</td></tr>
-<tr><td><code>apssh_device</code></td><td>fasáda <code>Device</code> a <code>Session</code>, přímá cesta, měření cesty</td><td>connection, profile a níž</td><td>síť, disk</td></tr>
-<tr><td><code>apssh_c</code></td><td>ploché C API (sdílená knihovna <code>apssh</code>)</td><td>device; volitelně ssh, access</td><td>síť, disk</td></tr>
+<tr><th>Komponenta</th><th>Co dělá</th><th>Závisí na (z ap_* a podstatné z knihovny)</th><th>Síť / disk</th></tr>
+<tr><td><code>ap_codec</code></td><td>přísné deterministické CBOR, hex, UTF-8</td><td>core</td><td>ne</td></tr>
+<tr><td><code>ap_events</code></td><td>deterministický log událostí</td><td>codec; core, log</td><td>ne</td></tr>
+<tr><td><code>ap_secure</code></td><td>Noise NK a NN, rámce, otisky, obalení tajemství</td><td>codec, events; crypto</td><td>ne</td></tr>
+<tr><td><code>ap_identity</code></td><td>seznam zařízení, podpis, pravidla přijetí</td><td>secure a níž</td><td>ne</td></tr>
+<tr><td><code>ap_control</code></td><td>řídicí zprávy, automat zařízení i relay</td><td>identity a níž</td><td>ne</td></tr>
+<tr><td><code>ap_transport</code></td><td>WebSocket přes TLS, proxy, UDP linka s KCP</td><td>core, crypto, net</td><td>síť</td></tr>
+<tr><td><code>ap_connection</code></td><td><code>compat</code>, řídicí spojení, relace nad datovou nohou</td><td>control, transport a níž</td><td>síť</td></tr>
+<tr><td><code>ap_profile</code></td><td>klíče, nastavení, účet, připnutý klíč relay, zámek</td><td>control, identity, secure, transport; io</td><td>disk</td></tr>
+<tr><td><code>ap_device</code></td><td>fasáda <code>Device</code> a <code>Session</code>, přímá cesta, měření cesty</td><td>connection, profile a níž</td><td>síť, disk</td></tr>
+<tr><td><code>ap_c</code></td><td>ploché C API (sdílená knihovna <code>ap</code>: <code>ap.dll</code> / <code>libap.so</code>)</td><td>device</td><td>síť, disk</td></tr>
 <tr><td><code>apssh_ssh</code>, <code>apssh_access</code></td><td>SSH nad relací – patří aplikaci, viz <a href="apssh.html">apssh.html</a></td><td>secure; access i device</td><td>–</td></tr>
-<tr><td><code>apssh_local_web</code></td><td>server jen na 127.0.0.1 s ochranou, pro okno aplikace (bez protokolu)</td><td>core, crypto, net</td><td>síť (smyčka)</td></tr>
+<tr><td><code>ap_local_web</code></td><td>server jen na 127.0.0.1 s ochranou, pro okno aplikace (bez protokolu)</td><td>core, crypto, net</td><td>síť (smyčka)</td></tr>
 </table></div>
-<p>Sestavení: <code>ITHACA_LIB_WITH_APSSH=ON</code>. SSH v knihovně není – je v aplikaci apssh (složka <code>apssh/</code>, volba <code>APSSH_WITH_SSH</code>).</p>
+<p>Sestavení: <code>ITHACA_LIB_WITH_AP=ON</code>. SSH v knihovně není – je v aplikaci apssh (složka <code>apssh/</code>, volba <code>APSSH_WITH_SSH</code>).</p>
 </section>
 
 <section id="drat">
 <h2><span class="n">3</span>Na drátě ve zkratce</h2>
-<p>Závazný popis: <code>docs/protocols/apssh-protocol.md</code>, <code>apssh-messages.md</code>, <code>apssh-registry.md</code> (v knihovně).</p>
+<p>Závazný popis: <code>docs/protocols/ap-protocol.md</code>, <code>ap-messages.md</code>, <code>ap-registry.md</code> (v knihovně).</p>
 <pre>
   zařízení A                              relay                               zařízení B
-  GET /apssh/v1/compat  ───────────────►  verze + service_key (klíč se připne v profilu)
+  GET /ap/v1/compat  ───────────────►  verze + service_key (klíč se připne v profilu)
   WSS, obal relay: Noise_NK_25519_ChaChaPoly_SHA256, podpis zařízení, hello  ◄──────────  totéž
   connect{target_device_id, application} ►
   ◄ {session_id, session_token, leg_node}            incoming_session{…, application} ──►
-  WSS /apssh/v1/leg/&lt;uzel&gt;: první zpráva = token (32 B) ══► přelévání bajtů ◄══ totéž
+  WSS /ap/v1/leg/&lt;uzel&gt;: první zpráva = token (32 B) ══► přelévání bajtů ◄══ totéž
   ◄══════════ obal mezi zařízeními: Noise_NN_25519_ChaChaPoly_SHA256, uvnitř datové nohy ══════════►
-     prolog "apssh/1 e2e" ‖ 0x00 ‖ device_id volajícího ‖ device_id cíle
+     prolog "ap/1 e2e" ‖ 0x00 ‖ device_id volajícího ‖ device_id cíle
      1. rámec: auth_frame (podpis handshaku klíčem zařízení, signing_key, protocol_versions)
      2. rámec: list_state_frame (verze a hash seznamu; novější seznam se předá přímo)
      kontrola: protějšek je v podepsaném seznamu zařízení  →  proud aplikace
@@ -154,7 +155,7 @@ th{color:var(--mute);font-weight:600}
 <section id="api">
 <h2><span class="n">4</span>API aplikace a příklad</h2>
 <div class="scroll"><table>
-<tr><th>Krok</th><th>C++ (<code>ithaca::apssh::device::Device</code>)</th><th>Python (<code>apssh.Device</code>)</th><th>C (<code>apssh_device_*</code>)</th></tr>
+<tr><th>Krok</th><th>C++ (<code>ithaca::ap::device::Device</code>)</th><th>Python (<code>ap.Device</code>)</th><th>C (<code>ap_device_*</code>)</th></tr>
 <tr><td>profil</td><td><code>Device::open(options)</code></td><td><code>Device(profile=…)</code></td><td><code>_open</code>, <code>_free</code></td></tr>
 <tr><td>nastavení, stav</td><td><code>setSetting</code>, <code>status</code></td><td><code>set_setting</code>, <code>status</code></td><td><code>_set_setting</code>, <code>_status</code></td></tr>
 <tr><td>relay</td><td><code>connect</code>, <code>waitConnected</code>, <code>disconnect</code></td><td><code>connect</code>, <code>wait_connected</code></td><td><code>_connect</code>, <code>_wait_connected</code></td></tr>
@@ -162,18 +163,19 @@ th{color:var(--mute);font-weight:600}
 <tr><td>registrace</td><td><code>registerAccount</code>, <code>completeRegistration</code></td><td><code>register_account</code>, <code>complete_registration</code></td><td><code>_register_account</code>, <code>_complete_registration</code></td></tr>
 <tr><td>přidání</td><td><code>requestDeviceAdd</code>, <code>confirmDeviceAdd</code>, <code>confirmPairingCode</code>; schvalující <code>approveDeviceAdd</code></td><td><code>request_device_add</code>, <code>confirm_device_add</code>, <code>confirm_pairing_code</code>, <code>approve_device_add</code></td><td>stejná jména s <code>_</code></td></tr>
 <tr><td>zařízení</td><td><code>devices</code>, <code>rename</code>, <code>revoke</code></td><td><code>devices</code>, <code>rename</code>, <code>revoke</code></td><td><code>_devices</code>, <code>_rename</code>, <code>_revoke</code></td></tr>
-<tr><td>relace</td><td><code>connectTo</code>, <code>acceptIncoming</code>, <code>rejectIncoming</code>; <code>Session::waitOpen / send / receive / path / close</code></td><td><code>connect_to</code>, <code>accept_incoming</code>, <code>reject_incoming</code>; <code>Session</code></td><td><code>_connect_to</code>, <code>_accept_incoming</code>, <code>apssh_device_session_*</code></td></tr>
+<tr><td>relace</td><td><code>connectTo</code>, <code>acceptIncoming</code>, <code>rejectIncoming</code>; <code>Session::waitOpen / send / receive / path / close</code></td><td><code>connect_to</code>, <code>accept_incoming</code>, <code>reject_incoming</code>; <code>Session</code></td><td><code>_connect_to</code>, <code>_accept_incoming</code>, <code>ap_device_session_*</code></td></tr>
 </table></div>
-<p>Chyby jsou hodnotou (<code>Result&lt;T&gt;</code>, <code>Status</code>), v C kód <code>APSSH_*</code> a text <code>apssh_last_error</code>, v Pythonu výjimka <code>ApsshError</code>.</p>
+<p>Chyby jsou hodnotou (<code>Result&lt;T&gt;</code>, <code>Status</code>), v C kód <code>AP_*</code> a text <code>ap_last_error</code>, v Pythonu výjimka <code>ApError</code>.</p>
 
 <h3>Příklad: aplikace „pozdrav“ (volající a cíl)</h3>
 <p>Předpoklad: profil už má účet a relay (<code>apssh --profile &lt;složka&gt; --relay relay.example.org register &lt;e-mail&gt;</code> nebo <code>device-add</code>).
-Volání odpovídají hlavičkám <code>device.h</code>, <code>apssh_c.h</code> a <code>device.py</code>; C a C++ prošly syntaktickou kontrolou překladačem, <span class="maybe">proti relay se příklady nespouštěly</span>.</p>
+Volání odpovídají hlavičkám <code>device.h</code>, <code>ap_c.h</code> a <code>device.py</code>; C a C++ prošly syntaktickou kontrolou překladačem, <span class="maybe">proti relay se příklady nespouštěly</span>.</p>
 <pre>
 # Python:  python pozdrav.py &lt;profil&gt; [jméno cíle]
-import sys, apssh
+import sys
+from ithaca import ap
 
-me = apssh.Device(profile=sys.argv[1])
+me = ap.Device(profile=sys.argv[1])
 me.connect()
 me.wait_connected(20000)
 
@@ -203,9 +205,9 @@ else:                                                   # cíl: vrací, co přij
                     break
 </pre>
 <pre>
-// C++: totéž, strana volajícího (cíl ithaca::apssh_device)
-#include &lt;ithaca/apssh/device/device.h&gt;
-namespace device = ithaca::apssh::device;
+// C++: totéž, strana volajícího (cíl ithaca::ap_device)
+#include &lt;ithaca/ap/device/device.h&gt;
+namespace device = ithaca::ap::device;
 
 auto opened = device::Device::open({.directory = profile});
 if (!opened.ok()) return 1;
@@ -225,22 +227,22 @@ for (const auto& record : me.devices()) {
 //        if (const auto* in = std::get_if&lt;device::IncomingSession&gt;(&amp;e)) me.acceptIncoming(in->session_id);
 </pre>
 <pre>
-/* C: volající (sdílená knihovna apssh) */
-apssh_device* device = NULL;
-apssh_device_session* session = NULL;
-apssh_buffer info = {0, 0}, data = {0, 0};
+/* C: volající (sdílená knihovna ap) */
+ap_device* device = NULL;
+ap_device_session* session = NULL;
+ap_buffer info = {0, 0}, data = {0, 0};
 const char* options = "{\"profile\":\"profil\"}";
-int ok = apssh_device_open((const uint8_t*)options, strlen(options), &amp;device) == APSSH_OK
-      && apssh_device_connect(device) == APSSH_OK
-      && apssh_device_wait_connected(device, 20000) == APSSH_OK
-      && apssh_device_connect_to(device, peer_id, 32, "pozdrav", 30000, &amp;session) == APSSH_OK
-      && apssh_device_session_wait_open(session, 30000) == APSSH_OK
-      && apssh_device_session_send(session, (const uint8_t*)"ahoj", 4) == APSSH_OK
-      && apssh_device_session_receive(session, 10000, &amp;info, &amp;data) == APSSH_OK;
-apssh_buffer_free(&amp;info);
-apssh_buffer_free(&amp;data);
-apssh_device_session_free(session);
-apssh_device_free(device);
+int ok = ap_device_open((const uint8_t*)options, strlen(options), &amp;device) == AP_OK
+      && ap_device_connect(device) == AP_OK
+      && ap_device_wait_connected(device, 20000) == AP_OK
+      && ap_device_connect_to(device, peer_id, 32, "pozdrav", 30000, &amp;session) == AP_OK
+      && ap_device_session_wait_open(session, 30000) == AP_OK
+      && ap_device_session_send(session, (const uint8_t*)"ahoj", 4) == AP_OK
+      && ap_device_session_receive(session, 10000, &amp;info, &amp;data) == AP_OK;
+ap_buffer_free(&amp;info);
+ap_buffer_free(&amp;data);
+ap_device_session_free(session);
+ap_device_free(device);
 </pre>
 </section>
 
@@ -257,14 +259,15 @@ apssh_device_free(device);
 <div class="scroll"><table>
 <tr><th>Volba</th><th>Význam</th></tr>
 <tr><td><code>role</code> (nastavení: <code>client</code> | <code>server</code> | <code>both</code>, výchozí <code>both</code>)</td><td>Zařízení s rolí <code>client</code> příchozí relace odmítá.</td></tr>
-<tr><td><code>Device::Options::client_role_applications</code></td><td>Které aplikace přece jen přijme zařízení s rolí <code>client</code> (výchozí žádné; neprázdný seznam přidá <code>direct</code>). V C API klíč ve volbách <code>apssh_device_open</code>; konstruktor Pythonu <code>apssh.Device</code> ho zatím nenabízí.</td></tr>
-<tr><td><code>direct</code>, <code>proxy</code>, <code>name</code>, <code>device_class</code>, <code>relay</code>, <code>realm</code>, <code>log.level</code>, <code>language</code></td><td><code>setSetting</code>; lze přepsat proměnnou <code>APSSH_&lt;KLÍČ&gt;</code>. Kromě <code>log.level</code>, <code>language</code> a <code>proxy</code> jen bez spojení.</td></tr>
+<tr><td><code>Device::Options::client_role_applications</code></td><td>Které aplikace přece jen přijme zařízení s rolí <code>client</code> (výchozí žádné; neprázdný seznam přidá <code>direct</code>). V C API klíč ve volbách <code>ap_device_open</code>; v Pythonu parametr <code>ap.Device(client_role_applications=...)</code>.</td></tr>
+<tr><td><code>direct</code>, <code>proxy</code>, <code>name</code>, <code>device_class</code>, <code>relay</code>, <code>realm</code>, <code>log.level</code>, <code>language</code></td><td><code>setSetting</code>; lze přepsat proměnnou <code>AP_&lt;KLÍČ&gt;</code>. Kromě <code>log.level</code>, <code>language</code> a <code>proxy</code> jen bez spojení.</td></tr>
 <tr><td><code>transport</code>, <code>reconnect</code>, <code>logger</code>, <code>log_to_profile</code>, <code>thread_hook</code></td><td>důvěra TLS a časové meze (testy), opakování pokusů, logování</td></tr>
 </table></div>
-<div class="warn"><b>Pozor na relay:</b> na zařízení s rolí <code>client</code> pustí relay jen aplikace <code>chat</code> a <code>direct</code>
-(<code>CLIENT_APPLICATIONS</code> v <code>relay/apssh_relay/connect.py</code>); jinou odmítne <code>not_allowed</code> bez ohledu na
-<code>client_role_applications</code>. Nová aplikace pro role <code>client</code> proto potřebuje i úpravu relay.</div>
-<p>Aplikace, která chce vlastní sdílenou knihovnu s C API, staví z cíle <code>ithaca::apssh_c</code> a rozšíření <code>apssh_c_extension.h</code> (tak to dělá apchat). Okno v prohlížeči: <code>ithaca::apssh_local_web</code>.</p>
+<div class="warn"><b>Pozor na relay:</b> na zařízení s rolí <code>client</code> pustí relay jen aplikace z konfigurace
+<code>connect.client_role_applications</code> (výchozí žádná; když seznam není prázdný, relay přidá pomocnou <code>direct</code>;
+ukázka nasazení uvádí <code>["chat"]</code>). Jinou odmítne <code>not_allowed</code> bez ohledu na
+<code>client_role_applications</code> zařízení. Nová aplikace pro roli <code>client</code> proto potřebuje i záznam v konfiguraci relay (kód relay se nemění).</div>
+<p>Aplikace, která chce vlastní sdílenou knihovnu s C API, staví z cíle <code>ithaca::ap_c</code> a rozšíření <code>ap_c_extension.h</code> (tak to dělá apchat). Okno v prohlížeči: <code>ithaca::ap_local_web</code>.</p>
 </section>
 
 <section id="bezpecnost">
@@ -300,7 +303,7 @@ apssh_device_free(device);
 <tr><td class="maybe">neověřeno</td><td>skutečná firemní HTTP proxy; přímá cesta mezi dvěma různými NATy; celý průběh programem mezi dvěma skutečnými počítači; macOS (komponenty tam nikdo nepřekládal).</td></tr>
 <tr><td class="no">nepostaveno</td><td>klíč v čipu (TPM, Secure Enclave); kontakty mezi účty (jen návrh); schránka na relay a zprávy offline; sdílená tajemství jako služba aplikacím; obnova a rotace klíče; hledání a párování v LAN; datagramy / media; kola pro <code>pip</code>; externí bezpečnostní posouzení a fuzzing.</td></tr>
 </table></div>
-<p>Pozor: <code>docs/apssh/design.md</code> a <code>docs/spec/design.md</code> popisují i cílový stav (čip, kontakty, <code>send()</code>, profily bezpečnosti, <code>apssh::Client</code>). Co na této plachtě není, ber jako nepostavené.</p>
+<p>Pozor: <code>docs/ap/design.md</code> a <code>docs/spec/design.md</code> popisují i cílový stav (čip, kontakty, <code>send()</code>, profily bezpečnosti, <code>ap::Client</code>). Co na této plachtě není, ber jako nepostavené.</p>
 </section>
 
 </main>

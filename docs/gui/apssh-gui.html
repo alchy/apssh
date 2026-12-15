@@ -260,13 +260,13 @@ const backend = {
              device_list_version: 4, config_dir: "~/.config/.ithaca-config/", version: "0.1.0" },
   devices: [
     { id: "a1", name: "workbench-tomas", device_class: "computer", online: true, role: "both", me: true,
-      os_account: "tomas", os_version: "Rocky Linux 10", apssh_version: "0.1.0", recent_addresses: ["203.0.113.10"], granted: false },
+      os_account: "tomas", os_version: "Rocky Linux 10", ap_version: "0.1.0", recent_addresses: ["203.0.113.10"], granted: false },
     { id: "b2", name: "PC-pracovna", device_class: "computer", online: true, role: "both", me: false,
-      os_account: "tomas", os_version: "Windows 11", apssh_version: "0.1.0", recent_addresses: ["198.51.100.24", "198.51.100.7"], granted: true },
+      os_account: "tomas", os_version: "Windows 11", ap_version: "0.1.0", recent_addresses: ["198.51.100.24", "198.51.100.7"], granted: true },
     { id: "c3", name: "MacBook-doma", device_class: "computer", online: true, role: "server", me: false,
-      os_account: "tomas.novak", os_version: "macOS 26", apssh_version: "0.1.0", recent_addresses: ["192.0.2.55"], granted: false },
+      os_account: "tomas.novak", os_version: "macOS 26", ap_version: "0.1.0", recent_addresses: ["192.0.2.55"], granted: false },
     { id: "d4", name: "Telefon", device_class: "phone", online: false, role: "client", me: false,
-      os_account: "", os_version: "", apssh_version: "", recent_addresses: [], granted: false }
+      os_account: "", os_version: "", ap_version: "", recent_addresses: [], granted: false }
   ],
   sessions: [],
   files: [ { name: "Dokumenty/", size: "", changed: "2026-12-10" }, { name: "zaloha.tar.zst", size: "1,8 GB", changed: "2026-12-12" },
@@ -275,7 +275,7 @@ const backend = {
   tunnels: [ { name: "web", direction: "-L", listen: "127.0.0.1:8080", destination: "127.0.0.1:3000", device: "PC-pracovna", state: "ok" },
              { name: "databáze", direction: "-L", listen: "127.0.0.1:5432", destination: "127.0.0.1:5432", device: "MacBook-doma", state: "waiting" } ],
   incoming: [ { device: "PC-pracovna", what: "terminál, tunel web", since: "09:14", path: "direct" } ],
-  log: [ '09:02:11 INFO apssh.service {"event":"control_connected","relay":"relay.example.org"}',
+  log: [ '09:02:11 INFO ap.service {"event":"control_connected","relay":"relay.example.org"}',
          '09:14:03 INFO apssh.session {"event":"session_opened","peer_device_id":"B2…","path":"direct"}' ],
   pairing_request: { name: "Notebook-novy", code: "3f9a1c0e77b2d4a8915ce0f24b6a8d13c7e55a02f1b9d6e48a30c5f7192be4d6" }
 };
@@ -349,7 +349,7 @@ function render_devices() {
     };
     row("Účet", device.os_account, !device.me);
     row("Systém", device.os_version);
-    row("apssh", device.apssh_version);
+    row("apssh", device.ap_version);
     row("Poslední adresy", device.recent_addresses.join(", "), true);
     row("Povolení", device.granted ? "heslo už zadáno" : (reachable ? "při připojení se zeptá na heslo" : ""));
     const actions = element("div", { className: "actions" });
@@ -503,7 +503,7 @@ $("add_device_button").addEventListener("click", () => {
 $("pairing_dialog").addEventListener("close", () => {
   if ($("pairing_dialog").returnValue !== "approve") return;
   backend.devices.push({ id: "e5", name: backend.pairing_request.name, device_class: "computer", online: true, role: "both", me: false,
-    os_account: "tomas", os_version: "Windows 11", apssh_version: "0.1.0", recent_addresses: [], granted: false });
+    os_account: "tomas", os_version: "Windows 11", ap_version: "0.1.0", recent_addresses: [], granted: false });
   backend.service.device_list_version += 1;
   render_devices(); render_service();
 });

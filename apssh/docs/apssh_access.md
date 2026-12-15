@@ -27,7 +27,7 @@ Nad komponentou stojí C API 1.4.0 (kapitola C API níže, nad [`ap_c`](../../de
 
 ## Závislosti
 
-- Komponenty `apssh_device`, `apssh_ssh`, `osauth`, `io` (soukromé soubory profilu), `apssh_events`.
+- Komponenty `ap_device`, `apssh_ssh`, `osauth`, `io` (soukromé soubory profilu), `ap_events`.
 - Připojení: `target_link_libraries(muj-cil PRIVATE ithaca::apssh_access)`.
 
 ## Vlákna a real-time
@@ -65,7 +65,7 @@ Nad komponentou stojí C API 1.4.0 (kapitola C API níže, nad [`ap_c`](../../de
 | `apssh.ssh_attempts.json` | počítadla špatných hesel a blokace (`AccessControl::exportState`) | jen účet vlastníka |
 
 Povolení se **neukládá** – po restartu služby chce cíl heslo znovu. Blokace restart přežije.
-Klíč hostitele není tajemství, na kterém stojí důvěra mezi zařízeními (tu nese apssh obal); jeho
+Klíč hostitele není tajemství, na kterém stojí důvěra mezi zařízeními (tu nese ap obal); jeho
 ztráta znamená jen nový klíč.
 
 ## Chyby

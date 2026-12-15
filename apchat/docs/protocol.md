@@ -252,7 +252,7 @@ objektů. Příklad: `{"type":"bye","reason":"idle"}` ↔ rámec `0016a264747970
 
 - Relay dovolí `connect` aplikace `chat` jen na zařízení v účtu volajícího; na roli `client` jen tehdy,
   když to aplikace dovolí (`Device::Options::client_role_applications`, apchat `{"chat"}`, apssh nic);
-  apssh obal ověří protějšek proti podepsanému seznamu. Služba navíc ověří, že protějšek
+  ap obal ověří protějšek proti podepsanému seznamu. Služba navíc ověří, že protějšek
   je v seznamu a není to toto zařízení; `hello` ověří `device_id`.
 - Každý rámec projde přísným dekodérem, přesnou sadou klíčů a mezemi; porušení relaci ukončí.
 - Do logu jdou jen události apchat (`apchat/include/apchat/chat_log.h`, kanál `apchat`, `chat_*`): id zařízení, počty, výčty – nikdy text zprávy, poznámka ani `conversation_id`.

@@ -13,10 +13,10 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
 
 | Co | Kde |
 |---|---|
-| **Část A – protokol** (vrstvy L0–L6 `ithaca::apssh`: síť, kryptografie, identita, služba, API pro C++ i Python; řezy R1–R8; komponenty knihovny A11) | `deps/ithaca-lib/docs/apssh/design.md` |
-| **Závazné formáty** (při rozporu se zadáním platí ony): katalog řídicích zpráv a chyb, schéma CDDL, L2 bajt po bajtu (obaly, rámce, datová noha), seznam zařízení, katalog událostí logu | `deps/ithaca-lib/docs/protocols/apssh-messages.md`, `apssh-messages.cddl`, `apssh-protocol.md`, `apssh-registry.md`, `apssh-log-events.md` |
-| API knihovny po komponentách (C++, C API, Python) | `deps/ithaca-lib/docs/api/` (`apssh_control.md`, `apssh_connection.md`, `apssh_transport.md`, `apssh_c.md`, `apssh_python.md` …) |
-| **Část S** – server `apssh-relay` (Python, access-manager, Redis, nginx, nasazení podle `CONTAINER-RULEZ`, logy, administrace); **B** – aplikace `apssh`; **C** – chat; **D** – repo, spiky, milníky; **E** – model hrozeb | `docs/spec/design.md` |
+| **Část A – protokol** (vrstvy L0–L6 `ithaca::ap`: síť, kryptografie, identita, služba, API pro C++ i Python; řezy R1–R8; komponenty knihovny A11) | `deps/ithaca-lib/docs/ap/design.md` |
+| **Závazné formáty** (při rozporu se zadáním platí ony): katalog řídicích zpráv a chyb, schéma CDDL, L2 bajt po bajtu (obaly, rámce, datová noha), seznam zařízení, katalog událostí logu | `deps/ithaca-lib/docs/protocols/ap-messages.md`, `ap-messages.cddl`, `ap-protocol.md`, `ap-registry.md`, `ap-log-events.md` |
+| API knihovny po komponentách (C++, C API, Python) | `deps/ithaca-lib/docs/api/` (`ap_control.md`, `ap_connection.md`, `ap_transport.md`, `ap_c.md`, `ap_python.md` …) |
+| **Část S** – server `ap-relay` (Python, access-manager, Redis, nginx, nasazení podle `CONTAINER-RULEZ`, logy, administrace); **B** – aplikace `apssh`; **C** – chat; **D** – repo, spiky, milníky; **E** – model hrozeb | `docs/spec/design.md` |
 | Co je **záměrně mimo MVP** (nestavět) | `docs/spec/deferred.md` |
 | Návrh v obrázcích krok za krokem (mockupy dialogů, stavy chyb) | `docs/architektura.html`, část **K · Krok za krokem** (zelené rámečky „Rozhodnuto“ = rozhodnutí uživatele); přehled stavu stavby v části 6 („Stav stavby“) |
 | Návrh GUI (okno, karty, texty) | `docs/gui/apssh-gui.html` |
@@ -42,14 +42,13 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
 
 - **Komunikace a dokumentace česky** s diakritikou; **identifikátory anglicky**, celá slova;
   komentáře v kódu česky **bez** diakritiky.
-- **Názvy polí vždy celými slovy** – CBOR, JSON, `apssh.device.json`, klíče v Redisu (`version`, ne `v`).
+- **Názvy polí vždy celými slovy** – CBOR, JSON, `ap.device.json`, klíče v Redisu (`version`, ne `v`).
 - Každý zdrojový soubor má hlavičku `@component`, `@purpose`, `@depends`; lint
   `python3 tools/codemap.py --root . --lint --layers docs/layers.json` musí být čistý; nové
   komponenty zapiš do `docs/layers.json`.
 - Vrstvy L0–L6 podle A1: závislost jen o vrstvu níž; **L2, L4 a kodeky L5 bez I/O** (sans-I/O);
   síť a vlákna jen L1 a L6; chyby hodnotou (`Result<T>`), žádné výjimky v knihovně.
-- **Python je plnohodnotné API** (A8.5): `apssh`, `apssh.server` (relay), `apssh.crypto`,
-  `apssh.testing`; logika protokolu se v Pythonu **nikdy nepíše podruhé**; testy shody C++ = Python.
+- **Python je plnohodnotné API** (A8.5): `ithaca.ap` (`ap.core`, `ap.server` pro relay, `ap.Device`); logika protokolu se v Pythonu **nikdy nepíše podruhé**; testy shody C++ = Python.
 - **macOS a Windows vždy jako jeden návrh** – stejné chování, rozdíl jen v adaptéru.
 - **Zásada E:** napadený relay nesmí nic zmoci (jen dostupnost a metadata). Každý krok proti ní
   zkontroluj.
@@ -81,7 +80,7 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
   `bye`. Relay drží jen to, co potřebuje stav sdílený mezi spojeními – úložiště, TOTP, e-mail,
   limity, doručování; dostává od knihovny typované příkazy a vrací typované výsledky. Klientský
   i serverový automat se testují proti sobě v paměti, bez sítě. Staví se v kroku L5 + C API
-  + Python; `relay/apssh_relay/core.py` (dříve `core_api.py`) se podle toho zúžil.
+  + Python; `relay/ap_relay/core.py` (dříve `core_api.py`) se podle toho zúžil.
 - **Dokumentaci `ithaca-lib` aktualizuj průběžně** (pravidlo uživatele): každá změna v knihovně
   jde spolu s úpravou `README.md`, `docs/README.md`, stránky komponenty v `docs/api/`,
   `docs/architecture.md`, `docs/layers.json`, `3rd-party/VERSIONS.md` a mapy kódu
@@ -95,7 +94,7 @@ Mac ↔ PC odkudkoli **přes relay** (443, firemní proxy):
 
 - `ithaca-lib`: L0 (`config`, `log`, `crypto` s identitou v čipu, `osauth`, systémová proxy),
   L1–L6 protokolu, C API, Python balíček a kola (macOS, Windows, Linux).
-- `apssh-relay` (Python nad `apssh.server`, Redis – jedna instance, nginx, kontejnery).
+- `ap-relay` (Python nad `ap.server`, Redis – jedna instance, nginx, kontejnery).
 - Aplikace `apssh` (GUI, role klient / server / obojí, běh jen v přihlášené relaci): registrace,
   přidání zařízení, spojení s heslem účtu OS, shell, `exec`, sftp, tunely,
   obrazovka (kodek „apssh dlaždice“), ovládání, Remote Ready, `apssh call` pro
@@ -116,12 +115,12 @@ kroku se jde **po řezech** (R1 registrace → R2 přidání zařízení → R4 
 spojí se přes relay a pustí `exec`; totéž z C++):
 
 1. **Základ:** překlad `ithaca-lib` na Windows (MSVC) a Linuxu bez GUI; volba
-   `ITHACA_LIB_WITH_APSSH`; cizí knihovny (mbedTLS, libssh, CBOR) do `3rd-party/`.
-2. **Formáty napřed:** `docs/protocols/apssh-messages.cddl`, katalog `apssh-log-events.md`
+   `ITHACA_LIB_WITH_AP` (dříve `ITHACA_LIB_WITH_APSSH`); cizí knihovny (mbedTLS, libssh, CBOR) do `3rd-party/`.
+2. **Formáty napřed:** `docs/protocols/ap-messages.cddl`, katalog `ap-log-events.md`
    a zlaté vektory (otisky, párovací kód, seznam zařízení, podpisy s kontextem, obalení).
 3. **Jádro bez I/O:** `crypto` (softwarový klíč za portem čipu) → L2 → L4 → kodeky L5; ke každé
    části hned C API a Python (cffi) a test shody se zlatými vektory.
-4. **Relay** v `apssh/relay/` nad `apssh.server` (základ access-manager, Redis, jeden uzel);
+4. **Relay** v `apssh/relay/` nad `ap.server` (základ access-manager, Redis, jeden uzel);
    zkouška celku: klient v procesu proti relay v kontejneru.
 5. **L1** (vlastní WebSocket, bez proxy) → **L6** (`Client`, registrace, přidání, spojení) →
    **L3** (SSH, heslo v keyboard-interactive, `exec`).
@@ -146,14 +145,14 @@ s nimi.
 
 | Vrstva / část | Co stojí (jméno v kódu) | Stav a kde |
 |---|---|---|
-| L0 | `crypto` (mbedTLS; softwarový klíč za portem čipu `DeviceKeys`; klient TLS `TlsClient` s ověřením úložištěm OS, vypnout nejde), `net`, `apssh_codec`, `apssh_events` (93 událostí) | hotovo, ověřeno – Windows; Linux jen jádro bez sítě; živě TLS proti relay (viz níže) · **nezačato:** identita v čipu (S11), `osauth`, systémová proxy |
-| L1 | `apssh_transport` (vlastní WebSocket přes TLS, HTTP GET, `LinkRunner`), `apssh_connection` (`fetchCompat`, `ControlConnection`, `SessionConnection`, opakování pokusů) | hotovo, ověřeno bez proxy – Windows (testy proti místnímu serveru), živě `compat` + `hello` · **hotovo, neověřeno:** datová noha knihovnou proti živému relay · **nezačato:** proxy (S7), UDP a hole punching (S8) |
-| L2 | `apssh_secure` (obal relay Noise NK, apssh obal Noise NN, rámce, výměna stavu seznamu, zavírací rámec, otisky, obalení) | hotovo, ověřeno – zlaté vektory na Windows i Linuxu, živě obal relay |
+| L0 | `crypto` (mbedTLS; softwarový klíč za portem čipu `DeviceKeys`; klient TLS `TlsClient` s ověřením úložištěm OS, vypnout nejde), `net`, `ap_codec`, `ap_events` (93 událostí) | hotovo, ověřeno – Windows; Linux jen jádro bez sítě; živě TLS proti relay (viz níže) · **nezačato:** identita v čipu (S11), `osauth`, systémová proxy |
+| L1 | `ap_transport` (vlastní WebSocket přes TLS, HTTP GET, `LinkRunner`), `ap_connection` (`fetchCompat`, `ControlConnection`, `SessionConnection`, opakování pokusů) | hotovo, ověřeno bez proxy – Windows (testy proti místnímu serveru), živě `compat` + `hello` · **hotovo, neověřeno:** datová noha knihovnou proti živému relay · **nezačato:** proxy (S7), UDP a hole punching (S8) |
+| L2 | `ap_secure` (obal relay Noise NK, ap obal Noise NN, rámce, výměna stavu seznamu, zavírací rámec, otisky, obalení) | hotovo, ověřeno – zlaté vektory na Windows i Linuxu, živě obal relay |
 | L3 | SSH (libssh nad naším kanálem), heslo OS, `exec` | hotovo, ověřeno automaticky (Windows, Linux): `osauth`, `apssh_ssh`, `apssh_access`, C API 1.4.0, `apssh exec`; libssh (LGPL-2.1, použití schváleno uživatelem) zakompilovaná staticky za volbou `ITHACA_LIB_WITH_APSSH_SSH` (výchozí OFF), jedna kopie mbedTLS; Linux 151/151 se SSH, 148/148 bez · **neověřeno:** skutečné heslo účtu (LogonUserW / PAM), macOS |
-| L4 | `apssh_identity` (seznam zařízení, pravidla přijetí) | hotovo, ověřeno – Windows, Linux |
-| L5 | `apssh_control`: `ControlClient`, `ControlServer`, `DeviceSession` | hotovo, ověřeno – Windows; Linux; relay pytest proti jádru; živě jen `hello` |
-| L6 | C API `apssh_c.h` **1.3.0** (150 funkcí), sdílená knihovna `apssh`, Python `apssh.core` / `apssh.server` (cffi) | C API, Python, fasáda `Device` s profilem na disku a program `apssh` hotovo, ověřeno (Windows; Linux) · relay nabízí na `/` stránku se stažením programu (`/download/`, nasazeno; do nginx na serveru přidány obě cesty, záloha konfigurace v `/root`); start uzlu s novým obrazem trvá ~40 s; místní služba s webovým rozhraním (`app/`, spuštění v `app/README.md`) hotovo – testy na Windows proti místnímu relay, živě jen připojení · **nezačato:** kola, asyncio API |
-| relay | `relay/apssh_relay` nad `apssh.server` (`core.py` jediný importuje `apssh`): Redis, registrace, přidání, spojení, datová noha, konzole správce, nasazení | hotovo, ověřeno – pytest (fakeredis, skutečné jádro, `test_live_tool.py`); zkušební server: rootless podman, Redis na soketu, nginx s TLS; živě `compat` a `hello` · živě ověřena pošta, registrace, přidání a spojení (`tools/live`) · jádro relay se staví bez SSH, stahovaný program (jeden soubor, s `exec`) se SSH – oba z knihovny f16829a, nasazeno; webová služba `app/` umí `exec` (14 testů) |
+| L4 | `ap_identity` (seznam zařízení, pravidla přijetí) | hotovo, ověřeno – Windows, Linux |
+| L5 | `ap_control`: `ControlClient`, `ControlServer`, `DeviceSession` | hotovo, ověřeno – Windows; Linux; relay pytest proti jádru; živě jen `hello` |
+| L6 | C API `ap_c.h` **1.3.0** (150 funkcí), sdílená knihovna `ap` (`ap.dll` / `libap.so`; aplikace apssh má vlastní `apssh` s `ap_*` + `apssh_access_*`), Python `ap.core` / `ap.server` (cffi) | C API, Python, fasáda `Device` s profilem na disku a program `apssh` hotovo, ověřeno (Windows; Linux) · relay nabízí na `/` stránku se stažením programu (`/download/`, nasazeno; do nginx na serveru přidány obě cesty, záloha konfigurace v `/root`); start uzlu s novým obrazem trvá ~40 s; místní služba s webovým rozhraním (`app/`, spuštění v `app/README.md`) hotovo – testy na Windows proti místnímu relay, živě jen připojení · **nezačato:** kola, asyncio API |
+| relay | `relay/ap_relay` nad `ap.server` (`core.py` jediný importuje `ithaca.ap`): Redis, registrace, přidání, spojení, datová noha, konzole správce, nasazení | hotovo, ověřeno – pytest (fakeredis, skutečné jádro, `test_live_tool.py`); zkušební server: rootless podman, Redis na soketu, nginx s TLS; živě `compat` a `hello` · živě ověřena pošta, registrace, přidání a spojení (`tools/live`) · jádro relay se staví bez SSH, stahovaný program (jeden soubor, s `exec`) se SSH – oba z knihovny f16829a, nasazeno; webová služba `app/` umí `exec` (14 testů) |
 | aplikace | návrh GUI | **nezačato:** okno, služba na pozadí, most, Remote Ready |
 
 **Nasazeno f80056b:** `apssh gui` chce při startu v terminálu přístupové heslo (stejné pro stránku a pro příkazy z jiných zařízení, neukládá se), na kartách je graf přenosu. Interaktivní terminál `apssh shell <zařízení>` (cíl: `listen --allow-exec` nebo `gui`, konec `exit` nebo `~.`); ruční zkouška ve skutečném okně terminálu mezi dvěma počítači zatím neproběhla.
@@ -161,14 +160,14 @@ s nimi.
 **Rozpracováno:** (1) nový vzhled GUI – jen návrh mimo repozitář, zatím nepřevedený; (2) okno terminálu v GUI nad `ClientConnection::shell` (xterm.js přibalit do programu, pozor na CSP).
 
 **Hotovo a nasazeno (knihovna ed6bd51, 2026-12-14) – proxy a přímá cesta** (nahrazuje údaje „nezačato: proxy, UDP“ v tabulce výše):
-- S7 proxy: nastavení systému i ruční (`--proxy`), PAC, ověření Negotiate/NTLM/Basic, tunel CONNECT (`docs/apssh/proxy.md`).
+- S7 proxy: nastavení systému i ruční (`--proxy`), PAC, ověření Negotiate/NTLM/Basic, tunel CONNECT (`docs/ap/proxy.md`).
 - STUN na relay (UDP 3478, otevřeno ve firewallu) a zkouška průchodu NATem `apssh punch <zařízení>`.
-- Přímá cesta UDP + KCP se záložní cestou přes relay, nastavení `direct` (`docs/apssh/direct.md`).
+- Přímá cesta UDP + KCP se záložní cestou přes relay, nastavení `direct` (`docs/ap/direct.md`).
 - Ověřeno: Windows a Linux 162/162; `punch` mezi dvěma počítači v jedné LAN. **Neověřeno:** skutečná firemní proxy, průchod mezi dvěma různými NATy (hotspot), macOS.
 - Chat mezi vlastními zařízeními (knihovna 2049e1c, nasazeno 2026-12-15): návrh `apchat.html`, příkazy `apssh chat`, `chat-history`, `chat-delete`, C API, Python. Ověřeno Windows a Linux 167/167. **Neověřeno:** dva skutečné počítače. **Nezačato:** stránka chatu v `apssh gui`, schránka na relay, kontakty jiných účtů, Android.
 
 **Hotovo a nasazeno (a736ace) – cesty k relay v mapě:**
-- Komponenty: `ithaca/net/route.h` (měření systémovým voláním, Windows `IcmpSendEcho`, Linux ICMP soket nebo UDP s `IP_RECVERR`; macOS nepodporováno), `ithaca/apssh/device/route_share.h` (aplikace `route`, popis zprávy v `docs/protocols/apssh-messages.md`, kap. 7.1), stránka „Mapa“ v GUI, příkaz `apssh route [host]`. Relay se neměnil.
+- Komponenty: `ithaca/net/route.h` (měření systémovým voláním, Windows `IcmpSendEcho`, Linux ICMP soket nebo UDP s `IP_RECVERR`; macOS nepodporováno), `ithaca/ap/device/route_share.h` (aplikace `route`, popis zprávy v `docs/protocols/ap-messages.md`, kap. 7.1), stránka „Mapa“ v GUI, příkaz `apssh route [host]`. Relay se neměnil.
 - Domluvená pravidla: žádný dotaz (každý běžící `apssh` po 5 minutách změří cestu a obě strany si pošlou stejnou zprávu), bez přístupového hesla, nejvýš 64 skoků, jména se vkládají jen jako text, graf přenosu počítá veškerý provoz. Relay se kreslí jen tehdy, když přes něj spojení vede.
 - Vzhled: graf rozložený silami, počítače na neviditelné elipse, soukromé skoky před první veřejnou adresou na vnitřních elipsách (k-tý skok na k-té), čára vychází z počítače směrem k prvnímu routeru.
 - Oba počítače potřebují novou verzi: starší by cestu neposlal a ukazoval by nepodporovanou příchozí žádost.
@@ -176,7 +175,14 @@ s nimi.
 
 **Stav 2026-12-14:** okno aplikace je přímo v programu `apssh` (`apssh gui`, komponenta knihovny `apssh_local_ui`; služba v Pythonu `app/` je nahrazená, zůstává jako předloha); texty programu, okna, stránky a návodu jsou ve výchozím stavu anglicky, čeština volbou. Bezpečnostní revize knihovny (control, local_ui, secure, ssh, access, osauth) našla 10 nálezů, všechny opraveny; Windows i Linux 154/154; knihovna `77d5aa7` je v `main`, balíčky nasazené na zkušebním relay. Tabulka výše popisuje stav z 2026-12-13.
 
-**Stav 2026-12-15 (rozdělení, větev `ap-cut`):** aplikace apssh (program, `apssh gui` – `LocalService` a stránka –, SSH, vzdálený přístup, `osauth`, libssh, C API `apssh_access_*`, Python `apssh_app`) se přestěhovala z knihovny do složky `apssh/` (vlastní CMake jako `apchat/`, volba `APSSH_WITH_SSH`); knihovna drží protokol ap, `apssh_local_web` a C API jádra. Služba v Pythonu `app/` je smazaná. Jména se nezměnila.
+**Stav 2026-12-15 (rozdělení, větev `ap-cut`):** aplikace apssh (program, `apssh gui` – `LocalService` a stránka –, SSH, vzdálený přístup, `osauth`, libssh, C API `apssh_access_*`, Python `apssh_app`) se přestěhovala z knihovny do složky `apssh/` (vlastní CMake jako `apchat/`, volba `APSSH_WITH_SSH`); knihovna drží protokol ap, `ap_local_web` a C API jádra. Služba v Pythonu `app/` je smazaná.
+Potom se vrstva protokolu přejmenovala z apssh na **ap** bez zpětné kompatibility (`ithaca::ap`, `ap_c.h`, `ap.dll` / `libap.so`,
+`from ithaca import ap`, drát `/ap/v1`, `ap/1`, `ap-*/1`, profil `ap.*`, realm `ap`, kanály `ap.*`); aplikace apssh jméno drží.
+Relay: balíček `relay/ap_relay` (`python -m ap_relay`), nasazení `ap-relay@.service`, `ap-redis.service`,
+`ap-relay-container`, `ap-redis-container`, obrazy `localhost/ap-relay` a `localhost/ap-redis`, proměnné `AP_RELAY_*`,
+hlavička `X-Ap-Proxy`; aplikace pro zařízení s rolí `client` z konfigurace `connect.client_role_applications`
+(výchozí `[]`, ukázka `["chat"]`, relay přidá pomocnou `direct`). Účet služby na serveru se zatím jmenuje `apssh-relay`.
+Data relay a profily ze starých jmen neplatí: Redis smazat, zařízení registrovat a přidat znovu.
 
 Milníky: **M1a rozpracováno** (zbývá živá zkouška `apssh exec` s heslem a celý průběh programem `apssh` mezi dvěma stroji
 naživo); **M1b nezačato**; **M1c nezačato** v knihovně – zadání doplněné (značený první paket,
@@ -185,8 +191,8 @@ ručně zadaná adresa, samoměřený keepalive, zkoušky oběma směry), první
 nezačato**. Totéž v obrázku: `docs/architektura.html`, část 6, „Stav stavby“.
 
 **Ověřeno na Linuxu (2026-12-13, Rocky Linux 10, GCC 14):** celá sada knihovny 146/146 včetně
-síťových komponent (`net`, TLS, `apssh_transport`, `apssh_connection`), síťové testy 40× za sebou
-na jednom jádře a živá zkouška `apssh-probe` proti relay (certifikát ověřený soubory CA distribuce).
+síťových komponent (`net`, TLS, `ap_transport`, `ap_connection`), síťové testy 40× za sebou
+na jednom jádře a živá zkouška `ap-probe` proti relay (certifikát ověřený soubory CA distribuce).
 Jednotky systemd pro relay a Redis jsou na zkušebním serveru nainstalované a zapnuté.
 README knihovny může u stavu Linuxu zaostávat – platí tento odstavec.
 
@@ -194,7 +200,7 @@ README knihovny může u stavu Linuxu zaostávat – platí tento odstavec.
 
 ```sh
 # knihovna (v deps/ithaca-lib)
-./ithaca-lib-run.sh clean -DITHACA_LIB_WITH_APSSH=ON   # Windows: .\ithaca-lib-run.ps1 clean -DITHACA_LIB_WITH_APSSH=ON
+./ithaca-lib-run.sh clean -DITHACA_LIB_WITH_AP=ON   # Windows: .\ithaca-lib-run.ps1 clean -DITHACA_LIB_WITH_AP=ON
 ./ithaca-lib-run.sh test                                # nebo ctest --test-dir build --output-on-failure
 python tools/codemap.py --root . --lint --layers docs/layers.json
 
@@ -203,23 +209,23 @@ cd relay && python -m venv <mimo-repo>/.venv && <mimo-repo>/.venv/bin/pip instal
   && <mimo-repo>/.venv/bin/python -m pytest
 
 # živě proti relay (jméno relay jen na příkazové řádce, do repa nepatří)
-apssh-probe <relay> [realm]                       # C++, deps/ithaca-lib/examples/apssh-probe
+ap-probe <relay> [realm]                       # C++, deps/ithaca-lib/examples/ap-probe
 python tools/live/hello_probe.py <relay> [realm]  # totéž z Pythonu
-python tools/live/apssh_live.py register | device-add | connect | status   # celý průběh, potřebuje poštu relay
+python tools/live/ap_live.py register | device-add | connect | status   # celý průběh, potřebuje poštu relay
 ```
 
 Postup živé zkoušky po krocích: `tools/live/README.md`; měření NAT: `tools/nat/README.md`.
 
 ## 8. Bezpečnostní body z revize, které se nesmí ztratit
 
-- Podpisy handshaku: `ECDSA-P256-SHA256(kontext ‖ role ‖ h)`, kontext `apssh/1 relay|e2e`, role
+- Podpisy handshaku: `ECDSA-P256-SHA256(kontext ‖ role ‖ h)`, kontext `ap/1 relay|e2e`, role
   `init|resp`, r‖s 64 B; odmítnout protějšek = já; volající ověří `target_device_id`; plné sady
-  Noise (`Noise_NK_/Noise_NN_25519_ChaChaPoly_SHA256`); verze vyjednaná uvnitř apssh obalu.
-- Obalení tajemství jen na dohodový klíč s ověřeným `key_agreement_signature` (`apssh-ka/1`).
+  Noise (`Noise_NK_/Noise_NN_25519_ChaChaPoly_SHA256`); verze vyjednaná uvnitř ap obalu.
+- Obalení tajemství jen na dohodový klíč s ověřeným `key_agreement_signature` (`ap-ka/1`).
 - Seznam zařízení: `previous_list_hash`, stejná verze jen se shodnými bajty, `[list_bytes,
   signature]` bez překódování, výměna `(version, hash)` mezi zařízeními, seznam v `hello`.
 - Relay: **nic nepodepisuje** (žádný klíč pro tokeny), TOTP v Redisu šifrované, `noeviction`,
-  token nohy v prvním rámci (nikdy v URL / logu), blokace nikdy jen na e-mail, `X-Apssh-Proxy`,
+  token nohy v prvním rámci (nikdy v URL / logu), blokace nikdy jen na e-mail, `X-Ap-Proxy`,
   ACL Redisu ze souboru v tmpfs. Na adrese zařízení žádné rozhodnutí nestojí.
 - Přidání zařízení: jeden **párovací kód** (64 hex, nikdy nezkracovat), potvrzení na obou.
 - Heslo OS **v kanálu SSH** (keyboard-interactive) při prvním spojení zařízení, pak povolení
@@ -246,14 +252,14 @@ Postup živé zkoušky po krocích: `tools/live/README.md`; měření NAT: `tool
 
 - Zkušební server relay: přístup a pravidla nejsou v repu (repo je veřejné) – řekne uživatel.
 - **Živá zkouška celého průběhu prošla 2026-12-13** proti relay na zkušebním serveru (nástroj
-  `tools/live/apssh_live.py`, dva profily na jednom stroji s Windows): registrace s e-mailem a TOTP,
+  `tools/live/ap_live.py`, dva profily na jednom stroji s Windows): registrace s e-mailem a TOTP,
   přidání druhého zařízení se shodným párovacím kódem, relace přes datovou nohu za nginx,
   16 MiB každým směrem se shodným obsahem (0,6–0,7 MiB/s, omezeno odesíláním domácí linky),
   řádné zavření. Pošta relay jde přes místní poštovní server hostitele. Zbývá totéž fasádou
   knihovny (program `apssh`) a mezi dvěma různými stroji (Windows ↔ Linux).
 - **S11 identita v čipu** potřebuje Mac uživatele (Secure Enclave, oprávnění macOS) a TPM na
   Windows; do té doby softwarový klíč za portem `DeviceKeys`. macOS celkově neověřený.
-- **S4 / S9 libssh nad naším kanálem** (proud apssh obalu místo soketu), ConPTY a sftp server na
+- **S4 / S9 libssh nad naším kanálem** (proud ap obalu místo soketu), ConPTY a sftp server na
   Windows – nejistota pro L3 a celé M1a.
 - **S7 proxy** (WinHTTP / NSURLSession, nebo CONNECT ve vlastním zásobníku) – zákon 7, musí být
   rozhodnuto před M1b; místo v kódu je připravené (`LinkOpener`).

@@ -30,7 +30,7 @@ SSH dělá knihovna **libssh** (LGPL-2.1) – viz [third_party.md](third_party.m
 ## Závislosti
 
 - Komponenty `core`, `log`, `crypto` (`SecretBytes`), `net` (pár soketů pro most), `process`,
-  `osauth`, `apssh_secure` (`DeviceId`), `apssh_events`, `apssh_codec`.
+  `osauth`, `ap_secure` (`DeviceId`), `ap_events`, `ap_codec`.
 - Cizí: libssh 0.12.2 (statická knihovna nad stejnou kopií Mbed TLS, jakou používá `crypto`).
   Kdo program s ní šíří, přikládá text licence a odkaz na zdroje – viz
   [third_party.md](third_party.md#libssh).

@@ -8,7 +8,7 @@ Co relay vymáhá (brána mezi účty, meze), je jen ochrana proti obtěžován�
 ## 1. Model: konverzace patří lidem
 
 - **Člověk = účet**, identifikovaný **otiskem uživatelského klíče** (`user_fp` = SHA-256 se štítkem
-  role `apssh-user/1`, A4) – ne `user_id` od relay (R6). `user_id` je jen směrovací údaj pro relay.
+  role `ap-user/1`, A4) – ne `user_id` od relay (R6). `user_id` je jen směrovací údaj pro relay.
 - Cíl chatu je člověk. V seznamu vlevo jsou lidé a „já (Poznámky)“; zařízení člověka jen v detailu.
 - Konverzace: `self` (Poznámky, jen moje zařízení) a `contact` (dva lidé). Zpráva jde všem zařízením
   příjemce; moje ostatní zařízení dostanou **jen moje zprávy** – zprávy kontaktu si každé moje zařízení
@@ -116,13 +116,13 @@ Jiný „kód“ kontakt nemá.
 ## 7. Handshake s cizím účtem – jen chat (R1)
 
 Ověřeno v kódu: `AccessService::serve` (`apssh/src/access/remote_access.cpp`, ř. 250) kontroluje jen
-**jméno aplikace**, které přichází od relay a není svázané v apssh obalu; dnes to stačí jen proto, že
+**jméno aplikace**, které přichází od relay a není svázané v ap obalu; dnes to stačí jen proto, že
 `ControlClient` pustí relaci jen od zařízení vlastního seznamu. Před kontakty proto knihovna musí:
 
-1. **Svázat aplikaci v apssh obalu**: jméno aplikace do prologu handshaku nohy (obě strany ho ověří),
+1. **Svázat aplikaci v ap obalu**: jméno aplikace do prologu handshaku nohy (obě strany ho ověří),
    takže relay nemůže relaci `chat` vydávat za `apssh` ani naopak.
 2. **Zapsat ověřený účet protějšku do `Session`** (`Session::peerAccount()`: vlastní / `user_fp`
-   kontaktu), z apssh obalu a registru kontaktů – ne z údajů relay.
+   kontaktu), z ap obalu a registru kontaktů – ne z údajů relay.
 3. `AccessService`, odpovídač `route` a `punch` / `direct` **odmítnou relaci, která není od vlastního
    účtu** (kontrola v nich, nezávisle na relay i na fasádě).
 4. Fasáda: `Device::Options::contact_applications` (apssh prázdné → relace od cizího účtu odmítne vždy,

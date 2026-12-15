@@ -2,9 +2,9 @@
 
 **apssh = Autumn Partials SSH.** Tento soubor je **zadání pro stavbu** – jen platný stav. Co je
 záměrně odložené, je v [deferred.md](deferred.md); starší verze jen v historii gitu. Přehledová stránka v obrázcích je [`docs/architektura.html`](../architektura.html),
-katalog zpráv je v `ithaca-lib` (`deps/ithaca-lib/docs/protocols/apssh-messages.md`); část A (vrstva sítě) také tam.
+katalog zpráv je v `ithaca-lib` (`deps/ithaca-lib/docs/protocols/ap-messages.md`); část A (vrstva sítě) také tam.
 
-Stav: 2026-12-13. Část A (protokol) je v `ithaca-lib`; tady část S (server `apssh-relay`), B (aplikace), C (chat), D (realizace), E (hrozby).
+Stav: 2026-12-13. Část A (protokol) je v `ithaca-lib`; tady část S (server `ap-relay`), B (aplikace), C (chat), D (realizace), E (hrozby).
 
 ## 0. Zákony (zadání – nemění se)
 
@@ -16,7 +16,7 @@ zákony. Každý návrh a každý krok stavby se proti nim kontroluje.
    nebo podepisuje jen on.
 3. **Tři kanály, každý se svou úlohou:**
    - **kanál k prostředníkovi** (obal relay) – jen brána ke službě;
-   - **náš kanál mezi zařízeními** (apssh obal) – **důvěra mezi zařízeními**, prokázání identity
+   - **náš kanál mezi zařízeními** (ap obal) – **důvěra mezi zařízeními**, prokázání identity
      zařízení;
    - **kanál SSH chráněný heslem** – účet (člověk) na cíli.
 4. **Silná kryptografie**, obtížně napadnutelné.
@@ -37,8 +37,8 @@ zákony. Každý návrh a každý krok stavby se proti nim kontroluje.
  │ VRSTVA B – APLIKACE                                                          │
  │   apssh (vzdálený přístup: shell, plocha, zvuk, schránka, disky)              │
  │   další aplikace nad stejným protokolem – např. chat (referenční příklad)     │
- ├───────────────────────────── API apssh protokolu ───────────────────────────┤
- │ VRSTVA A – apssh PROTOKOL (framework v ithaca-lib)                           │
+ ├────────────────────────────── API protokolu ap ─────────────────────────────┤
+ │ VRSTVA A – PROTOKOL ap (framework v ithaca-lib; dříve „apssh protokol“)      │
  │   služba a registrace · identita · zařízení a kontakty · žádosti a schválení  │
  │   (2FA) · spojení a kanály (SSH) · zprávy přes schránku · sdílená tajemství   │
  │   · transport (napřímo, 443, proxy) · šifrování od konce ke konci             │
@@ -47,7 +47,7 @@ zákony. Každý návrh a každý krok stavby se proti nim kontroluje.
  └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Vrstva A – apssh protokol** je obecný framework pro bezpečnou komunikaci mezi zařízeními
+- **Vrstva A – protokol ap** je obecný framework pro bezpečnou komunikaci mezi zařízeními
   registrovanými u služby: identita, registrace, párování, 2FA, spojení, kanály, zprávy. Je celý
   v `ithaca-lib` (klient i server) a aplikacím se ukazuje **jen přes API** (kap. A8, vrstva L6).
 - **Vrstva B – aplikace** používají jen API. Aplikace **apssh** pro Mac a PC obsahuje dva moduly:
@@ -59,25 +59,25 @@ zákony. Každý návrh a každý krok stavby se proti nim kontroluje.
 
 ---
 
-# Část A – apssh protokol (vrstva sítě, kryptografie, API) → `ithaca-lib`
+# Část A – protokol ap (vrstva sítě, kryptografie, API) → `ithaca-lib`
 
 Celá část A (L0–L6, řezy R1–R8, matice, komponenty knihovny) je v repu `ithaca-lib`:
-**[`deps/ithaca-lib/docs/apssh/design.md`](https://github.com/alchy/ithaca-lib/blob/main/docs/apssh/design.md)** (submodul `deps/ithaca-lib`; změny se
-commitují do upstreamu `ithaca-lib`). Katalog zpráv: `deps/ithaca-lib/docs/protocols/apssh-messages.md`.
+**[`deps/ithaca-lib/docs/ap/design.md`](https://github.com/alchy/ithaca-lib/blob/main/docs/ap/design.md)** (submodul `deps/ithaca-lib`; změny se
+commitují do upstreamu `ithaca-lib`). Katalog zpráv: `deps/ithaca-lib/docs/protocols/ap-messages.md`.
 Odkazy „A1“–„A11“ a řezy „R1“–„R8“ v tomto souboru míří tam.
 
 ---
 
-# Část S – server `apssh-relay` (serverová role L5, implementace)
+# Část S – server `ap-relay` (serverová role L5, implementace)
 
 Protokol služby (realmy, registrace, 2FA, limity, známé adresy, datová noha) popisuje A7
-v `ithaca-lib`; tady je, jak ho staví a provozuje `apssh-relay`.
+v `ithaca-lib`; tady je, jak ho staví a provozuje `ap-relay`.
 
 **Relay je Python a protokol volá přes kompilovaná rozhraní `ithaca-lib`** (Python balíček
-`apssh`, modul `apssh.server`, A8.5 v `ithaca-lib`) – žádná logika protokolu v něm není napsaná
+`ithaca.ap`, modul `ap.server`, A8.5 v `ithaca-lib`) – žádná logika protokolu v něm není napsaná
 podruhé.
 
-- **access-manager je základ apssh-relay:** kód access-manageru
+- **access-manager je základ ap-relay:** kód access-manageru
   ([alchy/access-manager](https://github.com/alchy/access-manager)) se převezme jako **předloha
   a rozšíří** o funkce relay; samostatný kontejner access-manager pro apssh odpadá. Relay tak sám
   drží uživatele `u_…`, tajemství TOTP (zakládání, ověření, anti-replay, omezování pokusů, platnost
@@ -90,9 +90,9 @@ podruhé.
   CS/EN podle `Accept-Language`); e-mail posílá relay přes SMTP z konfigurace (host, STARTTLS,
   přihlášení, odesílatel). Chyba odeslání → auditní událost `email_failed`; `register` skončí
   chybou `unavailable` s `retry_after` a zařízení to zkusí znovu (vlastní kód chyby pro neodeslaný
-  e-mail formát nemá – `apssh-messages.md`, kap. 4).
-- **Serverová role – `apssh-relay`:** Python na základu access-manageru, jádro protokolu
-  z `ithaca-lib` (Linux, kontejner); **MVP: jeden uzel** (`<uzel>` = `1`; cesta `/apssh/v1/leg/<uzel>`
+  e-mail formát nemá – `ap-messages.md`, kap. 4).
+- **Serverová role – `ap-relay`:** Python na základu access-manageru, jádro protokolu
+  z `ithaca-lib` (Linux, kontejner); **MVP: jeden uzel** (`<uzel>` = `1`; cesta `/ap/v1/leg/<uzel>`
   a stav v Redisu zůstávají, aby další uzly nezměnily protokol; směrování mezi uzly přes pub/sub
   se staví až s M4); **bezstavové uzly** za nginx, veškerý stav v **Redisu**
   (jediná databáze): trvalý registr s AOF + RDB
@@ -103,7 +103,7 @@ podruhé.
   mimo server); **replika + Sentinel** přijdou s během na víc hostech (M4, S21). Media relay
   (UDP) po MVP.
 - **nginx:** ukončí TLS; adresu klienta předá v `X-Real-IP` (`$remote_addr`, jeden skok) spolu
-  s tajnou hlavičkou `X-Apssh-Proxy`; relay adrese věří **jen s platnou tajnou hlavičkou**, jinak
+  s tajnou hlavičkou `X-Ap-Proxy`; relay adrese věří **jen s platnou tajnou hlavičkou**, jinak
   požadavek odmítne (v kontejneru s `pasta` vypadá každý místní klient jako adresa hostu, podle
   adresy se nginx poznat nedá). Datovou nohu směruje podle `<uzel>` v cestě na uzel, který drží
   první nohu.
@@ -116,8 +116,8 @@ podruhé.
     limity a blokace), při 80 % paměti alarm správci.
 - **Nasazení na cílový host – všechna pravidla `CONTAINER-RULEZ`** (výklad pravidlo po pravidlu
   je v repu workbench, `docs/security.md`; platí všechna, výjimka jen písemně):
-  - **Kontejnery a účty (HST-4):** `apssh-relay` (uzly, šablona jednotky `apssh-relay@<uzel>`,
-    jeden obraz) pod účtem `apssh-relay`; `apssh-redis` pod účtem `apssh-redis`. Rootless podman,
+  - **Kontejnery a účty (HST-4):** `ap-relay` (uzly, šablona jednotky `ap-relay@<uzel>`,
+    jeden obraz) pod účtem `apssh-relay`; `ap-redis` pod účtem `apssh-redis`. Rootless podman,
     nepřekrývající se subuid/subgid (HST-2), linger (HST-3).
     **Písemná výjimka pro zkušební server (M1a):** oba kontejnery běží pod jedním účtem
     `apssh-relay` (druhý účet až s produkčním nasazením); vše ostatní platí.
@@ -126,9 +126,9 @@ podruhé.
     setuid/setgid odstraněné; `HEALTHCHECK` (relay `/healthz`, Redis `PING` přes soket);
     v obrazu žádná konfigurace, data ani tajemství; uvnitř poslouchá na `0.0.0.0`.
   - **Build (BLD):** jako účet služby, `--format docker`, skripty
-    `deploy/container-build-apssh-relay.sh` a `…-apssh-redis.sh`.
-  - **Běh (RUN):** každý parametr ve `/usr/local/bin/apssh-relay-container` a
-    `/usr/local/bin/apssh-redis-container` (výchozí → env → přepínač, `--help`); `podman rm -f`
+    `deploy/container-build-ap-relay.sh` a `…-ap-redis.sh`.
+  - **Běh (RUN):** každý parametr ve `/usr/local/bin/ap-relay-container` a
+    `/usr/local/bin/ap-redis-container` (výchozí → env → přepínač, `--help`); `podman rm -f`
     předem, kontroly před ním; `--userns keep-id`, `--init`, `--rm`, `--stop-timeout 15`;
     `--cap-drop ALL`, `no-new-privileges`; kořen jen pro čtení, `/tmp` tmpfs `noexec,nosuid`;
     datová připojení `nosuid,nodev,noexec`; relay data na disk nezapisuje (vše v Redisu).
@@ -142,7 +142,7 @@ podruhé.
     přes soket. Přístup k Redisu navíc chrání ACL heslo: vstupní skript kontejneru ho z env
     zapíše do ACL souboru v tmpfs (Redis heslo z env neumí, příkazová řádka je zakázaná, CFG-1).
     Práva soketu mezi dvěma rootless účty (setgid, keep-id) ověří spike S26.
-  - **Proxy (PXY):** TLS jen v nginx; `X-Apssh-Proxy` nginx **přepisuje** v každé `location`
+  - **Proxy (PXY):** TLS jen v nginx; `X-Ap-Proxy` nginx **přepisuje** v každé `location`
     (i WebSocket a `/reg`) a nikdy ji neloguje; `X-Forwarded-Proto $scheme`; adresa klienta viz nginx výše;
     vlastní jméno hostu (bez podcesty); bezpečnostní hlavičky na úrovni serveru s `always`, žádné
     `add_header` v `location`; `client_max_body_size 64k` (JSON API; WebSocket se netýká);
@@ -159,7 +159,7 @@ podruhé.
     heslo Redisu, klíč pro šifrování TOTP – jen v env souborech `0600` účtu (povinné, bez `-`), do kontejneru **jménem**
     (`--env NAME`); nikdy na příkazové řádce, v obrazu ani v gitu; chybějící proměnná = start
     selže s jejím jménem.
-  - **Host (HST):** jeden idempotentní `deploy/container-install-apssh-relay.sh`; nginx `nginx -t`,
+  - **Host (HST):** jeden idempotentní `deploy/container-install-ap-relay.sh`; nginx `nginx -t`,
     povolené a běžící jednotky, zdravé kontejnery; obraz musí existovat před startem jednotky.
   - **SELinux (SEL):** data Redisu `:Z` (jen jeho), adresář `ipc/` `:z` (sdílený), stejné
     písmeno pro stejný adresář všude.
@@ -172,15 +172,15 @@ podruhé.
 - **Logy relay:** relay loguje vše – kdo se připojil, odkud, čím, s jakým výsledkem; logování
   převzaté z access-manageru (`log.py`, `audit.py`) a rozšířené:
   - **tvar řádku je deterministický log událostí z `ithaca-lib`** (zákon 9, A2): pevné pořadí
-    klíčů, události z katalogu `apssh-log-events.md`, stejný kodér jako klient;
+    klíčů, události z katalogu `ap-log-events.md`, stejný kodér jako klient;
   - **provozní log** procesu – JSON na řádek, běžný provoz `stdout`, potíže `stderr`; jen to, co
     nastane dřív, než je znám realm (veřejné API `compat`, chybný handshake, neznámý realm);
   - **auditní stopa realmu** – jedna událost na řádek: `connect`, `disconnect`, `register`,
     `account_created`, `account_reset`, `device_add`, `device_added`, `device_list_stored`,
     `device_list_refused`, `session_open`, `session_close` (důvod konce a bajty každým směrem),
-    `email_failed`, `admin_created`, `admin_login`, `admin_logout`, `write` (změna správcem); kanál `apssh.audit`, pole
+    `email_failed`, `admin_created`, `admin_login`, `admin_logout`, `write` (změna správcem); kanál `ap.audit`, pole
     `event`, `realm`, `node`, `device_id`, `user_id`, `client_address`, `outcome` (přesně podle
-    katalogu `apssh-log-events.md`), čas přidává logger;
+    katalogu `ap-log-events.md`), čas přidává logger;
     **je-li znám realm, jde událost do auditu a nikam jinam**; retence 30 dní;
   - nikdy tajemství, tokeny, kódy ani klíče; e-mail zkráceně; délka textové hodnoty max. 64 znaků.
   - Úložiště: audit v Redis Streams po dnech (`audit:{realm}:RRRR-MM-DD`, TTL 30 dní) –
@@ -190,7 +190,7 @@ podruhé.
   webová konzole; **MVP: čtení logů** (audit po pohledech: připojení, registrace, správci, vše;
   provozní log) **a správa realmů** – počet slotů (výchozí 256) a zamčení realmu pro nové
   registrace nastavuje správce (každá změna je v auditu); přihlášení účtem **`relay-admin` v realmu
-  `apssh`** (dva kódy TOTP z po sobě jdoucích oken, logika access-manageru); účet založí správce
+  `ap`** (dva kódy TOTP z po sobě jdoucích oken, logika access-manageru); účet založí správce
   při instalaci příkazem relay (CLI); relace jen v paměti, časy v UTC, CS/EN; přihlášení
   i odhlášení správce jsou v auditu.
 - **Distribuce programu přes relay:** obraz relay přibalí program `apssh` sestavený ze **stejného
@@ -235,9 +235,10 @@ podruhé.
   - **server** – jen přijímá spojení (SSH server, shell a příkazy pod účtem z hesla, obrazovka
     a vstup);
   - **obojí** (výchozí pro počítač).
-  Role je v `apssh.device.json` (`role`: `client` · `server` · `both`) a zařízení ji hlásí relay
+  Role je v `ap.device.json` (`role`: `client` · `server` · `both`) a zařízení ji hlásí relay
   v `hello`; příchozí spojení relay předá jen zařízení s rolí `server` nebo `both`
-  (výjimka: aplikace `chat` a její pomocná relace `direct` mezi vlastními zařízeními). apssh běží
+  (výjimka: aplikace z konfigurace relay `connect.client_role_applications`, výchozí žádná, v nasazení
+  `chat`, a k nim pomocná relace `direct` mezi vlastními zařízeními). apssh běží
   **jen v přihlášené relaci uživatele** (B4). Jedno řídicí spojení na zařízení, jedna identita,
   jedna registrace.
 - Relace končí v nativním shellu (zsh / PowerShell). Platformy: macOS 26, Windows 11; **Linux v terminálovém
@@ -259,7 +260,7 @@ podruhé.
 - Kompatibilita: `ssh`, `scp`, `sftp`, `rsync`, `git`, VS Code přes `ProxyCommand apssh call <cíl>`.
   `apssh call` mluví s běžícím apssh přes **místní IPC jen pro stejného uživatele** (Windows
   pojmenovaná roura s ACL účtu, macOS unixový soket `0600` v profilu). SSH klíč hostitele je
-  softwarový klíč v profilu – pravost už prokázal apssh obal, proto `apssh ssh-config` vygeneruje
+  softwarový klíč v profilu – pravost už prokázal ap obal, proto `apssh ssh-config` vygeneruje
   blok s `HostKeyAlias <device_id>` a `StrictHostKeyChecking no` pro tento alias; jméno uživatele
   v SSH se ignoruje (vždy účet, pod kterým apssh běží). Heslo chce SSH jen při prvním spojení
   zařízení (B2); `ControlMaster` není potřeba (klient OpenSSH pro Windows ho neumí).
@@ -273,7 +274,7 @@ podruhé.
   klíčem zařízení ze seznamu (čip) a **heslem uživatelského účtu OS cílového zařízení** – toho,
   který apssh na cíli ukazuje v info bloku (B5). Cíl heslo ověří přes OS (Windows `LogonUser`
   s `LOGON32_LOGON_NETWORK` – jen ověření; jméno ve tvaru účtu: místní `.\jméno`, Microsoft účet
-  `MicrosoftAccount\e-mail`, Entra `AzureAD\upn`; macOS `ODRecord verifyPassword`), **neukládá ho**; heslo jde jen uvnitř apssh obalu. Cílový účet je
+  `MicrosoftAccount\e-mail`, Entra `AzureAD\upn`; macOS `ODRecord verifyPassword`), **neukládá ho**; heslo jde jen uvnitř ap obalu. Cílový účet je
   vždy **ten přihlášený, pod kterým apssh běží**; shell a příkazy běží pod ním (apssh je spouští
   jako své podprocesy). 3 špatná hesla → blokace 15 min (uložená v profilu – přežije restart,
   na dvojici volající zařízení × účet); apssh blokuje dřív, než by zasáhlo zamykání účtu OS
@@ -281,12 +282,12 @@ podruhé.
   (např. jen PIN Windows Hello, Microsoft účet bez hesla, Entra bez hesla) se nepřipojí; info blok
   na to upozorní. Spike S1 ověří místní, Microsoft i Entra účty.
 - **Heslo v kanálu SSH, jednou, povolení trvá do odvolání** (zákon 3: identitu zařízení nese
-  apssh obal, účet na cíli heslo v SSH – vrstvy se nemíchají):
+  ap obal, účet na cíli heslo v SSH – vrstvy se nemíchají):
   - **První spojení** volajícího zařízení: SSH server na cíli chce **keyboard-interactive – heslo
     účtu OS** a ověří ho přes OS. V GUI ho apssh vyžádá dialogem a předá svému SSH klientovi;
     `ssh` / `git` / VS Code přes `apssh call` se zeptají samy (běžná výzva SSH).
   - Po úspěchu si cíl **v paměti** zapíše **povolení pro toto volající zařízení** (zařízení se
-    při každém spojení prokazuje čipem v apssh obalu). **Další spojení** téhož zařízení (shell,
+    při každém spojení prokazuje čipem v ap obalu). **Další spojení** téhož zařízení (shell,
     příkaz, sftp, tunel, i z `ssh` / `git` / `rsync` / VS Code) SSH server přijme s ověřením
     `none` – heslo se znovu nezadává.
   - **Povolení ukončuje uživatel, který se připojuje** (Odpojit na volajícím – apssh pošle cíli
@@ -395,7 +396,7 @@ podruhé.
     neukončí. Výchozí vypnuto; konfigurace na kartě Obrazovka.
 - Přístup před přihlášením (přihlašovací obrazovka, Ctrl+Alt+Del, UAC na dálku) je odložený
   (deferred). FileVault / BitLocker s PINem tím odpadají – bez přihlášení nic neběží.
-- **Fuzzing apssh obalu je podmínka vydání.** Instalace se správcem (pkg / MSI), podepsané.
+- **Fuzzing ap obalu je podmínka vydání.** Instalace se správcem (pkg / MSI), podepsané.
 - **Oprávnění macOS** (aplikace podepsaná Developer ID, hardened runtime, notarizace; průvodce
   při prvním spuštění je vyžádá a ukáže stav v Nastavení · oprávnění OS):
   - **Nahrávání obrazovky** (ScreenCaptureKit; macOS ho čas od času znovu potvrzuje – u
@@ -473,7 +474,7 @@ API vrstvy A je obecné – používá jen veřejné API, nic zvláštního.
 
 ## D1. ithaca-lib
 
-Komponenty knihovny podle vrstev jsou v [`ithaca-lib` A11](https://github.com/alchy/ithaca-lib/blob/main/docs/apssh/design.md). `ithaca-lib` je v apssh
+Komponenty knihovny podle vrstev jsou v [`ithaca-lib` A11](https://github.com/alchy/ithaca-lib/blob/main/docs/ap/design.md). `ithaca-lib` je v apssh
 **submodul `deps/ithaca-lib`**: změny knihovny se dělají v něm a commitují do upstreamu
 `ithaca-lib`, apssh pak posune ukazatel submodulu.
 
@@ -482,7 +483,7 @@ Komponenty knihovny podle vrstev jsou v [`ithaca-lib` A11](https://github.com/al
 ```
 apssh/
   app/      aplikace apssh (GUI, role klient / server) – vrstva B
-  relay/    apssh-relay (Python, základ access-manager; jádro z ithaca-lib přes vazby),
+  relay/    ap-relay (Python, základ access-manager; jádro z ithaca-lib přes vazby),
             šablony stránek a konzole, nginx, Redis, kontejnery (`relay/deploy/`)
   drive/    ithaca-drive (kontejner)
   docs/     spec, protokoly, stránka
@@ -495,7 +496,7 @@ Apache-2.0. Repo je veřejné → zástupná jména serveru.
 
 ## D3. Spiky
 
-S1 heslo účtu OS v keyboard-interactive u ssh/git/VS Code, další spojení `none` (povolení zařízení); místní, Microsoft a Entra účty; `ODRecord` · S4 libssh + mbedTLS · S6 apssh obal
+S1 heslo účtu OS v keyboard-interactive u ssh/git/VS Code, další spojení `none` (povolení zařízení); místní, Microsoft a Entra účty; `ODRecord` · S4 libssh + mbedTLS · S6 ap obal
 (zlaté vektory, fuzzing) · S7 WebSocket přes nginx a **přes zásobník OS** (WinHTTP, `NSURLSession`: zpoždění malých rámců, propustnost, výpadek, přihlášení k proxy – před M1b, A3) · S9 Windows libssh + ConPTY + **sftp server na Windows** (cesty `/C:/…`, UTF-8↔UTF-16, atributy) · S10 okno ithaca-lib
 na Windows · S11 identita v čipu, offload; oprávnění macOS (TCC, odmítnutí odpovědnosti u podprocesů) · S13 latence obrazu · S14 vstup · S15 zvuk · S16 služba
 a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v čipu (podpis hashe handshaku) ·
@@ -516,14 +517,14 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     (`ITHACA_CONFIG_DIR`, A2); (2) Windows – relay – **Linux** v terminálovém režimu; relay místně
     (localhost, různé porty) i na zkušebním serveru. Na Linuxu bez čipu zůstává softwarový klíč
     (soubor `0600` v profilu). Že je klíč bez čipu, ví jen zařízení samo – `device_info`
-    (`apssh-messages.md`, kap. 3) pro to pole nemá.
+    (`ap-messages.md`, kap. 3) pro to pole nemá.
   - **M1b:** interaktivní shell, sftp, tunely, `apssh call` (`ssh`, `git`, VS Code),
     **identita v čipu** (TPM, Secure Enclave), proxy, okno aplikace (role klient / server) na macOS
     a Windows, přepis.
     **Zkušební scénář tunelů:** webový server na stroji s veřejnou adresou (Linux, terminálový
     režim) předává požadavky službě na počítači doma za NATem – `nginx` → místní port → tunel
     `-L` v apssh → služba doma; program v Pythonu nad knihovnou tunel drží a po výpadku obnoví. **Konfigurace
-    služby je JSON** (`apssh.json`, `io::LayeredConfig` z `ithaca-lib`, A2) – žádný nový formát. Heslo se zadá
+    služby je JSON** (`ap.json`, `io::LayeredConfig` z `ithaca-lib`, A2) – žádný nový formát. Heslo se zadá
     při ručním startu programu a drží se jen v paměti (B2).
   - **M1c – přímá cesta:** hole punching (A3 cesta 5) – přímé spojení přes NAT, vždy s pádem
     na relay; relay dostane port UDP pro zjištění veřejné adresy. Spike S8 před ním.
@@ -531,7 +532,7 @@ a agenti · S17 průchod sítěmi · S12 / S18 / S19 disky · S20 identita v či
     **Značený první paket:** první paket přímé cesty nese značku odvozenou ze společného
     tajemství dvou zařízení účtu (ECDH jejich dohodových klíčů z podepsaného seznamu, HKDF
     s číslem časového okna); zařízení na paket bez platné značky **neodpoví** – veřejný nebo
-    přesměrovaný port vypadá pro cizí zavřený. Důvěru dál nese apssh obal, značka jen zmenšuje
+    přesměrovaný port vypadá pro cizí zavřený. Důvěru dál nese ap obal, značka jen zmenšuje
     plochu útoku. **Ručně zadaná adresa** zařízení (přesměrovaný port) je další zdroj kandidátů
     vedle seznamky na relay. Odvozené porty, časová okna bez relay a hádání portů až podle S8
     (`deferred.md`).
@@ -584,9 +585,9 @@ ani se připojit k počítači. Každý nový krok se proti této zásadě kontr
 
 | Útočník | Co vidí | Co zmůže | Co ho zastaví | Zbytkové riziko |
 |---|---|---|---|---|
-| **Napadený relay** (apssh-relay + Redis, včetně tajemství TOTP) | metadata (kdo, kdy, IP, objem), e-maily, veřejné klíče, obalená tajemství, šifrované zprávy MLS, tajemství TOTP (umí vyrobit kód) | blokovat, zdržet, zahodit zprávy; zadržet nový seznam | identita v čipu, šifra od konce ke konci, seznamy podepsané uživatelským klíčem s řetězem `previous_list_hash` a výměnou `(version, hash)` mezi zařízeními, ověřený dohodový klíč při obalení, kódy bezpečnosti porovnané očima, heslo účtu OS na cíli, MLS | dostupnost a metadata |
+| **Napadený relay** (ap-relay + Redis, včetně tajemství TOTP) | metadata (kdo, kdy, IP, objem), e-maily, veřejné klíče, obalená tajemství, šifrované zprávy MLS, tajemství TOTP (umí vyrobit kód) | blokovat, zdržet, zahodit zprávy; zadržet nový seznam | identita v čipu, šifra od konce ke konci, seznamy podepsané uživatelským klíčem s řetězem `previous_list_hash` a výměnou `(version, hash)` mezi zařízeními, ověřený dohodový klíč při obalení, kódy bezpečnosti porovnané očima, heslo účtu OS na cíli, MLS | dostupnost a metadata |
 | **Útočník v LAN** | šifrovaný provoz, ohlášení (dočasné id, jméno) | podvrhnout se do párování, rušit | PAKE s kódem na obou zařízeních, měnící se identifikátory | DoS v LAN |
-| **Pozorovatel sítě / inspekce TLS** | jméno relay (SNI), velikosti, časy | nic víc | dvě vnitřní šifry (obal relay, apssh obal) | analýza provozu (kdy a kolik) |
+| **Pozorovatel sítě / inspekce TLS** | jméno relay (SNI), velikosti, časy | nic víc | dvě vnitřní šifry (obal relay, ap obal) | analýza provozu (kdy a kolik) |
 | **Ukradený počítač** (vypnutý / zamčený) | nic | nic bez přihlášení do OS | šifrování disku OS (FileVault / BitLocker – doporučit), klíč v čipu | **v MVP bez odvolání:** kdo se do OS přihlásí, má uživatelský klíč – trvalé riziko účtu do rotace (po MVP) |
 | **Ukradený počítač** (přihlášený) | data relací a chatu v něm, tajemství v paměti (offline doba) | spojit se s vlastními zařízeními uživatele; podepsat vlastní seznam | heslo účtu OS na cíli – **ne u cílů, které má počítač právě odemčené** (povolení trvá do odvolání, B2) | **v MVP trvalé riziko účtu** (odebrání a rotace po MVP); odemčené cíle jsou přístupné bez hesla, dokud povolení někdo neodvolá |
 | **Ukradený telefon** (odemčený) | chat, TOTP | číst chat, potvrzovat 2FA | telefon nepřidá zařízení, nemá uživatelský klíč ani tajemství vzdáleného přístupu | chat (odvolání po MVP) |
