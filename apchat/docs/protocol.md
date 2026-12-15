@@ -313,3 +313,36 @@ je kumulativní.
 3. **Odvolání nesmí smazat text, který příjemce už viděl** (zápis na disk je hranice, ne zobrazení).
    Je potřeba rozhodnout, zda UI příjemce ukáže „odvolaná“ i u zprávy, kterou jeho zařízení ještě
    nezapsalo, ale okno už ukázalo.
+
+## 13. Verze 2 – návrh: dvě potvrzení, doručení a přečtení (neimplementováno)
+
+**Doručeno** (zařízení) a **přečteno** (člověk) jsou dvě různá potvrzení. Doručení neříká, že zprávu
+viděl člověk; zařízení, které ji uložilo, může selhat dřív, než ji předá sourozencům.
+
+- **Doručeno kontaktu** = první `ack` (po zápisu na disk, kap. 4) od **kteréhokoli** zařízení kontaktu.
+  Odesílatel nesleduje stav po zařízeních (žádné „n z m“): stavy jsou `čeká` → `uloženo u mě` →
+  `doručeno` → `přečteno`. Zpráva je tím také `sealed` (kap. 12). Odesílatel dál obslouží každé zařízení
+  kontaktu, které se připojí (`sync` je idempotentní), takže zařízení, které potvrzení nedostalo,
+  zprávu doplní.
+- **Přeposlání v rámci účtu příjemce:** přijímající zařízení předá zprávu ostatním zařízením svého
+  účtu. Tím se rozšiřuje pravidlo z kap. 1 („autor musí patřit k účtu protějšku relace“): mezi dvěma
+  zařízeními téhož účtu smí jít i zprávy autora z účtu kontaktu. Sourozenec ověří autora **podpisem
+  z řetězu** (kap. 12), nikoli důvěrou v přeposílající zařízení; zprávy bez `seal` zobrazí jako
+  nepotvrzené, dokud `seal` nedorazí.
+- **Přečteno** potvrzuje **jen uživatel výslovným úkonem**: odpovědí, nebo tlačítkem s okem vedle
+  Send. Nikdy automaticky při zobrazení. Je to **kumulativní kurzor** `(origin_device_id, stream,
+  seq)` na proud; nelze ho vzít zpět.
+  - **Odpověď** potvrzuje čtení sama: zpráva v řetězu nese `seen` (hashe posledních viděných zpráv,
+    kap. 12), z něhož odesílatel čtení odvodí. Nový rámec netřeba.
+  - **Tlačítko oka** pošle rámec `read {conversation_id, origin_device_id, stream, seq}` (nový typ,
+    proto verze 2).
+  - **Mezi mými zařízeními** se čtení synchronizuje (stav „přečtení“ je už v úložišti): přečteno na
+    jednom zařízení znamená přečteno na všech.
+  - **Soukromí:** nastavení „neposílat potvrzení o přečtení“ skryje tlačítko oka a odpověď nenese `seen`
+    ke konverzaci. Odesílatel pak vidí nejvýš `doručeno`.
+- **Okno rizika:** zařízení potvrdí zprávu a zahyne dřív, než ji předá sourozencům. Odesílatel má
+  `doručeno`, ale `přečteno` až po úkonu člověka; zařízení, které zprávu nemá, ji dostane při
+  připojení k odesílateli, nebo až se vrátí sourozenec.
+- **Otevřené:** (a) zda jde odesílatel k jednomu zařízení kontaktu, nebo ke všem online (stav se
+  neliší); (b) zda zpráva `seen`/`read` do konverzace s jednou osobou nese i čas čtení (návrh: ne,
+  jen kurzor).
