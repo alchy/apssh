@@ -169,26 +169,30 @@ Rámec `contact_state` (jen mezi zařízeními téhož účtu, protokol chat v2)
 - **Kvóta na účet kontaktu (R10):** kromě kvót na autora i celkový strop textu a zpráv na jeden účet
   kontaktu (výchozí 32 MiB / 131072 zpráv), aby kontakt s mnoha zařízeními nezaplnil úložiště.
 
-### 11.1 Rozhodnutí 2026-12-15: při dosažení kvóty se mažou nejstarší zprávy (NEIMPLEMENTOVÁNO)
+### 11.1 Rozhodnutí 2026-12-15: při dosažení kvóty se uživatel upozorní, nic se samo nemaže (NEIMPLEMENTOVÁNO)
 
-Dnes (etapa 1) se po dosažení kvóty nová zpráva **odmítne** (`chat_store_failed` `quota`) a nic se
-nemaže. Rozhodnuto: místo odmítnutí se smaže nejstarší historie, aby chat dál fungoval. Návrh k dopracování
-před implementací, protože log je replikovaný:
+Dnes (etapa 1) se po dosažení kvóty nová zpráva **odmítne** (`chat_store_failed` `quota`). Rozhodnuto
+nechat toto chování a doplnit jen to, co uživateli chybí; automatické mazání nejstarších zpráv se
+**odkládá** (viz níže). Důvod: žádná změna protokolu, žádná synchronizace smazaných zpráv.
 
-- Zprávy proudu tvoří souvislou předponu (`have`, protokol kap. 1); jednostranné smazání nejstarších by
-  protějšek při `sync` vrátil zpět, nebo by vzniklá díra rozbila `seq = have + 1`.
-- Proto je potřeba **spodní mez proudu** `low(c, o, s)`: zprávy se `seq ≤ low` jsou zahozené smysluplně a
-  všechna zařízení je smějí smazat. Mez se přenáší ve `sync` / novém rámci (nová verze protokolu chat,
-  společně s R13) a jen roste; protějšek ji přijme, jen když patří autorovi z jeho účtu (u `contact`
-  smí snížit jen vlastní proudy).
-- Odesílatel maže nejstarší **vlastní** zprávy a zvedá `low`; cizí proudy maže jen lokálně a nezvedá
-  jejich mez (nová zpráva kontaktu se tím nikdy neztratí).
-- Po mazání se zobrazení „doručeno X z Y“ u smazaných zpráv neukazuje; smazaná zpráva se už
-  neposílá žádnému zařízení.
+- **Upozornění:** okno i příkazy ukážou při 80 % a při 100 % kvóty (úložiště, kvóta autora nebo účtu
+  kontaktu) výslovnou zprávu „konverzace je plná – exportujte ji a smažte na všech zařízeních“; odmítnutá
+  zpráva se neztratí, zůstane v poli k odeslání.
+- **Export** konverzace do souboru (text a JSON: čas, autor, text), aby se smazáním neztratila historie.
+- **Smazání konverzace** už existuje (`deleteConversation`, `apssh chat-delete`), ale je **jen
+  lokální**: ostatní zařízení účtu (a u `contact` i protějšek) mají kopii a při další `sync` ji pošlou
+  zpět. Upozornění to musí říct: smazat je třeba na všech zařízeních, u kontaktu na obou stranách.
+  Alternativa „začít znovu“: uzavřít konverzaci a pokračovat novou (nové id), starý log se nechá být.
+- **Testy:** upozornění při 80 % a 100 %, odmítnutá zpráva zůstane k odeslání, export obsahuje všechny
+  zprávy v pořadí zobrazení, smazání na všech zařízeních uvolní kvótu.
+
+**Odložená alternativa (automatické mazání nejstarších zpráv při kvótě).** Log je replikovaný a
+zprávy proudu tvoří souvislou předponu (`have`, protokol kap. 1); jednostranné smazání nejstarších
+by protějšek při `sync` vrátil zpět. Vyžaduje **spodní mez proudu** `low(c, o, s)`, která jen roste,
+přenáší se v nové verzi protokolu chat (společně s R13) a smí ji zvednout jen autor proudu; cizí proudy
+se mažou jen lokálně. Vrátit se k ní, pokud uživatelé budou na kvótu narážet často.
 - Volitelně (samostatné rozhodnutí): zařízení kontaktu, které se neozvalo 30 dní, se nepočítá do
   `recipients`, aby ✓✓ šlo dosáhnout i s trvale vypnutým zařízením.
-- Testy: mez roste monotónně, protějšek nevrátí smazané, zařízení offline při mazání se po připojení
-  dorovná bez díry, kvóta uvolní místo a odeslání uspěje, útočné `low` z cizího proudu se odmítne.
 
 ## 12. Kódy chyb (R14)
 
