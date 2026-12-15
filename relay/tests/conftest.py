@@ -216,7 +216,8 @@ async def relay():
     secrets_ = Secrets(service_key=bytes(32), smtp_password="", proxy_secret=PROXY_SECRET,
                        redis_password="", totp_key=TOTP_KEY)
     config = build_config({"public_host": "relay.example.org", "realm.ap.slots_total": 256,
-                           "realm.firma.slots_total": 1}, secrets_)
+                           "realm.firma.slots_total": 1,
+                           "connect.client_role_applications": ["chat"]}, secrets_)
     clock = FakeClock(START)
     mailer = CapturingMailer()
     ctx = build_context(config, CORE, redis, mailer, clock=clock,

@@ -101,7 +101,7 @@ async def test_target_role_and_offline(relay):
     # notebook ma roli client: na nej se pripojit nelze
     await pc.do("connect", laptop.identity.device_id, "ssh")
     assert (await pc.wait("operation_failed"))["error_code"] == "not_allowed"
-    # zpravy a domluva prime cesty se na zarizeni s roli client dostanou
+    # aplikace z connect.client_role_applications (v testu "chat") a pomocna "direct" se dostanou
     for application in ("chat", "direct"):
         await pc.do("connect", laptop.identity.device_id, application)
         assert (await pc.wait("connect_accepted"))["session_id"]

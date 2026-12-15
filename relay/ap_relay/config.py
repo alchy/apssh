@@ -36,6 +36,11 @@ _REALM_KEY = re.compile(r"realm\.([a-z][a-z0-9-]{0,31})\.(slots_total|locked)")
 _REALM_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 _NODE = re.compile(r"[a-z0-9]{1,16}")
 _VERSION = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
+_APPLICATION = re.compile(r"[a-z][a-z0-9]{0,31}")
+
+#: Pomocna aplikace prime cesty (vyhrazene jmeno protokolu, ne aplikace). Zarizeni s roli `client`
+#: ji prijima, kdyz prijima aspon jednu aplikaci - stejne pravidlo jako fasada zarizeni v knihovne.
+DIRECT_HELPER = "direct"
 
 #: Vychozi hodnoty vsech znamych klicu (jine klice konfigurace nezna).
 DEFAULTS: dict[str, object] = {
@@ -63,6 +68,9 @@ DEFAULTS: dict[str, object] = {
     "audit.retention_days": 30,
     "admin.realm": "ap",
     "admin.name": "relay-admin",
+    # Aplikace, jejichz relace smi mirit na zarizeni s roli `client` (seznam jmen aplikaci; vychozi
+    # zadna). Neni-li prazdny, relay pridava vyhrazenou pomocnou aplikaci `direct` (prima cesta).
+    "connect.client_role_applications": [],
     # Programy ke stazeni pribalene v obrazu (manifest.json); chybejici slozka = nic ke stazeni.
     "download.directory": "/opt/ap/download",
 }
@@ -116,6 +124,12 @@ class RelayConfig:
         return __version__
 
     @property
+    def client_role_applications(self) -> frozenset[str]:
+        """Aplikace, jejichz relace smi mirit na zarizeni s roli `client` (vcetne pomocne `direct`)."""
+        applications = frozenset(self.values["connect.client_role_applications"])
+        return applications | {DIRECT_HELPER} if applications else applications
+
+    @property
     def minimum_client_version(self) -> str:
         explicit = str(self.values["minimum_client_version"])
         if explicit:
@@ -154,8 +168,10 @@ def read_conf_dir(conf_dir: Path) -> dict[str, object]:
         if not isinstance(fragment, dict):
             raise ConfigError(f"{path.name}: konfigurace je plochy objekt JSON")
         for key, value in fragment.items():
-            if isinstance(value, (dict, list)):
-                raise ConfigError(f"{path.name}: klic {key!r} - plochy tvar, hierarchie teckou")
+            if isinstance(value, dict) or (isinstance(value, list)
+                                           and not all(isinstance(item, str) for item in value)):
+                raise ConfigError(f"{path.name}: klic {key!r} - plochy tvar, hierarchie teckou "
+                                  "(seznam jen z textu)")
         _merge(merged, fragment, path.name)
     return merged
 
@@ -178,6 +194,9 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
             raise ConfigError(f"{key} musi byt true/false")
         if expected is str and not isinstance(value, str):
             raise ConfigError(f"{key} musi byt text")
+        if expected is list and (not isinstance(value, list)
+                                 or not all(isinstance(item, str) for item in value)):
+            raise ConfigError(f"{key} musi byt seznam textu")
         values[key] = value
 
     if not _NODE.fullmatch(str(values["node"])):
@@ -185,6 +204,12 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
     minimum = str(values["minimum_client_version"])
     if minimum and not _VERSION.fullmatch(minimum):
         raise ConfigError("minimum_client_version ma tvar hlavni.mensi.oprava")
+    for application in values["connect.client_role_applications"]:
+        if not _APPLICATION.fullmatch(application):
+            raise ConfigError(f"connect.client_role_applications: neplatne jmeno aplikace {application!r}")
+        if application == DIRECT_HELPER:
+            raise ConfigError(f"connect.client_role_applications: {DIRECT_HELPER!r} je vyhrazene jmeno "
+                              "(relay ho pridava sam)")
     if not realms:
         realms = {"ap": {}}
     settings = []

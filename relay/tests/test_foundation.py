@@ -103,6 +103,25 @@ def test_config_merge_and_validation(tmp_path):
         config.load_config(tmp_path, ENVIRONMENT)
 
 
+def test_client_role_applications():
+    base = {"public_host": "relay.example.org"}
+    # vychozi: na zarizeni s roli client nesmi zadna aplikace (ani pomocna direct)
+    assert config.build_config(base, config.Secrets()).client_role_applications == frozenset()
+    chosen = config.build_config({**base, "connect.client_role_applications": ["chat"]}, config.Secrets())
+    assert chosen.client_role_applications == {"chat", config.DIRECT_HELPER}
+    for wrong, message in ((["direct"], "vyhrazene"), (["Chat"], "neplatne"), ("chat", "seznam textu"),
+                           ([1], "seznam textu")):
+        with pytest.raises(config.ConfigError, match=message):
+            config.build_config({**base, "connect.client_role_applications": wrong}, config.Secrets())
+
+
+def test_conf_dir_lists_only_of_texts(tmp_path):
+    (tmp_path / "10-relay.json").write_text('{"connect.client_role_applications": [["chat"]]}',
+                                            encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="seznam jen z textu"):
+        config.read_conf_dir(tmp_path)
+
+
 def test_secret_box_binds_owner():
     box = SecretBox(bytes(32))
     sealed = box.seal("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", "u_" + "0" * 32)
@@ -123,6 +142,7 @@ def test_deploy_example_config_loads():
     example = PACKAGE.parent / "deploy" / "conf.d"
     relay_config = config.load_config(example, ENVIRONMENT)
     assert relay_config.node == "1" and relay_config.realm("ap").slots_total == 256
+    assert relay_config.client_role_applications == {"chat", config.DIRECT_HELPER}
     names = [line.split("=")[0] for line in (PACKAGE.parent / "deploy" / "ap-relay.env.example")
              .read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
     assert sorted(names) == sorted(config.ALL_SECRETS)

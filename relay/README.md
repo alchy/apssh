@@ -67,7 +67,17 @@ souboru, neznámý klíč nebo špatný typ = start selže. Ukázka:
 `minimum_client_version`, `redis.socket` / `redis.url`, `redis.username`,
 `smtp.*`, `log.level`, `log.stream_lines`, `audit.retention_days`,
 `admin.realm`, `admin.name`, `realm.<jméno>.slots_total`, `realm.<jméno>.locked`,
-`download.directory` (výchozí `/opt/ap/download` – složka programů ke stažení v obrazu).
+`download.directory` (výchozí `/opt/ap/download` – složka programů ke stažení v obrazu),
+`connect.client_role_applications` (viz níže). Konfigurace je plochá; hodnota smí být
+seznam, ale jen z textů.
+
+**Aplikace pro zařízení s rolí `client`.** Na zařízení s rolí `client` (notebook, telefon) se
+relace otevírat nesmí – kromě aplikací ze seznamu `connect.client_role_applications`
+(výchozí `[]`, tedy žádná). Relay jména aplikací v kódu nemá; ukázka nasazení
+(`deploy/conf.d/10-relay.json`) uvádí `["chat"]` pro apchat. Když seznam není prázdný, relay
+sám přidá vyhrazenou pomocnou aplikaci protokolu `direct` (domluva přímé cesty) – stejné pravidlo
+jako fasáda zařízení v knihovně (`Device::Options::client_role_applications`); `direct` proto
+v seznamu být nesmí (start selže). Jména aplikací mají tvar `[a-z][a-z0-9]{0,31}`.
 
 **Realm správce musí být mezi realmy.** `admin.realm` (výchozí `ap`, v něm účet konzole
 `relay-admin`) musí mít vlastní `realm.<jméno>.*`, jinak start skončí hláškou
