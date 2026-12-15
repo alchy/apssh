@@ -18,7 +18,7 @@ class Clock:
         return int(time.time())
 
     def now_ms(self) -> int:
-        """Milisekundy od epochy - cas pro automat ridiciho spojeni (`apssh.server`)."""
+        """Milisekundy od epochy - cas pro automat ridiciho spojeni (`ap.server`)."""
         return time.time_ns() // 1_000_000
 
     def now_us(self) -> int:

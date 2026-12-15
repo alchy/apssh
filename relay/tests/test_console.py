@@ -16,8 +16,8 @@ from apssh_relay import admin_accounts
 
 async def _admin(relay):
     enrolment = await admin_accounts.create_admin(relay.ctx.redis, relay.ctx.secret_box, "relay-admin",
-                                                  "apssh", relay.clock.now(), events=relay.ctx.events)
-    assert enrolment.uri.startswith("otpauth://totp/apssh:apssh-admin-relay-admin")
+                                                  "ap", relay.clock.now(), events=relay.ctx.events)
+    assert enrolment.uri.startswith("otpauth://totp/ap:ap-admin-relay-admin")
     return enrolment.secret
 
 
@@ -38,9 +38,9 @@ async def test_create_admin_only_once(relay):
     await _admin(relay)
     assert relay.events(mark) == ["admin_created ok"]
     created = relay.messages(mark)[0]
-    assert (created["realm"], created["user_id"], created["device_id"]) == ("apssh", "relay-admin", "")
+    assert (created["realm"], created["user_id"], created["device_id"]) == ("ap", "relay-admin", "")
     again = await admin_accounts.create_admin(relay.ctx.redis, relay.ctx.secret_box, "relay-admin",
-                                              "apssh", relay.clock.now())
+                                              "ap", relay.clock.now())
     assert again is None
 
 
@@ -56,7 +56,7 @@ async def test_login_two_codes_and_views(relay):
     assert replay.status == 200 and "nepodařilo" in await replay.text()
     assert relay.events(mark) == ["admin_login ok", "admin_login bad_code"]
 
-    await relay.client.get("/apssh/v1/realms", headers=proxy_headers())
+    await relay.client.get("/ap/v1/realms", headers=proxy_headers())
     page = await relay.console.get("/audit?view=admins")
     text = await page.text()
     assert page.headers["Cache-Control"] == "no-store"
@@ -107,12 +107,12 @@ async def test_realm_slots_and_lock(relay):
     assert relay.events(mark) == ["write ok setting=slots_total", "write ok setting=locked"]
     # udalost spravce: realm konzole, ucet spravce, bez zarizeni; zmeneny realm v `target_realm`
     written = relay.messages(mark)
-    assert (written[0]["realm"], written[0]["user_id"], written[0]["device_id"]) == ("apssh", "relay-admin", "")
+    assert (written[0]["realm"], written[0]["user_id"], written[0]["device_id"]) == ("ap", "relay-admin", "")
     assert [(item["target_realm"], item["value"]) for item in written] == [("firma", "5"), ("firma", "true")]
     response = await relay.console.post("/realms/firma", data={"csrf": csrf, "slots_total": "-1"},
                                         allow_redirects=False)
     assert response.headers["Location"] == "/realms?failed=1"
-    response = await relay.client.get("/apssh/v1/realms", headers=proxy_headers())
+    response = await relay.client.get("/ap/v1/realms", headers=proxy_headers())
     assert (await response.json())[1] == {"name": "firma", "slots_total": 5, "slots_free": 5, "locked": True}
     # odhlaseni
     mark = relay.mark()

@@ -9,7 +9,7 @@
   "smtp.port": 587,
   "smtp.username": "relay@example.org",
   "smtp.sender": "apssh <relay@example.org>",
-  "admin.realm": "apssh",
-  "realm.apssh.slots_total": 256,
-  "realm.apssh.locked": false
+  "admin.realm": "ap",
+  "realm.ap.slots_total": 256,
+  "realm.ap.locked": false
 }

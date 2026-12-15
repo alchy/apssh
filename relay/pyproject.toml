@@ -14,8 +14,8 @@ dependencies = [
     "pyotp>=2.9,<3",
     "qrcode>=7.4,<9",
     "Jinja2>=3.1,<4",
-    # Jadro protokolu: balicek `apssh` z ithaca-lib (python/apssh) nad sdilenou knihovnou
-    # libapssh; v obrazu ho dava Containerfile, v testech pythonpath nize. Sam potrebuje cffi.
+    # Jadro protokolu: balicek `ithaca.ap` z ithaca-lib (python/ithaca/ap) nad sdilenou knihovnou
+    # libap; v obrazu ho dava Containerfile, v testech pythonpath nize. Sam potrebuje cffi.
     "cffi>=1.15",
 ]
 

@@ -1,7 +1,7 @@
 """Verejne API relay (JSON, bez prihlaseni) a strazce hlavicky proxy.
 
 @component relay
-@purpose `GET /apssh/v1/compat`, `GET /apssh/v1/realms`, `GET /healthz`; adresa klienta jen s platnou X-Apssh-Proxy.
+@purpose `GET /ap/v1/compat`, `GET /ap/v1/realms`, `GET /healthz`; adresa klienta jen s platnou X-Apssh-Proxy.
 @depends -
 """
 from __future__ import annotations

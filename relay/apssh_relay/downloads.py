@@ -219,7 +219,7 @@ LINUX_README = {
     "apchat_start": "./apchat\n   (no command = the window; on a computer without a browser the console\n   prints the link to open)",
     "apchat_start_cs": "./apchat\n   (bez prikazu = okno; na pocitaci bez prohlizece konzole vypise odkaz)",
     "apchat_cli": "./apchat",
-    "profile_apssh": "$XDG_CONFIG_HOME/.ithaca-config, else ~/.config/.ithaca-config",
+    "profile_apssh": "$XDG_CONFIG_HOME/.ithaca-config/apssh, else ~/.config/.ithaca-config/apssh",
     "profile_apchat": "the same folder + /apchat (e.g. ~/.config/.ithaca-config/apchat)",
     "separator": "/",
 }

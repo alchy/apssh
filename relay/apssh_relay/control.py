@@ -1,7 +1,7 @@
-"""Ridici spojeni zarizeni (`/apssh/v1/control`): WebSocket <-> automat jadra, prikazy, casovac, doruceni.
+"""Ridici spojeni zarizeni (`/ap/v1/control`): WebSocket <-> automat jadra, prikazy, casovac, doruceni.
 
 @component relay
-@purpose Jedno ridici spojeni: bajty pres `apssh.server.ControlServer`, vyrizeni jeho prikazu nad ulozistem, `tick` podle `next_wake_ms`.
+@purpose Jedno ridici spojeni: bajty pres `ap.server.ControlServer`, vyrizeni jeho prikazu nad ulozistem, `tick` podle `next_wake_ms`.
 @depends -
 
 Vse, co je videt na jednom spojeni (obal relay, kodek, stav zarizeni, ktera zprava je kdy
@@ -109,7 +109,7 @@ class ControlSession:
         async with self._lock:
             if self.closed:
                 return
-            with contextlib.suppress(self.ctx.core.ApsshError):
+            with contextlib.suppress(self.ctx.core.ApError):
                 self.core.receive(data, self.ctx.clock.now_ms())   # chybu obalu jadro zapise a spojeni zavre
             await self._process()
 
@@ -195,7 +195,7 @@ class ControlSession:
             now_ms = ctx.clock.now_ms()
             try:
                 self.core.complete(command["id"], result, now_ms)
-            except ctx.core.ApsshError:
+            except ctx.core.ApError:
                 # Vysledek, ktery k prikazu nepatri, je chyba relay; zarizeni nesmi cekat navzdy.
                 self.core.complete(command["id"], ctx.core.result("unavailable"), now_ms)
         self.state = self.core.state()
@@ -248,7 +248,7 @@ class ControlSession:
 
 
 async def control_handler(request: web.Request) -> web.WebSocketResponse:
-    """WebSocket `/apssh/v1/control`."""
+    """WebSocket `/ap/v1/control`."""
     ctx: RelayContext = request.app[RELAY]
     ws = web.WebSocketResponse(max_msg_size=2 * 65537, compress=False)
     await ws.prepare(request)

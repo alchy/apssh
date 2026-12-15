@@ -18,9 +18,9 @@ v proměnných prostředí. Níže je relay `<relay>` a e-mail `<e-mail>`.
 - Relay s **funkční poštou** (SMTP v `conf.d`, heslo v `apssh-relay.env`) – registrace a přidání
   zařízení posílají e-mail.
 - Telefon s autentikátorem TOTP (registrace ukáže QR na stránce z odkazu v e-mailu).
-- Python 3.12+, `aiohttp`, `cffi` a balíček `apssh` z knihovny: `deps/ithaca-lib/python`
-  na `PYTHONPATH` a přeložená sdílená knihovna (`deps/ithaca-lib/build*/apssh/`, jinak cesta
-  v `APSSH_LIBRARY`). Stačí venv relay (`relay/README.md`, oddíl Testy).
+- Python 3.12+, `aiohttp`, `cffi` a balíček `ithaca.ap` z knihovny: `deps/ithaca-lib/python`
+  na `PYTHONPATH` a přeložená sdílená knihovna (`deps/ithaca-lib/build*/ap/`, jinak cesta
+  v `AP_LIBRARY`). Stačí venv relay (`relay/README.md`, oddíl Testy).
 - Dvě **prázdné složky mimo repozitář** pro profily zařízení A a B. Skript složku uvnitř
   repozitáře odmítne.
 
@@ -74,7 +74,7 @@ python tools/live/apssh_live.py connect --caller $A --target $B --size 16M
 ```
 
 `connect` na A, `incoming_session` na B, obě zařízení otevřou datovou nohu
-(`/apssh/v1/leg/<uzel>`) a relaci `DeviceSession` (token, handshake apssh obalu, ověření
+(`/ap/v1/leg/<uzel>`) a relaci `DeviceSession` (token, handshake ap obalu, ověření
 protějšku podle seznamu). Pak jde `--size` bajtů každým směrem současně; skript vypíše
 dobu a propustnost každého směru, shodu obsahu (SHA-256) a bajty na drátě. Nakonec A relaci
 řádně zavře zavíracím rámcem a B musí ohlásit `session_closed reason=peer clean=True`.

@@ -8,7 +8,7 @@ Kroky (kazdy samostatne spusteny, stav mezi nimi v profilech na disku):
 
 Pouziti viz README.md v teze slozce. Jmeno relay a e-mail se zadavaji na prikazove radce
 (nebo `APSSH_LIVE_RELAY` / `APSSH_LIVE_EMAIL`), do repozitare nepatri. Profily musi lezet mimo
-repozitar. Skript jen vola `apssh.core` a nosi bajty; logika protokolu je v knihovne.
+repozitar. Skript jen vola `ap.core` a nosi bajty; logika protokolu je v knihovne.
 """
 from __future__ import annotations
 
@@ -23,7 +23,8 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import aiohttp
-import apssh.core
+from ithaca import ap
+import ithaca.ap.core
 from live_device import LiveControl, LiveSession, Profile, Relay, describe_value
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -50,7 +51,7 @@ def profile_folder(text: str) -> Path:
 def device_info(name: str, device_class: str, role: str) -> dict:
     return {"device_name": name, "device_class": device_class, "role": role,
             "os_account": "zkouska", "os_version": f"{platform.system()} {platform.release()}"[:64],
-            "apssh_version": "0.1.0"}
+            "ap_version": "0.1.0"}
 
 
 def size_value(text: str) -> int:
@@ -149,7 +150,7 @@ async def device_add(step: Step) -> None:
         step.out("")
         for label, event in (("B (nove zarizeni)", ready), ("A (schvalujici)", requested)):
             step.out(f">>> Parovaci kod na {label}:")
-            for row in apssh.core.fingerprint_text(event["pairing_code"], "display").splitlines():
+            for row in ap.core.fingerprint_text(event["pairing_code"], "display").splitlines():
                 step.out(f">>>     {row}")
         answer = await step.ask("Souhlasi oba kody? Schvalit pridani B? [a/n]: ")
         if answer.lower() not in ("a", "ano", "y", "yes"):
@@ -192,7 +193,7 @@ async def connect(step: Step) -> None:
                                60, "session_opened")
         if not (caller_leg.last("session_opened") and target_leg.last("session_opened")):
             raise SystemExit("relace se neotevrela (viz udalosti session_failed)")
-        step.out(f"nohy a apssh obal (handshake, overeni protejsku): {1000 * (time.perf_counter() - opening):.0f} ms")
+        step.out(f"nohy a ap obal (handshake, overeni protejsku): {1000 * (time.perf_counter() - opening):.0f} ms")
 
         to_target, to_caller = pattern(size, 1), pattern(size, 2)
 
@@ -236,7 +237,7 @@ async def status(step: Step) -> None:
             step.out(f"[{label}] stav automatu: {describe_value(dict(state))}")
             account = profile.account()
             if account is not None:
-                listing = apssh.core.describe_device_list(account["signed_device_list"])
+                listing = ap.core.describe_device_list(account["signed_device_list"])
                 step.out(f"[{label}] seznam zarizeni: {describe_value(dict(listing))}")
             try:
                 devices = await control.wait_any("devices_status_received", timeout=3)
@@ -267,7 +268,7 @@ def parser() -> argparse.ArgumentParser:
 
     command = commands.add_parser("register", help="krok 1: registrace zarizeni A")
     device_options(command, "zkouska-A")
-    command.add_argument("--realm", default="apssh")
+    command.add_argument("--realm", default="ap")
     command = commands.add_parser("device-add", help="krok 2: pridani zarizeni B, schvali A")
     device_options(command, "zkouska-B")
     command.add_argument("--approver", required=True, help="slozka profilu A (schvaluje)")

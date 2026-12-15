@@ -1,28 +1,29 @@
 """Zkouska ziveho relay: nove (neregistrovane) zarizeni otevre ridici spojeni a posle hello.
 
 Pouziti:  python hello_probe.py <jmeno relay> [realm]
-Potrebuje balicek `apssh` z ithaca-lib (python/apssh + prelozena knihovna) a aiohttp.
+Potrebuje balicek `ithaca.ap` z ithaca-lib (python/ithaca/ap + prelozena knihovna) a aiohttp.
 Nic neuklada; klice zarizeni jsou jednorazove. Adresa relay se zadava na radce, do repa nepatri.
 """
 import asyncio, base64, sys, time
 import aiohttp
-import apssh.core
+from ithaca import ap
+import ithaca.ap.core
 
 
 async def main(host: str, realm: str) -> int:
     now_ms = lambda: int(time.time() * 1000)
     async with aiohttp.ClientSession() as http:
-        async with http.get(f"https://{host}/apssh/v1/compat", params={"client_version": "0.1.0"}) as r:
+        async with http.get(f"https://{host}/ap/v1/compat", params={"client_version": "0.1.0"}) as r:
             compat = await r.json()
         print("compat:", {k: v for k, v in compat.items() if k != "service_key"})
-        keys = apssh.core.DeviceKeys.generate()
+        keys = ap.core.DeviceKeys.generate()
         info = {"device_name": "zkouska-hello", "device_class": "computer", "role": "client",
-                "os_account": "zkouska", "os_version": "zkouska", "apssh_version": "0.1.0"}
+                "os_account": "zkouska", "os_version": "zkouska", "ap_version": "0.1.0"}
         config = {"service_key": base64.b64decode(compat["service_key"]), "realm": realm,
                   "device_info": info, "account": None}
         started = time.perf_counter()
-        async with http.ws_connect(f"https://{host}/apssh/v1/control") as ws:
-            client = apssh.core.ControlClient(config, keys, now_ms())
+        async with http.ws_connect(f"https://{host}/ap/v1/control") as ws:
+            client = ap.core.ControlClient(config, keys, now_ms())
             names = []
             for _ in range(20):
                 data = client.take_output()

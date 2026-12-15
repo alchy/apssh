@@ -5,7 +5,7 @@
 @depends -
 
 Relay nic nepodepisuje, nevidi obsah a na adrese zarizeni nic nerozhoduje.
-Logiku protokolu vola z knihovny (`apssh.server`, nacita `core.load_core`).
+Logiku protokolu vola z knihovny (`ap.server`, nacita `core.load_core`).
 """
 
 __version__ = "0.1.0"

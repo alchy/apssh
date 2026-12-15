@@ -11,8 +11,10 @@ import base64
 import json
 from pathlib import Path
 
-import apssh.core
-import apssh.server
+from ithaca import ap
+
+import ithaca.ap.core
+import ithaca.ap.server
 import pytest
 
 from apssh_relay import config, totp
@@ -41,19 +43,19 @@ def test_production_has_no_codec_and_no_test_code():
         names = _imports(path)
         assert not any("fake" in name or "tests" in name or "cbor" in name for name in names), path.name
         if path.name != "core.py":      # jadro nacita jen core.load_core (importlib)
-            assert not any(name.split(".")[0] == "apssh" for name in names), path.name
+            assert not any(name == "ithaca" or name.startswith("ithaca.") for name in names), path.name
     assert not (PACKAGE / "core_api.py").exists()
 
 
 def test_handlers_cover_core_commands():
     from apssh_relay.control import HANDLERS
-    assert set(HANDLERS) == set(apssh.server.COMMANDS)
+    assert set(HANDLERS) == set(ap.server.COMMANDS)
 
 
 def test_relay_events_are_in_catalog():
     """Kazda udalost, kterou relay pise sam, je v katalogu knihovny (kanal podle volani)."""
-    catalog = {entry["event"]: entry["channel"] for entry in apssh.core.event_catalog()}
-    calls = {"relay": "apssh.relay", "audit": "apssh.audit", "audit_admin": "apssh.audit"}
+    catalog = {entry["event"]: entry["channel"] for entry in ap.core.event_catalog()}
+    calls = {"relay": "ap.relay", "audit": "ap.audit", "audit_admin": "ap.audit"}
     found = 0
     for path in PACKAGE.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -68,9 +70,8 @@ def test_relay_events_are_in_catalog():
 
 def test_missing_core_fails_clearly(monkeypatch):
     import sys
-    monkeypatch.setitem(sys.modules, "apssh", None)
-    monkeypatch.setitem(sys.modules, "apssh.server", None)
-    with pytest.raises(CoreUnavailable, match="apssh.server"):
+    monkeypatch.setitem(sys.modules, "ithaca.ap.server", None)
+    with pytest.raises(CoreUnavailable, match="ithaca.ap.server"):
         load_core(bytes(32))
 
 
@@ -88,14 +89,14 @@ def test_missing_secret_named(tmp_path):
 def test_config_merge_and_validation(tmp_path):
     (tmp_path / "10-relay.json").write_text(json.dumps({
         "public_host": "relay.example.org", "realm.firma.slots_total": 10}), encoding="utf-8")
-    # realmy jsou jen ty z konfigurace: bez realmu spravce (apssh) start selze
+    # realmy jsou jen ty z konfigurace: bez realmu spravce (ap) start selze
     with pytest.raises(config.ConfigError, match="admin.realm"):
         config.load_config(tmp_path, ENVIRONMENT)
-    (tmp_path / "15-apssh.json").write_text('{"realm.apssh.slots_total": 256}', encoding="utf-8")
+    (tmp_path / "15-ap.json").write_text('{"realm.ap.slots_total": 256}', encoding="utf-8")
     (tmp_path / "20-local.json").write_text(json.dumps({"realm.firma.locked": True}), encoding="utf-8")
     relay_config = config.load_config(tmp_path, ENVIRONMENT)
     assert relay_config.realm("firma").slots_total == 10 and relay_config.realm("firma").locked
-    assert relay_config.realm("apssh") is not None
+    assert relay_config.realm("ap") is not None
     assert repr(relay_config.secrets) == "Secrets(<skryto>)"
     (tmp_path / "30-bad.json").write_text('{"neznamy_klic": 1}', encoding="utf-8")
     with pytest.raises(config.ConfigError, match="neznamy_klic"):
@@ -115,13 +116,13 @@ def test_totp_window_and_qr():
     now = 1797120000
     assert totp.matching_step(secret, totp.code_for(secret, now - 30), now) == now // 30 - 1
     assert totp.matching_step(secret, totp.code_for(secret, now - 60), now) is None
-    assert totp.qr_svg(totp.provisioning_uri(secret, "apssh-user-tomas@firma.cz", "apssh")).startswith("<svg")
+    assert totp.qr_svg(totp.provisioning_uri(secret, "ap-user-tomas@firma.cz", "ap")).startswith("<svg")
 
 
 def test_deploy_example_config_loads():
     example = PACKAGE.parent / "deploy" / "conf.d"
     relay_config = config.load_config(example, ENVIRONMENT)
-    assert relay_config.node == "1" and relay_config.realm("apssh").slots_total == 256
+    assert relay_config.node == "1" and relay_config.realm("ap").slots_total == 256
     names = [line.split("=")[0] for line in (PACKAGE.parent / "deploy" / "apssh-relay.env.example")
              .read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
     assert sorted(names) == sorted(config.ALL_SECRETS)

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 
-import apssh.errors
+from ithaca import ap
+
+import ithaca.ap.errors
 import pytest
 from aiohttp import WSMsgType
 from fake_device import Identity, proxy_headers
@@ -26,7 +28,7 @@ async def _connect(caller, target):
 
 
 async def _leg(relay, token: bytes):
-    ws = await relay.client.ws_connect("/apssh/v1/leg/1", headers=proxy_headers())
+    ws = await relay.client.ws_connect("/ap/v1/leg/1", headers=proxy_headers())
     await ws.send_bytes(token)
     return ws
 
@@ -56,7 +58,7 @@ async def test_connect_and_pipe(relay):
     assert relay.events(mark) == ["session_open ok", "session_close ok reason=peer"]
     closed = relay.messages(mark)[-1]
     assert (closed["bytes_to_target"], closed["bytes_to_caller"]) == (50, 7)
-    traffic = await relay.ctx.redis.get(keys.traffic("apssh", user_id, utc_day(relay.clock.now())))
+    traffic = await relay.ctx.redis.get(keys.traffic("ap", user_id, utc_day(relay.clock.now())))
     assert int(traffic) == 50 + 7
 
 
@@ -106,7 +108,7 @@ async def test_target_role_and_offline(relay):
     # sam na sebe a cizi zarizeni odmitne uz automat zarizeni (pred odeslanim); kdyby zprava prisla,
     # odmitne ji jadro relay (invalid / not_allowed) - pokryto testy knihovny, relay je neopakuje
     for target in (pc.identity.device_id, bytes(32)):
-        with pytest.raises(apssh.errors.InvalidArgumentError):
+        with pytest.raises(ap.errors.InvalidArgumentError):
             await pc.do("connect", target, "ssh")
     await pc.close()
     await relay.settle()
@@ -119,12 +121,12 @@ async def test_target_role_and_offline(relay):
 
 async def test_unregistered_cannot_connect(relay):
     device = await relay.device(Identity("pc", "PC-pracovna"))
-    with pytest.raises(apssh.errors.ApsshError):
+    with pytest.raises(ap.errors.ApError):
         await device.do("connect", bytes(32), "ssh")
 
 
 async def test_leg_on_other_node_is_not_found(relay):
-    response = await relay.client.get("/apssh/v1/leg/2", headers=proxy_headers())
+    response = await relay.client.get("/ap/v1/leg/2", headers=proxy_headers())
     assert response.status == 404
 
 

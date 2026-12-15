@@ -251,7 +251,7 @@ $values = [ordered]@{
     'apchat_start'    = "Double-click apchat.exe (or run .\apchat.exe in PowerShell)."
     'apchat_start_cs' = "Dvojklik na apchat.exe (nebo .\apchat.exe v PowerShellu)."
     'apchat_cli'      = '.\apchat.exe'
-    'profile_apssh'   = '%LOCALAPPDATA%\.ithaca-config'
+    'profile_apssh'   = '%LOCALAPPDATA%\.ithaca-config\apssh'
     'profile_apchat'  = '%LOCALAPPDATA%\.ithaca-config\apchat'
     'separator'       = '\'
 }

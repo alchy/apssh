@@ -1,8 +1,8 @@
 """Zarizeni pro zivou zkousku: profil na disku, ridici spojeni a relace pres datovou nohu relay.
 
-Jen nosi bajty mezi WebSocketem (aiohttp) a automaty knihovny (`apssh.core.ControlClient`,
-`apssh.core.DeviceSession`) a uklada, co automat ohlasi. Logika protokolu tu neni: zpravy,
-podpisy, parovaci kod, apssh obal i casove meze dela knihovna.
+Jen nosi bajty mezi WebSocketem (aiohttp) a automaty knihovny (`ap.core.ControlClient`,
+`ap.core.DeviceSession`) a uklada, co automat ohlasi. Logika protokolu tu neni: zpravy,
+podpisy, parovaci kod, ap obal i casove meze dela knihovna.
 
 Profil = slozka (mimo repozitar) se souborem `device.json`: klice zarizeni
 (`DeviceKeys.serialize_for_tests`, jen pro zkousky - klic neni v cipu), udaje zarizeni, realm,
@@ -19,12 +19,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import aiohttp
-import apssh
-import apssh.core
+from ithaca import ap
+import ithaca.ap.core
 
 #: Nejvetsi zprava, kterou skript posle do nohy (hranice zprav WebSocketu nenesou vyznam).
 LEG_MESSAGE_BYTES = 65536
-#: Kod zavreni nohy -> duvod pro `DeviceSession.transport_closed` (apssh-protocol.md kap. 7).
+#: Kod zavreni nohy -> duvod pro `DeviceSession.transport_closed` (ap-protocol.md kap. 7).
 LEG_CLOSE_REASONS = {4001: "token_invalid", 4002: "pair_timeout", 1009: "protocol"}
 PROFILE_FILE = "device.json"
 _ACCOUNT_BYTES = ("user_public_key", "signed_device_list", "wrapped_user_key")
@@ -72,7 +72,7 @@ class Profile:
     def __init__(self, folder: Path, data: dict) -> None:
         self.folder = folder
         self.data = data
-        self.keys = apssh.core.DeviceKeys.from_serialized(_unb64(data["keys"]))
+        self.keys = ap.core.DeviceKeys.from_serialized(_unb64(data["keys"]))
         self.device_id = self.keys.describe()["device_id"]
 
     @classmethod
@@ -80,7 +80,7 @@ class Profile:
         folder.mkdir(parents=True, exist_ok=True)
         if (folder / PROFILE_FILE).exists():
             raise SystemExit(f"profil {folder} uz existuje - pro nove zarizeni zvol prazdnou slozku")
-        keys = apssh.core.DeviceKeys.generate()
+        keys = ap.core.DeviceKeys.generate()
         profile = cls(folder, {"keys": _b64(keys.serialize_for_tests()), "realm": realm,
                                "device_info": device_info, "service_key": None, "account": None})
         profile.save()
@@ -154,7 +154,7 @@ class Relay:
 
     async def service_key(self, http: aiohttp.ClientSession, profile: Profile, out) -> bytes:
         """Klic sluzby z `compat`; pri prvnim pouziti se ulozi do profilu, pak se jen porovna."""
-        async with http.get(self.url("/apssh/v1/compat"), params={"client_version": "0.1.0"},
+        async with http.get(self.url("/ap/v1/compat"), params={"client_version": "0.1.0"},
                             headers=self.headers) as response:
             compat = await response.json()
         out(f"compat: compatible={compat['compatible']} relay_version={compat['relay_version']}")
@@ -190,8 +190,8 @@ class LiveControl:
         service_key = await relay.service_key(http, profile, out)
         config = {"service_key": service_key, "realm": profile.realm, "device_info": profile.data["device_info"],
                   "account": profile.account()}
-        ws = await http.ws_connect(relay.url("/apssh/v1/control"), headers=relay.headers)
-        control = cls(label, profile, apssh.core.ControlClient(config, profile.keys, now_ms()), ws, out)
+        ws = await http.ws_connect(relay.url("/ap/v1/control"), headers=relay.headers)
+        control = cls(label, profile, ap.core.ControlClient(config, profile.keys, now_ms()), ws, out)
         await control.flush()
         control._tasks = [asyncio.create_task(control._read()), asyncio.create_task(control._timer())]
         return control
@@ -218,7 +218,7 @@ class LiveControl:
             if message.type == aiohttp.WSMsgType.BINARY:
                 try:
                     self.client.receive(message.data, now_ms())
-                except apssh.ApsshError:
+                except ap.ApError:
                     pass                          # automat chybu zapsal a spojeni zavrel
                 await self.flush()
                 continue
@@ -297,7 +297,7 @@ class LiveSession:
                    label: str, out) -> LiveSession:
         """Relace z `connect_accepted` / `incoming_session_received`; noha na stejny host jako ridici spojeni."""
         session = control.client.open_session(event, now_ms())
-        ws = await http.ws_connect(relay.url(f"/apssh/v1/leg/{event['leg_node']}"), headers=relay.headers,
+        ws = await http.ws_connect(relay.url(f"/ap/v1/leg/{event['leg_node']}"), headers=relay.headers,
                                    max_msg_size=0)
         live = cls(label, control, session, ws, out)
         await live.flush()                       # prvni vystup = 32 B tokenu, sam v prvni zprave
@@ -338,7 +338,7 @@ class LiveSession:
             if message.type == aiohttp.WSMsgType.BINARY:
                 try:
                     self.session.receive(message.data, now_ms())
-                except apssh.ApsshError:
+                except ap.ApError:
                     pass                          # relace chybu zapsala a skoncila
                 await self.flush()
                 if self.session.state()["state"] == "closed":

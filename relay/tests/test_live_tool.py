@@ -42,7 +42,7 @@ async def local_relay():
     redis = fakeredis.FakeAsyncRedis()
     secrets_ = Secrets(service_key=bytes(32), smtp_password="", proxy_secret=PROXY_SECRET,
                        redis_password="", totp_key=TOTP_KEY)
-    config = build_config({"public_host": "relay.example.org", "realm.apssh.slots_total": 16}, secrets_)
+    config = build_config({"public_host": "relay.example.org", "realm.ap.slots_total": 16}, secrets_)
     mailer = CapturingMailer()
     ctx = build_context(config, CORE, redis, mailer, timing=Timing(leg_pair_seconds=5.0),
                         stdout=io.StringIO(), stderr=io.StringIO())

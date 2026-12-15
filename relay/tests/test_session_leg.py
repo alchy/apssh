@@ -1,4 +1,4 @@
-"""Relace mezi zarizenimi pres datovou nohu relay: dve skutecne `apssh.core.DeviceSession`.
+"""Relace mezi zarizenimi pres datovou nohu relay: dve skutecne `ap.core.DeviceSession`.
 
 @component relay_tests
 @purpose Po connect / incoming_session dve DeviceSession pres WebSocket nohy relay: overeny protejsek, 1 MiB obema smery, radne zavreni a utnuti, 4001, 4002, zarizeni mimo seznam, 4 KiB pred sparovanim.
@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 
-import apssh.core
+from ithaca import ap
+
+import ithaca.ap.core
 from fake_device import Identity, SessionLeg
 
 MEBIBYTE = 1024 * 1024
@@ -47,7 +49,7 @@ def _session_config(identity: Identity, event, token: bytes, peer_device_id: byt
     return {"role": "caller", "session_id": event["session_id"], "session_token": token,
             "peer_device_id": peer_device_id, "leg_node": event["leg_node"],
             "account": {"user_id": account["user_id"], "user_public_key": account["user_public_key"],
-                        "realm": "apssh", "signed_device_list": account["signed_device_list"]}}
+                        "realm": "ap", "signed_device_list": account["signed_device_list"]}}
 
 
 async def test_two_sessions_exchange_a_mebibyte_each_way_and_close_cleanly(relay):
@@ -106,7 +108,7 @@ async def test_wrong_token_closes_4001(relay):
     pc, laptop, user_id = await relay.two_devices()
     accepted, _incoming = await _connect(relay, laptop, pc)
     mark = relay.mark()
-    session = apssh.core.DeviceSession(
+    session = ap.core.DeviceSession(
         _session_config(laptop.identity, accepted, bytes(32), pc.identity.device_id),
         laptop.identity.keys, relay.clock.now_ms())
     leg = await SessionLeg.open(relay.client, session, relay.clock)
@@ -133,7 +135,7 @@ async def test_device_outside_the_list_is_refused_by_the_peer(relay):
     accepted, incoming = await _connect(relay, laptop, pc)
     outsider = Identity("cizi", "PC-cizi")
     outsider.account = laptop.identity.account     # ma i kopii seznamu, jen v nem neni
-    session = apssh.core.DeviceSession(
+    session = ap.core.DeviceSession(
         _session_config(outsider, accepted, accepted["session_token"], pc.identity.device_id),
         outsider.keys, relay.clock.now_ms())
     mark = relay.mark()
@@ -154,11 +156,11 @@ async def test_relay_naming_an_outsider_as_caller_gets_peer_unknown(relay):
     outsider = Identity("cizi", "PC-cizi")
     outsider.account = laptop.identity.account
     intruder_config = _session_config(outsider, accepted, accepted["session_token"], pc.identity.device_id)
-    intruder = await SessionLeg.open(relay.client, apssh.core.DeviceSession(
+    intruder = await SessionLeg.open(relay.client, ap.core.DeviceSession(
         intruder_config, outsider.keys, relay.clock.now_ms()), relay.clock)
     target_config = dict(_session_config(pc.identity, incoming, incoming["session_token"], outsider.device_id),
                          role="target")
-    target = await SessionLeg.open(relay.client, apssh.core.DeviceSession(
+    target = await SessionLeg.open(relay.client, ap.core.DeviceSession(
         target_config, pc.identity.keys, relay.clock.now_ms()), relay.clock)
     failed = await target.wait("session_failed")
     assert failed["reason"] == "peer_unknown"

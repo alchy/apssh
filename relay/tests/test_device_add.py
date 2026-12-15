@@ -128,7 +128,7 @@ async def test_stale_list(relay):
     await pc.wait("device_add_requested", pairing_id=pairing_id)
     session = relay.ctx.hub.get(pc.identity.device_id)
     account = await relay.ctx.store.get_account_list(user_id)
-    command = {"pairing_id": pairing_id, "user_id": user_id, "realm": "apssh",
+    command = {"pairing_id": pairing_id, "user_id": user_id, "realm": "ap",
                "new_device_id": phone.identity.device_id, "signed_device_list": account.signed_device_list,
                "version": account.version + 1, "list_hash": bytes(32), "held_list_hash": bytes(32)}
     result = await device_add.approve_device_add(relay.ctx, session, command)

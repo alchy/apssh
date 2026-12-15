@@ -1,12 +1,12 @@
 """Provozni log a auditni stopa relay (zakon 9): udalosti z katalogu, koder z knihovny.
 
 @component relay
-@purpose Zapis udalosti `apssh.relay` (stdout/stderr + omezeny stream) a `apssh.audit` (Redis Streams po dnech).
+@purpose Zapis udalosti `ap.relay` (stdout/stderr + omezeny stream) a `ap.audit` (Redis Streams po dnech).
 @depends -
 
 Prevzato z access-manageru (`log.py`, `audit.py`) a zmeneno podle zadani:
-  * zpravu udalosti sklada koder z knihovny (`apssh.core.encode_event`) - stejny jako
-    klient; radek dela `apssh.core.relay_line` (apssh-log-events.md kap. 4);
+  * zpravu udalosti sklada koder z knihovny (`ap.core.encode_event`) - stejny jako
+    klient; radek dela `ap.core.relay_line` (apssh-log-events.md kap. 4);
   * udalosti ridiciho spojeni (connect, register, device_add ...) zakoduje uz jadro
     (`ControlServer.take_log`); relay je jen zapise (`write_core`) - sam pise jen to, co
     nevznika na spojeni (stranka z e-mailu, vyprseni, datova noha, sprava, verejne API);
@@ -33,8 +33,8 @@ from typing import NamedTuple
 
 from . import keys
 
-RELAY_CHANNEL = "apssh.relay"
-AUDIT_CHANNEL = "apssh.audit"
+RELAY_CHANNEL = "ap.relay"
+AUDIT_CHANNEL = "ap.audit"
 _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
 
 

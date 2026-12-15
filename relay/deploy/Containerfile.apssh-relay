@@ -1,5 +1,5 @@
 # @component relay_deploy
-# @purpose Obraz relay: stage 1 prelozi jadro protokolu (libapssh z ithaca-lib, bez SSH), programy apssh (s SSH) a apchat ke stazeni (jeden balik) z repozitare apssh nad stejnym commitem ithaca-lib, stage 2 = Python 3.12 + relay.
+# @purpose Obraz relay: stage 1 prelozi jadro protokolu (libap z ithaca-lib, bez SSH), programy apssh (s SSH) a apchat ke stazeni (jeden balik) z repozitare apssh nad stejnym commitem ithaca-lib, stage 2 = Python 3.12 + relay.
 # @depends -
 #
 # Stavi se z adresare relay/:
@@ -24,8 +24,8 @@
 
 # == Stage 1: jadro protokolu a programy apssh a apchat ===========================
 # Tri slozky sestaveni nad STEJNOU knihovnou (jeden commit ithaca-lib):
-#   build/        jadro pro relay z ithaca-lib: sdileny cil `ithaca_apssh_shared` (libapssh.so)
-#                 a komponenta `apssh` (libapssh.so + include/ithaca/apssh/apssh_c.h) - knihovna
+#   build/        jadro pro relay z ithaca-lib: sdileny cil `ithaca_ap_shared` (libap.so)
+#                 a komponenta `ap` (libap.so + include/ithaca/ap/ap_c.h) - knihovna
 #                 SSH ani PAM nema (vzdaleny pristup je jen v aplikaci apssh). Relay ho nepotrebuje;
 #                 libssh a libpam by do obrazu relay jen pridaly plochu utoku.
 #   build-client/ program `apssh` ke stazeni z apssh/ repozitare apssh: APSSH_WITH_SSH=ON (exec,
@@ -55,18 +55,19 @@ RUN git init ithaca-lib \
 RUN cmake -S ithaca-lib -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_LIBDIR=lib \
-        -DITHACA_LIB_WITH_APSSH=ON \
+        -DITHACA_LIB_WITH_AP=ON \
         -DITHACA_LIB_WITH_GUI=OFF \
         -DITHACA_LIB_WITH_AUDIO=OFF \
         -DITHACA_LIB_WITH_MIDI=OFF \
         -DITHACA_LIB_WITH_VIEW3D=OFF \
         -DITHACA_LIB_BUILD_TESTS=OFF \
- && cmake --build build --target ithaca_apssh_shared \
- && cmake --install build --component apssh --prefix /opt/apssh \
- && install -d /opt/apssh/python \
- && cp -r ithaca-lib/python/apssh /opt/apssh/python/apssh \
- && rm -rf /opt/apssh/python/apssh/__pycache__ \
- && if readelf -d /opt/apssh/lib/libapssh.so | grep -E 'NEEDED.*(libpam|libssh)'; then \
+ && cmake --build build --target ithaca_ap_shared \
+ && cmake --install build --component ap --prefix /opt/apssh \
+ && install -d /opt/apssh/python/ithaca \
+ && cp ithaca-lib/python/ithaca/__init__.py /opt/apssh/python/ithaca/ \
+ && cp -r ithaca-lib/python/ithaca/ap /opt/apssh/python/ithaca/ap \
+ && rm -rf /opt/apssh/python/ithaca/ap/__pycache__ \
+ && if readelf -d /opt/apssh/lib/libap.so | grep -E 'NEEDED.*(libpam|libssh)'; then \
         echo "CHYBA: jadro relay nema zaviset na PAM ani libssh" >&2; exit 1; fi
 
 # Repozitar apssh na APCHAT_COMMIT (programy apssh a apchat); knihovna = uz stazena ithaca-lib
@@ -156,14 +157,14 @@ FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03
 # na tom stoji prava soketu Redisu ve sdilenem adresari ipc/.
 RUN useradd --create-home --uid 1000 apssh
 
-# Jadro: jen sdilena knihovna, hlavicka C API (cffi z ni cte deklarace) a balicek apssh.
-COPY --from=core /opt/apssh/lib/libapssh.so /opt/apssh/lib/libapssh.so
-COPY --from=core /opt/apssh/include/ithaca/apssh/apssh_c.h /opt/apssh/include/apssh_c.h
-COPY --from=core /opt/apssh/python/apssh /opt/apssh/python/apssh
+# Jadro: jen sdilena knihovna, hlavicka C API (cffi z ni cte deklarace) a balicek ithaca.ap.
+COPY --from=core /opt/apssh/lib/libap.so /opt/apssh/lib/libap.so
+COPY --from=core /opt/apssh/include/ithaca/ap/ap_c.h /opt/apssh/include/ap_c.h
+COPY --from=core /opt/apssh/python/ithaca /opt/apssh/python/ithaca
 # Programy apssh a apchat ke stazeni (jeden balik na system) a manifest (stranka / a /download/<soubor>).
 COPY --from=core /opt/apssh/download /opt/apssh/download
-ENV APSSH_LIBRARY=/opt/apssh/lib/libapssh.so \
-    APSSH_HEADER=/opt/apssh/include/apssh_c.h \
+ENV AP_LIBRARY=/opt/apssh/lib/libap.so \
+    AP_HEADER=/opt/apssh/include/ap_c.h \
     PYTHONPATH=/opt/apssh/python:/app
 
 WORKDIR /app
@@ -172,7 +173,7 @@ WORKDIR /app
 COPY requirements.lock ./
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.lock
 COPY apssh_relay ./apssh_relay
-RUN python -c "import apssh.server, apssh.core, apssh_relay.app; apssh.core.event_catalog()" \
+RUN python -c "import ithaca.ap.server, ithaca.ap.core, apssh_relay.app; ithaca.ap.core.event_catalog()" \
  && python -c "import json; print(json.load(open('/opt/apssh/download/manifest.json'))['files'])"
 
 # Zadne suid/sgid nastroje v obrazu (druha vrstva za no-new-privileges).

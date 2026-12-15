@@ -3,11 +3,11 @@
 Nedůvěryhodný prostředník apssh: drží řídicí spojení zařízení, vede registraci
 (R1, R3) a přidání zařízení (R2), páruje datové nohy a přelévá jejich bajty.
 Relay **nic nepodepisuje, o adrese zařízení nerozhoduje a obsah nevidí** (zákon 2).
-Veškerá logika protokolu je v jádru knihovny ithaca-lib (`apssh.server.ControlServer`,
+Veškerá logika protokolu je v jádru knihovny ithaca-lib (`ithaca.ap.server.ControlServer`,
 jedno na řídicí spojení): obal Noise NK, kodek, stavy spojení, kontrola zpráv,
 pravidla seznamu zařízení, tabulka oprávnění a kodér událostí logu. Jádro vydává
-**příkazy** (`apssh.server.COMMANDS`) a relay na každý vrátí výsledek
-(`apssh.server.result`). Relay sám dělá jen to, co potřebuje Redis, síť nebo
+**příkazy** (`ithaca.ap.server.COMMANDS`) a relay na každý vrátí výsledek
+(`ithaca.ap.server.result`). Relay sám dělá jen to, co potřebuje Redis, síť nebo
 e-mail: účty, sloty, registraci, párování, TOTP, limity, přítomnost, relace,
 doručení oznámení mezi spojeními, datovou nohu, stránky a konzoli.
 
@@ -48,11 +48,11 @@ start hláškou „jádro protokolu není k dispozici“.
 | `apssh_relay/expiry.py` | Vypršení registrací a párování (sweeper) – oznámí zařízení i počítačům, které žádost dostaly. |
 | `apssh_relay/broadcast.py` | `device_list_update` a `devices_status` zařízením účtu. |
 | `apssh_relay/home_page.py`, `downloads.py` | Úvodní stránka `/` (stažení programu `apssh`, návod s příkazy pro tento relay, upozornění k důvěře, TODO) a `GET /download/<soubor>` jen ze souborů manifestu; `downloads.py` čte a ověřuje manifest a při stavbě obrazu balí program (sám spustitelný skript). |
-| `apssh_relay/public_api.py` | `GET /apssh/v1/compat`, `/apssh/v1/realms`, `/healthz`; strážce `X-Apssh-Proxy`. |
+| `apssh_relay/public_api.py` | `GET /ap/v1/compat`, `/ap/v1/realms`, `/healthz`; strážce `X-Apssh-Proxy`. |
 | `apssh_relay/admin_accounts.py`, `admin_console.py` | Správce `relay-admin` (dva po sobě jdoucí kódy) a konzole: audit, provozní log, sloty a zámek. |
 | `apssh_relay/pages.py`, `templates/`, `translations/` | Stránky (Jinja2, autoescape), CS/EN. |
 | `apssh_relay/app.py`, `__main__.py` | Složení aplikací a CLI `serve` / `admin-create`. |
-| `tests/` | pytest proti skutečnému jádru: zařízení = `apssh.core.ControlClient` přes skutečný WebSocket, relace = dvě `apssh.core.DeviceSession` přes datovou nohu relay; fakeredis, falešné hodiny, zachytávaný e-mail. `test_live_tool.py` pustí relay na `127.0.0.1` se skutečnými hodinami a projde nástroj živé zkoušky `tools/live/apssh_live.py`. |
+| `tests/` | pytest proti skutečnému jádru: zařízení = `ithaca.ap.core.ControlClient` přes skutečný WebSocket, relace = dvě `ithaca.ap.core.DeviceSession` přes datovou nohu relay; fakeredis, falešné hodiny, zachytávaný e-mail. `test_live_tool.py` pustí relay na `127.0.0.1` se skutečnými hodinami a projde nástroj živé zkoušky `tools/live/apssh_live.py`. |
 | `deploy/` | Obrazy, wrappery, systemd, nginx, instalace; `build-windows-client.ps1` (balík apssh + apchat pro Windows do `dist/`), `client-readme.txt` (README.txt v balíčcích ke stažení, pro oba programy). |
 | `requirements.lock` | Zamčené závislosti obrazu s kontrolními součty (Linux x86_64, CPython 3.12). |
 | `dist/` | Sestavení programu pro Windows pro příští obraz (není v gitu). |
@@ -69,10 +69,10 @@ souboru, neznámý klíč nebo špatný typ = start selže. Ukázka:
 `admin.realm`, `admin.name`, `realm.<jméno>.slots_total`, `realm.<jméno>.locked`,
 `download.directory` (výchozí `/opt/apssh/download` – složka programů ke stažení v obrazu).
 
-**Realm správce musí být mezi realmy.** `admin.realm` (výchozí `apssh`, v něm účet konzole
+**Realm správce musí být mezi realmy.** `admin.realm` (výchozí `ap`, v něm účet konzole
 `relay-admin`) musí mít vlastní `realm.<jméno>.*`, jinak start skončí hláškou
 „admin.realm … není mezi realmy“. Ukázka proto `admin.realm` uvádí výslovně vedle
-`realm.apssh.*`; realm `apssh` zároveň slouží uživatelům. Další uživatelský realm patří do
+`realm.ap.*`; realm `ap` zároveň slouží uživatelům. Další uživatelský realm patří do
 vlastního souboru (JSON nemá komentáře a klíč smí být jen v jednom souboru), např.
 `conf.d/20-realm-firma.json`:
 
@@ -95,9 +95,9 @@ Tajemství jen z prostředí (chybějící = start selže a chybu pojmenuje):
 
 ## Testy
 
-Testy potřebují skutečné jádro: balíček `../deps/ithaca-lib/python/apssh`
-(pytest ho najde sám přes `pythonpath`) a sdílenou knihovnu `apssh`
-(`deps/ithaca-lib/build*/apssh/` nebo cesta v `APSSH_LIBRARY`). Knihovnu postaví
+Testy potřebují skutečné jádro: balíček `../deps/ithaca-lib/python/ithaca/ap` (`ithaca.ap`)
+(pytest ho najde sám přes `pythonpath`) a sdílenou knihovnu `ap`
+(`deps/ithaca-lib/build*/ap/` nebo cesta v `AP_LIBRARY`). Knihovnu postaví
 `./ithaca-lib-run.sh build` (Windows `.\ithaca-lib-run.ps1 build`) v `deps/ithaca-lib`.
 
 ```
@@ -132,7 +132,7 @@ v příkladech je `<relay>`.
 ### Obrazy
 
 Staví se napoprvé pod účtem služby z kořene `relay/` (obraz relay v první fázi přeloží
-`libapssh.so` z `ithaca-lib`, proto trvá déle):
+`libap.so` z `ithaca-lib`, proto trvá déle):
 
 ```
 deploy/container-build-apssh-redis.sh
@@ -203,11 +203,11 @@ proto bez systemd nic nenaběhne.** Dvě cesty:
 
 ```sh
 curl -s 'https://<relay>/healthz'
-curl -s 'https://<relay>/apssh/v1/compat?client_version=0.1.0'
+curl -s 'https://<relay>/ap/v1/compat?client_version=0.1.0'
 #  {"compatible": true, "relay_version": "0.1.0", "minimum_client_version": "0.1.0", "service_key": "…"}
-curl -si 'https://<relay>/apssh/v1/compat'
+curl -si 'https://<relay>/ap/v1/compat'
 #  HTTP 400 {"error":"invalid"} – bez client_version (nebo s neplatnou verzí) je to správně
-curl -s 'https://<relay>/apssh/v1/realms'
+curl -s 'https://<relay>/ap/v1/realms'
 ```
 
 Řídicí spojení a `hello` nového zařízení: `tools/live/hello_probe.py <relay>`. Celý průběh
@@ -252,8 +252,8 @@ vedle), dvojklik otevře okno.
 
 * **Linux x86_64** přeloží obraz sám ve stage 1 nad stejným commitem knihovny jako jádro, ale ve
   **druhé složce sestavení** (`build-client/` z `apssh/` repozitáře apssh, SSH zapnuté,
-  `-static-libstdc++ -static-libgcc`). Jádro relay (`build/`, `libapssh.so` z ithaca-lib) SSH
-  nemá: knihovna SSH ani PAM nezná (stavba ověří, že `libapssh.so` na PAM ani libssh nezávisí).
+  `-static-libstdc++ -static-libgcc`). Jádro relay (`build/`, `libap.so` z ithaca-lib) SSH
+  nemá: knihovna SSH ani PAM nezná (stavba ověří, že `libap.so` na PAM ani libssh nezávisí).
   Za cenu delší stavby (část knihovny se překládá dvakrát) zůstává obraz relay menší a bez PAM. Stavba ověří, že program
   potřebuje ze systému jen glibc a `libpam.so.0` (PAM ověřuje heslo účtu u `exec`; ve stavbě je
   `libpam0g-dev`), zjistí nejvyšší potřebnou verzi glibc, pustí `apssh status` s prázdným profilem

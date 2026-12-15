@@ -1,4 +1,4 @@
-"""Datova noha (`/apssh/v1/leg/<uzel>`): token v prvni zprave, sparovani do 30 s, preleva bajty.
+"""Datova noha (`/ap/v1/leg/<uzel>`): token v prvni zprave, sparovani do 30 s, preleva bajty.
 
 @component relay
 @purpose Sparuje dve nohy relace podle jednorazovych tokenu a preleva bajty oboustranne se zpetnym tlakem.

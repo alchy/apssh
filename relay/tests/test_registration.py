@@ -16,7 +16,7 @@ def _pc() -> Identity:
     return Identity("pc", "PC-pracovna")
 
 
-async def _started(relay, identity: Identity, realm: str = "apssh", address: str = "203.0.113.7"):
+async def _started(relay, identity: Identity, realm: str = "ap", address: str = "203.0.113.7"):
     """Zarizeni po `register` (ceka na potvrzeni e-mailu)."""
     device = await relay.device(identity, realm=realm, address=address)
     await device.do("start_registration", EMAIL)
@@ -45,7 +45,7 @@ async def test_full_registration(relay):
     assert all(EMAIL not in record.message for record in relay.records)
     assert any('"email_hint":"t***@firma.cz"' in record.message for record in relay.records)
     # ucet obsadil slot, relay drzi seznam, ktery podepsalo zarizeni
-    assert await relay.ctx.store.realm_state("apssh") == (256, False, 1)
+    assert await relay.ctx.store.realm_state("ap") == (256, False, 1)
     account = await relay.ctx.store.get_account_list(user_id)
     assert account.version == 1 and account.device_ids() == {pc.device_id}
     assert account.signed_device_list == pc.account["signed_device_list"]
@@ -102,7 +102,7 @@ async def test_code_expires_after_email_confirmation(relay):
     await expiry.sweep(relay.ctx)
     await device.wait("registration_expired")
     # rozpracovany ucet zmizel, slot neobsazen
-    assert (await relay.ctx.store.realm_state("apssh"))[2] == 0
+    assert (await relay.ctx.store.realm_state("ap"))[2] == 0
     assert relay.events()[-1] == "register expired step=expired"
 
 
@@ -132,9 +132,9 @@ async def test_full_and_locked_realm(relay):
     await device.do("start_registration", "jana@firma.cz")
     failed = await device.wait("operation_failed")
     assert (failed["operation"], failed["error_code"]) == ("register", "realm_full")
-    await relay.ctx.store.set_realm_value("apssh", "locked", 1)
+    await relay.ctx.store.set_realm_value("ap", "locked", 1)
     await device.close()
-    device = await relay.device(other, realm="apssh")
+    device = await relay.device(other, realm="ap")
     await device.do("start_registration", "jana@firma.cz")
     failed = await device.wait("operation_failed")
     assert failed["error_code"] == "realm_locked"
@@ -223,7 +223,7 @@ async def test_account_reset(relay):
     assert relay.mailer.sent[-1][0] == EMAIL and "znovu" in relay.mailer.sent[-1][1]   # upozorneni na reset
     account = await relay.ctx.store.get_account_list(user_id)
     assert account.device_ids() == {laptop.device_id} and account.signed_device_list != old_list
-    assert (await relay.ctx.store.realm_state("apssh"))[2] == 1
+    assert (await relay.ctx.store.realm_state("ap"))[2] == 1
     # stare zarizeni po novem spojeni: ucet uz nezna (registration_lost)
     again = await relay.device(pc)
     hello = again.events[0]

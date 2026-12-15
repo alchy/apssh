@@ -21,14 +21,14 @@ from apssh_relay.clock import Clock
 
 async def test_compat(relay):
     mark = relay.mark()
-    response = await relay.client.get("/apssh/v1/compat?client_version=0.1.0", headers=proxy_headers())
+    response = await relay.client.get("/ap/v1/compat?client_version=0.1.0", headers=proxy_headers())
     body = await response.json()
     assert response.status == 200
     assert body == {"compatible": True, "relay_version": "0.1.0", "minimum_client_version": "0.1.0",
                     "service_key": base64.b64encode(relay.ctx.core.service_public_key).decode()}
-    response = await relay.client.get("/apssh/v1/compat?client_version=0.0.9", headers=proxy_headers())
+    response = await relay.client.get("/ap/v1/compat?client_version=0.0.9", headers=proxy_headers())
     assert (await response.json())["compatible"] is False
-    response = await relay.client.get("/apssh/v1/compat?client_version=x", headers=proxy_headers())
+    response = await relay.client.get("/ap/v1/compat?client_version=x", headers=proxy_headers())
     assert response.status == 400
     assert relay.events(mark) == ["compat_requested", "compat_requested"]
     line = relay.records[mark].message
@@ -37,18 +37,18 @@ async def test_compat(relay):
 
 
 async def test_realms(relay):
-    response = await relay.client.get("/apssh/v1/realms", headers=proxy_headers())
+    response = await relay.client.get("/ap/v1/realms", headers=proxy_headers())
     assert await response.json() == [
-        {"name": "apssh", "slots_total": 256, "slots_free": 256, "locked": False},
+        {"name": "ap", "slots_total": 256, "slots_free": 256, "locked": False},
         {"name": "firma", "slots_total": 1, "slots_free": 1, "locked": False},
     ]
 
 
 async def test_proxy_header_required(relay):
     mark = relay.mark()
-    response = await relay.client.get("/apssh/v1/realms", headers={"X-Real-IP": "203.0.113.7"})
+    response = await relay.client.get("/ap/v1/realms", headers={"X-Real-IP": "203.0.113.7"})
     assert response.status == 403
-    response = await relay.client.get("/apssh/v1/realms", headers={"X-Apssh-Proxy": "spatne",
+    response = await relay.client.get("/ap/v1/realms", headers={"X-Apssh-Proxy": "spatne",
                                                                    "X-Real-IP": "203.0.113.7"})
     assert response.status == 403
     assert relay.events(mark) == ["proxy_header_rejected", "proxy_header_rejected"]
@@ -59,18 +59,18 @@ async def test_proxy_header_required(relay):
 
 async def test_public_limit_429(relay):
     for _ in range(60):
-        response = await relay.client.get("/apssh/v1/realms", headers=proxy_headers("2001:db8:1:2::5"))
+        response = await relay.client.get("/ap/v1/realms", headers=proxy_headers("2001:db8:1:2::5"))
         assert response.status == 200
     mark = relay.mark()
     # jina adresa ze stejne /64 sdili limit
-    response = await relay.client.get("/apssh/v1/realms", headers=proxy_headers("2001:db8:1:2::99"))
+    response = await relay.client.get("/ap/v1/realms", headers=proxy_headers("2001:db8:1:2::99"))
     assert response.status == 429 and 1 <= int(response.headers["Retry-After"]) <= 60
     assert relay.events(mark) == ["request_throttled limit=realms"]
     # jina /64 ne
-    response = await relay.client.get("/apssh/v1/realms", headers=proxy_headers("2001:db8:1:3::5"))
+    response = await relay.client.get("/ap/v1/realms", headers=proxy_headers("2001:db8:1:3::5"))
     assert response.status == 200
     relay.clock.advance(60)
-    response = await relay.client.get("/apssh/v1/realms", headers=proxy_headers("2001:db8:1:2::99"))
+    response = await relay.client.get("/ap/v1/realms", headers=proxy_headers("2001:db8:1:2::99"))
     assert response.status == 200
 
 
@@ -103,7 +103,7 @@ async def test_registration_limit_per_email_and_address(relay):
 
 
 async def test_bad_handshake_logged(relay):
-    ws = await relay.client.ws_connect("/apssh/v1/control", headers=proxy_headers())
+    ws = await relay.client.ws_connect("/ap/v1/control", headers=proxy_headers())
     mark = relay.mark()
     await ws.send_bytes(b"\x00\x05ahoj!")
     message = await ws.receive(timeout=5)
@@ -123,7 +123,7 @@ async def test_text_frame_closes_connection(relay):
 
 
 async def test_handshake_timeout(relay):
-    ws = await relay.client.ws_connect("/apssh/v1/control", headers=proxy_headers())
+    ws = await relay.client.ws_connect("/ap/v1/control", headers=proxy_headers())
     await asyncio.sleep(0.05)
     mark = relay.mark()
     relay.clock.advance(31)
@@ -216,7 +216,7 @@ async def test_connection_timer_runs_without_test_ticks(relay):
                                            connection={"handshake_timeout_ms": 300})
     mark = relay.mark()
     started = time.monotonic()
-    ws = await relay.client.ws_connect("/apssh/v1/control", headers=proxy_headers())
+    ws = await relay.client.ws_connect("/ap/v1/control", headers=proxy_headers())
     message = await ws.receive(timeout=5)
     assert 0.25 < time.monotonic() - started < 3
     assert message.type in (WSMsgType.CLOSE, WSMsgType.CLOSED)

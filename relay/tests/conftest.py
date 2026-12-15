@@ -1,12 +1,12 @@
 """Spolecne pripravky testu relay: skutecne jadro, fakeredis, falesne hodiny, zachytavany e-mail.
 
 @component relay_tests
-@purpose Sestavi relay proti skutecnemu jadru (balicek apssh) a fakeredis; pomocne kroky toku R1 a R2.
+@purpose Sestavi relay proti skutecnemu jadru (balicek ithaca.ap) a fakeredis; pomocne kroky toku R1 a R2.
 @depends relay
 
-Jadro (sdilena knihovna `apssh` a balicek `apssh`) se hleda stejne jako v provozu: balicek
-z `../deps/ithaca-lib/python` (pyproject pythonpath), knihovna podle `APSSH_LIBRARY` nebo
-`deps/ithaca-lib/build*/apssh/`. Bez nich testy skonci hned s vysvetlenim.
+Jadro (sdilena knihovna `ap` a balicek `ithaca.ap`) se hleda stejne jako v provozu: balicek
+z `../deps/ithaca-lib/python` (pyproject pythonpath), knihovna podle `AP_LIBRARY` nebo
+`deps/ithaca-lib/build*/ap/`. Bez nich testy skonci hned s vysvetlenim.
 """
 from __future__ import annotations
 
@@ -24,10 +24,11 @@ from aiohttp.test_utils import TestClient, TestServer
 from apssh_relay.core import CoreUnavailable, load_core
 
 try:
-    import apssh.core
-    CORE = load_core(apssh.core.generate_service_key(), "1")
+    from ithaca import ap
+    import ithaca.ap.core
+    CORE = load_core(ap.core.generate_service_key(), "1")
 except (ImportError, CoreUnavailable) as missing:   # pragma: no cover - zalezi na prostredi
-    pytest.exit(f"testy relay potrebuji skutecne jadro (balicek apssh a sdilenou knihovnu): {missing}",
+    pytest.exit(f"testy relay potrebuji skutecne jadro (balicek ithaca.ap a sdilenou knihovnu): {missing}",
                 returncode=4)
 
 from fake_device import PROXY_SECRET, DeviceClient, Identity, proxy_headers  # noqa: E402
@@ -102,7 +103,7 @@ class RelayEnvironment:
     def mark(self) -> int:
         return len(self.records)
 
-    async def device(self, identity: Identity, address: str = "203.0.113.7", realm: str = "apssh",
+    async def device(self, identity: Identity, address: str = "203.0.113.7", realm: str = "ap",
                      hello: bool = True) -> DeviceClient:
         """Otevri ridici spojeni; automat sam udela handshake a `hello`."""
         device = await DeviceClient.open(self.client, identity, self.ctx.core.service_public_key, self.clock,
@@ -151,7 +152,7 @@ class RelayEnvironment:
         match = re.search(r'<p class="secret">([A-Z2-7]+)</p>', text)
         return match.group(1) if match else ""
 
-    async def register(self, identity: Identity, email: str = EMAIL, realm: str = "apssh",
+    async def register(self, identity: Identity, email: str = EMAIL, realm: str = "ap",
                        secret: str = "") -> tuple[DeviceClient, str, str]:
         """Cely tok R1 (u resetu se stavajicim tajemstvim); vrat (spojeni, user_id, tajemstvi TOTP)."""
         device = await self.device(identity, realm=realm)
@@ -214,7 +215,7 @@ async def relay():
     redis = fakeredis.FakeAsyncRedis()
     secrets_ = Secrets(service_key=bytes(32), smtp_password="", proxy_secret=PROXY_SECRET,
                        redis_password="", totp_key=TOTP_KEY)
-    config = build_config({"public_host": "relay.example.org", "realm.apssh.slots_total": 256,
+    config = build_config({"public_host": "relay.example.org", "realm.ap.slots_total": 256,
                            "realm.firma.slots_total": 1}, secrets_)
     clock = FakeClock(START)
     mailer = CapturingMailer()

@@ -1,10 +1,10 @@
-"""Testovaci zarizeni: skutecny automat zarizeni z knihovny (`apssh.core.ControlClient`) pres WebSocket.
+"""Testovaci zarizeni: skutecny automat zarizeni z knihovny (`ap.core.ControlClient`) pres WebSocket.
 
 @component relay_tests
 @purpose Strana zarizeni pro testy toku: klice DeviceKeys, ControlClient a DeviceSession, bajty pres aiohttp WebSocket k relay v testu.
 @depends -
 
-Zarizeni nic nesimuluje: obal relay, zpravy, podpisy seznamu, parovaci kod i apssh obal
+Zarizeni nic nesimuluje: obal relay, zpravy, podpisy seznamu, parovaci kod i ap obal
 relace dela automat knihovny. Test jen nosi bajty (`flush`, `pump`, ctecka nohy) a ceka na
 udalosti automatu (`wait`).
 """
@@ -14,8 +14,8 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-import apssh
-import apssh.core
+from ithaca import ap
+import ithaca.ap.core
 from aiohttp import WSMsgType
 
 PROXY_SECRET = "proxy-secret-pro-testy"
@@ -36,14 +36,14 @@ class Identity:
     account: dict | None = None      # user_id, user_public_key, signed_device_list, wrapped_user_key
 
     def __post_init__(self) -> None:
-        self.keys = apssh.core.DeviceKeys.generate()
+        self.keys = ap.core.DeviceKeys.generate()
         described = self.keys.describe()
         self.device_id = described["device_id"]
         self.signing_key = described["signing_key"]
 
     def device_info(self) -> dict:
         return {"device_name": self.name, "device_class": self.device_class, "role": self.role,
-                "os_account": ".\\tomas", "os_version": "Windows 11 26100", "apssh_version": "1.0.0"}
+                "os_account": ".\\tomas", "os_version": "Windows 11 26100", "ap_version": "1.0.0"}
 
     def remember(self, event) -> None:
         """Co by vrstva nad automatem ulozila (udalosti registrace, pridani a zmeny seznamu)."""
@@ -69,12 +69,12 @@ class DeviceClient:
     log: list = field(default_factory=list)          # log automatu zarizeni
 
     @classmethod
-    async def open(cls, http, identity: Identity, service_key: bytes, clock, realm: str = "apssh",
+    async def open(cls, http, identity: Identity, service_key: bytes, clock, realm: str = "ap",
                    address: str = "203.0.113.7") -> DeviceClient:
-        ws = await http.ws_connect("/apssh/v1/control", headers=proxy_headers(address))
+        ws = await http.ws_connect("/ap/v1/control", headers=proxy_headers(address))
         config = {"service_key": service_key, "realm": realm, "device_info": identity.device_info(),
                   "account": identity.account}
-        client = apssh.core.ControlClient(config, identity.keys, clock.now_ms())
+        client = ap.core.ControlClient(config, identity.keys, clock.now_ms())
         device = cls(identity, ws, client, clock)
         await device.flush()
         return device
@@ -100,7 +100,7 @@ class DeviceClient:
         if message.type == WSMsgType.BINARY:
             try:
                 self.client.receive(message.data, self.clock.now_ms())
-            except apssh.ApsshError:
+            except ap.ApError:
                 pass                       # automat chybu sam zapsal a spojeni zavrel
             await self.flush()
             return True
@@ -182,14 +182,14 @@ class DeviceClient:
         self._collect()
 
 
-#: Kod zavreni WebSocketu nohy -> duvod pro `DeviceSession.transport_closed` (apssh-protocol.md kap. 7).
+#: Kod zavreni WebSocketu nohy -> duvod pro `DeviceSession.transport_closed` (ap-protocol.md kap. 7).
 LEG_CLOSE_REASONS = {4001: "token_invalid", 4002: "pair_timeout", 1009: "protocol"}
 #: Nejvetsi zprava, kterou zarizeni do nohy posle (hranice zprav nenesou vyznam).
 LEG_MESSAGE_BYTES = 65536
 
 
 class SessionLeg:
-    """Skutecna `apssh.core.DeviceSession` nad WebSocketem datove nohy relay v testu.
+    """Skutecna `ap.core.DeviceSession` nad WebSocketem datove nohy relay v testu.
 
     Ctecka bezi na pozadi: kazdou zpravu preda relaci, odesle jeji vystup a sebere udalosti.
     Vystup relace jde po zpravach nejvys 64 KiB; prvni vystup (32 B tokenu) jde sam.
@@ -209,7 +209,7 @@ class SessionLeg:
 
     @classmethod
     async def open(cls, http, session, clock, leg_node: str = "1", address: str = "203.0.113.7") -> SessionLeg:
-        ws = await http.ws_connect(f"/apssh/v1/leg/{leg_node}", headers=proxy_headers(address),
+        ws = await http.ws_connect(f"/ap/v1/leg/{leg_node}", headers=proxy_headers(address),
                                    max_msg_size=0)
         leg = cls(session, ws, clock)
         await leg.flush()
@@ -246,7 +246,7 @@ class SessionLeg:
             if message.type == WSMsgType.BINARY:
                 try:
                     self.session.receive(message.data, self.clock.now_ms())
-                except apssh.ApsshError:
+                except ap.ApError:
                     pass                          # relace chybu sama zapsala a skoncila
                 await self.flush()
                 if self.session.state()["state"] == "closed":

@@ -61,7 +61,7 @@ DEFAULTS: dict[str, object] = {
     "log.level": "info",
     "log.stream_lines": 10000,
     "audit.retention_days": 30,
-    "admin.realm": "apssh",
+    "admin.realm": "ap",
     "admin.name": "relay-admin",
     # Programy ke stazeni pribalene v obrazu (manifest.json); chybejici slozka = nic ke stazeni.
     "download.directory": "/opt/apssh/download",
@@ -186,7 +186,7 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
     if minimum and not _VERSION.fullmatch(minimum):
         raise ConfigError("minimum_client_version ma tvar hlavni.mensi.oprava")
     if not realms:
-        realms = {"apssh": {}}
+        realms = {"ap": {}}
     settings = []
     for name in sorted(realms):
         if not _REALM_NAME.fullmatch(name):
