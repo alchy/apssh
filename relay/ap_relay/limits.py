@@ -31,6 +31,12 @@ REALMS = Limit("realms", 60, 60)
 REGISTRATION_ADDRESS = Limit("registration_address", 5, 3600)
 REGISTRATION_EMAIL = Limit("registration_email", 3, 3600)
 DEVICE_ADD_ADDRESS = Limit("device_add_address", 5, 3600)
+#: Uvod do kontaktu: zalozeni pozvanky na ucet za den, stazeni boxu na zarizeni a na adresu za hodinu,
+#: prijeti pozvanky na zarizeni za hodinu.
+INVITE_CREATE = Limit("invite_create_account", 20, 86400)
+INVITE_FETCH_DEVICE = Limit("invite_fetch_device", 30, 3600)
+INVITE_FETCH_ADDRESS = Limit("invite_fetch_address", 30, 3600)
+INVITE_ACCEPT = Limit("invite_accept_device", 10, 3600)
 #: Stranka `/` a stazeni programu. Vycet throttle_limit katalogu logu tyto hodnoty nezna,
 #: proto se zasah techto limitu neloguje (odpoved 429 s Retry-After ano).
 HOME_PAGE = Limit("home", 60, 60)

@@ -52,6 +52,12 @@ async def start_device_add(ctx: RelayContext, session, command) -> dict:
     return ctx.core.result("ok", id=pairing_id, expires_at=expires_at)
 
 
+def _max_devices(ctx: RelayContext, realm: str) -> int:
+    """Nejvyssi pocet zarizeni uctu v realmu (0 = bez meze)."""
+    settings = ctx.config.realm(realm)
+    return settings.max_devices if settings is not None else 0
+
+
 async def _online_computers(ctx: RelayContext, user_id: str) -> list:
     """Spojeni pocitacu uctu (trida podle drzeneho seznamu), ktera jsou online."""
     account = await ctx.store.get_account_list(user_id)
@@ -89,6 +95,11 @@ async def verify_device_add_code(ctx: RelayContext, session, command) -> dict:
         await limits.totp_failed(ctx.redis, scopes, now)
         return ctx.core.result("bad_code", email=email)
     await limits.totp_succeeded(ctx.redis, scopes)
+
+    account_now = await ctx.store.get_account_list(user_id)
+    maximum = _max_devices(ctx, record["realm"])
+    if maximum and account_now is not None and len(account_now.devices) >= maximum:
+        return ctx.core.result("device_limit", email=email, user_id=user_id)
 
     computers = await _online_computers(ctx, user_id)
     if not computers:
@@ -143,13 +154,15 @@ async def approve_device_add(ctx: RelayContext, session, command) -> dict:
     if record["device_id"] != command["new_device_id"]:
         return ctx.core.result("invalid", email=email)
     wrapped = command.get("wrapped_user_key") or b""
+    new_list = hello.new_list(ctx, command["signed_device_list"], command["version"], command["list_hash"])
+    maximum = _max_devices(ctx, command["realm"])
+    if maximum and len(new_list.devices) > maximum:
+        return ctx.core.result("device_limit", email=email, user_id=user_id)   # rozhoduje novy seznam
     outcome, removed = await ctx.store.resolve_pairing(
         pairing_id, user_id,
         {"state": "approved", "signed_device_list": command["signed_device_list"], "wrapped_user_key": wrapped,
          "resolved_by_device_id": session.device_id},
-        list_change=(command["realm"],
-                     hello.new_list(ctx, command["signed_device_list"], command["version"], command["list_hash"]),
-                     command["held_list_hash"]))
+        list_change=(command["realm"], new_list, command["held_list_hash"]))
     if outcome != "ok":
         return ctx.core.result(outcome, email=email)
 

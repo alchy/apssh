@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 
-from . import broadcast, keys
+from . import broadcast, contacts, keys
 from .context import RelayContext
 
 REGISTRATION_OPEN = ("waiting_email", "waiting_code", "waiting_account_init")
@@ -105,5 +105,7 @@ async def sweep(ctx: RelayContext) -> None:
             await discard_registration(ctx, operation_id, notify=True)
         elif kind == "pairing":
             await discard_pairing(ctx, operation_id, notify=True)
+        elif kind == "invite":
+            await contacts.sweep_invite(ctx, operation_id)
         else:
             await ctx.store.unschedule(member)

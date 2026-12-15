@@ -34,6 +34,9 @@ class Timing:
     pairing_seconds: int = 5 * 60                  # pairing_id
     session_token_seconds: int = 30                # session_token
     leg_pair_seconds: float = 30.0                 # druha noha
+    invite_seconds: int = 5 * 60                   # platnost neprijateho QR pozvanky
+    approval_seconds: int = 5 * 60                 # od invite_accept do schvaleni zakladatelem
+    invite_result_seconds: int = 15 * 60           # jak dlouho se po konci drzi vysledek pro invite_status
     sweep_interval_seconds: float = 1.0
     timers: bool = True
     connection: dict | None = None

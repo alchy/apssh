@@ -15,7 +15,7 @@ from __future__ import annotations
 import base64
 import secrets
 
-from . import broadcast, expiry, hello, keys, limits, mailer, totp
+from . import broadcast, contacts, expiry, hello, keys, limits, mailer, totp
 from .addresses import limit_subject
 from .context import RelayContext
 
@@ -148,6 +148,7 @@ async def create_account(ctx: RelayContext, session, command) -> dict:
     revoked: set[bytes] = set()
     if record["reset"]:
         revoked = await ctx.store.delete_account_registry(user_id)
+        await contacts.drop_account(ctx, user_id)
     await ctx.store.set_user(user_id, state="active", user_public_key=command["user_public_key"])
     await ctx.store.set_email(realm, email, user_id)
     await ctx.store.store_account_list(

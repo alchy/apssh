@@ -26,6 +26,11 @@ def deadline_pairing(pairing_id: bytes) -> str:
     return f"pairing:{pairing_id.hex()}"
 
 
+def deadline_invite(handle: bytes) -> str:
+    """Clen ZSET `deadlines` pro pozvanku (platnost QR, lhuta schvaleni, uchovani vysledku)."""
+    return f"invite:{handle.hex()}"
+
+
 def token_digest(token: bytes) -> str:
     """SHA-256 tokenu jako hex - jen tak smi token do klice."""
     return hashlib.sha256(token).hexdigest()
@@ -89,6 +94,20 @@ def leg_token(token: bytes) -> str:
 
 def presence(device_id: bytes) -> str:
     return f"presence:{device_id.hex()}"
+
+
+def invite(handle: bytes) -> str:
+    return f"invite:{handle.hex()}"
+
+
+def invite_live(user_id: str) -> str:
+    """Uchyt ziveho (jeste neprijateho) QR uctu - nejvys jeden."""
+    return f"invite_live:{user_id}"
+
+
+def contacts(user_id: str) -> str:
+    """ZSET hran uctu: clen = `user_id` druhe strany, skore = cas vzniku."""
+    return f"contacts:{user_id}"
 
 
 def limit(name: str, subject: str, window_index: int) -> str:

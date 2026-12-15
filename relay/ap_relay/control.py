@@ -26,7 +26,7 @@ from collections import deque
 from aiohttp import WSMsgType, web
 from redis.exceptions import RedisError
 
-from . import broadcast, connect, device_add, hello, registration
+from . import broadcast, connect, contacts, device_add, hello, registration
 from .context import CLIENT_ADDRESS, RELAY, RelayContext
 
 #: Kdyz Redis nebo jiny zdroj selze, zarizeni dostane `unavailable` s touto prodlevou.
@@ -55,6 +55,15 @@ HANDLERS = {
     "approve_device_add": device_add.approve_device_add,
     "reject_device_add": device_add.reject_device_add,
     "open_session": connect.open_session,
+    "invite_create": contacts.invite_create,
+    "invite_cancel": contacts.invite_cancel,
+    "invite_fetch": contacts.invite_fetch,
+    "invite_accept": contacts.invite_accept,
+    "invite_reject": contacts.invite_reject,
+    "invite_done": contacts.invite_done,
+    "invite_status": contacts.invite_status,
+    "contact_remove": contacts.contact_remove,
+    "contact_list": contacts.contact_list,
     "close_transport": _close_transport,
 }
 

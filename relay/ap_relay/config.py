@@ -34,7 +34,7 @@ ALL_SECRETS = (ENV_SERVICE_KEY, ENV_SMTP_PASSWORD, ENV_PROXY_SECRET, ENV_REDIS_P
 # Heslo SMTP muze byt prazdne: bez smtp.username se k poste nikdo neprihlasuje (viz build_config).
 OPTIONAL_SECRETS = (ENV_SMTP_PASSWORD,)
 
-_REALM_KEY = re.compile(r"realm\.([a-z][a-z0-9-]{0,31})\.(slots_total|locked|client_role_applications)")
+_REALM_KEY = re.compile(r"realm\.([a-z][a-z0-9-]{0,31})\.(slots_total|locked|client_role_applications|contacts|max_devices)")
 _REALM_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 _NODE = re.compile(r"[a-z0-9]{1,16}")
 _VERSION = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
@@ -73,6 +73,8 @@ DEFAULTS: dict[str, object] = {
     # Aplikace, jejichz relace smi mirit na zarizeni s roli `client` (seznam jmen aplikaci; vychozi
     # zadna). Neni-li prazdny, relay pridava vyhrazenou pomocnou aplikaci `direct` (prima cesta).
     "connect.client_role_applications": [],
+    # Uvod do kontaktu: nejvyssi pocet hran (kontaktu) jednoho uctu, 1 ... 512 (kod `contact_limit`).
+    "contacts.max_edges": 512,
     # Programy ke stazeni pribalene v obrazu (manifest.json); chybejici slozka = nic ke stazeni.
     "download.directory": "/opt/ap/download",
 }
@@ -92,6 +94,10 @@ class RealmSettings:
     locked: bool = False
     #: Aplikace pro roli `client` jen v tomto realmu; None = plati globalni `connect.client_role_applications`.
     client_role_applications: tuple[str, ...] | None = None
+    #: Realm nabizi uvod do kontaktu (pozvanky, hrany mezi ucty, spojeni po hrane).
+    contacts: bool = False
+    #: Nejvyssi pocet zarizeni uctu v realmu; 0 = bez meze (kod `device_limit`).
+    max_devices: int = 0
 
 
 @dataclass(frozen=True)
@@ -140,6 +146,15 @@ class RelayConfig:
             return self.client_role_applications
         applications = frozenset(settings.client_role_applications)
         return applications | {DIRECT_HELPER} if applications else applications
+
+    def contacts_enabled(self, realm: str) -> bool:
+        """Realm nabizi uvod do kontaktu."""
+        settings = self.realm(realm)
+        return settings is not None and settings.contacts
+
+    @property
+    def max_edges(self) -> int:
+        return int(self.values["contacts.max_edges"])
 
     @property
     def minimum_client_version(self) -> str:
@@ -211,6 +226,8 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
             raise ConfigError(f"{key} musi byt seznam textu")
         values[key] = value
 
+    if not 1 <= values["contacts.max_edges"] <= 512:
+        raise ConfigError("contacts.max_edges musi byt 1 ... 512")
     if not _NODE.fullmatch(str(values["node"])):
         raise ConfigError("node musi odpovidat [a-z0-9]{1,16}")
     minimum = str(values["minimum_client_version"])
@@ -246,8 +263,15 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
                     raise ConfigError(f"realm.{name}.client_role_applications: {DIRECT_HELPER!r} je vyhrazene jmeno "
                                       "(relay ho pridava sam)")
             applications = tuple(applications)
+        contacts = entry.get("contacts", False)
+        if not isinstance(contacts, bool):
+            raise ConfigError(f"realm.{name}.contacts musi byt true/false")
+        max_devices = entry.get("max_devices", 0)
+        if isinstance(max_devices, bool) or not isinstance(max_devices, int) or not 0 <= max_devices <= 64:
+            raise ConfigError(f"realm.{name}.max_devices musi byt 0 ... 64 (0 = bez meze)")
         settings.append(RealmSettings(name=name, slots_total=slots, locked=locked,
-                                      client_role_applications=applications))
+                                      client_role_applications=applications, contacts=contacts,
+                                      max_devices=max_devices))
     if len(settings) > 64:
         raise ConfigError("nejvys 64 realmu (realms_response)")
     if values["admin.realm"] not in realms:
