@@ -508,7 +508,10 @@ a nic nenačítá ze sítě.</div>
 </ul>
 <h3>6.2 Kdo smí být autorem</h3>
 <ul>
-  <li><b><code>device(S, P)</code>:</b> jen <code>S</code> nebo <code>P</code>. Jiný autor je chyba <code>origin</code> a relace končí.</li>
+  <li><b>Pravidlo apchat (oprava R2):</b> protějšek smí předat jen zprávy autorů <b>svého</b> účtu. Vlastní zařízení předává jen zprávy
+  mého účtu; zařízení kontaktu jen zprávy zařízení kontaktu, která nejsou v mém seznamu, a jen v konverzaci <code>contact</code>. Jiný autor
+  se tiše zahodí (<code>ack</code> s <code>have &lt; received</code>), relace běží. Kontakt tak nemůže psát za mě ani potlačit moje zprávy
+  (<code>ChatPeer::authorAllowed</code>, test „takes from a peer only authors of that peer's own account“).</li>
   <li><b><code>self</code>:</b> autor musí být v <b>aktuálním seznamu účtu příjemce</b> (včetně příjemce samého). Autor mimo seznam (odvolané zařízení,
   nebo zařízení, o kterém příjemce ještě neví) <b>není chyba relace</b>: zpráva se neuloží a odpoví se <code>ack</code> s <code>have &lt; received</code>.
   Odesílatel posílá jen autory ze svého aktuálního seznamu.</li>
@@ -2192,24 +2195,27 @@ a pushuje, a kdo slučuje. Implementátor do <code>main</code> neslučuje a posu
 
 <!-- ===================================================================================== -->
 <section id="kontakty">
-<h2><span class="n">19</span>Kontakty mezi účty <span class="tag e2">návrh k revizi</span></h2>
-<div class="warn"><b>Návrh, neimplementováno.</b> Úplné znění: <code>apchat/docs/contacts.md</code>. Jde k nezávislé bezpečnostní revizi;
-staví se až po ní.</div>
+<h2><span class="n">19</span>Kontakty mezi účty <span class="tag e2">návrh v2 po revizi</span></h2>
+<div class="warn"><b>Návrh, neimplementováno.</b> Úplné znění: <code>apchat/docs/contacts.md</code> (verze 2 zapracovává nezávislou
+bezpečnostní revizi, body R1–R14). Staví se, až verzi 2 potvrdí revize.</div>
 <ol>
-<li><b>Pozvánka kódem</b> <code>h ‖ k</code> (64 b úchyt na relay, 128 b tajemství, které relay nevidí). Předává se mimo relay; „e-mailem“
-= poštovní klient uživatele. Bundle obou stran (uživatelský klíč, podepsaný seznam, jméno) jde přes relay zašifrovaný klíčem z <code>k</code>
-(AES-256-GCM), takže relay klíč nepodvrhne.</li>
-<li><b>Schvaluje uživatel na obou stranách</b>; <b>kód bezpečnosti dvojice</b> <code>SHA-256("apchat-pair/1" ‖ 0 ‖ min(pk) ‖ max(pk))</code>
-k porovnání (povinně, šel-li kód nedůvěryhodnou cestou).</li>
-<li><b>Seznamy zařízení kontaktu</b> podle pravidel A6 proti připnutému klíči; relay je rozesílá, zařízení si je vymění i v apssh obalu.
-Nové zařízení = přijmout + upozornit; odvolané = jeho relace a zprávy konec; nový uživatelský klíč = <code>key_changed</code>, vše stojí.</li>
-<li><b>Handshake:</b> relaci od cizího účtu přijme jen zařízení, jehož aplikace to dovolí (<code>contact_applications</code>: apchat <code>chat</code>,
-apssh nic) a jen od zařízení aktivního kontaktu; apssh obal ověří klíč protějšku proti seznamu kontaktu. SSH a <code>exec</code> nikdy.</li>
-<li><b>Relay</b> pustí jen <code>chat</code>/<code>direct</code> mezi vzájemnými kontakty (ochrana proti obtěžování, ne bezpečnost), uloží hrany
-a zašifrované pozvánky, dozví se graf kontaktů; meze, žádné hledání podle e-mailu ani <code>user_id</code>, stejná odpověď pro neexistující.</li>
-<li><b>Odebrat / blokovat</b> platí pro všechna moje zařízení (rámec <code>contact_state</code> mezi vlastními zařízeními); přítomnost člověka
-= některé zařízení online; stav jen od konce ke konci.</li>
-<li><b>Migrace:</b> model konverzací je podle účtů už teď; předpoklad – nikde není nasazená historie chatu, kterou je třeba zachovat.</li>
+<li><b>Člověk = otisk uživatelského klíče</b> (<code>user_fp</code>), ne <code>user_id</code> od relay; id konverzace contact bude nad otisky
+(<code>apchat-contact/2</code>). Vlastní klíč, vlastní <code>user_id</code> ani zařízení z mých seznamů nebo jiného kontaktu kontakt mít nesmí (R6).</li>
+<li><b>Pozvánka</b>: Crockford base32 s kontrolním součtem, <code>h ‖ k</code>, platnost 24 h, jednorázovost hlídá i zařízení zvoucího a pak
+smaže <code>k</code>. Jeden klíč na směr (HKDF <code>apchat-invite-a/1</code> / <code>-b/1</code>), box = 12 B náhodný nonce ‖ AES-256-GCM. Relay
+nemá schránku. Kód poslaný e-mailem = kontakt neověřený (R5, R11, R12).</li>
+<li><b>Jediný kód bezpečnosti</b>: seřazené zřetězení dvou 128bitových otisků uživatelských klíčů, celé i v QR; nikdy zkrácený hash dvojice (R7).</li>
+<li><b>Nový klíč kontaktu</b> = <code>key_changed</code>, vše stojí; obnova jen novou pozvánkou (nebo celým kódem s varováním, nikdy jedním
+klikem); reset účtu smaže hrany na relay (R3).</li>
+<li><b>Handshake</b>: jméno aplikace svázané v apssh obalu (prolog), ověřený účet protějšku v <code>Session</code>; <code>AccessService</code>,
+<code>route</code>, <code>punch</code> a <code>direct</code> odmítnou cizí účet samy (R1 – dnes kontrolují jen jméno aplikace od relay).
+apchat a apssh vždy zvlášť (vlastní proces, profil, identita).</li>
+<li><b>Autor zprávy jen z účtu protějšku</b>: vlastní zařízení předává jen zprávy mého účtu, zařízení kontaktu jen zprávy kontaktu; mezi účty
+se nepřeposílá (R2 – <b>opraveno už teď</b> v <code>ChatPeer</code>, kap. 6.2).</li>
+<li><b>Synchronizace mezi mými zařízeními</b> nikdy nemění pin ani <code>verified</code> (jen návrh k potvrzení), čítače po zařízeních místo času,
+telefon jen navrhuje (R4). Rámce <code>list_state</code>, <code>list</code>, <code>contact_state</code> až v protokolu chat v2 (R13).</li>
+<li><b>Relay</b> kontaktům ukáže jen <code>{device_id, online}</code>; přímá cesta kontaktům vypnutá (R9); kvóta úložiště na účet kontaktu (R10);
+blokace jen místní. Limit: odvolaný počítač kontaktu dál zná jeho klíč – pomůže reset účtu a nová pozvánka; okno ukáže stáří seznamu (R8).</li>
 </ol>
 </section>
 

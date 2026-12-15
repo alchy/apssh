@@ -1,7 +1,7 @@
-"""Chat mezi zarizenimi uctu: sluzba nad apssh.Device, historie, pritomnost a hacky.
+"""Chat apchat: sluzba nad apssh.Device, historie, pritomnost a hacky.
 
-@component apssh-python
-@purpose Trida ChatService (relace "chat", historie, pritomnost, udalosti a hacky v Pythonu), run_chat a pomocne funkce ramcu nad funkcemi apssh_chat_* C API.
+@component apchat-python
+@purpose Trida ChatService (relace "chat", konverzace podle uctu, historie, pritomnost, udalosti a hacky v Pythonu), run_chat a pomocne funkce ramcu nad funkcemi apchat_* C API.
 @depends -
 
 Zadna logika protokolu: kazda metoda je jedno volani C API. Udalosti cte jediny ctenar: bud hacky
@@ -13,9 +13,11 @@ import asyncio
 import threading
 import traceback
 
-from ._native import call_bytes, call_json, check, data, ffi, json_argument, lib, text
-from .core import _Handle
-from .errors import ApsshError
+from apssh._native import call_bytes, call_json, check, data, json_argument, text
+from apssh.core import _Handle
+from apssh.errors import ApsshError
+
+from ._native import ffi, lib
 
 CHAT_APPLICATION = "chat"
 EVENT_NAMES = ("message_added", "message_delivered", "presence_changed", "typing_changed",
@@ -25,11 +27,11 @@ EVENT_NAMES = ("message_added", "message_delivered", "presence_changed", "typing
 class ChatService(_Handle):
     """Chat tohoto zarizeni. free() ji zavre; Device.free() ji zavre take (dalsi volani pak vyhodi ApsshError)."""
 
-    _free = staticmethod(lib.apssh_chat_free)
+    _free = staticmethod(lib.apchat_free)
 
     def __init__(self, device, **options):
-        out = ffi.new("apssh_chat**")
-        check(lib.apssh_chat_open(device.pointer, *json_argument(options), out))
+        out = ffi.new("apchat_service**")
+        check(lib.apchat_open(device.pointer, *json_argument(options), out))
         super().__init__(out[0])
         self._device = device
         self._hooks: dict[str, list] = {}
@@ -45,67 +47,67 @@ class ChatService(_Handle):
         super().free()
 
     def start(self) -> None:
-        check(lib.apssh_chat_start(self.pointer))
+        check(lib.apchat_start(self.pointer))
 
     def close(self) -> None:
-        check(lib.apssh_chat_close(self.pointer))
+        check(lib.apchat_close(self.pointer))
 
     def settings(self):
-        return call_json(lib.apssh_chat_settings, self.pointer)
+        return call_json(lib.apchat_settings, self.pointer)
 
     def set_enabled(self, enabled: bool) -> None:
-        check(lib.apssh_chat_set_enabled(self.pointer, 1 if enabled else 0))
+        check(lib.apchat_set_enabled(self.pointer, 1 if enabled else 0))
 
     def set_visibility(self, visibility: str) -> None:
-        check(lib.apssh_chat_set_visibility(self.pointer, text(visibility)))
+        check(lib.apchat_set_visibility(self.pointer, text(visibility)))
 
     def set_presence(self, state: str, note: str = "") -> None:
-        check(lib.apssh_chat_set_presence(self.pointer, text(state), text(note)))
+        check(lib.apchat_set_presence(self.pointer, text(state), text(note)))
 
     def accept(self, session_id: bytes) -> None:
-        check(lib.apssh_chat_accept(self.pointer, *data(session_id)))
+        check(lib.apchat_accept(self.pointer, *data(session_id)))
 
     def wake(self) -> None:
-        check(lib.apssh_chat_wake(self.pointer))
+        check(lib.apchat_wake(self.pointer))
 
     def handle_device_event(self, event) -> bool:
         """True = udalost patrila chatu (spotrebovana)."""
         handled = ffi.new("int32_t*")
-        check(lib.apssh_chat_handle_device_event(self.pointer, *json_argument(event), handled))
+        check(lib.apchat_handle_device_event(self.pointer, *json_argument(event), handled))
         return bool(handled[0])
 
     def conversations(self) -> list:
-        return call_json(lib.apssh_chat_conversations, self.pointer)
+        return call_json(lib.apchat_conversations, self.pointer)
 
     def history(self, conversation_id: bytes, limit: int = 50, before=None) -> list:
         """before: zprava (Record) nebo slovnik se sent_at_ms, origin_device_id, stream, seq."""
         query = {"limit": limit}
         if before is not None:
             query["before"] = {key: before[key] for key in ("sent_at_ms", "origin_device_id", "stream", "seq")}
-        return call_json(lib.apssh_chat_history, self.pointer, *data(conversation_id), *json_argument(query))
+        return call_json(lib.apchat_history, self.pointer, *data(conversation_id), *json_argument(query))
 
     def send(self, conversation_id: bytes, message: str):
-        return call_json(lib.apssh_chat_send, self.pointer, *data(conversation_id), text(message))
+        return call_json(lib.apchat_send, self.pointer, *data(conversation_id), text(message))
 
     def mark_read(self, conversation_id: bytes) -> None:
-        check(lib.apssh_chat_mark_read(self.pointer, *data(conversation_id)))
+        check(lib.apchat_mark_read(self.pointer, *data(conversation_id)))
 
     def delete_conversation(self, conversation_id: bytes) -> None:
         """Smaze mistni kopii konverzace (uvolni misto); zpravy autoru z aktualniho seznamu se znovu stahnou."""
-        check(lib.apssh_chat_delete_conversation(self.pointer, *data(conversation_id)))
+        check(lib.apchat_delete_conversation(self.pointer, *data(conversation_id)))
 
     def set_typing(self, conversation_id: bytes, active: bool) -> None:
-        check(lib.apssh_chat_set_typing(self.pointer, *data(conversation_id), 1 if active else 0))
+        check(lib.apchat_set_typing(self.pointer, *data(conversation_id), 1 if active else 0))
 
     def peers(self) -> list:
-        return call_json(lib.apssh_chat_peers, self.pointer)
+        return call_json(lib.apchat_peers, self.pointer)
 
     def wait_events(self, timeout_ms: int = 0) -> list:
         """Po close() vyda zbytek fronty, pak ApsshError (IO)."""
         thread = self._hook_thread
         if thread is not None and thread is not threading.current_thread():
             raise RuntimeError("chat hooks are running: events go to the hooks")
-        return call_json(lib.apssh_chat_wait_events, self.pointer, timeout_ms)
+        return call_json(lib.apchat_wait_events, self.pointer, timeout_ms)
 
     async def events_async(self, timeout_ms: int = 1000):
         """async for event in chat.events_async(): ...  Skonci po close()."""
@@ -150,7 +152,7 @@ class ChatService(_Handle):
         try:
             while not self._hook_stop.is_set():
                 try:
-                    events = call_json(lib.apssh_chat_wait_events, self.pointer, 200)
+                    events = call_json(lib.apchat_wait_events, self.pointer, 200)
                 except (ApsshError, ValueError):     # sluzba zavrena nebo uvolnena
                     return
                 for event in events:
@@ -179,16 +181,18 @@ def run_chat(device, chat: ChatService, stop: threading.Event, on_device_event=N
 
 
 def conversation_id_self(user_id: str) -> bytes:
-    return call_bytes(lib.apssh_chat_conversation_id, text("self"), text(user_id), ffi.NULL, 0, ffi.NULL, 0)
+    """Id Poznamek uctu user_id."""
+    return call_bytes(lib.apchat_conversation_id, text("self"), text(user_id), ffi.NULL)
 
 
-def conversation_id_device(device_a: bytes, device_b: bytes) -> bytes:
-    return call_bytes(lib.apssh_chat_conversation_id, text("device"), ffi.NULL, *data(device_a), *data(device_b))
+def conversation_id_contact(user_id: str, other_user_id: str) -> bytes:
+    """Id konverzace dvou uctu (poradi nehraje roli)."""
+    return call_bytes(lib.apchat_conversation_id, text("contact"), text(user_id), text(other_user_id))
 
 
 def encode_frame(frame: dict) -> bytes:
-    return call_bytes(lib.apssh_chat_frame_encode, *json_argument(frame))
+    return call_bytes(lib.apchat_frame_encode, *json_argument(frame))
 
 
 def decode_frame(body: bytes):
-    return call_json(lib.apssh_chat_frame_decode, *data(body))
+    return call_json(lib.apchat_frame_decode, *data(body))

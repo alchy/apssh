@@ -1,8 +1,8 @@
-"""Chat mezi zarizenimi uctu proti malemu relay na 127.0.0.1 (apssh.ChatService).
+"""apchat proti malemu relay na 127.0.0.1 (apchat.ChatService nad zarizenimi s roli client).
 
-@component apssh-python-tests
+@component apchat-python-tests
 @purpose Test chatu: ziva zprava a doruceni, fronta pro offline zarizeni, Poznamky pres treti zarizeni, vypnuty a nikdy nezapnuty chat, restart a smazane uloziste, log bez obsahu, pritomnost, pise, hacky, asyncio a ramce proti zlatym vektorum.
-@depends apssh-python
+@depends apchat-python
 """
 from __future__ import annotations
 
@@ -15,9 +15,10 @@ import tempfile
 import threading
 import unittest
 
+import apchat  # pred apssh: oba balicky sdileji knihovnu apchat
 import apssh
 import device_relay
-from apssh import chat as chat_module
+from apchat import chat as chat_module
 from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
 from test_device import Watch, wait_until
 
@@ -27,7 +28,7 @@ RECONNECT = {"first_delay_ms": 100, "max_delay_ms": 400}
 EMAIL = "tomas@firma.cz"
 OPTIONS = {"poll_ms": 100, "retry_first_ms": 200, "retry_max_ms": 1000, "connect_timeout_ms": 10000}
 LIMIT = 20.0
-FIXTURE = pathlib.Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "apssh" / "chat-frames.json"
+FIXTURE = pathlib.Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "chat-frames.json"
 
 
 class Node:
@@ -42,14 +43,14 @@ class Node:
         self.start(enable)
 
     def start(self, enable: bool = True):
-        self.chat = apssh.ChatService(self.device, **OPTIONS)
+        self.chat = apchat.ChatService(self.device, **OPTIONS)
         if enable:
             self.chat.set_enabled(True)
         self.chat.on("*", self.events.append)
         self.chat.start_hooks()
         self.chat.start()
         self.stop = threading.Event()
-        self.thread = threading.Thread(target=apssh.run_chat, args=(self.device, self.chat, self.stop), daemon=True)
+        self.thread = threading.Thread(target=apchat.run_chat, args=(self.device, self.chat, self.stop), daemon=True)
         self.thread.start()
 
     def halt(self):
@@ -71,7 +72,7 @@ class Node:
 
 class ChatFlow(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.TemporaryDirectory(prefix="apssh-chat-", ignore_cleanup_errors=True)
+        self.folder = tempfile.TemporaryDirectory(prefix="apchat-", ignore_cleanup_errors=True)
         self.addCleanup(self.folder.cleanup)
         self.cleanups = []
 
@@ -84,8 +85,9 @@ class ChatFlow(unittest.TestCase):
         return os.path.join(self.folder.name, name)
 
     def open(self, name: str, label: str) -> apssh.Device:
-        device = apssh.Device(self.profile(name), transport=TRANSPORT, reconnect=RECONNECT)
+        device = apchat.open_device(self.profile(name), transport=TRANSPORT, reconnect=RECONNECT)
         device.set_setting("name", label)
+        device.set_setting("role", "client")   # jako program apchat
         device.set_setting("relay", ADDRESS)
         self.cleanups.append(device.free)
         return device
@@ -126,8 +128,9 @@ class ChatFlow(unittest.TestCase):
         return devices
 
     @staticmethod
-    def pair_id(a, b) -> bytes:
-        return chat_module.conversation_id_device(a.status().device_id, b.status().device_id)
+    def notes_id(device) -> bytes:
+        """Bez kontaktu jsou mezi vlastnimi zarizenimi jen Poznamky uctu."""
+        return chat_module.conversation_id_self(device.status().user_id)
 
     def log_text(self, name: str) -> str:
         with open(os.path.join(self.profile(name), "apssh.log"), encoding="utf-8", errors="replace") as log:
@@ -136,7 +139,7 @@ class ChatFlow(unittest.TestCase):
     def test_live_message_offline_queue_restart_and_clean_log(self):
         pc, mac = self.account("pc", "mac")
         pc_id, mac_id = pc.status().device_id, mac.status().device_id
-        cid = self.pair_id(pc, mac)
+        cid = self.notes_id(pc)
         pc_node, mac_node = self.node(pc), self.node(mac)
 
         # Ziva zprava.
@@ -182,7 +185,7 @@ class ChatFlow(unittest.TestCase):
             text = self.log_text(name)
             self.assertNotIn("Ahoj", text)
             self.assertIn('"event":"chat_session_opened"', text)
-            for root, _, files in os.walk(os.path.join(self.profile(name), "apssh.chat")):
+            for root, _, files in os.walk(os.path.join(self.profile(name), "apchat.store")):
                 for file in files:
                     with open(os.path.join(root, file), "rb") as stored:
                         self.assertNotIn(b"Ahoj", stored.read())
@@ -190,13 +193,13 @@ class ChatFlow(unittest.TestCase):
     def test_deleted_store_gets_its_messages_back_with_a_new_stream(self):
         pc, mac = self.account("pc", "mac")
         mac_id = mac.status().device_id
-        cid = self.pair_id(pc, mac)
+        cid = self.notes_id(pc)
         pc_node, mac_node = self.node(pc), self.node(mac)
         first = mac_node.chat.send(cid, "jedna")
         mac_node.chat.send(cid, "dva")
         wait_until(lambda: len(pc_node.chat.history(cid)) == 2, "pc has both messages")
         mac_node.halt()
-        shutil.rmtree(os.path.join(self.profile("mac"), "apssh.chat"))
+        shutil.rmtree(os.path.join(self.profile("mac"), "apchat.store"))
         mac_node.start()
         wait_until(lambda: len(mac_node.chat.history(cid)) == 2, "mac got its old messages back")
         self.assertTrue(all(message.own for message in mac_node.chat.history(cid)))
@@ -230,14 +233,14 @@ class ChatFlow(unittest.TestCase):
 
     def test_disabled_and_never_enabled_chat(self):
         pc, mac = self.account("pc", "mac")
-        cid = self.pair_id(pc, mac)
+        cid = self.notes_id(pc)
         # Nikdy nezapnuty chat: slozka nevznikne, relace skonci `disabled` a nevisi.
         pc_node = self.node(pc, enable=False)
-        self.assertFalse(os.path.exists(os.path.join(self.profile("pc"), "apssh.chat")))
+        self.assertFalse(os.path.exists(os.path.join(self.profile("pc"), "apchat.store")))
         mac_node = self.node(mac)
         mac_node.chat.send(cid, "nikdo")
         wait_until(lambda: '"reason":"disabled","by_peer":true' in self.log_text("mac"), "the session ended with disabled")
-        self.assertFalse(os.path.exists(os.path.join(self.profile("pc"), "apssh.chat")))
+        self.assertFalse(os.path.exists(os.path.join(self.profile("pc"), "apchat.store")))
         self.assertEqual(mac_node.chat.history(cid)[-1].delivered_to, [])
         # Zapnuty a pak vypnuty: totez, historie pc zustava prazdna.
         pc_node.chat.set_enabled(True)
@@ -247,7 +250,7 @@ class ChatFlow(unittest.TestCase):
     def test_presence_typing_hooks_and_asyncio(self):
         pc, mac = self.account("pc", "mac")
         mac_id = mac.status().device_id
-        cid = self.pair_id(pc, mac)
+        cid = self.notes_id(pc)
         pc_node, mac_node = self.node(pc), self.node(mac)
         mac_node.chat.send(cid, "start")
         pc_node.wait("message_added", text="start")
@@ -290,11 +293,11 @@ class ChatFlow(unittest.TestCase):
 
         # asyncio nad vlastni sluzbou bez hacku.
         pc_node.halt()
-        service = apssh.ChatService(pc, **OPTIONS)
+        service = apchat.ChatService(pc, **OPTIONS)
         self.cleanups.append(service.free)
         service.start()
         stop = threading.Event()
-        runner = threading.Thread(target=apssh.run_chat, args=(pc, service, stop), daemon=True)
+        runner = threading.Thread(target=apchat.run_chat, args=(pc, service, stop), daemon=True)
         runner.start()
         self.cleanups.append(lambda: (stop.set(), runner.join()))
 
@@ -311,7 +314,7 @@ class ChatFlow(unittest.TestCase):
 
     def test_delete_conversation_frees_it_and_peers_fill_it_again(self):
         pc, mac = self.account("pc", "mac")
-        cid = self.pair_id(pc, mac)
+        cid = self.notes_id(pc)
         pc_node, mac_node = self.node(pc), self.node(mac)
         mac_node.chat.send(cid, "jedna")
         pc_node.chat.send(cid, "dva")
@@ -326,14 +329,14 @@ class ChatFlow(unittest.TestCase):
         pc = self.open("pc", "PC")
         node = self.node(pc)
         with self.assertRaises(apssh.ApsshError) as raised:
-            apssh.ChatService(pc, **OPTIONS)
+            apchat.ChatService(pc, **OPTIONS)
         self.assertEqual(raised.exception.name, "Busy")
         node.halt()
-        apssh.ChatService(pc, **OPTIONS).free()
+        apchat.ChatService(pc, **OPTIONS).free()
 
     def test_device_free_closes_the_chat_waiting_in_another_thread(self):
         pc = self.open("pc", "PC")
-        service = apssh.ChatService(pc, **OPTIONS)
+        service = apchat.ChatService(pc, **OPTIONS)
         service.set_enabled(True)
         outcome = []
 
@@ -386,8 +389,8 @@ class ChatFrames(unittest.TestCase):
             body = chat_module.encode_frame(frame)
             self.assertEqual(body, bytes.fromhex(item["frame"])[2:], item["name"])
             self.assertEqual(chat_module.decode_frame(body), frame, item["name"])
-        self.assertEqual(chat_module.conversation_id_device(bytes([0x11]) * 32, bytes([0x22]) * 32).hex(),
-                         fixture["ids"]["device_conversation_id"])
+        self.assertEqual(chat_module.conversation_id_contact(fixture["ids"]["user_id"], fixture["ids"]["other_user_id"]).hex(),
+                         fixture["ids"]["contact_conversation_id"])
         self.assertEqual(chat_module.conversation_id_self(fixture["ids"]["user_id"]).hex(), fixture["ids"]["self_conversation_id"])
         with self.assertRaises(apssh.FormatError):
             chat_module.decode_frame(b"\xff\x00")

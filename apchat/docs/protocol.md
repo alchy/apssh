@@ -1,23 +1,27 @@
-# apssh – chat mezi zařízeními účtu (relace `chat`), verze 1
+# apchat – protokol chatu (relace `chat`), verze 1
 
 Závazný popis toho, co teče **uvnitř relace mezi zařízeními** s aplikací `chat` (pole `application`
-zprávy `connect`, [`apssh-messages.md`](apssh-messages.md)), a formátu úložiště historie na disku.
-Vše v relaci je uvnitř apssh obalu ([`apssh-protocol.md`](apssh-protocol.md), kap. 5) – relay vidí
-jen, že mezi dvěma zařízeními účtu běží relace `chat`, a velikosti a časy. Implementace: komponenta
-[`apssh_chat`](../api/apssh_chat.md); zlaté vektory `tests/fixtures/apssh/chat-frames.json`
-(generátor `tools/apssh/generate_chat_fixture.py`, ctest `test_apssh_chat_fixture_generated`).
+zprávy `connect`, `deps/ithaca-lib/docs/protocols/apssh-messages.md`), a formátu úložiště historie
+na disku. Vše v relaci je uvnitř apssh obalu protokolu ap (`deps/ithaca-lib/docs/protocols/apssh-protocol.md`,
+kap. 5) – relay vidí jen, že mezi dvěma zařízeními běží relace `chat`, a velikosti a časy.
+Implementace: aplikace apchat ([`api.md`](api.md), `apchat/src`); zlaté vektory
+`apchat/tests/fixtures/chat-frames.json` (generátor `apchat/tools/generate_chat_fixture.py`, ctest
+`test_apchat_fixture_generated`). Kontakty mezi účty: návrh [`contacts.md`](contacts.md), zatím ne.
 
 ## 1. Model
 
-- **Konverzace** má id 16 B. `self` (Poznámky – všechna zařízení účtu) =
-  `SHA-256("apssh-chat-self/1" ‖ 0x00 ‖ user_id)[0..16]`; `device` (dvě zařízení) =
-  `SHA-256("apssh-chat-device/1" ‖ 0x00 ‖ menší_id ‖ větší_id)[0..16]` – pořadí zařízení nehraje roli.
+- **Konverzace patří lidem (účtům), ne zařízením.** Id 16 B. `self` (Poznámky – všechna zařízení
+  mého účtu) = `SHA-256("apchat-self/1" ‖ 0x00 ‖ user_id)[0..16]`; `contact` (dva účty) =
+  `SHA-256("apchat-contact/1" ‖ 0x00 ‖ menší_user_id ‖ 0x00 ‖ větší_user_id)[0..16]` – pořadí nehraje
+  roli. `contact` je ve formátu a v úložišti připravená, ale bez kontaktů (kap. 11) nevzniká; návrh
+  kontaktů ji převede na otisky klíčů (`apchat-contact/2`, [`contacts.md`](contacts.md) kap. 1).
 - **Zpráva** je určená čtveřicí (conversation_id, origin_device_id 32 B, stream 8 B, seq). Každý autor
   píše do svého **proudu**; seq jde v proudu od 1 bez děr a každé zařízení drží z každého proudu
   souvislou předponu (`have`). Zprávy jsou neměnné a idempotentní.
 - **Pořadí zobrazení** všude stejné: `(sent_at_ms, origin_device_id, stream, seq)` bajtově.
-- Členové: `device` = dvě zařízení; `self` = aktuální podepsaný seznam zařízení účtu. Autoři zpráv
-  Poznámek se přijímají jen ze seznamu příjemce.
+- Členové: `self` = aktuální podepsaný seznam zařízení mého účtu; `contact` = dva `user_id` (zařízení
+  podle seznamů obou účtů). **Autor zprávy musí patřit k účtu protějšku relace**: vlastní zařízení předá
+  jen zprávy mého účtu, zařízení kontaktu jen zprávy zařízení kontaktu; mezi účty se nepřeposílá.
 
 ## 2. Rámování
 
@@ -45,7 +49,7 @@ note_text       = tstr .size (0..128)
 
 hello    = { "type": "hello", "protocol_versions": [1*8 (1..65535)], "device_id": device_id }
            ; protocol_versions ostře vzestupně; device_id = odesílatel (musí být ověřený protějšek)
-sync     = { "type": "sync", "conversation_id": conversation_id, "kind": "self" / "device",
+sync     = { "type": "sync", "conversation_id": conversation_id, "kind": "self" / "contact",
              "have": [0*64 stream_seq], "more": bool }
            ; have ostře vzestupně podle (origin_device_id, stream) bajtově, seq >= 1
 stream_seq = { "origin_device_id": device_id, "stream": stream, "seq": seq }
@@ -63,7 +67,7 @@ bye      = { "type": "bye", "reason": "idle" / "shutdown" / "disabled" / "duplic
 | Rámec | Kdy se posílá | Co s ním příjemce udělá |
 |---|---|---|
 | `hello` | první rámec každým směrem hned po otevření relace, obě strany zároveň | ověří `device_id`, vybere nejvyšší společnou verzi; žádná = `bye version_incompatible` |
-| `sync` | po přijetí `hello`, pro každou sdílenou konverzaci (nejdřív `self`, pak `device`); `have` po 64, všechny rámce kromě posledního `more: true`; prázdná konverzace = jeden rámec `have: []` | sbírá `have`; konverzace je synchronizovaná po rámci s `more: false`. Druhá úplná `sync` téže konverzace = `sync_repeated` |
+| `sync` | po přijetí `hello`, pro každou sdílenou konverzaci (nejdřív `self`, pak `contact`); `have` po 64, všechny rámce kromě posledního `more: true`; prázdná konverzace = jeden rámec `have: []` | sbírá `have`; konverzace je synchronizovaná po rámci s `more: false`. Druhá úplná `sync` téže konverzace = `sync_repeated` |
 | `message` | zprávy, které protějšek nemá (kap. 4) | připraví, na konci dávky zapíše, pak `ack` |
 | `ack` | po zápisu dávky: jeden na každý proud, ze kterého v dávce přišla aspoň jedna zpráva | uvolní okno, zvedne `peerHave`, případně ohlásí doručení |
 | `presence` | po `hello` (před `sync`) a při každé změně, jen při viditelnosti `devices` | uloží do paměti do konce relace |
@@ -77,8 +81,7 @@ Verze 1 posílá `protocol_versions: [1]`; vyjednaná verze je nejvyšší spole
 - **Kurzor** `next[c][o,s]` = první seq, který protějšek možná nemá. Vzniká ze `sync` (`have + 1`,
   chybějící proud = 1) a jen roste: `next = max(next, h + 1)`, když protějšek prokáže `h` v `sync`,
   v `ack.have` nebo tím, že zprávu (c, o, s, h) sám poslal.
-- **Co se posílá:** konverzace až po její úplné `sync`; proudy autorů z aktuálního seznamu (u `device`
-  jen dva členové) vzestupně podle (origin_device_id, stream), seq od `next` do mého `have`; ne proudy
+- **Co se posílá:** konverzace až po její úplné `sync`; proudy autorů z aktuálního seznamu účtu protějšku vzestupně podle (origin_device_id, stream), seq od `next` do mého `have`; ne proudy
   odmítnuté v této relaci.
 - **Okno:** součet velikostí odeslaných, dosud nezodpovězených rámců `message` ≤ 262144 B. Rámec je
   zodpovězený `ack`-em téhož proudu s `received ≥ seq`.
@@ -159,7 +162,6 @@ zároveň): zůstane ta, jejíž volající má bajtově menší `device_id`; dr
 | `have` ne ostře vzestupně nebo > 64 položek | `bye invalid` | `have_order` |
 | konverzace není sdílená | `bye invalid` | `not_member` |
 | `kind` nesedí s id | `bye invalid` | `conversation_kind` |
-| autor v `device` konverzaci není člen | `bye invalid` | `origin` |
 | autor v `self` není v seznamu příjemce | neuloží, `ack` s `have < received`, relace běží | – |
 | první rámec není `hello` ani `bye` / druhé `hello` / `device_id ≠` ověřený protějšek | `bye invalid` | `hello_missing` / `hello_repeated` / `hello_identity` |
 | žádná společná verze | `bye version_incompatible` | `version` |
@@ -193,31 +195,31 @@ objektů. Příklad: `{"type":"bye","reason":"idle"}` ↔ rámec `0016a264747970
 ## 10. Úložiště historie (formát 1)
 
 ```
-<profil>/apssh.chat.lock                    zámek: složku má otevřenou jediná služba (i v jednom procesu)
-<profil>/apssh.chat/                        jen pro uživatele (POSIX 0700)
+<profil>/apchat.store.lock                   zámek: složku má otevřenou jediná služba (i v jednom procesu)
+<profil>/apchat.store/                       jen pro uživatele (POSIX 0700)
   key                                       32 náhodných bajtů (hlavní klíč chatu)
   state                                     šifrovaný stav
   <conversation_id, 32 hex>/00000001.seg …  šifrované segmenty
-<profil>/apssh.chat.broken-<UTC YYYYMMDDTHHMMSSZ>/   odložená poškozená složka; knihovna ji nemaže
+<profil>/apchat.store.broken-<UTC YYYYMMDDTHHMMSSZ>/   odložená poškozená složka; knihovna ji nemaže
 ```
 
 - **Vznik:** složka nevzniká, dokud uživatel chat nezapne. Vypnutí jen zapíše stav; historie zůstane.
 - **Klíče:** `key` se zapisuje jen pro uživatele a atomicky. Klíč konverzace =
-  `HKDF-SHA256(salt prázdná, key, "apssh-chat-store/1" ‖ 0x00 ‖ conversation_id, 32)`; klíč stavu =
-  info `"apssh-chat-state/1"`.
+  `HKDF-SHA256(salt prázdná, key, "apchat-store/1" ‖ 0x00 ‖ conversation_id, 32)`; klíč stavu =
+  info `"apchat-state/1"`.
 - **Segment:** `"APCH" ‖ 0x01 ‖ číslo (4 B BE) ‖ nonce (12 B) ‖ AES-256-GCM(klíč konverzace, nonce, aad, CBOR)`,
-  `aad = "apssh-chat-segment/1" ‖ 0x00 ‖ conversation_id ‖ číslo`. CBOR je pole záznamů
+  `aad = "apchat-segment/1" ‖ 0x00 ‖ conversation_id ‖ číslo`. CBOR je pole záznamů
   `{"record":"message","origin_device_id","stream","seq","sent_at_ms","received_at_ms","arrival","text"}`.
   Segment má nejvýš 64 záznamů a 64 KiB textu (starší větší segmenty se čtou dál); plný se už
   nepřepisuje. Zápis celého souboru je atomický; dávka zapíše jen poslední, neúplný segment.
-- **Stav:** `"APCS" ‖ 0x01 ‖ nonce ‖ AES-256-GCM(klíč stavu, nonce, "apssh-chat-state/1", CBOR)`; CBOR nese
+- **Stav:** `"APCS" ‖ 0x01 ‖ nonce ‖ AES-256-GCM(klíč stavu, nonce, "apchat-state/1", CBOR)`; CBOR nese
   vlastní proud, nastavení (`enabled`, `visibility`, `state`, `note`, `changed_at`), konverzace, přečtení
   a co mají protějšky. Co mají protějšky se zapisuje nejvýš jednou za sekundu – ztráta znamená jen
   opakované poslání duplicit.
 - **Pořadí zápisu:** paměť nikdy netvrdí víc, než je na disku; `ack` jde až po zápisu. Segmenty se
   zapisují vzestupně, takže pád uprostřed nechá předponu každého proudu bez děr.
 - **Poškození:** chybná značka AEAD, chybný formát, nesouvislé seq nebo chybějící `key` / `state` při
-  existujících datech = složka se přejmenuje na `apssh.chat.broken-…` a založí se nová (nový klíč, nový
+  existujících datech = složka se přejmenuje na `apchat.store.broken-…` a založí se nová (nový klíč, nový
   proud; nastavení se převezme, šlo-li přečíst). Historie se pak stáhne z ostatních zařízení.
   Soubor nad mez (`state` 64 MiB, segment) je poškození, ne `Io`. Složky, které nejsou konverzací
   ve stavu (cizí jméno nebo zbytek smazané konverzace), se ignorují a poškozením nejsou. `Io` (i chyba
@@ -228,18 +230,18 @@ objektů. Příklad: `{"type":"bye","reason":"idle"}` ↔ rámec `0016a264747970
   Poznámky se hned založí znovu prázdné a zprávy autorů z aktuálního seznamu se při příští `sync` vrátí
   z ostatních zařízení; zprávy odvolaných zařízení už ne.
 - **Obnova proudu:** nové úložiště vylosuje nový proud. Když protějšek ukáže, že od mého aktuálního proudu
-  má víc, než mám já (vrácená stará záloha), vylosuje se hned nový proud. Zálohu `apssh.chat` proto
+  má víc, než mám já (vrácená stará záloha), vylosuje se hned nový proud. Zálohu `apchat.store` proto
   nevracet – smazat ji a nechat historii stáhnout.
 - **Co šifra chrání:** zkopírovanou nebo zálohovanou složku bez souboru `key`. Proti programu pod stejným
   účtem nechrání.
 
 ## 11. Bezpečnost
 
-- Relay dovolí `connect` aplikace `chat` jen na zařízení v účtu volajícího (pro `chat` a `direct` i na
-  roli `client`); apssh obal ověří protějšek proti podepsanému seznamu. Služba navíc ověří, že protějšek
+- Relay dovolí `connect` aplikace `chat` jen na zařízení v účtu volajícího; na roli `client` jen tehdy,
+  když to aplikace dovolí (`Device::Options::client_role_applications`, apchat `{"chat"}`, apssh nic);
+  apssh obal ověří protějšek proti podepsanému seznamu. Služba navíc ověří, že protějšek
   je v seznamu a není to toto zařízení; `hello` ověří `device_id`.
 - Každý rámec projde přísným dekodérem, přesnou sadou klíčů a mezemi; porušení relaci ukončí.
-- Do logu jdou jen události katalogu ([`apssh-log-events.md`](apssh-log-events.md), kanál
-  `apssh.chat`): id zařízení, počty, výčty – nikdy text zprávy, poznámka ani `conversation_id`.
-- Knihovna ani program nikdy nespouští text zprávy ani neotvírá odkaz; příkazy jdou jen přes `apssh exec`.
+- Do logu jdou jen události apchat (`apchat/include/apchat/chat_log.h`, kanál `apchat`, `chat_*`): id zařízení, počty, výčty – nikdy text zprávy, poznámka ani `conversation_id`.
+- apchat nikdy nespouští text zprávy ani neotvírá odkaz; vzdálený přístup (SSH) v apchat vůbec není.
 - Odvolané zařízení obal neověří; jeho zprávy se dál nešíří. Svou kopii historie si nechá.
