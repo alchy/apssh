@@ -169,6 +169,27 @@ Rámec `contact_state` (jen mezi zařízeními téhož účtu, protokol chat v2)
 - **Kvóta na účet kontaktu (R10):** kromě kvót na autora i celkový strop textu a zpráv na jeden účet
   kontaktu (výchozí 32 MiB / 131072 zpráv), aby kontakt s mnoha zařízeními nezaplnil úložiště.
 
+### 11.1 Rozhodnutí 2026-12-15: při dosažení kvóty se mažou nejstarší zprávy (NEIMPLEMENTOVÁNO)
+
+Dnes (etapa 1) se po dosažení kvóty nová zpráva **odmítne** (`chat_store_failed` `quota`) a nic se
+nemaže. Rozhodnuto: místo odmítnutí se smaže nejstarší historie, aby chat dál fungoval. Návrh k dopracování
+před implementací, protože log je replikovaný:
+
+- Zprávy proudu tvoří souvislou předponu (`have`, protokol kap. 1); jednostranné smazání nejstarších by
+  protějšek při `sync` vrátil zpět, nebo by vzniklá díra rozbila `seq = have + 1`.
+- Proto je potřeba **spodní mez proudu** `low(c, o, s)`: zprávy se `seq ≤ low` jsou zahozené smysluplně a
+  všechna zařízení je smějí smazat. Mez se přenáší ve `sync` / novém rámci (nová verze protokolu chat,
+  společně s R13) a jen roste; protějšek ji přijme, jen když patří autorovi z jeho účtu (u `contact`
+  smí snížit jen vlastní proudy).
+- Odesílatel maže nejstarší **vlastní** zprávy a zvedá `low`; cizí proudy maže jen lokálně a nezvedá
+  jejich mez (nová zpráva kontaktu se tím nikdy neztratí).
+- Po mazání se zobrazení „doručeno X z Y“ u smazaných zpráv neukazuje; smazaná zpráva se už
+  neposílá žádnému zařízení.
+- Volitelně (samostatné rozhodnutí): zařízení kontaktu, které se neozvalo 30 dní, se nepočítá do
+  `recipients`, aby ✓✓ šlo dosáhnout i s trvale vypnutým zařízením.
+- Testy: mez roste monotónně, protějšek nevrátí smazané, zařízení offline při mazání se po připojení
+  dorovná bez díry, kvóta uvolní místo a odeslání uspěje, útočné `low` z cizího proudu se odmítne.
+
 ## 12. Kódy chyb (R14)
 
 `invite_invalid` (neplatná / prošlá / použitá / podvržená – jedna), `invite_rejected`,
