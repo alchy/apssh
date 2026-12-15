@@ -411,7 +411,7 @@ Nový proud zaručí, že se nové zprávy nebijí se starými.</div>
 <div class="card"><h4><span class="tag e3">3</span> Nikdy současně online</h4>
 Notebook je zapnutý jen ráno, PC jen večer. Bez schránky doručí jen třetí zařízení, se schránkou až etapa 3.</div>
 <div class="card"><h4><span class="tag e4">4</span> Přítel</h4>
-Pozvánka, porovnání kódu bezpečnosti, psaní. Přítel se ke shellu, ploše ani diskům nedostane.</div>
+Osobní pozvánka (QR), povinné porovnání kódu bezpečnosti, psaní. Přítel se ke shellu, ploše ani diskům nedostane.</div>
 </div>
 </section>
 
@@ -2210,26 +2210,82 @@ a pushuje, a kdo slučuje. Implementátor do <code>main</code> neslučuje a posu
 <section id="kontakty">
 <h2><span class="n">19</span>Kontakty mezi účty <span class="tag e2">návrh v2 po revizi</span></h2>
 <div class="warn"><b>Návrh, neimplementováno.</b> Úplné znění: <code>apchat/docs/contacts.md</code> (verze 2 zapracovává nezávislou
-bezpečnostní revizi, body R1–R14). Staví se, až verzi 2 potvrdí revize.</div>
+bezpečnostní revizi, body R1–R14, a druhé kolo kritiky párování). Staví se, až návrh potvrdí vlastník.</div>
+
+<h3>19.1 Pravidla v kostce</h3>
 <ol>
 <li><b>Člověk = otisk uživatelského klíče</b> (<code>user_fp</code>), ne <code>user_id</code> od relay; id konverzace contact bude nad otisky
 (<code>apchat-contact/2</code>). Vlastní klíč, vlastní <code>user_id</code> ani zařízení z mých seznamů nebo jiného kontaktu kontakt mít nesmí (R6).</li>
-<li><b>Pozvánka</b>: Crockford base32 s kontrolním součtem, <code>h ‖ k</code>, platnost 24 h, jednorázovost hlídá i zařízení zvoucího a pak
-smaže <code>k</code>. Jeden klíč na směr (HKDF <code>apchat-invite-a/1</code> / <code>-b/1</code>), box = 12 B náhodný nonce ‖ AES-256-GCM. Relay
-nemá schránku. Kód poslaný e-mailem = kontakt neověřený (R5, R11, R12).</li>
-<li><b>Jediný kód bezpečnosti</b>: seřazené zřetězení dvou 128bitových otisků uživatelských klíčů, celé i v QR; nikdy zkrácený hash dvojice (R7).</li>
-<li><b>Nový klíč kontaktu</b> = <code>key_changed</code>, vše stojí; obnova jen novou pozvánkou (nebo celým kódem s varováním, nikdy jedním
-klikem); reset účtu smaže hrany na relay (R3).</li>
-<li><b>Handshake</b>: jméno aplikace svázané v ap obalu (prolog), ověřený účet protějšku v <code>Session</code>; <code>AccessService</code>,
-<code>route</code>, <code>punch</code> a <code>direct</code> odmítnou cizí účet samy (R1 – dnes kontrolují jen jméno aplikace od relay).
-apchat a apssh vždy zvlášť (vlastní proces, profil, identita).</li>
-<li><b>Autor zprávy jen z účtu protějšku</b>: vlastní zařízení předává jen zprávy mého účtu, zařízení kontaktu jen zprávy kontaktu; mezi účty
-se nepřeposílá (R2 – <b>opraveno už teď</b> v <code>ChatPeer</code>, kap. 6.2).</li>
-<li><b>Synchronizace mezi mými zařízeními</b> nikdy nemění pin ani <code>verified</code> (jen návrh k potvrzení), čítače po zařízeních místo času,
-telefon jen navrhuje (R4). Rámce <code>list_state</code>, <code>list</code>, <code>contact_state</code> až v protokolu chat v2 (R13).</li>
-<li><b>Relay</b> kontaktům ukáže jen <code>{device_id, online}</code>; přímá cesta kontaktům vypnutá (R9); kvóta úložiště na účet kontaktu (R10);
-blokace jen místní. Limit: odvolaný počítač kontaktu dál zná jeho klíč – pomůže reset účtu a nová pozvánka; okno ukáže stáří seznamu (R8).</li>
+<li><b>Kontakt vzniká jen osobně.</b> Jeden člověk (A) ukáže na displeji QR, druhý (B) ho naskenuje. Žádný e-mail, odkaz ani zpráva; relay
+e-mail neposílá, adresu nezná a nic nehledá. Kód lze i opsat z textu pod QR, ale tím se nic nezlevní: bezpečnost drží <b>povinné porovnání
+kódu bezpečnosti</b>, krátké lhůty a jednorázovost.</li>
+<li><b>Jediný kód bezpečnosti</b>: seřazené zřetězení dvou 128bitových otisků uživatelských klíčů; oba vidí totéž (R7).</li>
+<li><b>Nový klíč kontaktu</b> = <code>key_changed</code>, vše stojí; obnova jen novou osobní pozvánkou (nikdy jedním klikem); reset účtu smaže hrany na relay (R3).</li>
+<li><b>Handshake</b>: jméno aplikace svázané v ap obalu, ověřený účet protějšku v <code>Session</code>; <code>AccessService</code>, <code>route</code>,
+<code>punch</code> a <code>direct</code> odmítnou cizí účet samy (R1). apchat a apssh vždy zvlášť (vlastní proces, profil, identita, realm).</li>
+<li><b>Autor zprávy jen z účtu protějšku</b> (R2 – <b>opraveno už teď</b> v <code>ChatPeer</code>, kap. 6.2); mezi účty se nepřeposílá.</li>
+<li><b>Synchronizace mezi mými zařízeními</b> nikdy nemění pin ani <code>verified</code> (jen návrh), čítače po zařízeních, telefon jen navrhuje (R4).
+Rámce <code>list_state</code>, <code>list</code>, <code>contact_state</code> až v protokolu chat v2 (R13).</li>
+<li><b>Relay</b> kontaktům ukáže jen <code>{device_id, online}</code>; přímá cesta kontaktům vypnutá (R9); kvóta úložiště na účet kontaktu (R10).
+Limit: odvolaný počítač kontaktu dál zná jeho klíč – pomůže reset účtu a nová pozvánka; okno ukáže stáří seznamu (R8).</li>
+<li><b>Realmy</b>: kontakty jen v realmu <code>apchat</code>; apssh (realm <code>apssh</code>) má jiný účet a kontakty nemá.</li>
 </ol>
+
+<h3>19.2 Párování krok za krokem</h3>
+<p>A = ten, kdo zve (ukazuje QR), B = ten, kdo skenuje. Oba jsou u sebe. Lhůty měří relay: <b>QR platí 5 minut</b> a po skenu má A
+<b>5 minut na schválení</b> (jako u přidání zařízení do účtu). Zařízení si hlídají zbývající čas sama a nesrovnávají hodiny.</p>
+<div class="scroll"><table>
+<tr><th>#</th><th>Kdo</th><th>Co udělá</th><th>Co vidí / co se stane</th></tr>
+<tr><td>1</td><td>A</td><td>Přidat kontakt</td><td>QR, pod ním stejný kód textem a odpočet. Nejvýš jedno živé QR najednou (nové staré zruší). Tajemství <code>k</code>
+je jen v paměti zařízení. Zavření dialogu QR hned zneplatní.</td></tr>
+<tr><td>2</td><td>B</td><td>Naskenuje QR (nebo vloží / opíše kód)</td><td>Překlep v opsaném kódu se pozná hned. Zařízení stáhne zašifrovanou pozvánku, ověří podpis seznamu A
+a pravidla (vlastní účet, už kontakt, překryv zařízení). Pozvánka se tím <b>nespotřebuje</b>.</td></tr>
+<tr><td>3</td><td>B</td><td>Potvrdí „Přidat ‚Jana‘?“</td><td>Vidí jméno (zadala si ho A sama, jen návrh), vlastní alias a <b>kód bezpečnosti</b>. Po potvrzení čeká; kód i odpočet zůstanou na
+obrazovce. QR se spotřebuje (druhý sken téhož QR už neprojde).</td></tr>
+<tr><td>4</td><td>A</td><td><b>Pojmenujte kontakt</b></td><td>Jméno, které B zadal sám (označené jako návrh), pole pro vlastní jméno, <b>kód bezpečnosti</b> velkými znaky a zaškrtnutí
+„Kódy se na obou obrazovkách shodují“. <b>Schválit</b> nejde bez jména a zaškrtnutí. Neshoda kódů = <b>Odmítnout</b>. Zavření dialogu = odmítnutí.</td></tr>
+<tr><td>5</td><td>A</td><td>Schválí do 5 minut</td><td>Relay vytvoří spojení mezi účty a A ho potvrdí; teprve pak je kontakt u A aktivní. Po lhůtě schválit nelze.</td></tr>
+<tr><td>6</td><td>B</td><td>(čeká)</td><td>Kontakt je u B aktivní, až se ozve zařízení A a prokáže se klíčem z pozvánky. Pak mohou psát.</td></tr>
+</table></div>
+
+<h3>19.3 Co uživatel uvidí při chybě</h3>
+<div class="scroll"><table>
+<tr><th>Situace</th><th>Hláška (EN / CS)</th></tr>
+<tr><td>QR vypršelo, A ho zavřel nebo ho už použil někdo jiný</td><td>“This invitation is invalid or has already been used.” / „Pozvánka neplatí nebo už byla použita.“
+(jedna hláška pro všechny případy; relay je nerozliší ani odpovědí, ani dobou)</td></tr>
+<tr><td>Překlep při opisu kódu</td><td>“The code was typed incorrectly.” / „Kód je opsán špatně.“ (jen místně)</td></tr>
+<tr><td>A byl zrovna nedostupný</td><td>“The other device is not reachable right now. Try again.” / „Druhé zařízení teď není dostupné. Zkuste to znovu.“ (QR zůstává platné)</td></tr>
+<tr><td>A do 5 minut neschválil (u B; A vidí „lhůta vypršela“)</td><td>“Pairing confirmation is valid for five minutes only, for security reasons. Pairing has to be done again.” /
+„Potvrzení párování je z bezpečnostních důvodů platné jen pět minut. Párování je nutné udělat znovu.“ Tutéž hlášku dostane B, i když je A zablokoval – blokace se neprozradí.</td></tr>
+<tr><td>A odmítl</td><td>“The invitation was declined.” / „Pozvánka odmítnuta.“</td></tr>
+<tr><td>Pozvánka je poškozená nebo zneužitá (u A)</td><td>“The invitation was damaged or misused. Create a new one.” / „Pozvánka byla poškozena nebo zneužita. Vytvořte novou.“</td></tr>
+<tr><td>Kontakt už existuje / vlastní účet</td><td>“You already have this contact.” / „Tento kontakt už máte.“ · “This is your own account.” / „To je váš vlastní účet.“</td></tr>
+<tr><td>A narazí na zablokovaného</td><td>“This person is blocked. Unblock them and create a new QR code.” / „Tento člověk je blokován. Odblokujte ho a vytvořte QR znovu.“</td></tr>
+</table></div>
+<p>Po jakémkoli neúspěchu nevznikne kontakt ani spojení; na relay zůstane nejvýš 15 minut výsledek bez šifrovaných dat. Párování se vždy dělá znovu s novým QR.</p>
+
+<h3>19.4 Bezpečnostní poznámky</h3>
+<ul>
+<li><b>Relay je nedůvěryhodný.</b> Pozvánku šifruje tajemství z QR, které relay nikdy nevidí; jeden klíč na směr (HKDF <code>apchat-invite-a/1</code> / <code>-b/1</code>),
+box = 12 B nonce ‖ AES-256-GCM. Relay obsah nepřečte, nezmění, nezamění ani nepodvrhne; umí jen pozvánku zadržet (pak párování nevznikne).</li>
+<li><b>Kdo QR vyfotí a naskenuje dřív</b>, nic nezíská, pokud A kódy porovná: A uvidí kód s klíčem útočníka, B jiný. Proto je porovnání povinné
+a lhůty krátké. Slabé místo je člověk (zaškrtnutí bez porovnání) – viz otevřená otázka 1 v <code>contacts.md</code>.</li>
+<li><b>Blokace</b> smaže spojení na relay (kontakt nemůže volat ani vidět, že jste online); vrátit se může jen novou osobní pozvánkou po odblokování.
+Druhá strana se nic nedozví a kontakt jí vypadá jako nedostupný.</li>
+<li><b>Odebrání a blokace smažou společné spojení oběma stranám.</b> Historie zůstane archivovaná a po novém párování se může synchronizovat zpět
+(otevřená otázka 2).</li>
+<li><b>Druhý účet téhož člověka</b> (jiný e-mail) je pro software cizí a smí být kontaktem; vlastní klíč a zařízení z mého účtu ne.</li>
+</ul>
+
+<h3>19.5 Meze</h3>
+<ul>
+<li>QR platí 5 minut a jen jedno živé na účet; schválení 5 minut po skenu; pozvánka je jednorázová.</li>
+<li><code>invite_create</code> 20 za den na účet, <code>invite_fetch</code> 30 za hodinu na zařízení a na adresu, <code>invite_accept</code> 10 za hodinu na zařízení.</li>
+<li>Žádost nelze nikomu poslat bez jeho QR a na jedno QR přijde nejvýš jedna žádost, takže záplava žádostí nevznikne.</li>
+<li>Pozvánky se mezi zařízeními A nesynchronizují; schvaluje zařízení, které QR vytvořilo. Restart aplikace rozpracované párování zruší.</li>
+</ul>
+<p><b>Otevřené otázky pro vlastníka</b> (kap. 15 v <code>contacts.md</code>): porovnání kódu zaškrtnutím vs. opsáním skupiny; co se zprávami po opětovném
+párování; strop na počet spojení na účet; oznámení druhé straně při odebrání; alias i u B.</p>
 </section>
 
 <!-- ===================================================================================== -->

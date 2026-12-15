@@ -452,8 +452,8 @@ API vrstvy A je obecné – používá jen veřejné API, nic zvláštního.
 | **zapnuto – svítí pro přátele** | online mě vidí kontakty (volitelně jen vybraní) |
 
 - **S kým:** vlastní zařízení (poznámky a soubory mezi Macem a PC) a **přátelé = kontakty** (R7) –
-  pozvánka adresou `petr@example.org` nebo QR, porovnání kódu bezpečnosti, nebo **„Přidat přítele
-  v okolí“** v LAN (R8) – i bez účtu a bez internetu (místní režim).
+  pozvánka jen osobně (QR na displeji, žádný e-mail ani odkaz; apchat `contacts.md`), povinné porovnání
+  kódu bezpečnosti, nebo **„Přidat přítele v okolí“** v LAN (R8) – i bez účtu a bez internetu (místní režim).
 - **Jak:** `send(peer, "chat", zpráva)` (R5) – doručí se na všechna zařízení příjemce i na ostatní
   zařízení odesílatele, i offline; kdo je zrovna online, ten si píše živě kanálem `chat.messages`
   (L3). Přílohy přes ithaca-drive / disky (odkaz, šifrované).
