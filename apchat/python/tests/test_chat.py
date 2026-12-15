@@ -34,8 +34,9 @@ FIXTURE = pathlib.Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "
 class Node:
     """Zarizeni se sluzbou chatu, vlaknem udalosti zarizeni (run_chat) a seznamem udalosti chatu z hacku."""
 
-    def __init__(self, device, enable: bool = True):
+    def __init__(self, device, enable: bool = True, **options):
         self.device = device
+        self.options = dict(OPTIONS, **options)
         self.events: list = []
         self.chat = None
         self.stop = None
@@ -43,7 +44,7 @@ class Node:
         self.start(enable)
 
     def start(self, enable: bool = True):
-        self.chat = apchat.ChatService(self.device, **OPTIONS)
+        self.chat = apchat.ChatService(self.device, **self.options)
         if enable:
             self.chat.set_enabled(True)
         self.chat.on("*", self.events.append)
@@ -84,21 +85,24 @@ class ChatFlow(unittest.TestCase):
     def profile(self, name: str) -> str:
         return os.path.join(self.folder.name, name)
 
-    def open(self, name: str, label: str) -> apssh.Device:
-        device = apchat.open_device(self.profile(name), transport=TRANSPORT, reconnect=RECONNECT)
+    def open(self, name: str, label: str, plain: bool = False) -> apssh.Device:
+        # plain = apssh s roli client bez chatu (relaci chat potichu odmitne)
+        extra = {"client_role_applications": []} if plain else {}
+        device = apchat.open_device(self.profile(name), transport=TRANSPORT, reconnect=RECONNECT, **extra)
         device.set_setting("name", label)
         device.set_setting("role", "client")   # jako program apchat
         device.set_setting("relay", ADDRESS)
         self.cleanups.append(device.free)
         return device
 
-    def node(self, device, enable: bool = True) -> Node:
-        node = Node(device, enable)
+    def node(self, device, enable: bool = True, **options) -> Node:
+        node = Node(device, enable, **options)
         self.cleanups.append(node.halt)
         return node
 
-    def account(self, *names) -> list:
-        """Ucet se zarizenimi `names` (prvni ho zalozi, dalsi pridava a schvaluje prvni); vsechna pripojena."""
+    def account(self, *names, plain=()) -> list:
+        """Ucet se zarizenimi `names` (prvni ho zalozi, dalsi pridava a schvaluje prvni); vsechna pripojena.
+        Zarizeni v `plain` jsou apssh bez chatu (role client)."""
         first = self.open(names[0], names[0].upper())
         seen = Watch(first)
         first.connect()
@@ -109,7 +113,7 @@ class ChatFlow(unittest.TestCase):
         seen.wait("registration_completed")
         devices = [first]
         for name in names[1:]:
-            device = self.open(name, name.upper())
+            device = self.open(name, name.upper(), plain=name in plain)
             other = Watch(device)
             device.connect()
             device.wait_connected(20000)
@@ -356,6 +360,21 @@ class ChatFlow(unittest.TestCase):
         with self.assertRaises(apssh.ApsshError):
             service.wait_events(0)
         service.free()
+
+    def test_apssh_client_without_chat_is_not_a_recipient(self):
+        pc, box = self.account("pc", "box", plain=("box",))
+        cid = self.notes_id(pc)
+        box_id = box.status().device_id
+        node = self.node(pc, connect_timeout_ms=1500)
+        # Role client ma i apssh: zpocatku ho sluzba povazuje za protejsek chatu a vytaci ho.
+        self.assertEqual([peer.device_id for peer in node.chat.peers()], [box_id])
+        node.chat.send(cid, "jen pro chat")
+        # Dve vytoceni bez otevrene relace: neni to chat - nevytaci se, neni prijemce ani protejsek.
+        wait_until(lambda: "chat_peer_not_chat" in self.log_text("pc"), "the peer is marked as not chat", 30.0)
+        self.assertEqual(node.chat.peers(), [])
+        last = node.chat.history(cid)[-1]
+        self.assertEqual((last.recipients, last.delivered_to), (0, []))
+        self.assertNotIn("jen pro chat", self.log_text("pc"))
 
     def test_one_device_does_not_take_all_session_slots(self):
         pc, mac = self.account("pc", "mac")

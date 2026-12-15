@@ -22,6 +22,18 @@ Implementace: aplikace apchat ([`api.md`](api.md), `apchat/src`); zlaté vektory
 - Členové: `self` = aktuální podepsaný seznam zařízení mého účtu; `contact` = dva `user_id` (zařízení
   podle seznamů obou účtů). **Autor zprávy musí patřit k účtu protějšku relace**: vlastní zařízení předá
   jen zprávy mého účtu, zařízení kontaktu jen zprávy zařízení kontaktu; mezi účty se nepřeposílá.
+- **Kdo je protějšek chatu.** Seznam zařízení aplikaci neuvádí; apchat používá roli `client`, kterou má
+  ale i apssh na počítači bez přístupu zvenku. apssh relaci `chat` odmítne potichu (relay nohu po
+  `leg_pair_seconds` zavře), takže volající to vidí jen jako vytočení bez otevřené relace. Po **dvou
+  takových vytočeních za sebou** (ne po neúspěšném ověření) apchat zařízení hodinu za protějšek chatu
+  nepovažuje: nevytáčí ho, nepočítá do příjemců ani do „čeká na doručení“ a okno ho ukazuje jako jinou
+  aplikaci (log `chat_peer_not_chat`). Dřív se to zruší, když zařízení samo otevře relaci chatu.
+  **Pořádné řešení** potřebuje schopnost v seznamu zařízení: pole `applications` (např. `["chat"]`)
+  v `device_info`, které zařízení posílá v `hello` / při registraci a relay ukládá do podepsaného
+  seznamu (podepisuje ho klíč účtu, takže ho relay nepodvrhne – změna jde přes nový seznam, ne jen
+  přes údaj relay), nebo aspoň v `devices_status` (údaj relay, jen k výběru, komu volat). Obojí je
+  změna protokolu knihovny i relay, proto zatím jen tento odhad volajícího. Odmítnutí role by šlo
+  zrychlit i výslovnou odpovědí cíle (`session_reject` přes relay místo tichého zahození).
 
 ## 2. Rámování
 
@@ -148,7 +160,8 @@ zároveň): zůstane ta, jejíž volající má bajtově menší `device_id`; dr
   stav do konce relace, pak „nevíme“.
 - „Píše…“: `active = true` nejvýš jednou za 3000 ms; `false` hned, ale jen po předchozím `true`; když
   aplikace 5000 ms neobnoví, pošle se `false` samo. Příjemce bez obnovení do 6000 ms hlásí `false`.
-  Posílá se jen otevřeným relacím, kvůli „píše“ se nevytáčí.
+  Posílá se jen otevřeným relacím, kvůli „píše“ se nevytáčí. Okno navíc „píše“ zruší, když relace
+  s protějškem skončí, a nejpozději po 10 s bez obnovení.
 
 ## 8. Chyby a meze
 

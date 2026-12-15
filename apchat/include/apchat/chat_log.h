@@ -22,9 +22,9 @@ namespace apchat {
 
 inline constexpr const char* kLogChannel = "apchat";
 
-enum class LogEvent : uint8_t { SessionOpened, SessionClosed, SessionRefused, FrameRefused, StoreFailed };
+enum class LogEvent : uint8_t { SessionOpened, SessionClosed, SessionRefused, FrameRefused, StoreFailed, PeerNotChat };
 
-// "chat_session_opened", ...; uroven: INFO, INFO, INFO, WARNING, ERROR.
+// "chat_session_opened", ...; uroven: INFO, INFO, INFO, WARNING, ERROR, INFO ("chat_peer_not_chat").
 const char* logEventName(LogEvent event) noexcept;
 
 using LogField = std::pair<std::string_view, nlohmann::ordered_json>;

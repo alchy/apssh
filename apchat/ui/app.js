@@ -327,7 +327,12 @@ function renderRequests(state) {
   for (const request of state.requests) {
     const card = el("div", "request");
     const title = el("b");
-    title.append(document.createTextNode(t("request.title", { name: "\u2068" + request.device_name + "\u2069", class: t("class." + request.class) })));
+    // Jmeno noveho zarizeni je cizi text: vlastni prvek <bdi>, ne kus vety (smer textu ho neprevrati).
+    const parts = t("request.title", { class: t("class." + request.class) }).split("{name}");
+    parts.forEach((part, index) => {
+      if (index > 0) title.append(bdi(request.device_name));
+      title.append(document.createTextNode(part));
+    });
     card.append(title, el("small", "hint", request.client_address));
     if (request.replaces) card.append(el("small", "problem", t("request.replaces")));
     card.append(el("small", "hint", t("request.code")), el("div", "code", request.pairing_code));
@@ -554,6 +559,7 @@ $("btn_settings").addEventListener("click", () => openPanel(() => {
   select.addEventListener("change", () => {
     localStorage.setItem(LANGUAGE_KEY, select.value);
     language = select.value;
+    act("settings", { language: select.value });   // i do profilu (prikazova radka a dalsi okno)
     translatePage();
     render();
   });

@@ -16,6 +16,9 @@ from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 APCHAT_ROOT = PACKAGE_DIR.parents[1]            # apchat/ (zdrojovy strom)
+# Jen kdyz balicek lezi ve zdrojovem stromu apchat: jinak (nainstalovany balicek) se mimo nej nehleda,
+# aby se nenacetla cizi knihovna z okoli instalace.
+IN_SOURCE_TREE = (APCHAT_ROOT / "CMakeLists.txt").is_file() and (APCHAT_ROOT / "python" / "apchat") == PACKAGE_DIR
 CDEF_BEGIN = "/* APCHAT-CDEF-BEGIN */"
 CDEF_END = "/* APCHAT-CDEF-END */"
 
@@ -41,7 +44,10 @@ def library_path() -> Path:
     if os.environ.get("APCHAT_LIBRARY"):
         candidates.append(Path(os.environ["APCHAT_LIBRARY"]))
     candidates.append(PACKAGE_DIR / name)
-    candidates += sorted(APCHAT_ROOT.parent.glob("build*apchat*/" + name))
+    if IN_SOURCE_TREE:
+        # Windows: dll v koreni stavby; Linux a macOS: <stavba>/lib
+        candidates += sorted(APCHAT_ROOT.parent.glob("build*apchat*/" + name))
+        candidates += sorted(APCHAT_ROOT.parent.glob("build*apchat*/lib/" + name))
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
@@ -53,7 +59,9 @@ def header_path() -> Path:
     candidates = []
     if os.environ.get("APCHAT_HEADER"):
         candidates.append(Path(os.environ["APCHAT_HEADER"]))
-    candidates += [PACKAGE_DIR / "apchat_c.h", APCHAT_ROOT / "include" / "apchat" / "apchat_c.h"]
+    candidates.append(PACKAGE_DIR / "apchat_c.h")
+    if IN_SOURCE_TREE:
+        candidates.append(APCHAT_ROOT / "include" / "apchat" / "apchat_c.h")
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -90,7 +98,8 @@ def _load():
     except OSError as error:
         raise LibraryNotFoundError("apchat: knihovnu %s nejde nacist: %s" % (LIBRARY_PATH, error)) from error
     built, expected = lib.apchat_api_version(), lib.APCHAT_API_VERSION
-    if built // 10000 != expected // 10000:
+    # Stejne hlavni cislo a knihovna aspon tak nova jako hlavicka (pravidlo jako u apssh).
+    if built // 10000 != expected // 10000 or built < expected:
         raise LibraryNotFoundError("apchat: knihovna ma verzi rozhrani %d, hlavicka %d" % (built, expected))
     return ffi, lib, header
 

@@ -276,6 +276,8 @@ const char* stateName(const std::optional<chat::PresenceState>& state) { return 
 
 extern "C" {
 
+static_assert(APSSH_API_VERSION / 10000 == 2, "apchat stavi na apssh_c.h verze 2.x");
+
 uint32_t apchat_api_version(void) { return APCHAT_API_VERSION; }
 
 int32_t apchat_open(apssh_device* device, const uint8_t* options_json, size_t options_size, apchat_service** out_chat) {

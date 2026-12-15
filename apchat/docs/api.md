@@ -34,8 +34,8 @@ vnitřní části C API knihovny (`c_api_support.h`, `json_values.h`) nepoužív
 | `chat_frames.h` | typy (`ConversationId` 16 B, `DeviceId` 32 B, `StreamId` 8 B), rámce, `encodeFrame` / `decodeFrame` / `FrameReader`, `selfConversationId(user_id)`, `contactConversationId(a, b)`, `ConversationKind {Self, Contact}`, kontrola textu, meze, `kApplication = "chat"` |
 | `chat_store.h` | šifrované úložiště `<profil>/apchat.store` (zámek `apchat.store.lock`), segmenty, stav, kvóty |
 | `chat_peer.h` | automat jedné relace bez I/O; `PeerContext` (`account_devices`, `self_user_id`, `contact_devices`) – autor zprávy jen z účtu protějšku |
-| `chat_service.h` | `ChatService::open(device, Options)` – relace `chat`, historie, přítomnost, události; `Options::client_role_only = true` (vytáčí a ukazuje jen zařízení s rolí `client`, tj. apchat) |
-| `chat_log.h` | vlastní log apchat: kanál `apchat`, události `chat_session_opened/closed/refused`, `chat_frame_refused`, `chat_store_failed`; nikdy text zprávy ani poznámka |
+| `chat_service.h` | `ChatService::open(device, Options)` – relace `chat`, historie, přítomnost, události; `Options::client_role_only = true` (vytáčí a ukazuje jen zařízení s rolí `client`; zařízení, které na vytočení chatu dvakrát po sobě neodpoví – např. apssh s rolí `client` – hodinu vynechá, viz `protocol.md` kap. 1) |
+| `chat_log.h` | vlastní log apchat: kanál `apchat`, události `chat_session_opened/closed/refused`, `chat_frame_refused`, `chat_store_failed`, `chat_peer_not_chat` (protějšek na vytočení chatu dvakrát po sobě neodpověděl); nikdy text zprávy ani poznámka |
 
 Konverzace patří **lidem (účtům)**: `self` = Poznámky přes všechna moje zařízení, `contact` = dva
 účty (připraveno, bez kontaktů nevzniká). `ConversationInfo::peer_user_id`, `PeerInfo::user_id`.

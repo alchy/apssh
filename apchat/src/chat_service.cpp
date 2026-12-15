@@ -29,6 +29,11 @@ constexpr size_t   kSessionsPerPeer = 2;             // soucasnych relaci s jedn
 constexpr uint64_t kStateFlushMs = 1000;
 constexpr uint64_t kMinute = 60000;
 constexpr size_t   kSessionChunk = 65536;
+// Protejsek, ktery na vytoceni chatu opakovane neodpovi (relace se neotevre - napr. apssh s roli client
+// chat odmitne a relay nohu po case zavre), neni chatem: nevytacet ho, nepocitat do prijemcu, okno ho
+// neukazuje jako zarizeni chatu. Znovu se zkusi az po hodine, nebo hned, kdyz sam otevre relaci chatu.
+constexpr uint32_t kUnansweredLimit = 2;
+constexpr uint64_t kNonChatRetryMs = 60 * kMinute;
 
 uint64_t steadyMs() {
     return static_cast<uint64_t>(
@@ -87,6 +92,8 @@ struct ChatService::Impl {
         uint64_t                     backoff_ms = 0;      // posledni zdvojovana prodleva
         uint64_t                     presence_dial_ms = 0;
         uint64_t                     presence_seen = 0;   // verze me pritomnosti, kterou P dostal
+        uint32_t                     unanswered = 0;      // vytoceni za sebou bez otevrene relace
+        uint64_t                     non_chat_until = 0;  // steady ms; do te doby to neni protejsek chatu
     };
 
     device::Device& device;
@@ -184,6 +191,13 @@ struct ChatService::Impl {
     // komu volat - duveru nese apssh obal a seznam uctu.
     bool chatDevice(const device::DeviceRecord& item) const {
         return !options.client_role_only || item.info.role == control::DeviceRole::Client;
+    }
+
+    // Protejsek chatu: zarizeni apchat, ktere na vytoceni chatu neprestalo odpovidat (kUnansweredLimit).
+    bool chatPeer(const device::DeviceRecord& item, uint64_t now) const {
+        if (!chatDevice(item)) return false;
+        const auto found = runtime.find(item.device_id);
+        return found == runtime.end() || now >= found->second.non_chat_until;
     }
 
     // Druhy ucet konverzace contact ("" u self).
@@ -429,9 +443,24 @@ void ChatService::Impl::runSession(std::shared_ptr<Entry> entry, std::optional<c
         if (opened.code != ErrorCode::Timeout || steadyMs() >= deadline) break;
     }
     if (!opened.ok()) {
+        // Cil se k datove noze vubec nepripojil (nase mez nebo relay nohu zavrel pair_timeout): relaci
+        // odmitl potichu - tak to dela apssh s roli client u aplikace chat. Ne selhani overeni klicu.
+        const bool unanswered = opened.code == ErrorCode::Timeout || session.receive(0).reason == control::CloseReason::PairTimeout;
         session.close();
         const std::lock_guard<std::mutex> lock(mutex);
-        if (entry->outgoing && !closed) retryAfterError(entry->peer_id, ErrorCode::Io);
+        if (entry->outgoing && !closed) {
+            retryAfterError(entry->peer_id, ErrorCode::Io);
+            // Po kUnansweredLimit takovych vytocenich za sebou to neni protejsek chatu.
+            PeerRuntime& peer = runtime[entry->peer_id];
+            if (!unanswered) peer.unanswered = 0;
+            if (unanswered && ++peer.unanswered >= kUnansweredLimit) {
+                const bool was_chat = steadyMs() >= peer.non_chat_until;
+                peer.non_chat_until = steadyMs() + kNonChatRetryMs;
+                peer.unanswered = 0;
+                log(LogEvent::PeerNotChat, {{"peer_device_id", logHex(entry->peer_id)}});
+                if (was_chat) push(PeerLinkChanged{entry->peer_id, false, ""});   // okno prepocita prijemce
+            }
+        }
         entry->finished = true;
         scheduler_wake.notify_all();
         return;
@@ -445,6 +474,8 @@ void ChatService::Impl::runSession(std::shared_ptr<Entry> entry, std::optional<c
         const std::lock_guard<std::mutex> lock(mutex);
         entry->peer_id = peer_id;
         entry->path = path;
+        runtime[peer_id].unanswered = 0;        // relace chatu se otevrela: je to protejsek chatu
+        runtime[peer_id].non_chat_until = 0;
         const bool member = peer_id != self_id && record(peer_id) != nullptr;
         const bool on = enabled() && !closed;
         PeerContext context;
@@ -590,7 +621,7 @@ void ChatService::Impl::runScheduler() {
                 if (!online) peer.presence.reset();
                 peer.online = online;
                 if (!online || !enabled() || sessionWith(item.device_id) || now < peer.retry_at) continue;
-                if (!chatDevice(item)) continue;   // apssh na pocitaci chat neobslouzi: vytacet jen zarizeni apchat
+                if (!chatPeer(item, now)) continue;   // apssh chat neobslouzi: vytacet jen zarizeni apchat
                 if (sessions.size() >= options.max_sessions) continue;
                 const bool presence_due = ownPresence().has_value() && peer.presence_seen != presence_version &&
                                           now >= peer.presence_dial_ms + kPresenceDialMs;
@@ -723,6 +754,12 @@ void ChatService::close() {
     }
     for (const std::shared_ptr<Impl::Entry>& entry : rest) {
         if (entry->thread.joinable()) entry->thread.join();
+    }
+    {
+        // Az dobehnou soubezna volani (accept() muze byt uprostred acceptIncoming): po navratu close()
+        // smi volajici zarizeni uvolnit. Jedno volani je tohle (CallGuard vyse).
+        std::unique_lock<std::mutex> calls(s.calls_mutex);
+        s.calls_done.wait(calls, [&s] { return s.calls <= 1; });
     }
     const std::lock_guard<std::mutex> lock(s.mutex);
     if (s.store != nullptr) {
@@ -923,10 +960,11 @@ Result<std::vector<HistoryEntry>> ChatService::history(const ConversationId& id,
     if (s.store == nullptr) return makeError(ErrorCode::NotFound, "no such conversation");
     const std::optional<ConversationMeta> meta = s.store->conversation(id);
     if (!meta.has_value()) return makeError(ErrorCode::NotFound, "no such conversation");
-    // Prijemci: ostatni moje zarizeni (a u contact zarizeni kontaktu - zatim zadna).
+    // Prijemci: ostatni moje zarizeni chatu (a u contact zarizeni kontaktu - zatim zadna).
+    const uint64_t        now = steadyMs();
     std::vector<DeviceId> others;
     for (const device::DeviceRecord& item : s.devices) {
-        if (item.device_id != s.self_id && !item.this_device && s.chatDevice(item)) others.push_back(item.device_id);
+        if (item.device_id != s.self_id && !item.this_device && s.chatPeer(item, now)) others.push_back(item.device_id);
     }
     std::vector<HistoryEntry> result;
     for (StoredMessage& message : s.store->history(id, limit, before)) {
@@ -1039,8 +1077,9 @@ std::vector<PeerInfo> ChatService::peers() const {
     const CallGuard guard(*impl_);
     const std::lock_guard<std::mutex> lock(s.mutex);
     std::vector<PeerInfo>             result;
+    const uint64_t                    now = steadyMs();
     for (const device::DeviceRecord& item : s.devices) {
-        if (item.this_device || item.device_id == s.self_id || !s.chatDevice(item)) continue;
+        if (item.this_device || item.device_id == s.self_id || !s.chatPeer(item, now)) continue;
         PeerInfo info;
         info.device_id = item.device_id;
         info.name = item.name;

@@ -1,5 +1,5 @@
 // @component apchat-tests
-// @purpose   Sluzba chatu bez relay: otevreni bez slozky, zapnuti zalozi slozku, nastaveni pres nove otevreni, chyby odeslani, zavreni, zamek slozky, cekani destruktoru na volani, odmitnute connect a jmena udalosti.
+// @purpose   Sluzba chatu bez relay: otevreni bez slozky, zapnuti zalozi slozku, nastaveni pres nove otevreni, chyby odeslani, zavreni, zamek slozky, cekani destruktoru i close() na volani, odmitnute connect a jmena udalosti.
 // @depends   apchat
 // @thread    test
 #include <apchat/chat_service.h>
@@ -8,9 +8,11 @@
 
 #include <doctest.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <thread>
+#include <vector>
 
 namespace chat = apchat;
 namespace device = ithaca::apssh::device;
@@ -126,6 +128,33 @@ TEST_CASE("chat service destruction waits for a call in another thread") {
     delete raw;   // close() vzbudi cekajiciho; destruktor pocka, az volani skonci
     waiter.join();
     CHECK(code == ErrorCode::Io);
+}
+
+TEST_CASE("chat service close waits for calls in other threads") {
+    // close() se vrati az po soubeznych volanich (accept() smi byt uprostred acceptIncoming): po close()
+    // smi volajici zarizeni uvolnit (apchat_close + apssh_device_free).
+    test_support::TempDir dir("chat-service-close-wait");
+    auto                  device = openDevice(dir.str());
+    auto                  service = openService(*device);
+    std::atomic<int>      finished{0};
+    std::vector<std::thread> callers;
+    for (int index = 0; index < 4; ++index) {
+        callers.emplace_back([&, index] {
+            if (index % 2 == 0) (void)service->waitEvents(10000);
+            else
+                for (int round = 0; round < 200; ++round) (void)service->accept(ithaca::apssh::control::Id16{});
+            ++finished;
+        });
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto started = std::chrono::steady_clock::now();
+    service->close();
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));   // zadne uvaznuti
+    CHECK(service->accept(ithaca::apssh::control::Id16{}).code == ErrorCode::Io);  // po close() na zarizeni nesaha
+    for (std::thread& caller : callers) caller.join();
+    CHECK(finished.load() == 4);
+    service.reset();
+    device.reset();
 }
 
 TEST_CASE("chat event names") {

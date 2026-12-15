@@ -14,6 +14,7 @@
 #include <ithaca/apssh/device/device.h>
 #include <ithaca/apssh/local_ui/ui_backend.h>
 
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -37,8 +38,14 @@ public:
     void connect();
     // Zmena stavu z jineho mista (napr. konec pripojovani): rozeslat snimek.
     void changed();
+    // Z vlakna programu (kazdych ~200 ms): zahodi zastarale "pise" (protejsek zmizel bez typing = false).
+    void tick();
+
+    // Jak dlouho drzet "pise" bez obnoveni (protejsek ho obnovuje kazde 3 s).
+    static constexpr uint64_t kTypingHoldMs = 10000;
 
 private:
+    Reply actionChecked(std::string_view name, std::string_view body);
     Reply chatAction(std::string_view name, const std::string& body);
 
     ithaca::apssh::device::Device& device_;
@@ -47,7 +54,12 @@ private:
     std::function<void()>          on_change_;
     std::string                    registration_code_;   // z RegistrationStarted (stranka ho porovna se strankou z e-mailu)
     std::string                    problem_;             // posledni chyba operace (kod nebo anglicky text knihovny / relay)
-    std::vector<std::pair<std::string, std::string>> typing_;   // (conversation_id hex, device_id hex), kdo prave pise
+    struct Typing {
+        std::string conversation_id;   // hex
+        std::string device_id;         // hex
+        uint64_t    since_ms = 0;      // steady ms posledniho active
+    };
+    std::vector<Typing>            typing_;              // kdo prave pise
     uint64_t                       revision_ = 0;        // roste s kazdou zmenou zprav (stranka pak nacte historii znovu)
     std::mutex                     connect_mutex_;
 };

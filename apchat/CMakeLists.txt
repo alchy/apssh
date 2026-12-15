@@ -18,6 +18,9 @@ set(ITHACA_LIB_WITH_VIEW3D OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_APSSH_SSH OFF CACHE BOOL "")
 set(ITHACA_LIB_BUILD_TESTS OFF CACHE BOOL "")
 set(ITHACA_LIB_POSITION_INDEPENDENT_CODE ON CACHE BOOL "")
+# Vse, co jde do sdilene knihovny apchat (apchat_core i cile knihovny), musi byt -fPIC (Linux, macOS).
+# Volba knihovny plati jen v jejim adresari, proto i tady pro cele apchat.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # EXCLUDE_FROM_ALL: stavi se jen cile, ktere apchat pouzije (ne priklady knihovny).
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib" ithaca-lib EXCLUDE_FROM_ALL)
 
@@ -31,6 +34,7 @@ add_library(apchat_core STATIC
     src/chat_service.cpp
     src/chat_store.cpp)
 ithaca_target_defaults(apchat_core)
+set_target_properties(apchat_core PROPERTIES POSITION_INDEPENDENT_CODE ON)   # jde do libapchat.so
 target_compile_features(apchat_core PUBLIC cxx_std_20)
 target_include_directories(apchat_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(apchat_core

@@ -29,6 +29,8 @@ extern "C" {
 
 /* APCHAT-CDEF-BEGIN */
 
+// Verze rozhrani: hlavni * 10000 + mensi * 100 + oprava; hlavni roste pri zmene, ktera rozbije
+// stavajici volani, mensi pri pridani. Stavi na apssh_c.h verze 2.x (APSSH_API_VERSION 20000+).
 #define APCHAT_API_VERSION 10000
 
 typedef struct apchat_service apchat_service;

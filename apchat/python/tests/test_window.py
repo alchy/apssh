@@ -1,7 +1,7 @@
 """Program apchat proti malemu relay na 127.0.0.1: okno (API stranky), dva profily, vlastni profil vedle apssh.
 
 @component apchat-python-tests
-@purpose Test programu apchat: ochrana stranky (token, CSP), zalozeni uctu a pridani druheho zarizeni pres API okna, schvaleni v seznamu, Poznamky mezi dvema profily s dorucenim, zamek profilu, vychozi profil v podslozce apchat (vedle profilu apssh) a texty bez obsahu zprav v logu.
+@purpose Test programu apchat: ochrana stranky (token, CSP), zalozeni uctu a pridani druheho zarizeni pres API okna, schvaleni v seznamu, Poznamky mezi dvema profily s dorucenim, zamek nastaveni po pripojeni, "pise" po konci relace, vypnuty chat po restartu, spoustec prohlizece, zamek profilu, vychozi profil v podslozce apchat (vedle profilu apssh) a texty bez obsahu zprav v logu.
 @depends apchat-python
 """
 from __future__ import annotations
@@ -194,13 +194,29 @@ class WindowFlow(unittest.TestCase):
         wait_until(lambda: any(d.get("state") == "away" for d in nb.state()["devices"]), "nb sees the presence")
         nb.act("chat/history", {"conversation_id": "00"}, expect=400)
         nb.act("nic", expect=404)
+        # Relay a jmeno po pripojeni k uctu nejdou zmenit; jazyk ano (a zustane v profilu).
+        pc.act("settings", {"name": "jine-jmeno"}, expect=409)
+        pc.act("settings", {"relay": "relay.example.org:443"}, expect=409)
+        pc.act("settings", {"language": "cs"})
+        self.assertEqual(pc.state()["device"]["language"], "cs")
+        self.assertEqual(pc.state()["device"]["name"], "pc-chat")
+        # "Pise" zmizi, kdyz okno protejsku skonci (relace konci, typing false uz neprijde).
+        nb.act("chat/typing", {"conversation_id": notes, "active": True})
+        wait_until(lambda: pc.state()["typing"], "pc sees nb typing")
 
         # Druhy program nad stejnym profilem skonci (zamek), okno bezi dal.
         second = self.window("--profile", self.profile("pc"), expect_start=False)
         self.assertEqual(second.process.wait(LIMIT), 4)
         self.assertIn("another process", second.output())
-        self.assertEqual(pc.interrupt(), 0)
+        pc.act("chat/enable", {"on": False})
         self.assertEqual(nb.interrupt(), 0)
+        wait_until(lambda: pc.state()["typing"] == [], "typing ends with the session", 5.0)
+        self.assertEqual(pc.interrupt(), 0)
+        # Okno nezapne chat, ktery uzivatel vypnul.
+        again = self.window("--profile", self.profile("pc"), "--no-connect")
+        self.assertFalse(again.state()["chat"]["enabled"])
+        self.assertIn("okno běží na", again.output())   # jazyk z profilu (nastaveny v okne)
+        self.assertEqual(again.interrupt(), 0)
         for name in ("pc", "nb"):
             with open(os.path.join(self.profile(name), "apssh.log"), encoding="utf-8", errors="replace") as log:
                 text = log.read()

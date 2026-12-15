@@ -13,6 +13,7 @@ const char* logEventName(LogEvent event) noexcept {
         case LogEvent::SessionRefused: return "chat_session_refused";
         case LogEvent::FrameRefused: return "chat_frame_refused";
         case LogEvent::StoreFailed: return "chat_store_failed";
+        case LogEvent::PeerNotChat: return "chat_peer_not_chat";
     }
     return "chat_unknown";
 }

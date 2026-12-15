@@ -15,7 +15,7 @@
 //   devices                        zarizeni uctu a jejich stav
 //   chat [on | off]                konverzace a pocty neprectenych / zapne nebo vypne chat
 //   chat notes [-- <text>]         interaktivni chat v Poznamkach, nebo posle jednu zpravu a ceka na doruceni
-//   history notes [--limit N]      poslednich N zprav (vychozi 20)
+//   history notes [--limit N]      poslednich N zprav (vychozi 20, nejvys 500)
 //
 // Volby: --profile <slozka>, --relay <jmeno>, --name <jmeno>, --lang en|cs, --timeout <s>, --wait <s>.
 //
@@ -109,7 +109,7 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
      "  devices                         devices of the account\n"
      "  chat [on | off]                 conversations and unread counts / turn the chat on or off\n"
      "  chat notes [-- <text>]          chat in your notes interactively, or send one message and wait for delivery\n"
-     "  history notes [--limit N]       last messages\n",
+     "  history notes [--limit N]       last messages (up to 500)\n",
      "použití: apchat [--profile <složka>] [--relay <jméno>] [--name <jméno>] [--lang en|cs] [--timeout <s>] [--wait <s>] [příkaz]\n"
      "příkazy:\n"
      "  window [--port N] [--no-browser] [--no-connect]   okno chatu v prohlížeči (výchozí)\n"
@@ -120,7 +120,7 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
      "  devices                         zařízení účtu\n"
      "  chat [on | off]                 konverzace a počty nepřečtených / zapne nebo vypne chat\n"
      "  chat notes [-- <text>]          interaktivní chat v Poznámkách, nebo pošle jednu zprávu a čeká na doručení\n"
-     "  history notes [--limit N]       poslední zprávy\n"},
+     "  history notes [--limit N]       poslední zprávy (nejvýš 500)\n"},
     {"error: %s\n", "chyba: %s\n"},
     {"error: %s: %s\n", "chyba: %s: %s\n"},
     {"wrong option or its value: %s", "špatná volba nebo její hodnota: %s"},
@@ -191,7 +191,6 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
      "Zařízení účtu podle profilu (bez spojení s relay):\n"},
     {"Account %s:\n", "Účet %s:\n"},
     {"  (this device)", "  (toto zařízení)"},
-    {"  chat", "  chat"},
     {"error: the chat store cannot be opened: %s\n", "chyba: úložiště chatu nejde otevřít: %s\n"},
     {"The chat store was damaged and has been moved aside to %s; the history will be synchronised again from your other devices.\n",
      "Úložiště chatu bylo poškozené a je odložené jako %s; historie se znovu stáhne z tvých ostatních zařízení.\n"},
@@ -308,7 +307,7 @@ bool parseArguments(int argc, char** argv, Arguments& out) {
         else if (argument == "--lang") ok = value(out.language) && (out.language == "en" || out.language == "cs");
         else if (argument == "--timeout") { ok = number(parsed) && parsed > 0 && parsed <= 86400; out.timeout_s = static_cast<int>(parsed); }
         else if (argument == "--wait") { ok = number(parsed) && parsed <= 86400 * 30; out.wait_s = static_cast<int>(parsed); }
-        else if (argument == "--limit") { ok = number(parsed) && parsed > 0 && parsed <= 100000; out.limit = parsed; }
+        else if (argument == "--limit") { ok = number(parsed) && parsed > 0 && parsed <= 500; out.limit = parsed; }   // mez sluzby
         else if (argument == "--port") { ok = number(parsed) && parsed <= 65535; out.port = static_cast<int>(parsed); }
         else if (argument == "--no-browser") out.no_browser = true;
         else if (argument == "--no-connect") out.no_connect = true;
@@ -621,16 +620,18 @@ struct Program {
 void printDevices(const std::vector<device::DeviceRecord>& devices) {
     for (const device::DeviceRecord& record : devices) {
         const char* state = !record.status_known && !record.this_device ? "?" : (record.online ? "online" : "offline");
-        const bool  chat = record.this_device || record.info.role == control::DeviceRole::Client;
-        std::printf("  %-32s %-8s %s  %s%s%s\n", record.name.c_str(), identity::deviceClassName(record.device_class),
-                    hexOf(record.device_id).substr(0, 12).c_str(), state, chat ? T("  chat") : "", record.this_device ? T("  (this device)") : "");
+        // Role (od relay): client ma apchat i apssh bez pristupu zvenku - kdo chat opravdu obslouzi, vi
+        // az sluzba chatu (okno). Jmeno je ze seznamu uctu: v terminalu jen bezpecny text.
+        std::printf("  %-32s %-8s %s  %-7s %s%s\n", safeText(record.name, " ").c_str(), identity::deviceClassName(record.device_class),
+                    hexOf(record.device_id).substr(0, 12).c_str(), state, control::deviceRoleName(record.info.role),
+                    record.this_device ? T("  (this device)") : "");
     }
 }
 
 int Program::status() {
     const device::DeviceStatus before = device->status();
     std::printf(T("profile:       %s\n"), before.directory.c_str());
-    std::printf(T("device:        %s (%s, %s)\n"), before.settings.name.c_str(), identity::deviceClassName(before.settings.device_class),
+    std::printf(T("device:        %s (%s, %s)\n"), safeText(before.settings.name, " ").c_str(), identity::deviceClassName(before.settings.device_class),
                 control::deviceRoleName(before.settings.role));
     std::printf(T("relay:         %s\n"), before.settings.relay.empty() ? T("(not set)") : before.settings.relay.c_str());
     std::printf(T("account:       %s"), profile::registrationStateName(before.registration));
@@ -1005,7 +1006,6 @@ int Program::window() {
     if (!arguments.positional.empty()) return usage("window [--port N] [--no-browser] [--no-connect]");
     std::unique_ptr<apchat::ChatService> chat = openChat();
     if (chat == nullptr) return kExitProfile;
-    if (device->status().registration == profile::RegistrationState::Registered && !chat->settings().enabled) (void)chat->setEnabled(true);
     apchat::app::ChatBackend          backend(*device, *chat);
     local_ui::LocalUi::Options        options;
     options.port = static_cast<uint16_t>(arguments.port);
@@ -1028,7 +1028,15 @@ int Program::window() {
     std::printf(T("apchat: profile %s\n"), device->status().directory.c_str());
     std::printf(T("apchat: window running at %s\n"), url.c_str());
     std::printf("%s", T("apchat: the link carries the session token - do not share it. Quit: Ctrl+C.\n"));
-    if (!arguments.no_browser && !openBrowser(url)) std::fprintf(stderr, "%s", T("warning: the browser could not be opened - open the link yourself\n"));
+    // Prohlizec dostane cestu ke spousteci (soubor jen pro vlastnika), ne odkaz s tokenem: argumenty
+    // procesu (xdg-open / open / prohlizec) vidi na Linuxu a macOS i ostatni uzivatele pocitace.
+    const std::filesystem::path launcher = util::u8path(device->status().directory) / "apchat.launch.html";
+    if (!arguments.no_browser) {
+        const Status written = local_ui::writeLauncher(util::u8str(launcher), url);
+        if (!written.ok() || !openBrowser(util::u8str(launcher))) {
+            std::fprintf(stderr, "%s", T("warning: the browser could not be opened - open the link yourself\n"));
+        }
+    }
     while (!g_interrupted.load()) {
         for (const device::Event& event : device->waitEvents(200)) {
             if (chat->handleDeviceEvent(event)) continue;
@@ -1040,10 +1048,13 @@ int Program::window() {
         }
         const Result<std::vector<apchat::ChatEvent>> events = chat->waitEvents(0);
         if (events.ok()) backend.onChatEvents(events.value());
+        backend.tick();
     }
     if (connecting.joinable()) connecting.join();
     ui.value()->stop();
     chat->close();
+    std::error_code ignored;
+    std::filesystem::remove(launcher, ignored);
     std::printf("%s", T("apchat: end\n"));
     return kExitOk;
 }

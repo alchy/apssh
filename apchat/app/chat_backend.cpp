@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <optional>
 #include <utility>
 #include <variant>
@@ -39,7 +40,14 @@ std::optional<std::array<uint8_t, N>> fromHex(const Json& value) {
     return out;
 }
 
-local_ui::UiBackend::Reply ok(Json body = Json::object()) { return {200, body.dump()}; }
+// JSON s neplatnym UTF-8 (napr. jmeno z ciziho seznamu) nevyhodi: vadne bajty -> U+FFFD.
+std::string dumped(const Json& value) { return value.dump(-1, ' ', false, Json::error_handler_t::replace); }
+
+uint64_t steadyMs() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+local_ui::UiBackend::Reply ok(Json body = Json::object()) { return {200, dumped(body)}; }
 local_ui::UiBackend::Reply refused(int status, std::string_view code, std::string_view text) { return {status, local_ui::errorBody(code, text)}; }
 local_ui::UiBackend::Reply failed(const Status& status) {
     const int http = status.code == ErrorCode::InvalidArgument ? 400 : status.code == ErrorCode::NotFound ? 404 : status.code == ErrorCode::Busy ? 409 : 500;
@@ -140,9 +148,14 @@ void ChatBackend::onChatEvents(const std::vector<ChatEvent>& events) {
         const std::lock_guard<std::mutex> lock(mutex_);
         for (const ChatEvent& event : events) {
             if (const auto* typing = std::get_if<TypingChanged>(&event)) {
-                const std::pair<std::string, std::string> key{hexOf(typing->conversation_id), hexOf(typing->device_id)};
-                typing_.erase(std::remove(typing_.begin(), typing_.end(), key), typing_.end());
-                if (typing->active) typing_.push_back(key);
+                const std::string conversation = hexOf(typing->conversation_id);
+                const std::string who = hexOf(typing->device_id);
+                std::erase_if(typing_, [&](const Typing& item) { return item.conversation_id == conversation && item.device_id == who; });
+                if (typing->active) typing_.push_back(Typing{conversation, who, steadyMs()});
+            } else if (const auto* link = std::get_if<PeerLinkChanged>(&event)) {
+                // Spojeni s protejskem skoncilo: jeho "pise" uz nikdo nezrusi.
+                const std::string who = hexOf(link->device_id);
+                if (!link->live) std::erase_if(typing_, [&](const Typing& item) { return item.device_id == who; });
             } else if (std::holds_alternative<MessageAdded>(event) || std::holds_alternative<MessageDelivered>(event) ||
                        std::holds_alternative<ConversationChanged>(event)) {
                 ++revision_;
@@ -177,11 +190,12 @@ std::string ChatBackend::snapshot() {
         out["problem"] = problem_;
         out["revision"] = revision_;
         Json typing = Json::array();
-        for (const auto& [conversation, who] : typing_) typing.push_back(Json{{"conversation_id", conversation}, {"device_id", who}});
+        for (const Typing& item : typing_) typing.push_back(Json{{"conversation_id", item.conversation_id}, {"device_id", item.device_id}});
         out["typing"] = std::move(typing);
     }
 
-    // Zarizeni (detail cloveka "ja"): chat = role client (apchat), ostatni jsou jine aplikace uctu.
+    // Zarizeni (detail cloveka "ja"): chat = protejsek chatu podle sluzby (role client a neodmita chat),
+    // ostatni jsou jine aplikace uctu.
     const std::vector<PeerInfo> peers = chat_.peers();
     Json devices = Json::array();
     for (const device::DeviceRecord& record : device_.devices()) {
@@ -191,9 +205,10 @@ std::string ChatBackend::snapshot() {
                   {"this_device", record.this_device},
                   {"status_known", record.status_known},
                   {"online", record.this_device ? status.connected : record.online},
-                  {"chat", record.this_device || record.info.role == ithaca::apssh::control::DeviceRole::Client}};
+                  {"chat", record.this_device}};
         for (const PeerInfo& peer : peers) {
             if (peer.device_id != record.device_id) continue;
+            item["chat"] = true;
             item["live"] = peer.live;
             item["path"] = peer.path;
             item["state"] = peer.state.has_value() ? presenceStateName(*peer.state) : "unknown";
@@ -238,10 +253,29 @@ std::string ChatBackend::snapshot() {
         const ithaca::Result<ConversationId> notes = selfConversationId(status.user_id);
         if (notes.ok()) out["notes_id"] = hexOf(notes.value());
     }
-    return out.dump();
+    return dumped(out);
+}
+
+void ChatBackend::tick() {
+    const uint64_t now = steadyMs();
+    bool           expired = false;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        expired = std::erase_if(typing_, [&](const Typing& item) { return now >= item.since_ms + kTypingHoldMs; }) > 0;
+    }
+    if (expired) changed();
 }
 
 local_ui::UiBackend::Reply ChatBackend::action(std::string_view name, std::string_view body_view) {
+    // Vyjimka (JSON, pamet) nesmi do serveru HTTP: odpoved 500 bez podrobnosti.
+    try {
+        return actionChecked(name, body_view);
+    } catch (...) {
+        return refused(500, "internal", "The action failed.");
+    }
+}
+
+local_ui::UiBackend::Reply ChatBackend::actionChecked(std::string_view name, std::string_view body_view) {
     const std::string              body(body_view);
     const std::optional<Json>      parsed = objectOf(body);
     if (!parsed.has_value()) return refused(400, "bad_request", "The body is not a JSON object.");
@@ -251,7 +285,13 @@ local_ui::UiBackend::Reply ChatBackend::action(std::string_view name, std::strin
         return status.ok() ? ok() : failed(status);
     };
     if (name == "settings") {
-        // Jen pred pripojenim (knihovna relay a jmeno za behu spojeni nezmeni).
+        // Relay a jmeno jen pred pripojenim a bez uctu (jmeno v uctu nese podepsany seznam; relay za behu
+        // spojeni knihovna nezmeni). Jazyk kdykoli.
+        const device::DeviceStatus status = device_.status();
+        const bool locked = status.connected || status.registration != ithaca::apssh::profile::RegistrationState::Unregistered;
+        for (const char* key : {"relay", "name"}) {
+            if (locked && in.contains(key)) return refused(409, "settings_locked", "Relay and name can be changed only before joining an account.");
+        }
         for (const char* key : {"relay", "name", "language"}) {
             const auto found = in.find(key);
             if (found == in.end()) continue;
