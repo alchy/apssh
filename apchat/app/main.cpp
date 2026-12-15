@@ -220,6 +220,7 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
      "apchat: odkaz nese token sezení – nesdílej ho. Konec: Ctrl+C.\n"},
     {"warning: the browser could not be opened - open the link yourself\n", "varování: prohlížeč nejde otevřít – otevři odkaz sám\n"},
     {"apchat: end\n", "apchat: konec\n"},
+    {"Press Enter to close this window.\n", "Okno zavřete klávesou Enter.\n"},
     {"WARNING: this profile has the role %s; apchat devices have the role client. Create a new profile for apchat.\n",
      "POZOR: tento profil má roli %s; zařízení apchat mají roli client. Pro apchat založ nový profil.\n"},
 };
@@ -360,6 +361,25 @@ int report(const std::string& what, const Status& status, int exit_code) {
 
 std::atomic<bool> g_interrupted{false};
 extern "C" void onInterrupt(int) { g_interrupted.store(true); }
+std::atomic<bool> g_finished{false};   // okno uklidilo (chat zapsan, zarizeni zavreno)
+
+#if defined(_WIN32)
+// Zavreni okna konzole (krizek, odhlaseni): Windows proces ukonci hned po navratu z obsluhy, proto
+// obsluha pocka (nejvys 4 s), az okno radne skonci - zapis chatu, bye protejskum, uvolneni profilu.
+BOOL WINAPI onConsoleClose(DWORD type) {
+    if (type != CTRL_CLOSE_EVENT && type != CTRL_LOGOFF_EVENT && type != CTRL_SHUTDOWN_EVENT) return FALSE;
+    g_interrupted.store(true);
+    for (int waited = 0; waited < 4000 && !g_finished.load(); waited += 50) Sleep(50);
+    return TRUE;
+}
+
+// Program spusteny dvojklikem ma konzoli sam pro sebe (zadny cmd ani PowerShell): chybu by okno
+// zavrelo driv, nez si ji clovek precte.
+bool ownConsole() {
+    DWORD processes[2] = {};
+    return GetConsoleProcessList(processes, 2) == 1;
+}
+#endif
 
 bool openBrowser(const std::string& url) {
 #if defined(_WIN32)
@@ -1015,6 +1035,9 @@ int Program::window() {
     if (!ui.ok()) return report(T("the interface cannot start"), ui.error(), kExitUsage);
 
     g_interrupted.store(false);
+#if defined(_WIN32)
+    SetConsoleCtrlHandler(onConsoleClose, TRUE);
+#endif
     std::signal(SIGINT, onInterrupt);
     std::signal(SIGTERM, onInterrupt);
 #if defined(SIGBREAK)
@@ -1059,9 +1082,27 @@ int Program::window() {
     return kExitOk;
 }
 
+int run(int argc, char** argv);
+
 }  // namespace
 
+// Bez argumentu (dvojklik na apchat.exe) se otevre okno; konzole ukazuje odkaz a konci Ctrl+C nebo
+// zavrenim. Kdyz program skonci chybou v konzoli, kterou ma sam pro sebe, pocka na Enter.
 int main(int argc, char** argv) {
+    const int result = run(argc, argv);
+    g_finished.store(true);
+#if defined(_WIN32)
+    if (result != kExitOk && !g_interrupted.load() && ownConsole()) {
+        std::printf("%s", T("Press Enter to close this window.\n"));
+        (void)std::getchar();
+    }
+#endif
+    return result;
+}
+
+namespace {
+
+int run(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 #if defined(_WIN32)
     SetConsoleOutputCP(CP_UTF8);
@@ -1098,3 +1139,5 @@ int main(int argc, char** argv) {
     program.device.reset();   // radne bye a zapis logu pred koncem
     return result;
 }
+
+}  // namespace
