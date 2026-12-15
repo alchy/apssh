@@ -64,7 +64,7 @@ ol.steps{padding-left:22px}
   <p><b>Zástupné hodnoty:</b> relay <code>relay.example.org</code>, pošta <code>user@example.org</code>, počítače <code>NOTEBOOK-A</code> (první) a <code>NOTEBOOK-B</code> (druhý). Nahraďte vlastními; jméno relay vám sdělí správce.</p>
   <nav class="toc">
     <a href="#potreba">1 Co potřebujete</a><a href="#start">2 Rozbalení</a><a href="#profily">3 Profily</a><a href="#prvni">4 První počítač</a><a href="#druhy">5 Druhý počítač</a>
-    <a href="#kontrola">6 Kontrola</a><a href="#exec">7 Příkaz</a><a href="#shell">8 Terminál</a><a href="#gui">9 Okno</a><a href="#chat">10 apchat</a><a href="#zavady">11 Závady</a><a href="#neovereno">12 Neověřeno</a>
+    <a href="#kontrola">6 Kontrola</a><a href="#exec">7 Příkaz</a><a href="#shell">8 Terminál</a><a href="#gui">9 Okno</a><a href="#chat">10 apchat</a><a href="#povoleni">11 Povolení</a><a href="#prehled">12 Příkazy</a><a href="#zavady">13 Závady</a><a href="#neovereno">14 Neověřeno</a>
   </nav>
 </header>
 <main>
@@ -171,7 +171,7 @@ apssh exec 3fa91c -- hostname</pre>
 <pre>apssh exec "NOTEBOOK-B" -- Start-Process notepad.exe -Wait</pre>
 Okno se objeví na ploše uživatele, který na cíli spustil <code>apssh</code>, a příkaz skončí, až ho zavře.</li>
 </ul>
-<div class="diff"><b>Když to jde jinak:</b> „vzdálené příkazy nepovoluje“ = na cíli běží <code>listen</code> bez <code>--allow-exec</code>; „Cílové zařízení je offline“ = cíl neběží; „Heslo nesouhlasí“ = špatné heslo; cíl nemá spouštění zapnuté = viz kap. 11.</div>
+<div class="diff"><b>Když to jde jinak:</b> „vzdálené příkazy nepovoluje“ = na cíli běží <code>listen</code> bez <code>--allow-exec</code>; „Cílové zařízení je offline“ = cíl neběží; „Heslo nesouhlasí“ = špatné heslo; cíl nemá spouštění zapnuté = viz kap. 13.</div>
 </section>
 
 <section id="shell">
@@ -211,8 +211,52 @@ apchat history notes --limit 20</pre>
 <p><b>Poznámky</b> (<i>Já (Poznámky)</i>) se doručují mezi vašimi zařízeními apchat; je-li zařízení offline, dostane je po návratu. Česky: <code>--lang cs</code>.</p>
 </section>
 
+<section id="povoleni">
+<h2><span class="n">11</span>Povolení spouštět příkazy: kdo smí a jak ho zrušit</h2>
+<p>Příkazy (<code>exec</code>) a terminál (<code>shell</code>) se na cíli <b>nepotvrzují při každém spojení</b>. Platí tohle:</p>
+<ol>
+<li><b>Členství v účtu</b>: spojit se smí jen zařízení téhož účtu.</li>
+<li><b>Příkazy musí být na cíli zapnuté</b>: <code>apssh listen --allow-exec</code>, nebo okno s volbou „Running commands“ (po spuštění okna zapnuto, dá se vypnout).</li>
+<li><b>Přístupové heslo</b> se zadává jen při <b>prvním</b> příkazu z daného zařízení. Po něm má volající <b>povolení</b> a další <code>exec</code> i <code>shell</code> hesla ani potvrzení nechtějí. Tři špatná hesla = blokace 15 minut.</li>
+<li>Zkouška spojení (ozvěna, <code>connect</code>) se v okně přijímá <b>ručně</b> v kartě Incoming (Accept / Reject, bez odpovědi do 30 s se odmítne). Příkazy a terminál obsluhuje služba sama podle bodů výše.</li>
+</ol>
+<div class="warn"><b>Povolení platí, dokud se neodebere.</b> Drží se jen v paměti cílového programu.</div>
+<h3>Jak povolení zrušit</h3>
+<table>
+<tr><th>Kde</th><th>Jak</th></tr>
+<tr><td>Na cíli v okně</td><td>karta <b>Incoming</b> (Příchozí) → <b>Command permissions</b> (Povolení příkazů) → odebrat povolení zařízení</td></tr>
+<tr><td>Z volajícího počítače</td><td><pre>apssh exec "NOTEBOOK-B" --end-access -- hostname</pre> po provedení příkazu zruší povolení tohoto volajícího; příště se zeptá na heslo</td></tr>
+<tr><td>Na cíli</td><td>ukončit a znovu spustit <code>apssh listen</code> / <code>apssh gui</code> (povolení i heslo se v paměti ztratí, heslo se volí znovu)</td></tr>
+<tr><td>Natrvalo</td><td><code>apssh revoke "NOTEBOOK-A"</code> odvolá zařízení z účtu úplně (viz kap. 12)</td></tr>
+</table>
+<div class="diff"><b>Chcete potvrzovat každé spojení?</b> Dnes to program neumí. Je to možná pozdější úprava (dotaz v okně cíle před každým <code>shell</code> a <code>exec</code>).</div>
+</section>
+
+<section id="prehled">
+<h2><span class="n">12</span>Přehled všech příkazů <code>apssh</code></h2>
+<p>Obecný tvar: <code>apssh [--profile &lt;složka&gt;] [--relay &lt;jméno[:port]&gt;] [--realm &lt;realm&gt;] [--name &lt;jméno&gt;] [--lang en|cs] [--timeout &lt;s&gt;] [--wait &lt;s&gt;] &lt;příkaz&gt;</code>. Volby <code>--relay</code>, <code>--realm</code> a <code>--name</code> se uloží do profilu, příště nejsou potřeba.</p>
+<div class="scroll"><table>
+<tr><th>Příkaz</th><th>K čemu</th><th>Příklad</th></tr>
+<tr><td><code>status</code></td><td>profil, účet, připnutý klíč relay a stav spojení</td><td><pre>apssh status</pre></td></tr>
+<tr><td><code>register &lt;e-mail&gt;</code></td><td>založí účet (první zařízení). Pozor: se stejným e-mailem účet <b>založí znovu</b></td><td><pre>apssh --relay relay.example.org --name NOTEBOOK-A register user@example.org</pre></td></tr>
+<tr><td><code>device-add &lt;e-mail&gt;</code></td><td>přidá toto zařízení k existujícímu účtu; čeká na schválení</td><td><pre>apssh --relay relay.example.org --name NOTEBOOK-B device-add user@example.org</pre></td></tr>
+<tr><td><code>approve</code></td><td>na zařízení v účtu počká na žádost jiného zařízení a schválí ji nebo odmítne (nesmí běžet <code>gui</code> ani <code>listen</code> nad stejným profilem)</td><td><pre>apssh approve</pre></td></tr>
+<tr><td><code>devices</code></td><td>zařízení účtu a jejich stav (online / offline)</td><td><pre>apssh devices</pre></td></tr>
+<tr><td><code>rename &lt;zařízení&gt; &lt;jméno&gt;</code></td><td>nové jméno zařízení</td><td><pre>apssh rename "NOTEBOOK-B" KANCELAR</pre></td></tr>
+<tr><td><code>revoke &lt;zařízení&gt; [--yes]</code></td><td>odvolá zařízení z účtu</td><td><pre>apssh revoke "NOTEBOOK-B"</pre></td></tr>
+<tr><td><code>listen [--once] [--allow-exec]</code></td><td>přijímá spojení a vrací data; s <code>--allow-exec</code> i vzdálené příkazy a terminál</td><td><pre>apssh listen --allow-exec</pre></td></tr>
+<tr><td><code>exec &lt;zařízení&gt; [--end-access] -- &lt;příkaz&gt;</code></td><td>vykoná příkaz na zařízení (PowerShell); <code>--end-access</code> po příkazu zruší povolení</td><td><pre>apssh exec "NOTEBOOK-B" -- hostname</pre></td></tr>
+<tr><td><code>shell &lt;zařízení&gt;</code></td><td>interaktivní terminál na zařízení (konec: <code>exit</code> nebo <code>~.</code> na začátku řádku)</td><td><pre>apssh shell "NOTEBOOK-B"</pre></td></tr>
+<tr><td><code>connect &lt;zařízení&gt; --size N | --send &lt;soubor&gt; | --echo</code></td><td>zkouška spojení: <code>--size</code> pošle N náhodných bajtů a změří propustnost, <code>--send</code> pošle soubor, <code>--echo</code> řádky z klávesnice (cíl musí běžet <code>listen</code>)</td><td><pre>apssh connect "NOTEBOOK-B" --size 1048576</pre></td></tr>
+<tr><td><code>gui [--port N] [--no-browser] [--no-connect]</code></td><td>webové rozhraní na 127.0.0.1 (otevře prohlížeč)</td><td><pre>apssh gui</pre></td></tr>
+<tr><td><code>reset-account [--yes]</code></td><td>smaže účet z profilu zařízení (identita zařízení zůstane)</td><td><pre>apssh reset-account</pre></td></tr>
+<tr><td><code>forget-service-key</code></td><td>zapomene připnutý klíč relay; jen když víte, že relay svůj klíč opravdu změnil</td><td><pre>apssh forget-service-key</pre></td></tr>
+</table></div>
+<p><code>&lt;zařízení&gt;</code> je jméno ze seznamu <code>apssh devices</code> (včetně části v závorce, v uvozovkách), nebo začátek identifikátoru zařízení (aspoň 6 znaků). <code>apchat</code> má vlastní příkazy, viz kap. 10.</p>
+</section>
+
 <section id="zavady">
-<h2><span class="n">11</span>Závady</h2>
+<h2><span class="n">13</span>Závady</h2>
 <div class="scroll"><table>
 <tr><th>Příznak</th><th>Příčina</th><th>Co dělat</th></tr>
 <tr><td>„Spojení s relay není otevřené“ (<i>The connection to the relay is not open</i>); tlačítka Registrovat / Přidat k účtu jsou šedá</td><td>není zadané jméno relay, nebo se program nepřipojil</td><td>Služba: vyplňte Relay, <b>Uložit</b>, <b>Připojit</b>; počkejte na stav „otevřené“. V příkazové řádce zadejte <code>--relay</code>.</td></tr>
@@ -232,7 +276,7 @@ apchat history notes --limit 20</pre>
 </section>
 
 <section id="neovereno">
-<h2><span class="n">12</span>Co není ověřeno</h2>
+<h2><span class="n">14</span>Co není ověřeno</h2>
 <ul>
 <li>Plachta je napsána ze zdrojů (<code>apssh/docs/program.md</code>, <code>apssh/app/main.cpp</code>, <code>relay/deploy/client-readme.txt</code>, <code>apssh/src/local_ui/static/app.js</code>, <code>apchat/docs/api.md</code>). Programy jsem nespustil ani na jednom, ani na dvou počítačích; přesné znění hlášek a rozložení okna se proto může lehce lišit.</li>
 <li>Příklad <code>Start-Process notepad.exe -Wait</code> a chování relace s oknem vychází ze zadání; ve zdrojích je jen věta, že příkaz běží v PowerShellu.</li>
