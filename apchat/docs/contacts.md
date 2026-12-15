@@ -29,8 +29,8 @@ Co relay vymáhá (brána mezi účty, meze), je jen ochrana proti obtěžován�
 | `user_public_key` | připnutý klíč (P-256, 65 B) |
 | `user_id`, `realm` | směrování přes relay (z podepsaného seznamu kontaktu, ne od relay) |
 | `device_list` | poslední přijatý podepsaný seznam `[list_bytes, signature]` + kdy přijat (stáří se ukazuje, R8) |
-| `verified` | uživatel porovnal kód bezpečnosti celý (kap. 5) |
-| `state` | `pending_out` · `pending_in` · `active` · `key_changed` · `removed` · `blocked` |
+| `verified` | uživatel porovnal kód bezpečnosti (kap. 5); osobní pozvánka ho nastaví při schválení |
+| `state` | `pending_out` (B: žádost odeslána) · `pending_in` (A: žádost čeká na schválení) · `active` · `key_changed` · `removed` · `blocked`; neúspěšné párování záznam nenechá (kap. 3.4) |
 | `alias` | místní jméno; jméno od protějšku je nedůvěryhodný popisek (jen text) |
 | `origin_device`, `counter` | pro slučování mezi mými zařízeními (kap. 9) |
 
@@ -42,64 +42,174 @@ které poslal jen relay (jméno, `user_id` bez podpisu), se nikdy neukazují jak
 ## 3. Pozvánka
 
 **Kód** = Crockford base32 (bez rozlišení velikosti, bez I/L/O/U) z `h ‖ k ‖ c`: `h` 64 b náhodný
-úchyt, `k` 128 b tajemství, `c` 10 b kontrolní součet (překlep se pozná hned, R12); ve skupinách po
-4 znacích (~41 znaků). **Pozvánka se předává jen osobně**: A ukáže kód na displeji jako **QR**
-(stejná hodnota je pod ním i textem, pro počítač bez kamery se vkládá z obrázku nebo se opíše), B ho
-naskenuje. Žádné pozvání e-mailem, odkazem ani zprávou: neexistuje `mailto:` ani odkaz na pozvánku,
-relay e-mail neposílá a adresu přítele se nedozví. Kód je **jednorázový** (po prvním `invite_accept`
-nebo po vypršení je neplatný). Protože A a B jsou u sebe, obě obrazovky při schvalování ukazují
-**kód bezpečnosti** (kap. 5) velkými znaky a A **nemůže schválit, dokud nepotvrdí, že se kódy shodují**
-(neshoda = odmítnout). Kontakt je tím rovnou ověřený. Software „jen osobně“ nevynutí (QR jde vložit
-z obrázku, kód opsat): skutečnou ochranou je právě toto povinné porovnání a krátká platnost.
+úchyt, `k` 128 b tajemství, `c` 10 b kontrolní součet (jen proti překlepu při opisu, ne bezpečnost);
+ve skupinách po 4 znacích (41 znaků = 205 b, 3 nadbytečné bity musí být nulové, jinak chyba).
+**Pozvánka se předává jen osobně**: A ukáže kód na displeji jako **QR** (stejná hodnota je pod ním
+i textem, pro počítač bez kamery se vkládá z obrázku nebo se opíše), B ho naskenuje. Žádné pozvání
+e-mailem, odkazem ani zprávou: neexistuje `mailto:` ani odkaz na pozvánku, relay e-mail neposílá
+a adresu přítele se nedozví. Protože A a B jsou u sebe, obě obrazovky při schvalování ukazují **kód
+bezpečnosti** (kap. 5) a A **nemůže schválit, dokud nepotvrdí, že se kódy shodují** (neshoda =
+odmítnout). Kontakt je tím rovnou ověřený (`verified`). Software „jen osobně“ nevynutí (QR jde vložit
+z obrázku, kód opsat, QR vyfotit): skutečnou ochranou je právě toto povinné porovnání a krátké
+lhůty. Kdo QR vyfotí a naskenuje dřív, nezíská nic, co by A nepoznal na neshodě kódů (kap. 3.2).
 
-**Klíče (R5):** jeden na směr.
+### 3.1 Klíče a boxy (R5)
+
+Jeden klíč na směr:
 `K_a = HKDF-SHA256(salt = 32×0, ikm = k, info = "apchat-invite-a/1" ‖ h)`,
 `K_b = HKDF-SHA256(salt = 32×0, ikm = k, info = "apchat-invite-b/1" ‖ h ‖ SHA-256(box_a))`.
 **Tvar boxu:** `box = nonce (12 B náhodných) ‖ AES-256-GCM(K, nonce, aad = "", plaintext = bundle)`
-včetně 16 B značky; nic dalšího. `bundle` je deterministické CBOR, dekódované přísně:
-`{v: 1, user_public_key: bstr 65, signed_device_list: bstr, name: tstr ≤ 64 B, created_at: uint (s)}`;
-`user_id` a `realm` se berou **z podepsaného seznamu**, ne z bundle (R6, R14).
+včetně 16 B značky; nic dalšího. Každý klíč zašifruje právě jeden box. `bundle` je deterministické
+CBOR, dekódované přísně: `{v: 1, user_public_key: bstr 65, signed_device_list: bstr, name: tstr ≤ 64 B}`;
+`user_id` a `realm` se berou **z podepsaného seznamu**, ne z bundle (R6, R14). Pole `created_at`
+z verze 2 **odpadá**: hodiny dvou zařízení se nesrovnávají a čerstvost drží lhůty relay a A (3.3).
 
-1. **A vytvoří pozvánku:** `invite_create {handle: h, box: box_a, expires_at}`. Platnost
-   **5 minut** (osobní pozvánka, zkráceno z 24 h v R12) a zneplatní se i dřív, když A zavře dialog s QR;
-   jednorázová. **Živé je nejvýš jedno QR najednou** (zbytek mezí v kap. 4 platí). Zařízení A si drží `k` jen do přijetí, vypršení nebo zrušení, pak
-   ho smaže (R11). Nevyřízené pozvánky se mezi mými zařízeními **nesynchronizují** – přijetí vyřídí
-   zařízení, které pozvánku vytvořilo (R11).
-2. **B zadá kód:** ověří kontrolní součet; `invite_fetch {handle}` → `box_a`; rozšifruje `K_a`; ověří
-   podpis seznamu klíčem z bundle; použije pravidla kap. 2. Neplatný, prošlý, použitý i podvržený
-   box dá B **„pozvánka neplatí nebo už byla použita“** (R12) – rozlišit to nejde a nemá se.
-3. **B potvrdí** („Přidat ‚Jana‘? kód bezpečnosti …“) → `pending_in`; pošle
-   `invite_accept {handle, box: box_b}` (`box_b` šifruje `K_b`). Relay úchyt zneplatní a `box_b` předá
-   zařízení A, **jen když je online** (relay nemá schránku, R11; jinak `peer_offline` a B to zkusí
-   později – úchyt do té doby zůstane platný). Od `invite_accept` běží **5 minut na schválení**
-   stejně jako u přidání zařízení do účtu: A musí během nich žádost potvrdit, jinak žádost zanikne
-   a úchyt zůstane zneplatněný (B potřebuje novou pozvánku, A vytvoří nové QR). B při uplynutí lhůty
-   uvidí **zvláštní hlášku**: „Potvrzení párování je z bezpečnostních důvodů platné jen pět minut.
-   Párování je nutné udělat znovu.“ (ne obecné „pozvánka neplatí“; A nic neodmítl).
-4. **A pojmenuje kontakt a schválí do 5 minut:** po připojení B se u A objeví dialog „Pojmenujte
-   kontakt“ (jméno, které si B zvolil, je označeno jako **zadané jím samým** a slouží jen jako návrh;
-   A zadá vlastní jméno = `alias`), spolu s kódem bezpečnosti a souhlasem.
-   Zařízení A samo hlídá jednorázovost a platnost (R11) – druhý `box_b` na stejný úchyt
-   zahodí. Rozšifruje `K_b`, ověří seznam B a pravidla kap. 2, ukáže jméno a kód bezpečnosti →
-   uživatel schválí (`active`) nebo odmítne (`invite_reject`; B pak dostane „pozvánka odmítnuta“ a
-   záznam smaže). Po schválení A pošle `invite_done {handle}` a B přejde z `pending_in` na `active`,
-   jakmile se mu zařízení A ozve v relaci `chat` (to dokazuje i A obal; R14).
-5. **Brána na relay** vznikne z `invite_accept` + `invite_done` (žádné `contact_allow`, zjednodušení).
+Co z toho plyne (relay je nedůvěryhodný):
+- Relay nezná `k`, takže **nemůže** box_a ani box_b vyrobit, změnit, zaměnit za box jiné pozvánky
+  (jiné `k` = AEAD selže) ani přečíst. `K_b` vážu na hash box_a, takže box_b patří právě k tomuto
+  box_a. Relay smí box zadržet nebo přehrát: přehraný box_b zařízení A zahodí (úchyt je už
+  vyřízený nebo `k` smazáno).
+- Jistotu o klíči protějšku dává **jen znalost `k`** (to, kdo QR viděl) a pak porovnání kódu
+  bezpečnosti. Úchyt `h` `k` neprozrazuje. Kdo zná jen `h` (relay), může box_a stáhnout a
+  `invite_accept` poslat, ale nic nerozšifruje a zařízení A jeho box_b nerozšifruje (3.4).
+- Kdo QR vyfotí (nebo `k` jinak zjistí) a naskenuje dřív než B, může sám poslat `invite_accept`
+  s vlastním klíčem. Protože accept je jednorázový, B pak uvidí „pozvánka neplatí nebo už byla
+  použita“. **A uvidí kód bezpečnosti
+  útočníka a ten se neshoduje s kódem na obrazovce B** (B ukazuje kód z klíče A a vlastního klíče;
+  A kód z klíče útočníka). Obrana tedy stojí na lidském porovnání, ne na kryptografii, proto
+  A kód porovnává výslovně (viz Otevřené otázky 1).
+- **Kolize úchytu:** `invite_create` s již použitým úchytem se odmítne stejnou odpovědí `invite_invalid`
+  (ne zvláštní chybou, jinak by šlo zjišťovat obsazené úchyty); A vygeneruje nový `h`. Pravděpodobnost
+  náhodné shody je zanedbatelná (64 b, nejvýš 1 živá pozvánka na účet).
+
+### 3.2 Postup – kdo co dělá a co vidí
+
+Dvě lhůty, obě měří relay (3.3): **QR 5 minut** od `invite_create`; **schválení 5 minut** od
+doručení `invite_accept` (jako u přidání zařízení do účtu). Celé párování tedy trvá nejvýš 10 minut.
+
+1. **A: Přidat kontakt.** A (zařízení, na kterém dialog otevřel) vytvoří `h`, `k`, `box_a` a pošle
+   `invite_create {handle: h, box: box_a}`. Relay odpoví `expires_in` (≤ 300 s; čas si počítá
+   sám, `expires_at` od A ignoruje) a **zruší starší živou pozvánku téhož účtu** (nejvýš jedno živé
+   QR najednou; jejímu zařízení pošle `invite_cancelled`). A ukáže QR, text pod ním a odpočet.
+   `k` je **jen v paměti** zařízení (na disk se nezapisuje) a smaže se při přijetí, vypršení, zavření
+   dialogu i restartu aplikace. Zavření dialogu před skenem pošle `invite_cancel {handle}` – úchyt
+   zanikne hned. Pozvánky se mezi zařízeními A **nesynchronizují**, schválení vyřídí zařízení,
+   které QR vytvořilo.
+2. **B: Přidat kontakt – naskenovat / vložit kód.** Kontrolní součet (překlep = „Kód je opsán špatně“,
+   místní chyba, relay se neptá); `invite_fetch {handle}` → `box_a`; rozšifrování `K_a`; ověření
+   podpisu seznamu klíčem z bundle; pravidla kap. 2 a 3.5 (vlastní účet, už kontakt, překryv zařízení,
+   cizí realm). `invite_fetch` pozvánku **nespotřebuje** (B může kód zkusit znovu). Neplatný, prošlý,
+   zrušený, použitý, cizí i podvržený box dá B **jedinou** hlášku „pozvánka neplatí nebo už byla
+   použita“ a relay na ně odpovídá **stejně i stejně dlouho** (žádný rozdíl v odpovědi, kódu
+   chyby ani době).
+3. **B: potvrdí.** Dialog „Přidat ‚Jana‘?“ ukáže jméno z bundle označené jako **zadané jím samým**
+   (jen návrh), pole pro vlastní jméno (`alias`) a **kód bezpečnosti**. B potvrdí → záznam
+   `pending_out`; B pošle `invite_accept {handle, box: box_b}` (`box_b` šifruje `K_b`). Relay
+   v jednom atomickém kroku ověří, že úchyt je živý a A online, **spotřebuje ho** (druhý souběžný
+   `invite_accept` dostane `invite_invalid`), zapamatuje `accepted_at` + účet B a předá `box_b` zařízení
+   A. Je-li A zrovna offline, relay vrátí `peer_offline` a úchyt **nespotřebuje** (nic se nestalo;
+   „při prvním `invite_accept`“ znamená při prvním doručeném). B ukáže „druhé zařízení teď není
+   dostupné, zkuste to znovu“ a QR běží dál. B dál **ukazuje kód bezpečnosti** a odpočet
+   „čekám na potvrzení“.
+4. **A: Pojmenujte kontakt.** Žádost (`invite_request`) nese `box_b` a zbývající sekundy
+   (relativně, ne časový údaj). A rozšifruje `K_b`, ověří seznam B a pravidla kap. 2 a 3.5 a ukáže
+   dialog **„Pojmenujte kontakt“** (Name the contact): jméno od B označené „zadal(a) sám(a) protějšek,
+   jen návrh“, pole `alias` (A zadá vlastní), **kód bezpečnosti** velkými znaky a zaškrtnutí „Kódy se na
+   obou obrazovkách shodují“. Tlačítko **Schválit** je bez alias a bez zaškrtnutí nepřístupné;
+   **Odmítnout – kódy se neshodují** je vždy. Zavření dialogu = odmítnutí. Záznam je `pending_in`.
+   A měří zbývající čas vlastními monotónními hodinami od přijetí žádosti, s rezervou 2 s, takže
+   po uplynutí lhůty tlačítko Schválit zmizí dřív, než by ji zamítl relay.
+5. **A: schválí** → `invite_done {handle}` (relay ověří: tvůrce pozvánky, `now ≤ accepted_at + 300`).
+   Relay **vytvoří hranu** mezi účty (ne dřív; žádné `contact_allow`) a potvrdí. **A přejde na `active`
+   až po tomto potvrzení**; když relay odpoví „prošlo“, A ukáže tutéž hlášku jako B a záznam smaže
+   (jinak by měl A kontakt bez hrany). Relay pošle B `invite_result {done}` a A hned otevře relaci
+   `chat` k B.
+6. **B: active.** B přejde z `pending_out` na `active` až když se mu zařízení A ozve v relaci
+   `chat` (ověří A obal vůči klíči z bundle, R14); relayovému `invite_result` se jen věří natolik, že
+   se čeká na tuto relaci. B nemá vlastní lhůtu: dokud nepřijde výsledek, ukazuje „čekám na potvrzení“
+   a po uplynutí 5 minut od `invite_accept` se **zeptá relay** (`invite_status {handle}`, odpověď má
+   jen B, který žádost poslal; ostatní `invite_invalid`) – relay drží výsledek 15 min po konci
+   a pak ho smaže. B nikdy sám nerozhoduje „prošlo“ z hodin.
+
+**Zkrácený přehled pro uživatele** (totéž v plachtě `apchat.html`, kap. 19): A klikne Přidat kontakt
+a ukáže QR → B ho naskenuje a potvrdí → A vidí „Pojmenujte kontakt“, porovná kód s obrazovkou B,
+zadá jméno a schválí do 5 minut → oba mají kontakt.
+
+### 3.3 Čas
+
+- Všechny lhůty měří a vymáhá **relay svými hodinami** (jako `pairing_seconds` u přidání zařízení).
+  Zařízení dostávají jen zbývající sekundy a odpočítávají je **monotónními** hodinami od přijetí;
+  absolutní časy se mezi zařízeními neposílají a rozdílné hodiny nehrají roli. Zařízení jsou
+  s odpočtem vždy mírně před relay (zpoždění sítě, rezerva), takže neukáží „lze schválit“, co relay
+  už zamítne.
+- Start 5 minut na schválení = okamžik **doručení** `invite_accept` na relay, ne okamžik, kdy A žádost
+  uvidí. Při zpoždění sítě má A o pár sekund méně.
+
+### 3.4 Co se stane při chybě (stavy a co vidí B)
+
+| Situace | A vidí | B vidí | Relay po konci |
+|---|---|---|---|
+| QR vyprší nebo A zavře dialog / restart aplikace před skenem | dialog zavřen, QR zrušeno (zavření: `invite_cancel`) | při dalším `invite_fetch` / `invite_accept`: „pozvánka neplatí nebo už byla použita“ | úchyt a `box_a` smazány hned (cancel) nebo při vypršení |
+| B poslal `invite_accept`, A byl offline | nic | „druhé zařízení teď není dostupné“, QR dál platí | nic se nezměnilo |
+| Dva skeny téhož QR souběžně | jedna žádost | druhý: „pozvánka neplatí nebo už byla použita“ | úchyt spotřebován prvním doručeným accept |
+| A odmítne (nebo zavře dialog) | záznam smazán | „pozvánka odmítnuta“ (`invite_result {rejected}`), `pending_out` smazán | záznam → výsledek `rejected` na 15 min, pak smazán |
+| A neschválí do 5 minut / restart A po žádosti | „lhůta vypršela“, žádost zanikla | „Potvrzení párování je z bezpečnostních důvodů platné jen pět minut. Párování je nutné udělat znovu.“ | výsledek `expired` na 15 min, pak smazán |
+| Schválení dorazí po lhůtě | tatáž hláška, záznam smazán | tatáž hláška | jako výše; hrana nevznikne |
+| box_b nejde rozšifrovat nebo seznam B nesedí (útočník bez `k`, relay, poškození) | „Pozvánka byla poškozena nebo zneužita, vytvořte novou“ (QR je spotřebované), `invite_reject` | „pozvánka odmítnuta“ | jako při odmítnutí |
+| B je blokovaný (kap. 10) | upozornění „tento člověk je blokován, odblokujte ho a vytvořte QR znovu“; žádost se **zahodí bez odpovědi** | po 5 minutách hláška o pětiminutové lhůtě (neprozradí blokaci) | výsledek `expired` |
+| B je už kontakt, má vlastní účet, překryv zařízení, jiný realm | B: místní chyba před `invite_accept` (3.5); u A: odmítnutí | viz 3.5 | – |
+| Neúspěch kdekoli před `active` | nikdy nevznikne hrana ani trvalý záznam | – | na relay zůstane nejvýš 15 min výsledek bez boxů |
+
+Stavy záznamu kontaktu: **B** `pending_out` (odeslal žádost) → `active`; konec jinak = záznam smazán.
+**A** `pending_in` (přišla žádost) → `active`; konec jinak = záznam smazán. `rejected` a `expired` nejsou
+trvalé stavy, jen výsledky, které B uvidí jednou; pak se záznam smaže. `blocked`, `removed`,
+`key_changed` viz kap. 6 a 10.
+
+### 3.5 Zvláštní případy
+
+- **B už je kontakt (`active` se stejným `user_fp`):** B při načtení QR ukáže „Tento kontakt už máte“
+  a nic neposílá (QR zůstává živé); A, který by žádost obdržel, odpoví odmítnutím. Stejný `user_id`
+  s **jiným** klíčem = `key_changed` (kap. 6): QR smí obnovu provést jen po porovnání kódu
+  a výslovném potvrzení výměny pinu (nikdy jedním klikem).
+- **B je můj vlastní účet** (stejný `user_fp` nebo `user_id` jako A): odmítne se na obou stranách
+  („To je váš vlastní účet“). **Druhý účet téhož člověka** (jiný e-mail, jiný klíč) software od cizího
+  nerozliší a smí být kontaktem; jeho zařízení se ale nesmí překrývat se seznamem účtu A.
+- **Překryv zařízení** (zařízení z B v mých seznamech nebo u jiného kontaktu): pozvánku odmítne
+  strana, která překryv zjistí první (B po `invite_fetch`, jinak A po `invite_request`); druhé straně
+  se důvod neposílá, jen odmítnutí; důvod je vidět místně.
+- **Cizí realm / aplikace bez kontaktů:** `invite_*` smí jen realm `apchat`; zařízení účtu `apssh`
+  dostane `not_allowed`. `invite_fetch` úchytu z jiného realmu dá `invite_invalid` (ne `realm_mismatch`,
+  aby nebylo poznat, že úchyt existuje).
+- **A po blokaci znovu zve:** viz kap. 10 – blokaci je nutné nejdřív zrušit.
 
 ## 4. Relay: co povolí, uloží a dozví se
 
 - **Povolí** `connect` mezi účty jen pro `chat` (ne `apssh`, ne `direct` – kap. 8), jen mezi účty
-  s hranou z kap. 3.5 a jen na online cíl. Jinak `not_allowed`; stejná odpověď a doba pro neexistující
+  s hranou z kap. 3.2 (krok 5) a jen na online cíl. Jinak `not_allowed`; stejná odpověď a doba pro neexistující
   i cizí účet.
-- **Uloží:** hrany (dvojice `user_id`, kdy), pozvánky (úchyt, `box_a`, `box_b`, platnost). Nic, co by
-  umělo podepsat nebo rozšifrovat.
+- **Uloží:** hrany (dvojice `user_id`, kdy) a pozvánky: úchyt, `box_a`, zařízení tvůrce, `expires_at`
+  (počítá relay), po `invite_accept` navíc účet B a `accepted_at`. **`box_b` se neukládá**, jen se předá
+  online zařízení A (relay nemá schránku). Nic, co by umělo podepsat nebo rozšifrovat.
+- **Kdy smaže:** `box_a` a úchyt při `invite_cancel`, nahrazení novým QR, vypršení nebo při
+  `invite_accept` (pro další fetch už neplatí); zbytek záznamu (výsledek `done` / `rejected` /
+  `expired`, bez boxů) 15 minut po konci, kvůli `invite_status` od B; úklid podle plánovače
+  s termínem jako u přidání zařízení (`store.schedule`), po restartu relay se termíny obnoví.
+  Hrana zůstává do `contact_remove` nebo resetu účtu.
 - **Dozví se:** graf kontaktů, časy a velikosti, online stav. Ne obsah, jména, e-maily, `k`.
 - **Kontaktům ukáže jen** `{device_id, online}` zařízení s rolí, která chat přijímá (R9); žádné
   adresy, jména, třídy ani verze.
-- **Meze (zůstávají):** `invite_create` 20 / den / účet, nejvýš 20 živých; `invite_fetch` 30 / h / zařízení
+- **Meze (zůstávají):** `invite_create` 20 / den / účet; `invite_fetch` 30 / h / zařízení
   a podle adresy; `invite_accept` 10 / h / zařízení; `connect` mezi účty jako uvnitř účtu.
-- **Žádné výčty:** žádné hledání podle e-mailu ani `user_id`; úchyt 64 b náhody.
-- Realm: kontakt jen v rámci jednoho realmu (cross-realm není, R14); relay odmítne `realm_mismatch`.
+  **Nejvýš jedna živá pozvánka na účet** (nové QR starou zruší), takže na relay je na účet nejvýš
+  jedna živá a nejvýš 20 výsledků za 15 minut; pozvánku nelze nikomu „napsat“ – žádost dojde jen
+  tomu, kdo QR zobrazuje, a jen **jedna** na QR (druhá je `invite_invalid`), takže záplava žádostí
+  nevznikne. Žádná mez na počet hran na účet zatím není (Otevřené otázky 3).
+- **Žádné výčty:** žádné hledání podle e-mailu ani `user_id`; úchyt 64 b náhody, rozdíl mezi
+  neexistujícím / prošlým / zrušeným / spotřebovaným / cizím úchytem **není poznat ani v odpovědi,
+  ani v době**. Rozlišení `peer_offline` vidí jen ten, kdo úchyt zná (QR).
+- Realm: kontakty jen v realmu `apchat`. Aplikace mají vlastní realmy a vlastní účty (`apssh`, `apchat`);
+  `invite_*` v realmu `apssh` relay odmítne `not_allowed`; úchyt z jiného realmu je `invite_invalid`;
+  `connect` mezi realmy `realm_mismatch` (cross-realm není, R14).
 - Blokaci jako takovou relay **nedělá**: dozví se jen `contact_remove` (kap. 10); značka blokace je místní.
 
 ## 5. Kód bezpečnosti (R7) – jediný
@@ -174,9 +284,16 @@ Rámec `contact_state` (jen mezi zařízeními téhož účtu, protokol chat v2)
   zavřou hned; historie zůstane archivovaná.
 - **Blokovat:** odebrat (včetně `contact_remove` – **hrana na relay zanikne, blokace tedy spojení
   rozpojí**: blokovaný nemůže volat ani vidět `online` zařízení) + místní značka pro `user_fp`
-  (a `user_id`); další pozvánky od něj zařízení tiše zahodí (B pak vidí jen hlášku o pětiminutové
-  lhůtě). Vrátit se může jen **novou osobní pozvánkou**, kterou A po odblokování sám vytvoří.
-  Relay o důvodu hrany neví, jen že zanikla.
+  (a `user_id`); žádost od zablokovaného zařízení A tiše zahodí a **A ho upozorní** („tento člověk
+  je blokován, odblokujte ho a vytvořte QR znovu“); B vidí jen hlášku o pětiminutové lhůtě
+  (neprozradí blokaci). Vrátit se může jen **novou osobní pozvánkou**, kterou A po odblokování sám
+  vytvoří; odblokování smaže jen značku, nic neobnoví. Relay o důvodu hrany neví, jen že zanikla.
+- **Co vidí druhá strana:** hrana je společná, takže kdo ji smaže (odebrání i blokace), smaže ji oběma;
+  druhá strana se to nedozví (žádné oznámení) a vidí kontakt jako nedostupný (`not_allowed`
+  vypadá stejně jako offline). Blokaci šlo by obejít novým účtem (nový klíč = jiný `user_fp`), ale
+  každé nové párování je osobní a A ho musí schválit.
+- **Po opětovném párování** má dvojice stejné id konverzace (kap. 1), takže se historie a zprávy
+  napsané za doby odpojení po prvním spojení synchronizují zpět (Otevřené otázky 2).
 
 ## 11. Přítomnost a kvóty
 
@@ -212,7 +329,8 @@ se mažou jen lokálně. Vrátit se k ní, pokud uživatelé budou na kvótu nar
 
 ## 12. Kódy chyb (R14)
 
-`invite_invalid` (neplatná / prošlá / použitá / podvržená – jedna), `invite_rejected`,
+`invite_invalid` (neplatná / prošlá / zrušená / použitá / podvržená / cizí realm – jedna), `invite_expired`
+(jen po `invite_accept`, hláška o pěti minutách), `invite_rejected`, `contact_exists`, `own_account`,
 `not_contact`, `key_changed`, `realm_mismatch`, `contact_quota`, `peer_offline`, `not_allowed`.
 
 ## 13. Změny soubor po souboru (až po revizi verze 2)
@@ -220,7 +338,8 @@ se mažou jen lokálně. Vrátit se k ní, pokud uživatelé budou na kvótu nar
 **ithaca-lib:** `secure` (aplikace v prologu nohy; `user_fp`), `device` (`Session::peerAccount`,
 `ContactDirectory`, `contact_applications`, zavírání relací po změně seznamu), `access` + `route_share`
 + `punch`/`direct` (odmítnout cizí účet), `identity` (pravidla přijetí seznamu kontaktu, disjunktnost),
-`control` (`invite_*`, `contact_list_update`, `contact_remove`, `connect` mezi účty, CDDL a vektory),
+`control` (`invite_create`, `invite_cancel`, `invite_fetch`, `invite_accept`, `invite_request`,
+`invite_reject`, `invite_done`, `invite_result`, `invite_status`, `invite_cancelled`, `contact_list_update`, `contact_remove`, `connect` mezi účty, CDDL a vektory),
 `events` (`contact_*` bez jmen a kódů), C API a Python.
 **relay/** (jen se souhlasem): pozvánky, hrany, brána, rozesílání `{device_id, online}` a seznamů,
 meze, smazání hran při resetu účtu.
@@ -235,9 +354,35 @@ seznam (podpis / verze); zadrží seznam (výměna v relaci); `incoming_session`
 s aplikací `apssh` / `direct` (odmítnuto, `not_contact`); relace `chat` vydávaná za `apssh` a naopak
 (prolog nesedí); přehrání `invite_accept` (zařízení A zahodí); relay nabídne „nový klíč“ kontaktu
 (`key_changed`, nic jedním klikem).
+**Párování:** vyfocené QR naskenuje útočník dřív (A vidí jeho kód, neshoda, B dostane „neplatí“);
+dva souběžné `invite_accept` (právě jeden projde); `invite_accept` při offline A (`peer_offline`, úchyt
+žije); schválení v 4:59 / 5:01 po `accepted_at` (po lhůtě: žádná hrana, tatáž hláška u A i B, A
+nepřejde na `active`); A restart po žádosti; zavření dialogu (`invite_cancel`, další fetch =
+`invite_invalid`); druhé QR zruší první; stejná odpověď a doba pro neexistující / prošlý / zrušený /
+spotřebovaný úchyt; kolize úchytu; `invite_status` od cizího účtu = `invite_invalid`; box_b bez `k`
+(A: „poškozena nebo zneužita“); přehraný box_b; B už kontakt, vlastní účet, překryv zařízení;
+zablokovaný B (A upozorněn, B vidí hlášku o pěti minutách); `invite_*` v realmu `apssh`; tlačítko
+Schválit nejde bez zaškrtnutí a bez alias; po odebrání / blokaci spojení `not_allowed`; po 15 minutách
+od konce na relay nic nezůstane kromě hrany.
 **Nepřátelský kontakt:** zpráva s autorem z mého účtu nebo z třetího účtu (zahozena – test už je);
 `sync` do Poznámek nebo cizí konverzace (`not_member`); seznam s mým zařízením nebo zařízením jiného
 kontaktu (odmítnut); bundle s mým klíčem nebo `user_id` (odmítnut); `contact_state` od cizího účtu;
 záplava nad kvótou účtu; jméno s řídicími znaky (jen text).
 **Vlastní kompromitované zařízení:** `contact_state` se změnou pinu nebo `verified` (ignorováno),
 budoucí čas (nehraje roli – čítače), telefon odebírá kontakt (odmítnuto).
+
+## 15. Otevřené otázky (rozhodnutí vlastníka)
+
+1. **Porovnání kódu = zaškrtnutí.** Zaškrtnutí „kódy se shodují“ jde kliknout bez porovnání a lidé
+   srovnávají jen začátek (útočník může prefix hrubou silou nabrousit, 32 b = minuty). Lepší: kód ve
+   skupinách s povinným přečtením celého, nebo A **opíše** jednu skupinu zvolenou zařízením
+   (např. třetí a sedmou) z obrazovky B. Rozhodnout, zda zavést (zhorší pohodlí).
+2. **Zprávy a historie po opětovném párování.** Po odebrání / blokaci a novém párování má dvojice stejné
+   id konverzace, takže zprávy, které B psal za doby odpojení, se A po novém spojení objeví. Alternativa:
+   nové id (`apchat-contact/2` + generace) a starý log jen archiv. Co chceme?
+3. **Strop na počet hran na účet** (úložiště relay, útok účtu se spoustou kontaktů). Navrhované
+   pořadí stovek, hodnotu nevolím.
+4. **Oznámit druhé straně odebrání?** Dnes se druhá strana nedozví nic (kap. 10), aby blokace nebyla
+   odlišitelná. Případné oznámení jen u prostého odebrání by blokaci prozradilo tím, že chybí.
+5. **Jméno u B:** B při potvrzení dostane také pole pro alias (jméno A je jen návrh), protože
+   kontakt potřebuje alias na obou stranách; uživatelské rozhodnutí řeší jen A. Souhlasit?
