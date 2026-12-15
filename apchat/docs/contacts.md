@@ -43,9 +43,12 @@ které poslal jen relay (jméno, `user_id` bez podpisu), se nikdy neukazují jak
 
 **Kód** = Crockford base32 (bez rozlišení velikosti, bez I/L/O/U) z `h ‖ k ‖ c`: `h` 64 b náhodný
 úchyt, `k` 128 b tajemství, `c` 10 b kontrolní součet (překlep se pozná hned, R12); ve skupinách po
-4 znacích (~41 znaků). Předává se **mimo relay**; „pozvat e-mailem“ otevře poštovního klienta
-uživatele (`mailto:`) – relay e-mail neposílá a adresu přítele se nedozví. **Kontakt přidaný kódem,
-který šel e-mailem, zůstává neověřený**, dokud se neporovná kód bezpečnosti (R12).
+4 znacích (~41 znaků). **Pozvánka se předává jen osobně**: A ukáže kód na displeji jako **QR**
+(stejná hodnota je pod ním i textem, pro počítač bez kamery se vkládá z obrázku nebo se opíše), B ho
+naskenuje. Žádné pozvání e-mailem, odkazem ani zprávou: neexistuje `mailto:` ani odkaz na pozvánku,
+relay e-mail neposílá a adresu přítele se nedozví. Kód je **jednorázový** (po prvním `invite_accept`
+nebo po vypršení je neplatný). Protože A a B jsou u sebe, obě obrazovky při schvalování ukazují
+**kód bezpečnosti** (kap. 5) a kontakt se smí označit jako ověřený, až oba potvrdí, že se kódy shodují.
 
 **Klíče (R5):** jeden na směr.
 `K_a = HKDF-SHA256(salt = 32×0, ikm = k, info = "apchat-invite-a/1" ‖ h)`,
@@ -56,7 +59,7 @@ včetně 16 B značky; nic dalšího. `bundle` je deterministické CBOR, dekódo
 `user_id` a `realm` se berou **z podepsaného seznamu**, ne z bundle (R6, R14).
 
 1. **A vytvoří pozvánku:** `invite_create {handle: h, box: box_a, expires_at}`. Platnost
-   **24 hodin** (R12), jednorázová. Zařízení A si drží `k` jen do přijetí, vypršení nebo zrušení, pak
+   **24 hodin** (R12; otevřené: u jen osobní pozvánky ji lze zkrátit), jednorázová. Zařízení A si drží `k` jen do přijetí, vypršení nebo zrušení, pak
    ho smaže (R11). Nevyřízené pozvánky se mezi mými zařízeními **nesynchronizují** – přijetí vyřídí
    zařízení, které pozvánku vytvořilo (R11).
 2. **B zadá kód:** ověří kontrolní součet; `invite_fetch {handle}` → `box_a`; rozšifruje `K_a`; ověří
@@ -65,8 +68,10 @@ včetně 16 B značky; nic dalšího. `bundle` je deterministické CBOR, dekódo
 3. **B potvrdí** („Přidat ‚Jana‘? kód bezpečnosti …“) → `pending_in`; pošle
    `invite_accept {handle, box: box_b}` (`box_b` šifruje `K_b`). Relay úchyt zneplatní a `box_b` předá
    zařízení A, **jen když je online** (relay nemá schránku, R11; jinak `peer_offline` a B to zkusí
-   později – úchyt do té doby zůstane platný).
-4. **A schválí:** zařízení A samo hlídá jednorázovost a platnost (R11) – druhý `box_b` na stejný úchyt
+   později – úchyt do té doby zůstane platný). Od `invite_accept` běží **5 minut na schválení**
+   stejně jako u přidání zařízení do účtu: A musí během nich žádost potvrdit, jinak žádost zanikne
+   a úchyt zůstane zneplatněný (B potřebuje novou pozvánku, A vytvoří nové QR).
+4. **A schválí do 5 minut:** zařízení A samo hlídá jednorázovost a platnost (R11) – druhý `box_b` na stejný úchyt
    zahodí. Rozšifruje `K_b`, ověří seznam B a pravidla kap. 2, ukáže jméno a kód bezpečnosti →
    uživatel schválí (`active`) nebo odmítne (`invite_reject`; B pak dostane „pozvánka odmítnuta“ a
    záznam smaže). Po schválení A pošle `invite_done {handle}` a B přejde z `pending_in` na `active`,
@@ -83,7 +88,7 @@ včetně 16 B značky; nic dalšího. `bundle` je deterministické CBOR, dekódo
 - **Dozví se:** graf kontaktů, časy a velikosti, online stav. Ne obsah, jména, e-maily, `k`.
 - **Kontaktům ukáže jen** `{device_id, online}` zařízení s rolí, která chat přijímá (R9); žádné
   adresy, jména, třídy ani verze.
-- **Meze:** `invite_create` 20 / den / účet, nejvýš 20 živých; `invite_fetch` 30 / h / zařízení
+- **Meze (zůstávají):** `invite_create` 20 / den / účet, nejvýš 20 živých; `invite_fetch` 30 / h / zařízení
   a podle adresy; `invite_accept` 10 / h / zařízení; `connect` mezi účty jako uvnitř účtu.
 - **Žádné výčty:** žádné hledání podle e-mailu ani `user_id`; úchyt 64 b náhody.
 - Realm: kontakt jen v rámci jednoho realmu (cross-realm není, R14); relay odmítne `realm_mismatch`.
