@@ -79,5 +79,6 @@ hotovo. Dal (podrobne relay/README.md, oddil Provoz):
         -v $HOME_DIR/conf.d:/etc/ap-relay/conf.d:ro,Z -v $HOME_DIR/ipc:/ipc:z localhost/ap-relay:latest admin-create
   5) start:  systemctl enable --now ap-redis ap-relay@1
      (kontejnery jsou --rm: bez jednotek systemd po restartu stroje nenabehnou)
-  6) nginx podle deploy/nginx-ap-relay.conf; konzole jen pres SSH tunel na 127.0.0.1:23100
+  6) nginx (pod uctem nginx, porty 8080/8443, firewalld 80->8080 a 443->8443) podle deploy/nginx-ap-relay-*.conf
+     a relay-deploy.html kap. 7; konzole jen pres SSH tunel na 127.0.0.1:23100
 NEXT

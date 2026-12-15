@@ -43,7 +43,7 @@ Pouziti: ap-relay-container [prepinace]
   --help
 
 Uzel je jen jmeno kontejneru - musi odpovidat klici `node` v conf.d.
-Relay je jen na 127.0.0.1: ven vede nginx s TLS (deploy/nginx-ap-relay.conf),
+Relay je jen na 127.0.0.1: ven vede nginx s TLS (deploy/nginx-ap-relay-*.conf),
 ke konzoli spravce SSH tunel. Soubor tajemstvi musi mit prava 0600.
 USAGE
 }

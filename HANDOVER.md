@@ -269,7 +269,7 @@ Postup živé zkoušky po krocích: `tools/live/README.md`; měření NAT: `tool
   převzít jako princip, ne kód) – před M1c.
 - **Port UDP na relay a firewall serveru** jen se svolením uživatele.
 - **O7** externí bezpečnostní posouzení a fuzzing – před vydáním.
-- **Nasazení relay:** celý postup od holého serveru po běžící kontejnery (základ a zabezpečení serveru, účet `containers`, stavba obrazu na jiném stroji, přenos po jednom obrazu, ruční první spuštění, nginx pod nepřivilegovaným uživatelem, ověření, aktualizace) je v `relay-deploy.html`; obraz se nestaví na cílovém serveru (1 CPU, ~1 GB RAM).
+- **Nasazení relay:** celý postup od holého serveru po běžící kontejnery (základ a zabezpečení serveru, účet `containers`, stavba obrazu na jiném stroji, přenos po jednom obrazu, ruční první spuštění, nginx pod nepřivilegovaným uživatelem na 8080/8443 s přesměrováním firewalld 80→8080 a 443→8443, ověření, aktualizace) je v `relay-deploy.html`; obraz se nestaví na cílovém serveru (1 CPU, ~1 GB RAM).
 - **První nasazení na dedikovaný server (2026-12-15) – poznatky pro klienta a plachtu:**
   - GUI apssh: kroky zprovoznění (relay → připojit → vytvořit účet / přidat do účtu → schválit) jsou
     rozházené po kartách (Devices, Service); logický první krok má být na prvním místě, nebo průvodce
@@ -282,4 +282,5 @@ Postup živé zkoušky po krocích: `tools/live/README.md`; měření NAT: `tool
     obraz je nutné jednou spustit ručně. Archiv `podman save` dvou obrazů dohromady dal po načtení
     stejné ID – přenášet po jednom.
   - Příklad nginx: regulární výraz `location ~ "…{1,16}…"` musí být v uvozovkách (opraveno).
+  - Příklad nginx v repozitáři (`relay/deploy/nginx-ap-relay-*.conf`) nahrazuje starou jednosouborovou variantu (nginx jako root na 443): tři soubory podle živého serveru (zóny, umístění, tajemství `0640 root:nginx`) a ukázka serverů 8080/8443.
 - Výsledky spiků mohou otevřít nové otázky – vždy k rozhodnutí uživateli.

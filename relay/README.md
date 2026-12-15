@@ -185,8 +185,8 @@ chmod 0600 ap-relay.env ap-redis.env
 ```
 
 Heslo SMTP doplní správce ručně editorem na serveru. Hodnotu `AP_RELAY_PROXY_SECRET`
-musí znát i nginx (hlavička `X-Ap-Proxy` v `deploy/nginx-ap-relay.conf`); soubor nginx
-s ní má být čitelný jen pro root. Klíč služby se po registraci prvních zařízení nemění
+musí znát i nginx (hlavička `X-Ap-Proxy`, vzor `deploy/nginx-ap-relay-secret.conf.example`); soubor
+`/etc/nginx/ap-relay-secret.conf` má práva `0640 root:nginx` (celý nginx běží pod účtem `nginx`). Klíč služby se po registraci prvních zařízení nemění
 (zařízení si ho pamatují); klíč TOTP se nemění vůbec (bez něj nejdou přečíst tajemství TOTP
 v Redisu).
 

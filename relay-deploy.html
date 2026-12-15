@@ -510,14 +510,14 @@ $ as_svc sh -c 'cd "$HOME/secrets" &amp;&amp; ls -l . &amp;&amp; grep -o "^[A-Z_
 
 <section id="nginx">
 <h2><span class="n">7</span>nginx: zóny, umístění a tajná hlavička</h2>
-<p>Základ (nepřivilegovaný nginx, certifikát, port 8080) je v kap. 1.8 a 1.9. Konfigurace relay jsou <b>tři soubory</b> místo jednoho celku z repozitáře (<code>relay/deploy/nginx-ap-relay.conf</code> je úplná ukázka pro nginx s rootem na 443 a cesty k certifikátu z <code>/etc/letsencrypt</code>; zde se dělí podle toho, co patří do <code>http { }</code>, co do serveru a co je tajné):</p>
+<p>Základ (nepřivilegovaný nginx, certifikát, port 8080) je v kap. 1.8 a 1.9. Konfigurace relay jsou <b>tři soubory</b> (dělí se podle toho, co patří do <code>http { }</code>, co do serveru a co je tajné); v repozitáři je jako <code>relay/deploy/nginx-ap-relay-zones.conf</code>, <code>nginx-ap-relay-locations.conf</code>, <code>nginx-ap-relay-secret.conf.example</code> (vzor bez hodnoty) a <code>nginx-ap-relay-server.conf</code> (servery 8080 a 8443):</p>
 <div class="scroll"><table>
 <tr><th>Soubor</th><th>Práva</th><th>Obsah</th></tr>
 <tr><td><code>/etc/nginx/conf.d/ap-relay-zones.conf</code></td><td>0644 root</td><td><code>limit_req_zone</code> a <code>map $ap_leg_node</code> – patří do <code>http { }</code> (přes <code>include conf.d/*.conf</code>)</td></tr>
 <tr><td><code>/etc/nginx/ap-relay-locations.conf</code></td><td>0644 root</td><td>vložení tajemství, limity těla, všechny <code>location</code> relay – vkládá se do serveru 8443</td></tr>
 <tr><td><code>/etc/nginx/ap-relay-secret.conf</code></td><td><b>0640 root:nginx</b></td><td><code>set $ap_proxy_secret "…";</code> – hodnota <code>AP_RELAY_PROXY_SECRET</code></td></tr>
 </table></div>
-<div class="warn"><b>Soubor s tajemstvím musí číst uživatel <code>nginx</code></b>, protože pod ním běží i hlavní proces (kap. 1.8). Právo <code>0600 root</code> by vedlo k chybě při <code>nginx -t</code> („Permission denied“). Proto <code>0640 root:nginx</code>: čte root a skupina <code>nginx</code>, nikdo jiný. Starý návod (a komentář v <code>nginx-ap-relay.conf</code>) uvádí <code>0600</code> a jméno <code>apssh-relay-secret.conf</code> – to platí jen pro nginx s rootovským hlavním procesem.</div>
+<div class="warn"><b>Soubor s tajemstvím musí číst uživatel <code>nginx</code></b>, protože pod ním běží i hlavní proces (kap. 1.8). Právo <code>0600 root</code> by vedlo k chybě při <code>nginx -t</code> („Permission denied“). Proto <code>0640 root:nginx</code>: čte root a skupina <code>nginx</code>, nikdo jiný.</div>
 <h3>7.1 Soubor s tajemstvím</h3>
 <pre># ( umask 027
 #   SECRET=$(sed -n 's/^AP_RELAY_PROXY_SECRET=//p' /home/containers/secrets/ap-relay.env)
@@ -538,103 +538,125 @@ map $ap_leg_node $ap_leg_upstream {
 }</pre>
 <div class="warn"><b>Prázdný soubor se zónami</b> (zapomenutý <code>include</code>, soubor bez obsahu po neúspěšném kopírování) znamená, že <code>nginx -t</code> nezná zóny <code>limit_req</code> ani proměnnou <code>$ap_leg_upstream</code> (přesné znění hlášky neověřeno). Po vytvoření zkontrolujte <code>wc -c</code>.</div>
 <h3>7.3 Server 8443 s vložením relay</h3>
-<p>Do <code>/etc/nginx/conf.d/relay.example.org.conf</code> (vedle bloku 8080 z kap. 1.9) přidat:</p>
-<pre>server {
-    listen 8443 ssl default_server;
+<p>Do <code>/etc/nginx/conf.d/relay.example.org.conf</code> přidat k blokům 8080 z kap. 1.9 (úplný soubor je <code>relay/deploy/nginx-ap-relay-server.conf</code>):</p>
+<pre># Neznama jmena a pristup pres IP: zavrit spojeni
+server {
+    listen 8080 default_server;
+    listen [::]:8080 default_server;
     server_name _;
-    ssl_reject_handshake on;          # neznámá jména a přístup přes IP: bez certifikátu
+    return 444;
+}
+
+server {
+    listen 8080;
+    listen [::]:8080;
+    server_name relay.example.org;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+    }
+    location / {
+        return 301 https://relay.example.org$request_uri;
+    }
+}
+
+server {
+    listen 8443 ssl default_server;
+    listen [::]:8443 ssl default_server;
+    server_name _;
+    ssl_reject_handshake on;
 }
 
 server {
     listen 8443 ssl;
-    http2 off;                        # WebSocket přes HTTP/1.1
+    listen [::]:8443 ssl;
+    http2 off;                       # WebSocket pres HTTP/1.1
     server_name relay.example.org;
 
     ssl_certificate     /etc/nginx/tls/relay.example.org/fullchain.pem;
     ssl_certificate_key /etc/nginx/tls/relay.example.org/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         PROFILE=SYSTEM;      # RHEL/Rocky: systemova kryptograficka politika
     ssl_session_cache   shared:SSL:1m;
     ssl_session_timeout 10m;
 
     include /etc/nginx/ap-relay-locations.conf;
+
+    root  /var/www/relay.example.org;
+    index index.html;
 }</pre>
 <h3>7.4 Umístění (<code>/etc/nginx/ap-relay-locations.conf</code>)</h3>
-<pre># Relay ap: umístění do serveru 8443. Zdroj: relay/deploy/nginx-ap-relay.conf
-include /etc/nginx/ap-relay-secret.conf;     # set $ap_proxy_secret "…";  (0640 root:nginx)
+<pre># /etc/nginx/ap-relay-locations.conf (vkládá se do serveru 8443)
+include /etc/nginx/ap-relay-secret.conf;
 client_max_body_size 64k;
 proxy_http_version 1.1;
 
-location = /ap/v1/compat {
-    limit_req zone=ap_public burst=20 nodelay;
-    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_pass http://127.0.0.1:23101;
-}
+    location = /ap/v1/compat {
+        limit_req zone=ap_public burst=20 nodelay;
+        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_pass http://127.0.0.1:23101;
+    }
 
-location = /ap/v1/realms {
-    limit_req zone=ap_public burst=20 nodelay;
-    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_pass http://127.0.0.1:23101;
-}
+    location = /ap/v1/realms {
+        limit_req zone=ap_public burst=20 nodelay;
+        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_pass http://127.0.0.1:23101;
+    }
 
-location = /ap/v1/control {
-    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_read_timeout 1h;
-    proxy_send_timeout 1h;
-    proxy_buffering off;
-    proxy_pass http://127.0.0.1:23101;
-}
+    location = /ap/v1/control {
+        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+        proxy_buffering off;
+        proxy_pass http://127.0.0.1:23101;
+    }
 
-location ~ "^/ap/v1/leg/(?&lt;ap_leg_node&gt;[a-z0-9]{1,16})$" {   # uvozovky: jinak nginx bere { } jako blok
-    if ($ap_leg_upstream = "") { return 404; }
-    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_read_timeout 1h;
-    proxy_send_timeout 1h;
-    proxy_buffering off;
-    proxy_request_buffering off;
-    proxy_pass http://$ap_leg_upstream;
-}
+    location ~ "^/ap/v1/leg/(?&lt;ap_leg_node&gt;[a-z0-9]{1,16})$" {   # uvozovky: jinak nginx bere { } jako blok
+        if ($ap_leg_upstream = "") { return 404; }
+        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_pass http://$ap_leg_upstream;
+    }
 
-# Registracni stranka: token je v ceste - do access logu NE.
-location ^~ /reg/ {
-    access_log off;
-    limit_req zone=ap_registration burst=10 nodelay;
-    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_pass http://127.0.0.1:23101;
-}
+    # Registracni stranka: token je v ceste - do access logu NE.
+    location ^~ /reg/ {
+        access_log off;
+        limit_req zone=ap_registration burst=10 nodelay;
+        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_pass http://127.0.0.1:23101;
+    }
 
-# Uvodni stranka: stazeni programu apssh a zakladni navod (jmeno relay z public_host).
-location = / {
-    limit_except GET { deny all; }
-    limit_req zone=ap_public burst=20 nodelay;
-    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_pass http://127.0.0.1:23101;
-}
+    # Uvodni stranka: stazeni programu apssh a zakladni navod (jmeno relay z public_host).
+    location = / {
+        limit_except GET { deny all; }
+        limit_req zone=ap_public burst=20 nodelay;
+        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_pass http://127.0.0.1:23101;
+    }
 
-# Stazeni programu (jen soubory z manifestu v obrazu; relay ma i vlastni limit).
-location ^~ /download/ {
-    limit_except GET { deny all; }
-    limit_req zone=ap_public burst=20 nodelay;
-    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_max_temp_file_size 0;
-    proxy_pass http://127.0.0.1:23101;
-}
-
-# Konzole spravce ven NEVEDE (jen SSH tunel na 127.0.0.1:23100); /healthz taky ne.
-location / {
-    return 404;
-}
-</pre>
+    # Stazeni programu (jen soubory z manifestu v obrazu; relay ma i vlastni limit).
+    location ^~ /download/ {
+        limit_except GET { deny all; }
+        limit_req zone=ap_public burst=20 nodelay;
+        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_max_temp_file_size 0;
+        proxy_pass http://127.0.0.1:23101;
+    }</pre>
 <h3>Co je v ukázce podstatné</h3>
 <ul>
 <li><b>Hlavička <code>X-Ap-Proxy</code></b> s tajemstvím je nastavená v <b>každé</b> <code>location</code> (<code>proxy_set_header</code> se z vyšší úrovně nedědí, jakmile location nastaví vlastní). Relay bez platné hlavičky <b>i bez platné <code>X-Real-IP</code></b> odpoví <code>403 {"error":"forbidden"}</code> (výjimka: <code>/healthz</code>). Podle adresy spojení se nginx poznat nedá – v kontejneru vypadá každý místní klient jako adresa hostitele.</li>
