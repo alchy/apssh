@@ -1,0 +1,2211 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>apssh chat – plachta, etapa 1 (knihovna), verze 2</title>
+<style>
+/* Samostatná stránka: žádné vnější zdroje (písma, obrázky, skripty). Barvy jako docs/gui/apssh-gui.html. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#f6f8f7,#0b1512);--surface:light-dark(#ffffff,#111d1a);
+  --ink:light-dark(#10201c,#e4eee9);--mute:light-dark(#5b6b66,#93a59f);
+  --rule:light-dark(#d9e3df,#22332e);--accent:light-dark(#00594c,#7fd3c2);
+  --accent-ink:light-dark(#ffffff,#06201b);--soft:light-dark(#e4f3ef,#10302a);
+  --ok:light-dark(#2d7600,#8fd16a);--warn:light-dark(#9a6b00,#f0c24a);
+  --bad:light-dark(#c2412c,#ff9a87);--code:light-dark(#eef3f1,#0e1916);
+  --deep:#00463c;--lime:#e6f5c8;
+  --mono:ui-monospace,"Cascadia Mono","Cascadia Code",Consolas,Menlo,monospace}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--accent)}
+header.top{background:var(--deep);color:var(--lime);padding:32px max(4vw,16px) 26px}
+header.top h1{margin:0 0 6px;font-size:clamp(26px,3.6vw,40px);letter-spacing:-.02em;line-height:1.1}
+header.top p{margin:6px 0 0;max-width:95ch;color:#cfe6d8}
+header.top code{background:#03392f;color:var(--lime);padding:1px 4px;border-radius:4px}
+header.top .eyebrow{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:#a9d3bf}
+nav.toc{display:flex;flex-wrap:wrap;gap:6px;margin-top:16px}
+nav.toc a{color:var(--lime);border:1px solid #2c6b5c;border-radius:8px;padding:4px 9px;text-decoration:none;font-size:13px;font-weight:600}
+nav.toc a:hover{background:#0b5a4c}
+main{max-width:1200px;margin:0 auto;padding:0 max(3vw,14px) 80px}
+section{border-top:1px solid var(--rule);padding:26px 0 8px}
+section:first-child{border-top:0}
+h2{font-size:24px;margin:0 0 10px;letter-spacing:-.01em}
+h2 .n{color:var(--accent);margin-right:8px}
+h3{font-size:17px;margin:22px 0 6px}
+h4{font-size:15px;margin:16px 0 4px}
+p,li{max-width:100ch}
+code,pre,kbd{font-family:var(--mono);font-size:13px}
+p code,li code,td code{background:var(--code);padding:1px 4px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--rule);border-radius:8px;padding:12px 14px;overflow-x:auto;line-height:1.45;margin:8px 0 14px}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:8px 0 14px}
+th,td{text-align:left;padding:6px 9px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{color:var(--mute);font-weight:600;white-space:nowrap}
+.scroll{overflow-x:auto}
+.say{border-left:4px solid var(--accent);background:var(--soft);padding:8px 14px;border-radius:0 8px 8px 0;margin:10px 0 14px}
+.warn{border-left:4px solid var(--warn);background:light-dark(#fff7e0,#221c08);padding:8px 14px;border-radius:0 8px 8px 0;margin:10px 0 14px}
+.tag{display:inline-block;font-size:11.5px;font-weight:700;border-radius:999px;padding:1px 8px;vertical-align:1px;white-space:nowrap}
+.e1{background:var(--accent);color:var(--accent-ink)}
+.e2{background:light-dark(#dbe9ff,#13243d);color:light-dark(#173a6b,#a9c8f5)}
+.e3{background:light-dark(#f3e3ff,#2a1638);color:light-dark(#57207a,#dcb3f7)}
+.e4{background:light-dark(#ffe9d6,#35200d);color:light-dark(#7a3c00,#f5c79b)}
+.e5{background:light-dark(#e9e9e9,#2a2a2a);color:light-dark(#444,#ccc)}
+.new{color:var(--ok);font-weight:700}
+.chg{color:var(--warn);font-weight:700}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media(max-width:860px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.card{border:1px solid var(--rule);border-radius:10px;background:var(--surface);padding:10px 14px}
+.card h4{margin-top:4px}
+ol.check li{margin:6px 0}
+ol.check b{color:var(--accent)}
+.mute{color:var(--mute)}
+td.hex code{font-size:11.5px;word-break:break-all}
+
+/* ---------- Předloha okna (etapa 2) ---------- */
+.mk{--mk-ok:var(--ok);--mk-away:var(--warn);--mk-busy:var(--bad);--mk-off:light-dark(#9aa7a2,#56645f);
+  border:1px solid var(--rule);border-radius:12px;overflow:hidden;background:var(--surface);box-shadow:0 8px 28px light-dark(#0002,#0008);font-size:13.5px;margin:14px 0 6px;min-width:900px}
+.mk-wrap{overflow-x:auto;padding-bottom:6px}
+.mk-title{display:flex;align-items:center;gap:8px;background:light-dark(#e9eeec,#0d1714);border-bottom:1px solid var(--rule);padding:6px 10px;font-size:12px;color:var(--mute)}
+.mk-title i{width:11px;height:11px;border-radius:50%;background:var(--mk-off);display:inline-block}
+.mk-top{display:flex;align-items:center;gap:12px;padding:9px 12px;background:var(--deep);color:var(--lime)}
+.mk-av{width:34px;height:34px;border-radius:50%;background:#0b5a4c;display:grid;place-items:center;font-weight:700;position:relative;flex:none}
+.mk-av::after{content:"";position:absolute;right:-1px;bottom:-1px;width:11px;height:11px;border-radius:50%;background:var(--mk-busy);border:2px solid var(--deep)}
+.mk-me b{display:block;font-size:14px}
+.mk-me span{font-size:12px;color:#cfe6d8}
+.mk-sel{border:1px solid #2c6b5c;border-radius:7px;padding:4px 9px;background:#03392f;display:flex;align-items:center;gap:6px}
+.mk-note{flex:1;border:1px solid #2c6b5c;border-radius:7px;padding:4px 9px;color:#cfe6d8;background:#03392f;font-style:italic;max-width:340px}
+.mk-conn{margin-left:auto;text-align:right;font-size:12px;line-height:1.3;color:#cfe6d8}
+.mk-conn b{color:var(--lime)}
+.mk-body{display:grid;grid-template-columns:280px minmax(0,1fr);height:520px}
+.mk-roster{border-right:1px solid var(--rule);display:flex;flex-direction:column;background:light-dark(#f9fbfa,#0f1a17)}
+.mk-search{margin:10px;border:1px solid var(--rule);border-radius:7px;padding:5px 9px;color:var(--mute);background:var(--surface)}
+.mk-group{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);padding:10px 12px 4px;display:flex;justify-content:space-between}
+.mk-item{display:flex;align-items:center;gap:9px;padding:7px 12px;border-left:3px solid transparent}
+.mk-item.sel{background:var(--soft);border-left-color:var(--accent)}
+.mk-item .who{flex:1;line-height:1.25}
+.mk-item .who b{display:block;font-weight:600}
+.mk-item .who span{font-size:12px;color:var(--mute)}
+.mk-item.dim{opacity:.55}
+.dot{width:10px;height:10px;border-radius:50%;flex:none;display:inline-block}
+.d-ok{background:var(--mk-ok)}.d-away{background:var(--mk-away)}.d-busy{background:var(--mk-busy)}
+.d-off{background:var(--mk-off)}.d-unk{border:2px solid var(--mk-ok);background:transparent}
+.d-notes{background:var(--accent);border-radius:3px}
+.badge{background:var(--accent);color:var(--accent-ink);border-radius:999px;font-size:11px;font-weight:700;padding:0 7px;line-height:18px}
+.badge.w{background:var(--warn);color:#201400}
+.mk-foot{margin-top:auto;border-top:1px solid var(--rule);padding:8px 12px;font-size:12px;color:var(--mute)}
+.mk-conv{display:flex;flex-direction:column;min-height:0}
+.mk-tabs{display:flex;gap:2px;padding:6px 8px 0;background:light-dark(#eef3f1,#0d1714);border-bottom:1px solid var(--rule)}
+.mk-tab{display:flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid transparent;border-bottom:0;border-radius:7px 7px 0 0;color:var(--mute)}
+.mk-tab.on{background:var(--surface);border-color:var(--rule);color:var(--ink);font-weight:600;margin-bottom:-1px}
+.mk-tab .x{opacity:.6;margin-left:4px}
+.mk-head{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--rule)}
+.mk-head b{font-size:15px}
+.mk-head .meta{font-size:12px;color:var(--mute)}
+.mk-head .e2e{margin-left:auto;font-size:12px;color:var(--ok);display:flex;align-items:center;gap:5px}
+.mk-msgs{flex:1;overflow:hidden;padding:10px 16px;display:flex;flex-direction:column;gap:6px;background:light-dark(#fbfcfc,#0e1815)}
+.day{align-self:center;font-size:11.5px;color:var(--mute);border:1px solid var(--rule);border-radius:999px;padding:0 10px;margin:4px 0}
+.msg{max-width:70%;padding:6px 10px 4px;border-radius:12px;line-height:1.4}
+.msg .t{display:block;text-align:right;font-size:11px;color:var(--mute);margin-top:2px}
+.in{align-self:flex-start;background:light-dark(#eef1f0,#1a2622);border-top-left-radius:4px}
+.out{align-self:flex-end;background:light-dark(#dff2ec,#12352d);border-top-right-radius:4px}
+.out .t .ok{color:var(--ok);font-weight:700}
+.out.pend{background:light-dark(#f6f1e2,#2a2410)}
+.out.pend .t{color:var(--warn)}
+.typing{font-size:12px;color:var(--mute);font-style:italic}
+.mk-compose{border-top:1px solid var(--rule);display:flex;gap:8px;align-items:flex-end;padding:9px 12px}
+.mk-compose .ta{flex:1;border:1px solid var(--rule);border-radius:8px;padding:7px 10px;color:var(--mute);min-height:38px;background:var(--surface)}
+.mk-compose .cnt{font-size:11px;color:var(--mute);white-space:nowrap}
+.mk-compose .btn{background:var(--accent);color:var(--accent-ink);border-radius:8px;padding:8px 14px;font-weight:700}
+.pin{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;background:var(--bad);color:#fff;font-size:11px;font-weight:800;font-style:normal;vertical-align:1px;margin:0 2px}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="eyebrow">apssh · ithaca-lib · plachta pro stavbu · verze 2 · 2026-12-14</div>
+  <h1>Chat v apssh – etapa 1: rozšíření knihovny a programu</h1>
+  <p>Zadání pro stavbu chatu. Obsahuje použití, protokol na drátě bajt po bajtu, úložiště historie a změny knihovny
+  <code>deps/ithaca-lib</code> soubor po souboru (C++, C API, Python s háčky, program <code>apssh</code>, <code>apssh gui</code>).
+  Dál vlákna, testy s očekávanými výsledky, pořadí prací a rozložení okna. Kdo zná C++ a tento repozitář neviděl,
+  má podle této stránky a souborů, na které ukazuje, postavit etapu 1. Při rozporu s kódem platí kód a rozpor nahlas ohlásit.
+  Při rozporu se zákony (<code>docs/spec/design.md</code>, kap. 0) platí zákony.</p>
+  <p>Výchozí stav: knihovna na větvi <code>apssh-m1</code>, commit <code>ed6bd51</code>, <code>APSSH_API_VERSION 10400</code>.
+  Šifrované relace mezi zařízeními jednoho účtu se jménem aplikace už existují (<code>Device::connectTo(peer, "chat", …)</code>),
+  přímá cesta UDP nebo relay. Chybí formát zpráv, historie, fronta nedoručených, přítomnost, kontakty jiných účtů a schránka na relay.</p>
+  <nav class="toc">
+    <a href="#rozhodnuti">1 Rozhodnutí</a><a href="#etapy">2 Etapy</a><a href="#pojmy">3 Pojmy a pravidla</a>
+    <a href="#pouziti">4 Použití</a><a href="#okno">5 Okno</a><a href="#model">6 Model</a><a href="#protokol">7 Protokol</a>
+    <a href="#uloziste">8 Úložiště</a><a href="#bezpecnost">9 Bezpečnost</a><a href="#soubory">10 Soubory</a>
+    <a href="#cpp">11 C++ API</a><a href="#capi">12 C API</a><a href="#python">13 Python</a>
+    <a href="#cli">14 Program a gui</a><a href="#vlakna">15 Vlákna</a><a href="#testy">16 Testy</a>
+    <a href="#postup">17 Pořadí prací</a><a href="#otazky">18 Předpoklady</a>
+  </nav>
+</header>
+
+<main>
+
+<!-- ===================================================================================== -->
+<section id="rozhodnuti">
+<h2><span class="n">1</span>Rozhodnutí v kostce</h2>
+<ol>
+  <li><b>Etapa 1 je chat mezi vlastními zařízeními jednoho účtu.</b> Jsou dva druhy konverzace: <b>Poznámky</b>
+  (<code>self</code>, sdílí všechna má zařízení) a <b>konverzace se zařízením</b> (<code>device</code>, právě dvě zařízení).</li>
+  <li><b>Doručení jde relací aplikace <code>chat</code></b> (jako <code>route</code> a <code>punch</code>) přes relay nebo přímou cestu UDP,
+  uvnitř apssh obalu. <b>Relay se v etapě 1 nemění.</b></li>
+  <li><b>Historie je replikovaný log.</b> Zprávu určuje čtveřice <code>(conversation_id, origin_device_id, stream, seq)</code>.
+  <code>stream</code> je náhodných 8 B, které úložiště autora vylosuje při vzniku. Každé zařízení drží od každého proudu
+  souvislou řadu <code>1…have</code>. Nedoručené zprávy nejsou zvláštní fronta: jsou to rozdíly mezi „co mám já“
+  a „co má protějšek“. Synchronizace jde i přes třetí zařízení.</li>
+  <li><b>Rámec = 2 B délka (big-endian) + deterministické CBOR.</b> Typy: <code>hello</code>, <code>sync</code>, <code>message</code>,
+  <code>ack</code>, <code>presence</code>, <code>typing</code>, <code>bye</code>. Dekóduje se přísně, verze se vyjedná v <code>hello</code>.</li>
+  <li><b>Úložiště</b> je <code>&lt;profil&gt;/apssh.chat/</code>: šifrované segmenty po nejvýš 64 zprávách, klíč v souboru jen pro uživatele.
+  Do paměti se zpráva započítá až po trvalém zápisu. Poškozené úložiště knihovna sama odloží stranou a historii doplní
+  synchronizace (kap. 8.6).</li>
+  <li><b>Nová komponenta knihovny <code>apssh_chat</code></b> (L6, vedle <code>apssh_access</code>), C API <code>apssh_chat_*</code>
+  (verze 1.5.0), Python <code>apssh.ChatService</code> s háčky. <b>Do etapy 1 povinně patří</b> i příkazy programu
+  (<code>apssh chat</code>, <code>apssh chat-history</code>, chat v <code>apssh listen</code>) a obsluha chatu v <code>apssh gui</code>
+  (krok 1c). Uživatel chat zkouší na dvou skutečných počítačích.</li>
+  <li><b>Chat je ve výchozím stavu vypnutý.</b> Vypnutý chat příchozí relaci přijme a hned ukončí rámcem
+  <code>bye disabled</code>, nic neukládá a nezakládá složku.</li>
+  <li><b>Žádná zpětná volání z C/C++ do aplikace.</b> Události jsou fronta, háčky Pythonu volá vlákno v Pythonu.</li>
+</ol>
+
+<h3>1.1 Co se změnilo proti verzi 1 (rozhodnutí po kontrole)</h3>
+<div class="scroll"><table>
+<tr><th>Bod</th><th>Problém verze 1</th><th>Rozhodnutí</th></tr>
+<tr><td>A</td><td>Ztráta nebo přesun <code>apssh.chat</code> ztratí čítač. Nové <code>seq</code> začne od 1, protějšky už mají 1…N s jiným textem
+a nové zprávy zahodí jako duplicity.</td>
+<td><b>Proudy.</b> Identita zprávy dostává pole <code>stream</code> (8 náhodných B). Nové úložiště má vždy nový proud, takže kolize nevznikne.
+Proud se navíc vymění, kdykoli protějšek v <code>sync</code> ukáže, že má z mého proudu víc než já (obnovená stará záloha).
+Staré zprávy vlastního zařízení se pak normálně stáhnou zpět a ukážou jako „moje“. Zbytkové riziko je v kap. 8.7.</td></tr>
+<tr><td>B</td><td>Pořadí zápisu a návrat: paměť mohla tvrdit <code>have</code> pro zprávu, která se nezapsala, a mohla vzniknout díra v <code>seq</code>.</td>
+<td><b>Dvoufázový zápis:</b> <code>append</code> zprávu jen připraví, <code>commit</code> zapíše. Co se nezapsalo, vrátí se z paměti zpět, takže paměť
+nikdy netvrdí víc než disk. <code>ack</code> odchází až po <code>commit</code>. Čítač <code>own_seq</code> zmizel, vlastní <code>seq</code> = <code>have</code> mého proudu + 1.
+Přesný postup je v kap. 8.5.</td></tr>
+<tr><td>C</td><td><code>display_at_ms</code> závisel na hodinách příjemce, takže pořadí bylo na každém zařízení jiné.</td>
+<td><b>Pořadí je všude stejné:</b> <code>(sent_at_ms, origin_device_id, stream, seq)</code>, jen z dat zprávy. Autor drží <code>sent_at_ms</code> v proudu
+neklesající a příjemce to kontroluje (<code>time_order</code>). <code>sent_at_ms = 0</code> je platné a řadí se na začátek.
+„Přečteno“ se počítá podle <b>místního pořadí příjmu</b> (<code>arrival</code>), takže pozdě došlá zpráva se starým časem je nepřečtená.</td></tr>
+<tr><td>ack</td><td>Nejasné, co je <code>seq</code>.</td><td><code>ack</code> nese dvě čísla: <code>received</code> (nejvyšší <code>seq</code> přijatý v dávce) a <code>have</code> (souvislá řada příjemce po zápisu).
+<code>have &lt; received</code> = protějšek proud odmítl, odesílatel proud v této relaci dál neposílá a <b>nevrací se zpět</b>.</td></tr>
+<tr><td>hello</td><td>Starší <code>apssh listen</code> přijímá neznámé aplikace jako <b>ozvěnu</b> (<code>examples/apssh/main.cpp</code> ř. 1359). Chat by dostal
+vlastní rámce zpět a mohl by zprávy mylně označit za doručené.</td>
+<td><code>hello</code> nese <code>device_id</code> odesílatele. Příjemce ho porovná s <code>Session::peerDeviceId()</code>, nesouhlas je chyba <code>hello_identity</code>.
+Ozvěna se tak pozná hned.</td></tr>
+<tr><td>sync</td><td>Mez 64 položek <code>have</code>.</td><td><code>sync</code> se dělí na víc rámců (<code>more: true</code>, poslední <code>more: false</code>).
+Jedna konverzace smí mít v jedné relaci nejvýš 8192 položek <code>have</code>; kvóta je 128 proudů na autora (kap. 8).</td></tr>
+<tr><td>Poznámky</td><td>„V <code>self</code> kdokoli“.</td><td>Autor musí být v <b>aktuálním podepsaném seznamu</b> příjemce. Zprávy autora mimo seznam
+(odvolané zařízení) se neukládají ani nepřeposílají. Není to chyba relace: odpoví se <code>ack</code> s <code>have &lt; received</code>.</td></tr>
+<tr><td>chyby connect</td><td>Neúspěšný <code>connectTo</code> služby se objevil v událostech zařízení jako cizí <code>OperationFailed{"connect"}</code>
+a <code>apssh gui</code> by ukázal chybový pruh.</td>
+<td>Malá změna fasády: <code>device::OperationFailed</code> dostane <code>target_device_id</code>. Služba chatu svoje selhání pozná
+a <code>handleDeviceEvent</code> je spotřebuje. Prodlevu počítá jen z návratové hodnoty <code>connectTo</code>.</td></tr>
+<tr><td>úložiště</td><td>Poškození bylo fatální a rada „přesuň složku“ vedla na bod A.</td>
+<td>Poškozený klíč, stav nebo segment, i segmenty bez klíče: knihovna složku <b>sama přejmenuje</b> na
+<code>apssh.chat.broken-&lt;čas&gt;</code>, založí novou (nový klíč i proud) a ohlásí to. <code>Unsupported</code> a <code>Io</code> fatální zůstávají.</td></tr>
+<tr><td>po close</td><td>Nejasné.</td><td><code>waitEvents</code> po <code>close()</code> vydá zbytek fronty a pak vrací <code>Io</code> (C: <code>APSSH_IO</code>).</td></tr>
+</table></div>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="etapy">
+<h2><span class="n">2</span>Etapy: co je teď a co později</h2>
+<div class="scroll"><table>
+<tr><th>Etapa</th><th>Obsah</th><th>Co tím přibude ve formátu / API</th></tr>
+<tr><td><span class="tag e1">1</span> teď<br><span class="mute">tato plachta</span></td>
+<td>Knihovna: rámce v1, úložiště, synchronizace, fronta nedoručených, přítomnost, „píše…“, <code>ChatService</code>, C API,
+Python s háčky. <b>Povinně i program:</b> <code>apssh chat</code>, <code>apssh chat-history</code>, chat v <code>apssh listen</code>,
+v <code>apssh gui</code> obsluha relací, stav chatu ve snímku a akce <code>chat/settings</code> (bez stránky chatu).</td>
+<td>Rámce v1, úložiště formátu 1, C API 1.5.0, pole <code>target_device_id</code> v <code>OperationFailed</code>.</td></tr>
+<tr><td><span class="tag e2">2</span> okno</td>
+<td>Stránka Chat v <code>apssh gui</code> podle předlohy v kap. 5, nepřečtené v liště, mazání historie a retence
+(záznam a rámec <code>skip</code>, ve v1 rezervované), vyhledávání.</td><td>Rámce v2 jen přidávají typy, v1 zůstává.</td></tr>
+<tr><td><span class="tag e3">3</span> schránka</td>
+<td>Doručení, i když odesílatel a příjemce nejsou online zároveň (R5): řídicí zprávy relay <code>mailbox_*</code>, obálky šifrované
+pro zařízení příjemce, později MLS.</td>
+<td>Obálka nese <b>tentýž záznam zprávy</b> (<code>conversation_id, origin_device_id, stream, seq, sent_at_ms, text</code>). Přibude jen
+malá fronta pro zprávy, které dorazí mimo pořadí.</td></tr>
+<tr><td><span class="tag e4">4</span> přátelé</td>
+<td>Kontakty jiných účtů (R7), druh konverzace <code>contact</code>, skupiny, viditelnost „svítí pro přátele“, politika žádostí (A8.2),
+podpisy zpráv.</td>
+<td>Hodnoty <code>contact</code> v <code>kind</code> a <code>friends</code> ve viditelnosti, jen od verze rámců 2.</td></tr>
+<tr><td><span class="tag e5">5</span> telefony</td><td>Android, pak iOS nad stejným C API, probouzení pushem, záloha historie
+<code>secret("chat", "history")</code> (R6).</td><td>Rámce se nemění.</td></tr>
+</table></div>
+<h3>Aby pozdější etapy nic nerozbily</h3>
+<ul>
+  <li>Identita <code>(conversation_id, origin_device_id, stream, seq)</code> a pořadí <code>(sent_at_ms, origin_device_id, stream, seq)</code>
+  platí ve všech etapách.</li>
+  <li><code>conversation_id</code> je 16 B bez vnitřní struktury, druh nese pole <code>kind</code>.</li>
+  <li>Nový typ rámce nebo nové pole jde jen do nové verze rámců a k protějšku se pošle, jen když ji vyjednal. Pole <code>text</code>
+  zůstává povinné, je to záložní podoba každé zprávy pro protějšek v1.</li>
+  <li>Úložiště nese <code>format_version</code>. Novější formát otevře jen novější knihovna, jinak <code>Unsupported</code> a složka se nemění.</li>
+  <li>C API jen přidává funkce a JSON výstupy jen přidávají klíče (A8.5).</li>
+</ul>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="pojmy">
+<h2><span class="n">3</span>Pojmy, odkazovaná pravidla a společná fakta</h2>
+<h3>3.1 Pojmy plachty</h3>
+<div class="scroll"><table>
+<tr><th>Pojem</th><th>Význam</th></tr>
+<tr><td>koordinátor</td><td>Nadřazená relace Claude, která tuto plachtu zadala, předává otázky implementátora a výsledky uživateli.
+O větvích, commitech a sloučení rozhoduje ona (kap. 17). Implementátor sám do <code>main</code> neslučuje.</td></tr>
+<tr><td>proud (<code>stream</code>)</td><td>8 náhodných B. Jedno úložiště jednoho zařízení píše v jednom proudu, nové úložiště má nový proud.</td></tr>
+<tr><td><code>have(c, o, s)</code></td><td>nejvyšší <code>seq</code> proudu <code>(o, s)</code> v konverzaci <code>c</code>, pro který zařízení <b>trvale</b> drží všechny zprávy <code>1…seq</code>.
+0 = nic.</td></tr>
+<tr><td><code>peerHave(P, c, o, s)</code></td><td>co o protějšku <code>P</code> víme z jeho vlastních rámců (<code>sync</code>, <code>ack</code>, poslané zprávy). Jen roste.</td></tr>
+<tr><td>sdílená konverzace</td><td>s protějškem <code>P</code>: <code>self</code> (máme-li účet) a <code>device(já, P)</code>.</td></tr>
+<tr><td>seznam účtu</td><td><code>Device::devices()</code> = podepsaný seznam zařízení (včetně tohoto zařízení, <code>this_device</code>).</td></tr>
+<tr><td><code>arrival</code></td><td>místní pořadové číslo příjmu v konverzaci (1, 2, …). Jen pro „přečteno“, na drát nejde.</td></tr>
+<tr><td><code>peer_unknown</code></td><td>důvod, proč apssh obal relaci neotevře: protějšek není v podepsaném seznamu (<code>docs/protocols/apssh-protocol.md</code>
+tab. kontrol, bod 6). <code>Session::waitOpen</code> pak vrátí <code>VerificationFailed</code> s tímto textem. Tak skončí každý pokus odvolaného zařízení.</td></tr>
+</table></div>
+
+<h3>3.2 Odkazovaná pravidla (citace toho, na čem stavíme)</h3>
+<div class="scroll"><table>
+<tr><th>Značka</th><th>Kde</th><th>Co z ní platí pro chat</th></tr>
+<tr><td>Zákony</td><td><code>docs/spec/design.md</code> kap. 0</td><td>Relay je nedůvěryhodný: smí ublížit jen dostupnosti a vidí metadata, nesmí číst obsah.
+Tři kanály (relay, přímá cesta, místní síť). Specifikaci lze měnit, zákony ne.</td></tr>
+<tr><td>A7</td><td><code>deps/ithaca-lib/docs/apssh/design.md</code></td><td>L5 service: jedno řídicí spojení na zařízení, adresa uživatele je e-mail, uvnitř účet <code>u_…</code>.
+Pro chat: relay posílá online/offline vlastních zařízení (<code>devices_status</code>).</td></tr>
+<tr><td>A8.2</td><td>tamtéž</td><td>Každé příchozí spojení, nové zařízení i kontakt je žádost a aplikace rozhodne: <i>povolit · zeptat se · 2FA · zamítnout</i>.
+V etapě 1 chat povoluje relace jen od vlastních zařízení (kap. 9). Politika pro přátele přijde v etapě 4.</td></tr>
+<tr><td>A8.5</td><td>tamtéž</td><td>C++ <code>Result&lt;T&gt;</code>, <b>události frontou, žádná zpětná volání ze služby do aplikace</b>, nic neblokuje GUI.
+Ploché C API: jen přibývají funkce. Python je cffi nad C API, logika se v Pythonu nepíše podruhé. Test hlídá stejný seznam metod.</td></tr>
+<tr><td>A11</td><td>tamtéž</td><td>Tabulka komponent ithaca-lib. Přidat řádek <code>apssh_chat</code> (L6).</td></tr>
+<tr><td>B1</td><td><code>docs/spec/design.md</code></td><td>Role zařízení <code>client · server · both</code>. <b>Příchozí spojení relay předá jen zařízení s rolí <code>server</code> nebo <code>both</code></b>
+(<code>relay/apssh_relay/connect.py</code>). <b>Výjimka (schváleno uživatelem):</b> aplikace <code>chat</code> a <code>direct</code> smí na zařízení
+s libovolnou rolí, tedy i <code>client</code>. Vestavěný chat je volitelný, výchozí vypnutý.</td></tr>
+<tr><td>B2</td><td>tamtéž</td><td>Spojení na příkazy a shell = klíč zařízení + heslo účtu OS na cíli. <b>Chat tuto bránu nesmí obejít</b>: text se nikdy nespouští.</td></tr>
+<tr><td>C</td><td>tamtéž, část C</td><td>Volby chatu: vypnuto (výchozí) · skrytý · svítí pro má zařízení · svítí pro přátele. Kontakt z chatu se nedostane ke shellu, ploše ani
+diskům. Historie v zařízení šifrovaná. Okno: konverzace, kontakty, stav svícení, nepřečtené v liště.</td></tr>
+<tr><td>D4, M2, M3</td><td>tamtéž, část D</td><td>Milníky: M2 = zvuk, schránka, zprávy a schránka (R5). M3 = tajemství (R6), disky, kontakty (R7) a <b>vestavěný chat</b>.
+Etapa 1 chatu se tím staví dřív (kap. 18, P1).</td></tr>
+<tr><td>E</td><td>tamtéž, část E</td><td>Model hrozeb. Napadený relay vidí metadata a smí blokovat. <b>Malware s právy uživatele je mimo rozsah.</b>
+Ukradený přihlášený počítač vidí data chatu.</td></tr>
+<tr><td>R5</td><td>lib <code>design.md</code></td><td>Zprávy i offline: MLS skupina zařízení příjemce, schránka na relay (TTL 30 dní), online živě. Pro chat je to etapa 3.</td></tr>
+<tr><td>R6</td><td>tamtéž</td><td>Sdílená tajemství <code>secret(app, jméno)</code> obalená pro zařízení. Pro chat jde o zálohu historie v etapě 5.</td></tr>
+<tr><td>R7</td><td>tamtéž</td><td>Kontakty: pozvánka, porovnání kódu bezpečnosti, aplikace rozhodne, co kontakt smí (chat ano, vzdálený přístup ne). Etapa 4.</td></tr>
+<tr><td>S25</td><td>lib <code>design.md</code> ř. ~327</td><td>Spike o kryptografii knihovny MLS (OpenSSL × vlastní poskytovatel). Týká se až etapy 3.</td></tr>
+</table></div>
+
+<h3>3.3 Společná fakta z kódu (ověřeno)</h3>
+<div class="scroll"><table>
+<tr><th>Co</th><th>Hodnota</th></tr>
+<tr><td><code>ErrorCode</code> (<code>include/ithaca/core/result.h</code>)</td><td><code>InvalidArgument, NotFound, Io, Format, Unsupported, Busy, Cancelled, Timeout, Device, Internal, VerificationFailed</code>.
+Chat používá <code>InvalidArgument, NotFound, Io, Format, Unsupported, Busy, Timeout, VerificationFailed, Internal</code>.</td></tr>
+<tr><td>Kódy C API (<code>apssh_c.h</code> ř. 67–78)</td><td><code>APSSH_OK 0, INVALID_ARGUMENT 1, NOT_FOUND 2, IO 3, FORMAT 4, UNSUPPORTED 5, BUSY 6, CANCELLED 7, TIMEOUT 8, DEVICE 9, INTERNAL 10, VERIFICATION_FAILED 11</code></td></tr>
+<tr><td>Verze C API</td><td>dnes <code>#define APSSH_API_VERSION 10400</code> (ř. 64). Po etapě 1 <code>10500</code>.</td></tr>
+<tr><td>Typy id</td><td><code>control::Id16 = std::array&lt;uint8_t,16&gt;</code> (<code>control/messages.h</code> ř. 43).
+<code>control::DeviceId = secure::DeviceId = Fingerprint = std::array&lt;uint8_t,32&gt;</code>. <code>codec::ByteView = std::span&lt;const uint8_t&gt;</code>.</td></tr>
+<tr><td>Kódy programu (<code>examples/apssh/main.cpp</code> ř. 130–136)</td><td><code>kExitOk 0, kExitFailed 1, kExitUsage 2, kExitConnection 3, kExitProfile 4, kExitTimeout 5</code></td></tr>
+<tr><td>Mez relace</td><td><code>SessionConnection</code> pozastaví příjem po 4 MiB nepřečtených dat (<code>receive_limit</code>), odesílání čeká po 4 MiB (<code>send_limit</code>).</td></tr>
+</table></div>
+
+<h3>3.4 Události zařízení, na které chat spoléhá (<code>include/ithaca/apssh/device/device.h</code>)</h3>
+<pre>struct ConnectionChanged { LinkPhase link; bool connected; control::CloseReason close_reason; std::string detail; };
+struct Connected        { bool registered; };
+struct DevicesChanged   { uint32_t device_list_version; };
+struct IncomingSession  { control::Id16 session_id; control::DeviceId from_device_id; std::string from_device_name; std::string application; };
+struct OperationFailed  { std::string operation; std::string error; uint32_t retry_after;
+                          control::DeviceId target_device_id{};   // NOVÉ (etapa 1): vyplněné jen pro operation == "connect", jinak nuly
+                        };
+using Event = std::variant&lt;ConnectionChanged, Connected, AccountLost, RegistrationStarted, …, DevicesChanged, IncomingSession,
+                           OperationFailed, StorageFailed&gt;;
+// Device::waitEvents(int timeout_ms) -&gt; std::vector&lt;Event&gt;; smí ho číst JEDEN čtenář (program nebo LocalService).
+// DeviceRecord{device_id, name, device_class, added_at, this_device, status_known, online, control::DeviceInfo info (info.role: DeviceRole::Client|Server|Both), recent_addresses}
+// Device::connectTo(id, application, timeout_ms) -&gt; Result&lt;unique_ptr&lt;Session&gt;&gt;; chyby: Io, InvalidArgument (relay odmítl, např. not_allowed),
+//   NotFound (peer_offline), Busy (už se spojuje se stejným cílem, throttled, unavailable), Timeout.
+// Device::acceptIncoming(Id16) -&gt; Result&lt;unique_ptr&lt;Session&gt;&gt;; Device::rejectIncoming(Id16) -&gt; Status (volající pak čeká na svou mez, 30 s).
+// Session: waitOpen(ms) -&gt; Status; send(ByteView) -&gt; Status; receive(ms) -&gt; Received{data, closed, clean, reason, failure};
+//   peerDeviceId(); path() == "relay" | "direct &lt;adresa&gt;:&lt;port&gt;"; close().
+// Device::logger() -&gt; log::Logger* (smí být nullptr).</pre>
+<p>Změna <code>target_device_id</code>: v <code>src/apssh/device/device.cpp</code> ř. 376 (<code>push(OperationFailed{…})</code>) doplnit <code>target</code>, který
+větev <code>case control::MessageType::Connect</code> (ř. 355–372) už počítá. Proměnnou <code>target</code> vytáhnout před <code>switch</code>.
+V <code>src/apssh/c_api/apssh_c_device.cpp</code> ř. 136 přidat klíč <code>"target_device_id"</code> (hex), jen když <code>operation == "connect"</code>.
+Python klíč už zná (<code>BYTES_KEYS</code> obsahuje <code>target_device_id</code>).</p>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="pouziti">
+<h2><span class="n">4</span>Scénáře použití</h2>
+<div class="grid2">
+<div class="card"><h4><span class="tag e1">1</span> Poznámka sobě</h4>
+Na PC napíšu do <b>Poznámek</b> „kód ke dveřím 4711“. Je-li MacBook online, objeví se tam do sekundy. Je-li vypnutý, zpráva čeká.
+Doručí se, až MacBook naběhne a apssh poběží na něm a na <i>kterémkoli</i> zařízení, které zprávu má.</div>
+<div class="card"><h4><span class="tag e1">1</span> Vzkaz konkrétnímu zařízení</h4>
+Konverzace <b>PC-doma</b>: pošlu odkaz. PC doma je vypnuté, takže zpráva má stav „čeká“. Večer PC naběhne, zpráva dojde a u mě se změní na ✓✓.</div>
+<div class="card"><h4><span class="tag e1">1</span> Zkouška na dvou počítačích</h4>
+Na obou <code>apssh chat on</code>, na jednom <code>apssh listen</code> nebo <code>apssh gui</code>, na druhém <code>apssh chat PC-doma</code>.
+Řádky se objevují na druhé straně. Po restartu programu historie zůstane (<code>apssh chat-history PC-doma</code>).</div>
+<div class="card"><h4><span class="tag e1">1</span> Bot v Pythonu</h4>
+Linux v terminálovém režimu odpovídá háčkem <code>on("message_added")</code> na „stav“ textem.
+<b>Text zprávy se nikdy nespouští jako příkaz</b>, na příkazy je vzdálený přístup s heslem (B2).</div>
+<div class="card"><h4><span class="tag e1">1</span> Bez sítě</h4>
+V letadle napíšu tři zprávy. Uloží se se stavem „čeká“. Po přistání služba sama otevře relace k online zařízením a zprávy doručí.</div>
+<div class="card"><h4><span class="tag e1">1</span> Nové zařízení, smazaná historie</h4>
+Nový počítač v účtu si při prvním setkání stáhne celé Poznámky. Poškozené nebo smazané <code>apssh.chat</code> se obnoví stejně.
+Nový proud zaručí, že se nové zprávy nebijí se starými.</div>
+<div class="card"><h4><span class="tag e3">3</span> Nikdy současně online</h4>
+Notebook je zapnutý jen ráno, PC jen večer. Bez schránky doručí jen třetí zařízení, se schránkou až etapa 3.</div>
+<div class="card"><h4><span class="tag e4">4</span> Přítel</h4>
+Pozvánka, porovnání kódu bezpečnosti, psaní. Přítel se ke shellu, ploše ani diskům nedostane.</div>
+</div>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="okno">
+<h2><span class="n">5</span>Rozložení aplikace <span class="tag e2">etapa 2</span></h2>
+<p>Klasické rozložení firemního komunikátoru: nahoře můj stav, vlevo seznam s přítomností, vpravo konverzace v záložkách.
+Bez cizích jmen a log, barvy a písmo apssh. Čísla v kroužcích odkazují na tabulku pod obrázkem. Stránka patří do
+<code>src/apssh/local_ui/static/</code> a staví se v etapě 2. Data pro ni dává už etapa 1.</p>
+<div class="mk-wrap">
+<div class="mk" role="img" aria-label="Předloha okna chatu">
+  <div class="mk-title"><i></i><i></i><i></i><span>apssh – Chat</span></div>
+  <div class="mk-top">
+    <div class="mk-av">PC</div>
+    <div class="mk-me"><b>PC-pracovna <i class="pin">1</i></b><span>uzivatel@example.org</span></div>
+    <div class="mk-sel"><span class="dot d-busy"></span> Nerušit ▾ <i class="pin">2</i></div>
+    <div class="mk-note">Na poradě do 15:00 <i class="pin">3</i></div>
+    <div class="mk-conn"><b>relay.example.org</b> · připojeno <i class="pin">4</i><br>Chat zapnutý · viditelnost: má zařízení</div>
+  </div>
+  <div class="mk-body">
+    <aside class="mk-roster">
+      <div class="mk-search">Hledat v konverzacích…</div>
+      <div class="mk-group"><span>Poznámky</span></div>
+      <div class="mk-item"><span class="dot d-notes"></span><div class="who"><b>Poznámky</b><span>všechna má zařízení</span></div><span class="badge">2</span></div>
+      <div class="mk-group"><span>Moje zařízení <i class="pin">5</i></span><span>4</span></div>
+      <div class="mk-item sel"><span class="dot d-ok"></span><div class="who"><b>MacBook</b><span>Dostupný · píše…</span></div></div>
+      <div class="mk-item"><span class="dot d-away"></span><div class="who"><b>PC-doma</b><span>Pryč – na obědě</span></div></div>
+      <div class="mk-item"><span class="dot d-unk"></span><div class="who"><b>Linux-server</b><span>online · stav neznámý</span></div></div>
+      <div class="mk-item"><span class="dot d-off"></span><div class="who"><b>Notebook</b><span>offline</span></div><span class="badge w">čeká 3</span></div>
+      <div class="mk-group"><span>Přátelé</span></div>
+      <div class="mk-item dim"><span class="dot d-off"></span><div class="who"><b>Kontakty jiných účtů</b><span>etapa 4</span></div></div>
+      <div class="mk-foot">Zelená dostupný · žlutá pryč · červená nerušit · kroužek online bez stavu · šedá offline</div>
+    </aside>
+    <section class="mk-conv">
+      <div class="mk-tabs">
+        <div class="mk-tab on"><span class="dot d-ok"></span>MacBook<span class="x">×</span></div>
+        <div class="mk-tab"><span class="dot d-notes"></span>Poznámky <span class="badge">2</span><span class="x">×</span></div>
+        <div class="mk-tab"><span class="dot d-off"></span>Notebook<span class="x">×</span></div>
+        <i class="pin" style="align-self:center">6</i>
+      </div>
+      <div class="mk-head">
+        <span class="dot d-ok"></span><b>MacBook</b>
+        <span class="meta">Dostupný · přímá cesta (UDP) · otisk 3F9A…0C21</span>
+        <span class="e2e"><svg width="12" height="14" viewBox="0 0 12 14" aria-hidden="true"><rect x="1" y="6" width="10" height="7" rx="1.5" fill="currentColor"/><path d="M3 6V4a3 3 0 0 1 6 0v2" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>šifrováno mezi zařízeními <i class="pin">7</i></span>
+      </div>
+      <div class="mk-msgs">
+        <span class="day">Dnes</span>
+        <div class="msg in">Ahoj, posílám odkaz na tu konfiguraci – ulož si ho na PC.<span class="t">10:41</span></div>
+        <div class="msg out">Díky, mám ho. Večer to zkusím doma.<span class="t">10:42 <span class="ok">✓✓</span></span></div>
+        <div class="msg in">Ok. A nezapomeň restartovat tunel.<span class="t">10:44</span></div>
+        <div class="msg out">Jasně.<span class="t">10:45 <span class="ok">✓✓</span></span></div>
+        <div class="msg out pend">Ještě jedna věc – zítra jsem mimo. <i class="pin">8</i><span class="t">10:52 · čeká na doručení</span></div>
+        <span class="typing">MacBook píše…</span>
+      </div>
+      <div class="mk-compose">
+        <div class="ta">Napiš zprávu… (Enter odešle, Shift+Enter nový řádek)</div>
+        <span class="cnt">0 / 8192 B</span>
+        <span class="btn">Odeslat</span>
+      </div>
+    </section>
+  </div>
+</div>
+</div>
+<div class="scroll"><table>
+<tr><th>#</th><th>Prvek</th><th>Odkud data (etapa 1)</th></tr>
+<tr><td>1</td><td>Já: jméno tohoto zařízení, účet</td><td><code>Device::status()</code> (<code>settings.name</code>). E-mail jen pokud ho aplikace zná, relay ho neposílá.</td></tr>
+<tr><td>2</td><td>Můj stav: Dostupný / Pryč / Nerušit / Skrytý</td><td><code>ChatService::setPresence</code>, „Skrytý“ = <code>setVisibility(Hidden)</code></td></tr>
+<tr><td>3</td><td>Poznámka ke stavu (nejvýš 128 B)</td><td><code>setPresence(state, note)</code></td></tr>
+<tr><td>4</td><td>Spojení s relay, stav chatu</td><td><code>Device::status()</code>, <code>ChatService::settings()</code></td></tr>
+<tr><td>5</td><td>Seznam: Poznámky, má zařízení s přítomností, nepřečtené a čekající</td><td><code>conversations()</code> (<code>unread</code>), <code>peers()</code> (<code>online</code>, <code>state</code>, <code>note</code>, <code>pending</code>)</td></tr>
+<tr><td>6</td><td>Záložky konverzací. Zavření záložky nic nemaže.</td><td>jen stav okna</td></tr>
+<tr><td>7</td><td>Hlavička: přítomnost, cesta (přímo / relay), otisk</td><td><code>peers()</code> (<code>live</code>, <code>path</code>), otisk z <code>Device::devices()</code></td></tr>
+<tr><td>8</td><td>Zprávy, ✓✓, „čeká na doručení“, „píše…“</td><td><code>history()</code> (<code>delivered_to</code>, <code>recipients</code>), události <code>message_added</code>, <code>message_delivered</code>, <code>typing_changed</code></td></tr>
+</table></div>
+<h3>5.1 Doručení v okně (přesně)</h3>
+<ul>
+  <li><b>„čeká N“ u zařízení P</b> (seznam vlevo) = počet mých zpráv v konverzaci <code>device(já, P)</code>, které P neprokázalo
+  (<code>peerHave &lt; seq</code>). Dává <code>PeerInfo::pending</code>. Poznámky se do tohoto čísla nepočítají.</li>
+  <li><b>U zprávy v konverzaci <code>device</code>:</b> ✓✓ = protějšek ji má (<code>delivered_to</code> obsahuje P), jinak „čeká na doručení“.</li>
+  <li><b>U zprávy v Poznámkách:</b> „doručeno na k z n“. <code>k</code> = <code>delivered_to.size()</code>, <code>n</code> = <code>recipients</code>
+  = počet ostatních zařízení v aktuálním seznamu. ✓✓ až při <code>k = n</code>.</li>
+  <li><b>Tranzitivně doručená zpráva</b> (A napíše, B předá C, A je mezitím offline) zůstane na A jako „doručeno na 1 z 2“, dokud se A
+  s C přímo nepotká. <b>Je to záměr:</b> „doručeno“ znamená, že to zařízení samo potvrdilo mně. A se s C potká brzy, protože
+  plánovač k C vytočí relaci, kdykoli o C neví, že má vše (kap. 15, podmínka b).</li>
+  <li>Moje zprávy z jiného mého zařízení (stejný <code>origin_device_id</code> = já, jiný proud) jsou také „moje“ (<code>own = true</code>).</li>
+</ul>
+<div class="warn"><b>Pravidlo zobrazení:</b> text zprávy a poznámka jsou data od protějšku. Stránka je vkládá <b>jen jako text</b>
+(<code>textContent</code>, nikdy <code>innerHTML</code>), v <code>&lt;bdi dir="auto"&gt;</code>, odkazy automaticky klikací nedělá (rozhodne etapa 2)
+a nic nenačítá ze sítě.</div>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="model">
+<h2><span class="n">6</span>Model: konverzace, zprávy, pořadí, přečtení, přítomnost</h2>
+<h3>6.1 Konverzace (etapa 1)</h3>
+<div class="scroll"><table>
+<tr><th><code>kind</code></th><th>Členové</th><th><code>conversation_id</code> (16 B)</th></tr>
+<tr><td><code>self</code></td><td>všechna zařízení účtu (Poznámky)</td><td><code>SHA-256("apssh-chat-self/1" ‖ 0x00 ‖ user_id)[0..16)</code>, <code>user_id</code> jako ASCII <code>u_</code> + 32 hex malými</td></tr>
+<tr><td><code>device</code></td><td>právě dvě zařízení účtu</td><td><code>SHA-256("apssh-chat-device/1" ‖ 0x00 ‖ min(a,b) ‖ max(a,b))[0..16)</code>, <code>a, b</code> = device_id po 32 B, min/max bajtově</td></tr>
+</table></div>
+<ul>
+  <li>Obě strany id počítají samy. Id z drátu se jen porovná s vypočteným (nesouhlas s <code>kind</code> = <code>conversation_kind</code>).</li>
+  <li>Konverzace <code>self</code> vznikne, jakmile má zařízení účet (<code>status().user_id</code> neprázdné). Konverzace <code>device</code> vznikne s každým
+  <i>jiným</i> zařízením v seznamu.</li>
+  <li><b>Archivovaná</b> (jen ke čtení) je <code>device</code> konverzace, jejíž protějšek v seznamu už není, a <code>self</code> jiného <code>user_id</code> (reset účtu).
+  Archivace se nikam neukládá, počítá se při každém čtení ze seznamu.</li>
+</ul>
+<h3>6.2 Kdo smí být autorem</h3>
+<ul>
+  <li><b><code>device(S, P)</code>:</b> jen <code>S</code> nebo <code>P</code>. Jiný autor je chyba <code>origin</code> a relace končí.</li>
+  <li><b><code>self</code>:</b> autor musí být v <b>aktuálním seznamu účtu příjemce</b> (včetně příjemce samého). Autor mimo seznam (odvolané zařízení,
+  nebo zařízení, o kterém příjemce ještě neví) <b>není chyba relace</b>: zpráva se neuloží a odpoví se <code>ack</code> s <code>have &lt; received</code>.
+  Odesílatel posílá jen autory ze svého aktuálního seznamu.</li>
+  <li>Důsledek: Poznámky odvolaného zařízení se už nešíří na nová zařízení. Kdo je měl, má je dál.</li>
+</ul>
+<h3>6.3 Zpráva</h3>
+<div class="scroll"><table>
+<tr><th>Pole</th><th>Typ</th><th>Význam</th></tr>
+<tr><td><code>conversation_id</code></td><td>16 B</td><td>konverzace</td></tr>
+<tr><td><code>origin_device_id</code></td><td>32 B</td><td>zařízení, které zprávu napsalo</td></tr>
+<tr><td><code>stream</code></td><td>8 B</td><td>proud autora (jedno úložiště)</td></tr>
+<tr><td><code>seq</code></td><td>1 … 2⁵³−1</td><td>pořadí v proudu a konverzaci, bez děr</td></tr>
+<tr><td><code>sent_at_ms</code></td><td>0 … 253402300799999</td><td>hodiny autora v ms od epochy. Autor drží v proudu neklesající: <code>max(teď, sent_at_ms předchozí zprávy proudu)</code>.</td></tr>
+<tr><td><code>text</code></td><td>UTF-8, 1–8192 B</td><td>obsah, znaky podle kap. 7.5</td></tr>
+<tr><td><code>received_at_ms</code></td><td>ms</td><td>jen v úložišti: kdy zprávu uložilo toto zařízení (u vlastních = <code>sent_at_ms</code>)</td></tr>
+<tr><td><code>arrival</code></td><td>1, 2, …</td><td>jen v úložišti: místní pořadí příjmu v konverzaci</td></tr>
+</table></div>
+<h3>6.4 Pořadí a přečtení</h3>
+<ul>
+  <li><b>Pořadí historie je na všech zařízeních stejné:</b> řadí se vzestupně podle <code>(sent_at_ms, origin_device_id, stream, seq)</code>
+  (bajtové porovnání id). Tutéž čtveřici nese <code>MessagePosition</code>, kurzor stránkování.</li>
+  <li>Zpráva se špatnými hodinami autora (rok 2099) bude na konci a okno ukáže její skutečný čas. Pořadí se kvůli tomu
+  nepřepisuje, protože by se rozešlo mezi zařízeními.</li>
+  <li><b>Přečteno:</b> značka <code>read_arrival</code> na konverzaci. <code>markRead(c)</code> ji nastaví na nejvyšší <code>arrival</code>.
+  <code>unread(c)</code> = počet zpráv <b>cizích autorů</b> (<code>origin_device_id ≠ já</code>) s <code>arrival &gt; read_arrival</code>.
+  Pozdě došlá zpráva se starým časem je tedy nepřečtená, i když se v historii zařadí do minulosti. Přečtení se mezi zařízeními nesynchronizuje.</li>
+</ul>
+<h3>6.5 Přítomnost a viditelnost</h3>
+<div class="scroll"><table>
+<tr><th>Nastavení</th><th>Hodnoty</th><th>Poznámka</th></tr>
+<tr><td><code>enabled</code></td><td><code>false</code> (výchozí) · <code>true</code></td><td>vypnutý chat odpovídá <code>bye disabled</code>, sám nic neposílá a nevytáčí</td></tr>
+<tr><td><code>visibility</code></td><td><code>hidden</code> · <code>devices</code> (výchozí)</td><td><code>hidden</code> = rámec <code>presence</code> se neposílá. <code>friends</code> přibude v etapě 4.</td></tr>
+<tr><td><code>state</code></td><td><code>available</code> · <code>away</code> · <code>busy</code></td><td>nastavuje aplikace, knihovna nečinnost neměří</td></tr>
+<tr><td><code>note</code></td><td>0–128 B UTF-8</td><td>bez řídicích znaků včetně <code>\t</code> a <code>\n</code></td></tr>
+</table></div>
+<p>Protějšek v seznamu je <b>offline</b> (relay), <b>online, stav neznámý</b> (v tomto běhu nepřišel <code>presence</code>), nebo
+<b>dostupný / pryč / nerušit</b>. Stav protějšku se neukládá na disk.</p>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="protokol">
+<h2><span class="n">7</span>Protokol na drátě: relace aplikace <code>chat</code>, verze 1</h2>
+<p>Relace vzniká <code>Device::connectTo(peer, "chat", timeout)</code> nebo <code>Device::acceptIncoming(session_id)</code>. Po
+<code>Session::waitOpen()</code> je protějšek ověřené zařízení účtu (<code>peerDeviceId()</code>). Relay vidí jen, že mezi dvěma zařízeními
+běží relace <code>chat</code>, a velikosti a časy. Závazný text patří do <code>docs/protocols/apssh-chat.md</code> (kap. 7 a 8 této plachty).</p>
+
+<h3>7.1 Rámování</h3>
+<pre>rámec = délka (2 B, big-endian, 1 … 16384) ‖ tělo (deterministické CBOR, RFC 8949 §4.2.1)</pre>
+<ul>
+  <li>Proud bajtů nemá hranice zpráv, příjemce skládá rámce z libovolně dělených kusů (<code>FrameReader</code>).</li>
+  <li>Délka 0 nebo &gt; 16384 je chyba <code>frame_length</code>.</li>
+  <li>Tělo dekóduje <code>codec::decodeCbor</code> (přísné: nekanonický tvar, opakovaný klíč nebo neplatné UTF-8 = <code>decode</code>).
+  Pak se kontroluje <b>přesná sada klíčů</b> (<code>CborValue::hasExactKeys</code>), typy a meze (<code>field</code>).</li>
+</ul>
+
+<h3>7.2 Rámce (CDDL)</h3>
+<pre>; apssh chat – rámce relace "chat", verze 1. Klíče map jsou text; přesně tyto klíče, nic navíc.
+frame        = hello / sync / message / ack / presence / typing / bye
+
+conversation_id = bstr .size 16
+device_id       = bstr .size 32
+stream          = bstr .size 8
+seq             = 1..9007199254740991                  ; 2^53 - 1
+have_seq        = 0..9007199254740991
+time_ms         = 0..253402300799999                   ; ms od epochy, nejvýš 9999-12-31
+chat_text       = tstr .size (1..8192)                 ; bajty UTF-8; znaky viz 7.5
+note_text       = tstr .size (0..128)
+
+hello    = { "type": "hello", "protocol_versions": [1*8 (1..65535)], "device_id": device_id }
+           ; protocol_versions OSTŘE vzestupně (bez opakování): [2,1] nebo [1,1] = chyba field
+           ; device_id = odesílatel; příjemce porovná s Session::peerDeviceId() (jinak hello_identity)
+sync     = { "type": "sync", "conversation_id": conversation_id, "kind": "self" / "device",
+             "have": [0*64 stream_seq], "more": bool }
+           ; have ostře vzestupně podle (origin_device_id, stream) bajtově, seq ≥ 1
+stream_seq = { "origin_device_id": device_id, "stream": stream, "seq": seq }
+message  = { "type": "message", "conversation_id": conversation_id, "origin_device_id": device_id, "stream": stream,
+             "seq": seq, "sent_at_ms": time_ms, "text": chat_text }
+ack      = { "type": "ack", "conversation_id": conversation_id, "origin_device_id": device_id, "stream": stream,
+             "received": seq, "have": have_seq }
+presence = { "type": "presence", "state": "available" / "away" / "busy", "note": note_text,
+             "changed_at": 0..253402300799 }            ; sekundy od epochy
+typing   = { "type": "typing", "conversation_id": conversation_id, "active": bool }
+bye      = { "type": "bye", "reason": "idle" / "shutdown" / "disabled" / "duplicate" / "invalid"
+             / "version_incompatible" / "limit" / "timeout" / "storage" }</pre>
+<div class="scroll"><table>
+<tr><th>Rámec</th><th>Kdy se posílá</th><th>Co s ním příjemce udělá</th></tr>
+<tr><td><code>hello</code></td><td>první rámec každým směrem, hned po <code>waitOpen()</code>, obě strany zároveň</td><td>ověří <code>device_id</code>, vybere nejvyšší společnou verzi; žádná = <code>bye version_incompatible</code></td></tr>
+<tr><td><code>sync</code></td><td>po přijetí <code>hello</code> protějšku, pro každou sdílenou konverzaci (nejdřív <code>self</code>, pak <code>device</code>).
+<code>haveAll(c)</code> rozdělené po 64; všechny rámce kromě posledního <code>more: true</code>. Prázdná konverzace = jeden rámec <code>have: []</code>, <code>more: false</code>.</td>
+<td>sbírá <code>have</code>; konverzace je „synchronizovaná“ po rámci s <code>more: false</code>. Další <code>sync</code> téže konverzace v relaci = chyba <code>sync_repeated</code>.</td></tr>
+<tr><td><code>message</code></td><td>zprávy, které protějšek nemá (kap. 7.3)</td><td>připraví (<code>append</code>), na konci dávky zapíše (<code>commit</code>), pak <code>ack</code></td></tr>
+<tr><td><code>ack</code></td><td>po zápisu dávky: jeden na každý proud, ze kterého v dávce přišla aspoň jedna <code>message</code></td><td>uvolní okno, zvedne <code>peerHave</code>, případně ohlásí doručení</td></tr>
+<tr><td><code>presence</code></td><td>po přijetí <code>hello</code> (před <code>sync</code>) a při každé změně, jen při <code>visibility = devices</code></td><td>uloží do paměti, událost <code>presence_changed</code></td></tr>
+<tr><td><code>typing</code></td><td>kap. 7.6</td><td>událost <code>typing_changed</code>; bez obnovení do 6 s sám <code>active = false</code></td></tr>
+<tr><td><code>bye</code></td><td>poslední rámec, pak <code>Session::close()</code></td><td>relace končí; důvod jde do logu a určí prodlevu dalšího pokusu</td></tr>
+</table></div>
+
+<h3>7.3 Synchronizace: přesná pravidla</h3>
+<ol>
+  <li><b>Kurzor</b> <code>next[c][o,s]</code> = první <code>seq</code>, který protějšek možná nemá. Vzniká ze <code>sync</code> (<code>have + 1</code>,
+  chybějící proud = 1) a <b>jen roste</b>: <code>next = max(next, h + 1)</code>, když protějšek prokáže <code>h</code> v <code>sync</code>, v <code>ack.have</code>,
+  nebo tím, že mi zprávu <code>(c, o, s, h)</code> sám poslal.</li>
+  <li><b>Co se posílá:</b> konverzace <code>c</code> až po její úplné <code>sync</code>. Proudy autorů z mého aktuálního seznamu (u <code>device</code>
+  jen dva členové), vzestupně podle <code>(origin_device_id, stream)</code>, <code>seq</code> od <code>next</code> do mého <code>have</code>.
+  Ne proudy označené „odmítnuté“ (bod 5).</li>
+  <li><b>Okno:</b> součet velikostí odeslaných, dosud nezodpovězených rámců <code>message</code> ≤ <b>262144 B</b>. Rámec je zodpovězený
+  <code>ack</code>-em téhož proudu s <code>received ≥ jeho seq</code>. 256 KiB je hluboko pod mezí relace 4 MiB, takže <code>Session::send</code>
+  nikdy nečeká na protějšek, který zrovna nečte.</li>
+  <li><b>Příjem dávky</b> (jedno volání <code>ChatPeer::receive</code>): každá <code>message</code> se zkontroluje (7.1, 6.2, čas 7.5) a
+  <ul>
+    <li>je-li <code>seq = have + 1</code> (have včetně připravených v této dávce), připraví se <code>append</code>;</li>
+    <li><code>seq ≤ have</code> je duplicita, nic se nezapisuje;</li>
+    <li><code>seq &gt; have + 1</code> je díra a zpráva se zahodí;</li>
+    <li>autor mimo seznam (<code>self</code>) se zahodí.</li>
+  </ul>
+  Na konci dávky <code>commit()</code>. Pak za každý dotčený proud jeden <code>ack</code>: <code>received</code> = nejvyšší <code>seq</code> přijatý z proudu
+  v dávce, <code>have</code> = <code>have</code> po zápisu.</li>
+  <li><b>Odmítnutý proud:</b> odesílatel dostane <code>ack</code> s <code>have &lt; received</code>. Protějšek tedy zprávu <code>received</code> neuložil
+  (díra, autor mimo seznam). Odesílatel proud <b>v této relaci dál neposílá a nevrací se</b> (žádné „přetočení“). Nezodpovězené rámce proudu
+  uvolní z okna. Příští relace začne novou <code>sync</code> a navazuje správně.</li>
+  <li><b>Neúspěšný zápis:</b> <code>commit</code> vrátí chybu. Nezapsané zprávy se vrátí z paměti (kap. 8.5), za ně se <code>ack</code> neposílá
+  a relace končí <code>bye storage</code>. Odesílatel je pošle příště znovu.</li>
+  <li><b>Živě:</b> nová zpráva v úložišti (moje nebo přijatá od jiného zařízení) se pošle všem otevřeným relacím, jejichž kurzor je pod ní.
+  Spouští to <code>ChatPeer::storeChanged()</code>.</li>
+  <li><b>Kontrola času:</b> <code>message</code> se <code>seq ≥ 2</code>, jejíž <code>sent_at_ms</code> je menší než u <code>seq − 1</code> téhož proudu
+  (v úložišti nebo v dávce), je chyba <code>time_order</code> a relace končí.</li>
+</ol>
+
+<h3>7.4 Stavový automat relace (<code>ChatPeer</code>)</h3>
+<pre>                       waitOpen() OK: pošle hello (vypnutý chat: místo hello pošle bye disabled a jde do Closing)
+                                  │
+                                  ▼
+ ┌────────────────┐ hello OK (device_id, verze) ┌──────────────────────────────────────────────┐
+ │   AwaitHello   │ ──────────────────────────► │ Open                                          │
+ │ (mez 10 s)     │                             │  po vstupu pošle: presence (je-li vidět), sync │
+ └────────────────┘                             │  přijímá: sync message ack presence typing bye │
+   │ bye od protějšku ─────────► Closed         └──────────────────────────────────────────────┘
+   │ jiný rámec ─► Closing(invalid, hello_missing)              │ bye od protějšku ─► Closed (by_peer)
+   │ device_id nesedí ─► Closing(invalid, hello_identity)       │ chyba rámce ─► Closing(invalid)
+   │ bez společné verze ─► Closing(version_incompatible)        │ přes vědro rámců ─► Closing(limit)
+   │ 10 s bez hello ─► Closing(timeout)                         │ zápis selhal ─► Closing(storage)
+   ▼                                                            │ nejstarší nezodpovězená zpráva &gt; 60 s ─► Closing(timeout)
+ Closing: pošle bye(reason), Session::close() ─► Closed         │ nečinnost 120 s ─► Closing(idle)
+                                                                │ close(shutdown | disabled | duplicate)
+                                                                │ konec relace bez bye ─► Closed (network)</pre>
+<ul>
+  <li><b>Nečinnost</b> nastane, když platí všechno:
+    <ul>
+      <li>120 s (<code>idle_close_ms</code>) nepřišel ani neodešel žádný rámec;</li>
+      <li>okno je prázdné (nic nezodpovězeného);</li>
+      <li>není co poslat: pro každou synchronizovanou konverzaci a neodmítnutý proud je <code>next &gt; have</code>;</li>
+      <li>fronta výstupu je prázdná;</li>
+      <li>ani jedna strana nemá <code>typing active</code>.</li>
+    </ul>
+  Je-li okno plné a protějšek 60 s nic nepotvrdí, není to nečinnost, ale <code>timeout</code>.</li>
+  <li><b>Dvě relace se stejným zařízením</b> (obě strany vytočily zároveň): když jsou obě <code>Open</code>, zůstane ta, jejíž <b>volající</b>
+  (kdo zavolal <code>connectTo</code>) má bajtově menší <code>device_id</code>. Druhou ta strana, která to zjistí, ukončí <code>bye duplicate</code>.
+  Správnost na tom nezávisí, zprávy jsou idempotentní.</li>
+  <li><b>Verze:</b> v1 posílá <code>protocol_versions: [1]</code>, vyjednaná verze je nejvyšší společná.</li>
+</ul>
+
+<h3>7.5 Text, poznámka, čas</h3>
+<ul>
+  <li><b>Odeslání (<code>ChatService::send</code>) v tomto pořadí:</b>
+    <ol>
+      <li>platné UTF-8 (<code>codec::isValidUtf8</code>), jinak <code>InvalidArgument</code>;</li>
+      <li><code>normalizeNewlines</code>: <code>\r\n</code> a samotné <code>\r</code> se změní na <code>\n</code>;</li>
+      <li><code>isAllowedText(text, note = false)</code>: zakázané U+0000–U+001F kromě <code>\t</code> a <code>\n</code>, a U+007F;</li>
+      <li>délka po úpravě 1–8192 B.</li>
+    </ol>
+  Jinak se text nemění (žádné NFC ani ořez mezer).</li>
+  <li><b>Poznámka (<code>setPresence</code>):</b> platné UTF-8, <code>isAllowedText(note, note = true)</code> (zakázané všechny U+0000–U+001F
+  včetně <code>\t \n \r</code>, a U+007F), 0–128 B. Bez úprav: neplatná poznámka = <code>InvalidArgument</code>.</li>
+  <li><b>Příjem:</b> stejná kontrola znaků jako u odesílatele (UTF-8 hlídá dekodér CBOR). Porušení = chyba <code>text</code>.
+  Příjemce nic neopravuje.</li>
+  <li>Znaky pro směr textu (U+202A–U+202E, U+2066–U+2069) jsou dovolené. Bezpečné zobrazení řeší pravidlo v kap. 5.</li>
+</ul>
+
+<h3>7.6 Přítomnost a „píše…“ za běhu</h3>
+<ul>
+  <li><b>Změna přítomnosti při otevřené relaci:</b> <code>ChatService::setPresence</code> zařadí nový rámec <code>presence</code> do všech otevřených
+  relací ihned (<code>ChatPeer::setPresence</code>). K online zařízením bez relace plánovač vytočí relaci kvůli přítomnosti nejvýš jednou za
+  60 s na zařízení. <code>setVisibility(Hidden)</code> posílá od té chvíle nic. Protějšek drží poslední stav do konce relace, pak „neznámý“.</li>
+  <li><b>„Píše…“ obnovuje aplikace:</b> volá <code>setTyping(c, true)</code> při každém stisku klávesy a <code>setTyping(c, false)</code>
+  po odeslání nebo smazání pole. <code>ChatPeer</code> pošle <code>active = true</code> nejvýš jednou za 3000 ms. <code>false</code> pošle hned, ale jen
+  když naposledy poslal <code>true</code>. Když aplikace 5000 ms nezavolá <code>setTyping(c, true)</code>, pošle <code>ChatPeer::tick</code> sám
+  <code>active = false</code>. Příjemce bez obnovení do 6000 ms ohlásí <code>typing_changed active = false</code>. „Píše“ se posílá jen otevřeným
+  relacím a kvůli němu se nevytáčí.</li>
+  <li><b>Hodiny:</b> <code>ChatPeer</code> dostává <code>PeerTime{steady_ms, wall_ms}</code>. <code>steady_ms</code> (<code>std::chrono::steady_clock</code>)
+  slouží pro všechny meze a časovače, <code>wall_ms</code> (<code>system_clock</code>) jen pro <code>received_at_ms</code>. <code>sent_at_ms</code>
+  a <code>changed_at</code> bere <code>ChatService</code> ze <code>system_clock</code>.</li>
+</ul>
+
+<h3>7.7 Chyby a meze</h3>
+<div class="scroll"><table>
+<tr><th>Situace</th><th>Reakce</th><th>Log</th></tr>
+<tr><td>délka rámce 0 nebo &gt; 16384</td><td><code>bye invalid</code>, konec</td><td><code>chat_frame_refused</code> <code>frame_length</code></td></tr>
+<tr><td>CBOR nejde přísně dekódovat</td><td><code>bye invalid</code></td><td><code>decode</code></td></tr>
+<tr><td>neznámý <code>type</code> (i <code>skip</code> ve v1)</td><td><code>bye invalid</code></td><td><code>unknown_type</code></td></tr>
+<tr><td>klíč chybí nebo přebývá, špatný typ, hodnota mimo mez, <code>protocol_versions</code> ne ostře vzestupně, <code>received = 0</code></td><td><code>bye invalid</code></td><td><code>field</code></td></tr>
+<tr><td>zakázaný znak v <code>text</code> nebo <code>note</code></td><td><code>bye invalid</code></td><td><code>text</code></td></tr>
+<tr><td><code>have</code> ne ostře vzestupně, nebo &gt; 64 položek</td><td><code>bye invalid</code></td><td><code>have_order</code></td></tr>
+<tr><td>konverzace není sdílená</td><td><code>bye invalid</code></td><td><code>not_member</code></td></tr>
+<tr><td><code>kind</code> nesedí s id</td><td><code>bye invalid</code></td><td><code>conversation_kind</code></td></tr>
+<tr><td>autor v <code>device</code> konverzaci není člen</td><td><code>bye invalid</code></td><td><code>origin</code></td></tr>
+<tr><td>autor v <code>self</code> není v seznamu příjemce</td><td>neuloží, <code>ack</code> s <code>have &lt; received</code>, relace běží</td><td>–</td></tr>
+<tr><td>první rámec není <code>hello</code> ani <code>bye</code></td><td><code>bye invalid</code></td><td><code>hello_missing</code></td></tr>
+<tr><td>druhé <code>hello</code></td><td><code>bye invalid</code></td><td><code>hello_repeated</code></td></tr>
+<tr><td><code>hello.device_id ≠ peerDeviceId()</code> (ozvěna)</td><td><code>bye invalid</code></td><td><code>hello_identity</code></td></tr>
+<tr><td>žádná společná verze</td><td><code>bye version_incompatible</code></td><td><code>version</code></td></tr>
+<tr><td>druhá úplná <code>sync</code> téže konverzace</td><td><code>bye invalid</code></td><td><code>sync_repeated</code></td></tr>
+<tr><td><code>sent_at_ms</code> klesá v proudu</td><td><code>bye invalid</code></td><td><code>time_order</code></td></tr>
+<tr><td>přes vědro rámců: 400 naráz, doplňuje se 100 za sekundu</td><td><code>bye limit</code></td><td><code>rate</code></td></tr>
+<tr><td>kvóta autora v konverzaci (128 proudů, 16 MiB textu, 65536 zpráv) nebo úložiště (256 MiB textu, 524288 zpráv)</td><td>neuloží, <code>bye storage</code>, událost <code>storage_failed</code></td><td><code>chat_store_failed</code> <code>quota</code></td></tr>
+<tr><td>duplicita (<code>seq ≤ have</code>), díra (<code>seq &gt; have + 1</code>)</td><td>neuloží, <code>ack</code> s aktuálním <code>have</code>, relace běží</td><td>–</td></tr>
+<tr><td>zápis selhal</td><td>vrátit z paměti, bez <code>ack</code>, <code>bye storage</code></td><td><code>chat_store_failed</code> <code>io</code></td></tr>
+<tr><td>nejstarší nezodpovězená zpráva &gt; 60 s</td><td><code>bye timeout</code></td><td><code>chat_session_closed</code> <code>timeout</code></td></tr>
+<tr><td>chat je vypnutý (příchozí relace)</td><td>místo <code>hello</code> pošle <code>bye disabled</code></td><td><code>chat_session_closed</code> <code>disabled</code></td></tr>
+<tr><td>příchozí relace nad <code>max_sessions</code> (16) nebo služba nestartovala</td><td><code>Device::rejectIncoming</code></td><td><code>chat_session_refused</code> <code>limit</code> / <code>not_started</code></td></tr>
+<tr><td>po <code>waitOpen</code> protějšek není v seznamu, nebo je to toto zařízení</td><td><code>bye invalid</code></td><td><code>not_member</code></td></tr>
+<tr><td>relace skončila bez <code>bye</code></td><td>konec</td><td><code>chat_session_closed</code> <code>network</code></td></tr>
+</table></div>
+<p><b>Prodleva dalšího odchozího pokusu k P</b> (počítá se jen z výsledku vlastního <code>connectTo</code>/<code>waitOpen</code> a z <code>bye</code>,
+ne z událostí zařízení):</p>
+<ul>
+  <li><code>NotFound</code>, <code>Io</code>, <code>Timeout</code>, chyba <code>waitOpen</code> nebo konec bez <code>bye</code>: 5 s, pak dvojnásobek až 300 s.</li>
+  <li><code>Busy</code>: 5 s, nezvyšuje se.</li>
+  <li><code>InvalidArgument</code> (relay odmítl, např. <code>not_allowed</code>): 60 min.</li>
+  <li><code>bye disabled</code>: 15 min.</li>
+  <li><code>bye storage</code> od protějšku: 5 min.</li>
+  <li><code>bye invalid</code>, <code>limit</code>, <code>version_incompatible</code>: 60 min.</li>
+  <li><code>idle</code>, <code>duplicate</code>, <code>shutdown</code> prodlevu nezakládají.</li>
+</ul>
+<p>Vše se vynuluje, když P přejde offline → online.</p>
+
+<h3>7.8 JSON tvar rámce (C API, Python, vektory)</h3>
+<p>Objekt se <b>stejnými klíči</b> jako CBOR. Byty jsou hex malými (<code>conversation_id</code>, <code>origin_device_id</code>, <code>stream</code>,
+<code>device_id</code>), čísla jsou JSON čísla (všechna ≤ 2⁵³−1, přesná v double), <code>bool</code> je <code>true/false</code>, text je řetězec,
+<code>have</code> je pole objektů. Příklad: <code>{"type":"ack","conversation_id":"ece7…83d1","origin_device_id":"1111…1111","stream":"a1a1a1a1a1a1a1a1","received":1,"have":1}</code>.</p>
+
+<h3>7.9 Zlaté vektory</h3>
+<p>Vyrábí je <code>tools/apssh/generate_chat_fixture.py</code> (celý text v kap. 10.3) referenčním kodekem <code>tools/apssh/apssh_cbor.py</code>
+do <code>tests/fixtures/apssh/chat-frames.json</code>. Spočítáno a ověřeno (<code>--check</code> prošel). <code>A = 0x11×32</code>, <code>B = 0x22×32</code>,
+proud A <code>a1×8</code>, proud B <code>b2×8</code>, <code>user_id = "u_0123456789abcdef0123456789abcdef"</code>. Hodnoty jsou hex celého rámce s 2 B délkou.
+Je jich <b>11</b>.</p>
+<div class="scroll"><table>
+<tr><th>Jméno</th><th>Obsah</th><th>Rámec (hex)</th></tr>
+<tr><td colspan="2"><code>selfConversationId(user_id)</code></td><td class="hex"><code>9ab3aee22e7fa26b97f10fbb242df8f6</code></td></tr>
+<tr><td colspan="2"><code>deviceConversationId(A, B) = (B, A)</code> = <code>C</code></td><td class="hex"><code>ece780e5c9a96ed861ed4e8f82a783d1</code></td></tr>
+<tr><td><code>hello_1</code></td><td>[1], A</td><td class="hex"><code>004ca364747970656568656c6c6f696465766963655f6964582011111111111111111111111111111111111111111111111111111111111111117170726f746f636f6c5f76657273696f6e738101</code></td></tr>
+<tr><td><code>hello_1_2</code></td><td>[1,2], A</td><td class="hex"><code>004da364747970656568656c6c6f696465766963655f6964582011111111111111111111111111111111111111111111111111111111111111117170726f746f636f6c5f76657273696f6e73820102</code></td></tr>
+<tr><td><code>sync_device</code></td><td>C, device, [{A, a1…, 3}], more false</td><td class="hex"><code>008da5646861766581a363736571036673747265616d48a1a1a1a1a1a1a1a1706f726967696e5f6465766963655f696458201111111111111111111111111111111111111111111111111111111111111111646b696e6466646576696365646d6f7265f464747970656473796e636f636f6e766572736174696f6e5f696450ece780e5c9a96ed861ed4e8f82a783d1</code></td></tr>
+<tr><td><code>sync_self_empty</code></td><td>self, [], more false</td><td class="hex"><code>0042a5646861766580646b696e646473656c66646d6f7265f464747970656473796e636f636f6e766572736174696f6e5f6964509ab3aee22e7fa26b97f10fbb242df8f6</code></td></tr>
+<tr><td><code>message_ahoj</code></td><td>C, A, a1…, 1, 1765700000000, „Ahoj“</td><td class="hex"><code>0095a7637365710164746578746441686f6a6474797065676d6573736167656673747265616d48a1a1a1a1a1a1a1a16a73656e745f61745f6d731b0000019b1bebd9006f636f6e766572736174696f6e5f696450ece780e5c9a96ed861ed4e8f82a783d1706f726967696e5f6465766963655f696458201111111111111111111111111111111111111111111111111111111111111111</code></td></tr>
+<tr><td><code>message_self_lines</code></td><td>self, B, b2…, 2, 1765700000001, „řádek 1\nřádek 2“</td><td class="hex"><code>00a4a76373657102647465787473c599c3a164656b20310ac599c3a164656b20326474797065676d6573736167656673747265616d48b2b2b2b2b2b2b2b26a73656e745f61745f6d731b0000019b1bebd9016f636f6e766572736174696f6e5f6964509ab3aee22e7fa26b97f10fbb242df8f6706f726967696e5f6465766963655f696458202222222222222222222222222222222222222222222222222222222222222222</code></td></tr>
+<tr><td><code>ack_1</code></td><td>C, A, a1…, received 1, have 1</td><td class="hex"><code>007ea664686176650164747970656361636b6673747265616d48a1a1a1a1a1a1a1a1687265636569766564016f636f6e766572736174696f6e5f696450ece780e5c9a96ed861ed4e8f82a783d1706f726967696e5f6465766963655f696458201111111111111111111111111111111111111111111111111111111111111111</code></td></tr>
+<tr><td><code>ack_gap</code></td><td>C, A, a1…, received 3, have 1</td><td class="hex"><code>007ea664686176650164747970656361636b6673747265616d48a1a1a1a1a1a1a1a1687265636569766564036f636f6e766572736174696f6e5f696450ece780e5c9a96ed861ed4e8f82a783d1706f726967696e5f6465766963655f696458201111111111111111111111111111111111111111111111111111111111111111</code></td></tr>
+<tr><td><code>presence_away</code></td><td>away, "", 1765700000</td><td class="hex"><code>0030a4646e6f74656064747970656870726573656e636565737461746564617761796a6368616e6765645f61741a693e71a0</code></td></tr>
+<tr><td><code>typing_on</code></td><td>C, true</td><td class="hex"><code>0036a3647479706566747970696e6766616374697665f56f636f6e766572736174696f6e5f696450ece780e5c9a96ed861ed4e8f82a783d1</code></td></tr>
+<tr><td><code>bye_idle</code></td><td>idle</td><td class="hex"><code>0016a264747970656362796566726561736f6e6469646c65</code></td></tr>
+</table></div>
+<p class="mute">Pořadí klíčů: deterministické CBOR řadí podle zakódovaného klíče, tedy nejdřív kratší klíče (<code>seq</code>, <code>have</code>, <code>text</code>, <code>type</code> …).
+<code>codec::encodeCbor</code> to dělá sám. Rámec zprávy s 8000 B textu má 8149 B, do okna se jich tedy vejde 32.</p>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="uloziste">
+<h2><span class="n">8</span>Úložiště historie (formát 1)</h2>
+<pre>&lt;profil&gt;/apssh.chat.lock                   zámek: složku má otevřenou jediná služba (i v jednom procesu), jinak Busy
+&lt;profil&gt;/apssh.chat/                       profil = Device::status().directory; jen pro uživatele (POSIX 0700)
+  key                                     32 náhodných bajtů (hlavní klíč chatu)
+  state                                   šifrovaný stav: proud, nastavení, konverzace, přečtení, co mají protějšky
+  &lt;conversation_id, 32 hex malými&gt;/
+     00000001.seg  00000002.seg …         šifrované segmenty
+&lt;profil&gt;/apssh.chat.broken-20261214T103000Z/   odložená poškozená složka (kap. 8.6); knihovna ji nikdy nemaže</pre>
+<h3>8.1 Kdy složka vzniká</h3>
+<ul>
+  <li>Složka <b>nevzniká</b>, dokud uživatel chat nezapne. <code>ChatService::open</code> bez složky nic nezakládá a nastavení jsou výchozí
+  (vypnuto, <code>devices</code>, <code>available</code>, poznámka prázdná).</li>
+  <li><code>setEnabled(true)</code> složku založí, pokud chybí: <code>create_directories</code>, klíč, stav s novým proudem. Selže-li to, vrátí
+  <code>Io</code> a chat zůstane vypnutý.</li>
+  <li><code>setEnabled(false)</code> na existující složce jen zapíše stav. Historie zůstane a dá se číst.</li>
+</ul>
+<h3>8.2 Klíče</h3>
+<ul>
+  <li><code>key</code> = <code>crypto::randomSecret(32)</code>, zapsaný <code>io::writePrivateFile</code> (0600 nebo ACL jen pro uživatele, atomicky).</li>
+  <li>Klíč konverzace = <code>HKDF-SHA256(salt prázdná, ikm = key, info = "apssh-chat-store/1" ‖ 0x00 ‖ conversation_id, 32)</code>.
+  Klíč stavu = <code>info = "apssh-chat-state/1"</code>. Volá se <code>crypto::hkdfSha256</code>.</li>
+  <li>Funkce jsou veřejné kvůli testu: <code>deriveConversationKey</code>, <code>deriveStateKey</code> (kap. 11.2). Vektor: <code>key = 00 01 … 1f</code>
+  dá pro <code>C</code> klíč <code>6271a0dd63b9e0f45a9a2dda92426fd7d75e00289aa021d3bdeb845f5c7f6ade</code> a klíč stavu
+  <code>b1c46415c4ed97d56d19d766435077c71f9a89ded681738716d43c8209ef4a4e</code>.</li>
+</ul>
+<h3>8.3 Segment</h3>
+<pre>soubor   = "APCH" ‖ 0x01 (format_version) ‖ number (4 B big-endian, = číslo v názvu) ‖ nonce (12 B, nové náhodné při každém zápisu)
+           ‖ AES-256-GCM(klíč konverzace, nonce, aad, otevřený text)      (šifra ‖ 16 B značka)
+aad      = "apssh-chat-segment/1" ‖ 0x00 ‖ conversation_id (16 B) ‖ number (4 B big-endian)
+otevřený = deterministické CBOR pole záznamů v pořadí zápisu:
+           [ { "record": "message", "origin_device_id": bstr 32, "stream": bstr 8, "seq": uint, "sent_at_ms": uint,
+               "received_at_ms": uint, "arrival": uint, "text": tstr }, … ]</pre>
+<ul>
+  <li><b>Mez segmentu přesně:</b> záznam jde do posledního segmentu, platí-li <code>počet + 1 ≤ 256</code> a zároveň
+  <code>součet_bajtů_textu + len(text) ≤ 1048576</code>. Jinak založí segment <code>number + 1</code> a jde tam. Jedna zpráva (≤ 8192 B) se do prázdného
+  segmentu vejde vždy. Plný segment se už nepřepisuje.</li>
+  <li>Zapisuje se celý segment přes <code>io::writePrivateFile</code> (atomicky: buď starý, nebo celý nový).</li>
+  <li>AAD váže segment na konverzaci a pořadí, takže ho nejde přesunout ani přečíslovat.</li>
+  <li><code>"record"</code> je tu kvůli budoucím druhům (<code>"skip"</code> v etapě 2). Formát 1 zná jen <code>"message"</code>.</li>
+</ul>
+<h3>8.4 Stav</h3>
+<pre>soubor = "APCS" ‖ 0x01 ‖ nonce (12 B) ‖ AES-256-GCM(klíč stavu, nonce, aad = "apssh-chat-state/1", CBOR)
+CBOR   = { "format_version": 1,
+           "stream": bstr 8,                                                    ; můj proud
+           "settings": { "enabled": bool, "visibility": "hidden" / "devices",
+                         "state": "available" / "away" / "busy", "note": tstr, "changed_at": uint },
+           "conversations": [ { "conversation_id": bstr 16, "kind": "self" / "device", "members": [* bstr 32] } ],
+           "read":  [ { "conversation_id": bstr 16, "arrival": uint } ],
+           "peers": [ { "device_id": bstr 32, "conversation_id": bstr 16,
+                        "have": [ * { "origin_device_id": bstr 32, "stream": bstr 8, "seq": uint } ] } ] }</pre>
+<ul>
+  <li><code>members</code>: u <code>device</code> obě zařízení seřazená, u <code>self</code> prázdné pole.</li>
+  <li>Stav se zapisuje <b>hned</b> při změně nastavení, při <code>markRead</code>, při výměně proudu a při založení konverzace.
+  Co mají protějšky (<code>peers</code>) se zapisuje nejvýš jednou za sekundu z vlákna plánovače a při <code>close()</code>.</li>
+  <li>Ztráta posledních změn <code>peers</code> nevadí: <code>peerHave</code> jen klesne, zprávy se pošlou znovu jako duplicity.
+  Ztráta <code>read</code> znamená jen znovu nepřečtené.</li>
+</ul>
+<h3>8.5 Pořadí zápisu a návrat (závazné)</h3>
+<p><b>Invariant: paměť nikdy netvrdí víc, než je na disku.</b> <code>have</code>, <code>haveAll</code>, <code>history</code>, <code>count</code>
+a <code>unread</code> vidí jen zapsané (committed) záznamy. Připravené záznamy vidí jen <code>append</code> téže dávky (pro <code>have + 1</code>).
+Mezi <code>append</code> a <code>commit</code> se nesmí pustit zámek služby.</p>
+<div class="grid2">
+<div class="card"><h4>Odeslání <code>ChatService::send(c, text)</code> (vše pod zámkem)</h4>
+<ol>
+<li>Zkontroluje: chat zapnutý, úložiště otevřené, <code>c</code> existuje a není archivovaná, text (7.5).</li>
+<li><code>seq = have(c, já, můj_proud) + 1</code>; <code>sent_at_ms = max(system_clock, sent_at_ms poslední zprávy mého proudu v c)</code>.</li>
+<li><code>store.append(zpráva)</code>, tedy připravit.</li>
+<li><code>store.commit()</code>. Při chybě se připravené záznamy zahodí, vrátí <code>Io</code>, nic se neposílá a žádná událost nevznikne.</li>
+<li>Při úspěchu: událost <code>MessageAdded{own}</code>, <code>storeChanged()</code> všem relacím, <code>wake()</code> plánovače.</li>
+</ol>
+Pád po zápisu a před návratem: zpráva je uložená a po restartu je v historii. <code>seq</code> nemá díru, protože se bere z <code>have</code>.</div>
+<div class="card"><h4>Příjem <code>ChatPeer::receive(bytes)</code> (pod zámkem)</h4>
+<ol>
+<li>Všechny rámce dávky: kontroly, <code>append</code> u nových zpráv.</li>
+<li><code>store.commit()</code> jednou na konci.</li>
+<li>Úspěch: <code>PeerStored</code> pro zapsané, zvednout <code>peerHave</code>, zařadit <code>ack</code>-y.</li>
+<li>Částečný úspěch (selhal segment <code>j</code>): zapsané jsou jen záznamy v segmentech před <code>j</code> a v těch, které se zapsaly.
+Ty platí (<code>PeerStored</code>, <code>ack</code> s jejich <code>have</code>). Ostatní se vrátí z paměti. Pak <code>PeerStorage</code>
+a <code>close(Storage)</code>.</li>
+</ol></div>
+</div>
+<p><b><code>commit()</code> uvnitř:</b> pro každou dotčenou konverzaci zapisuje dotčené segmenty <b>vzestupně podle čísla</b>. Starý poslední
+segment jde vždy před novým. Pád uprostřed tak na disku nechá předponu každého proudu bez děr. Vrací <code>CommitResult{committed, status}</code>,
+kde <code>committed</code> jsou zapsané záznamy v pořadí přípravy a vše ostatní je vrácené z paměti. Kvóty (na autora v konverzaci 128 proudů, 16 MiB, 65536 zpráv; celkem 256 MiB a 524288 zpráv)
+kontroluje už <code>append</code> (chyba <code>Busy "quota"</code>, nic se nepřipraví).</p>
+<h3>8.6 Otevření, poškození, odložení stranou</h3>
+<ul>
+  <li><code>ChatStore::open</code> načte klíč, stav a všechny segmenty do paměti (index pro řazení a <code>have</code>). Etapa 1 drží historii
+  v paměti, proto kvóty.</li>
+  <li><b>Fatální</b> (open selže, složka zůstane, chat je nedostupný a program to ohlásí):
+    <ul>
+      <li><code>Io</code> (práva, disk);</li>
+      <li><code>Unsupported</code>: <code>format_version &gt; 1</code> v klíči, stavu nebo segmentu (novější knihovna, data nesmíme poškodit).</li>
+    </ul></li>
+  <li><b>Odložení stranou</b> (<code>quarantine</code>). Spustí ho:
+    <ul>
+      <li><code>VerificationFailed</code> (značka AEAD nesedí);</li>
+      <li><code>Format</code> (hlavička, CBOR, chybějící číslo segmentu, nesouvislé <code>seq</code> proudu);</li>
+      <li><code>key</code> chybí, ale existuje <code>state</code> nebo segment;</li>
+      <li><code>state</code> chybí, ale existuje segment.</li>
+    </ul>
+  Postup:
+    <ol>
+      <li>Přejmenovat celou složku na <code>apssh.chat.broken-&lt;UTC YYYYMMDDTHHMMSSZ&gt;</code>; když jméno existuje, připojit <code>-2</code>, <code>-3</code>….</li>
+      <li>Založit novou složku: nový klíč, nový proud.</li>
+      <li>Nastavení převzít ze starého stavu, pokud šel přečíst, jinak výchozí (chat vypnutý).</li>
+      <li>Zapsat <code>chat_store_failed</code> s <code>quarantined = true</code> a do <code>OpenReport</code> dát co a proč. Služba z toho udělá
+      událost <code>StorageFailed{what, "quarantined: &lt;jméno složky&gt;"}</code>.</li>
+    </ol>
+  Selže-li přejmenování, je to <code>Io</code> (fatální). Historie se pak stáhne z ostatních zařízení.</li>
+  <li>Text chyb nese cestu souboru, nikdy obsah.</li>
+</ul>
+<h3>8.7 Proud a obnova (bod A)</h3>
+<ul>
+  <li>Nové úložiště (první zapnutí i odložení stranou) vylosuje nový proud (<code>crypto::randomBytes</code>, 8 B). Starý proud tohoto zařízení
+  v cizích úložištích dál existuje. Jeho zprávy se při synchronizaci normálně stáhnou zpět a zobrazí jako moje (<code>origin_device_id = já</code>).</li>
+  <li><b>Detekce obnovené staré kopie:</b> když <code>sync</code> nebo <code>ack</code> protějšku ukáže <code>peerHave(P, c, já, můj_proud) &gt; have(c, já, můj_proud)</code>,
+  moje kopie je starší než to, co jsem kdysi poslal. Služba okamžitě vylosuje nový proud (<code>rotateOwnStream</code>, stav se zapíše hned) a chybějící
+  zprávy starého proudu přijme od protějšku jako běžné.</li>
+  <li><b>Zbytkové riziko (vědomě přijaté):</b> někdo ručně vrátí starou zálohu <code>apssh.chat</code> a pošle zprávy dřív, než se potká
+  s protějškem, který má novější stav téhož proudu. Ty zprávy mají <code>seq</code>, které protějšky už znají s jiným textem, a tam se neobjeví.
+  Na odesílajícím zařízení zůstanou. Rada v dokumentaci: zálohu <code>apssh.chat</code> nevracet, smazat ji a nechat stáhnout.</li>
+</ul>
+<div class="say"><b>Co šifra v klidu chrání:</b> zkopírovanou nebo zálohovanou složku bez souboru <code>key</code>. Klíč leží v profilu se stejnou
+ochranou jako dnešní softwarové klíče zařízení. Proti programu pod stejným účtem nechrání (část E: malware s právy uživatele je mimo rozsah).
+Až přijde klíč v čipu, <code>key</code> se obalí dohodovým klíčem čipu a formát segmentů se nezmění.</div>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="bezpecnost">
+<h2><span class="n">9</span>Bezpečnost</h2>
+<div class="grid2">
+<div class="card"><h4>Kdo smí otevřít relaci <code>chat</code></h4>
+<ul>
+<li>Relay dovolí <code>connect</code> jen na zařízení v účtu volajícího; pro <code>chat</code> na libovolnou roli, i <code>client</code> (B1). Apssh obal ověří protějšek proti
+<b>podepsanému seznamu</b> (<code>peer_unknown</code>) a že je to očekávané zařízení (<code>peer_mismatch</code>).</li>
+<li><code>ChatService</code> po <code>waitOpen()</code> ověří <code>peerDeviceId()</code> v <code>Device::devices()</code> a ≠ já. <code>hello</code> navíc
+ověří <code>device_id</code> (ozvěna).</li>
+<li>Vypnutý chat: <code>bye disabled</code>, nic se neuloží. Nejvýš 16 relací chatu naráz.</li>
+</ul></div>
+<div class="card"><h4>Nepřátelský protějšek</h4>
+<ul>
+<li>I vlastní zařízení může být napadené nebo chybné. Každý rámec projde přísným dekodérem, přesnou sadou klíčů a mezemi (7.7).
+Porušení ukončí relaci, nic se „po dobrém“ neopravuje.</li>
+<li>Meze: rámec 16 KiB, text 8 KiB, poznámka 128 B, 64 položek <code>have</code> v rámci, 8192 položek <code>have</code> na konverzaci a relaci, vědro 400 / 100 za s,
+okno 256 KiB, kvóty na autora (128 proudů, 16 MiB, 65536 zpráv) a celkem (256 MiB, 524288 zpráv), 2 souběžné relace s jedním zařízením, fronta událostí 10 000.</li>
+<li>Autoři v Poznámkách jen z aktuálního seznamu. Odvolané zařízení nic nevnese ani přes třetí zařízení.</li>
+<li><code>sent_at_ms</code> a přítomnost jsou jen tvrzení k zobrazení.</li>
+</ul></div>
+<div class="card"><h4>Logy: nikdy obsah</h4>
+<ul>
+<li>Do logu jdou jen události katalogu (kap. 10.2): id zařízení, počty, výčty. <b>Nikdy</b> text zprávy, poznámka, jméno konverzace ani
+<code>conversation_id</code> (prozrazuje dvojici).</li>
+<li>Text chyb obsah nenese. Test hlídá, že <code>apssh.log</code> po odeslání „Ahoj“ řetězec „Ahoj“ neobsahuje.</li>
+</ul></div>
+<div class="card"><h4>Chat ≠ vzdálený přístup</h4>
+<ul>
+<li>Knihovna ani program <b>nikdy nespouští text zprávy</b> ani neotvírá odkaz. Příkazy jdou přes <code>apssh exec</code> s heslem účtu (B2).</li>
+</ul></div>
+<div class="card"><h4>Co vidí relay</h4>
+<ul>
+<li>Že mezi dvěma zařízeními účtu běží relace <code>chat</code>, kdy a kolik bajtů. Obsah a přítomnost nevidí. Při přímé cestě nevidí ani objem.</li>
+<li>Online/offline vlastních zařízení relay ukazuje vždy, „skrytý“ v etapě 1 skrývá jen stav chatu.</li>
+</ul></div>
+<div class="card"><h4>Odvolání</h4>
+<ul>
+<li>Odvolané zařízení obal neověří (<code>peer_unknown</code>). Jeho konverzace je archivovaná a jeho zprávy se dál nešíří.
+Svou kopii historie si odvolané zařízení nechá.</li>
+</ul></div>
+</div>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="soubory">
+<h2><span class="n">10</span>Změny soubor po souboru</h2>
+<p>Cesty jsou vůči <code>deps/ithaca-lib/</code>. <span class="new">NOVÝ</span> = nový soubor, <span class="chg">ZMĚNA</span> = úprava.
+Každý nový soubor začíná hlavičkou <code>@component</code> / <code>@purpose</code> / <code>@depends</code> (u C++ i <code>@thread</code>) jako sousední soubory.
+Po každém kroku musí projít <code>python tools/codemap.py --root . --lint --layers docs/layers.json</code>.</p>
+<div class="scroll"><table>
+<tr><th>Soubor</th><th></th><th>Co</th></tr>
+<tr><td><code>include/ithaca/apssh/chat/chat_frames.h</code>, <code>src/apssh/chat/chat_frames.cpp</code></td><td class="new">NOVÝ</td><td>konstanty, typy, rámce, kodek, <code>FrameReader</code>, id konverzací, kontrola textu (11.1)</td></tr>
+<tr><td><code>include/ithaca/apssh/chat/chat_store.h</code>, <code>src/apssh/chat/chat_store.cpp</code></td><td class="new">NOVÝ</td><td><code>ChatStore</code> (11.2, kap. 8)</td></tr>
+<tr><td><code>include/ithaca/apssh/chat/chat_peer.h</code>, <code>src/apssh/chat/chat_peer.cpp</code></td><td class="new">NOVÝ</td><td><code>ChatPeer</code>, automat jedné relace bez I/O (11.3, kap. 7)</td></tr>
+<tr><td><code>include/ithaca/apssh/chat/chat_service.h</code>, <code>src/apssh/chat/chat_service.cpp</code></td><td class="new">NOVÝ</td><td><code>ChatService</code> (11.4, kap. 15)</td></tr>
+<tr><td><code>include/ithaca/apssh/device/device.h</code>, <code>src/apssh/device/device.cpp</code>, <code>src/apssh/c_api/apssh_c_device.cpp</code></td><td class="chg">ZMĚNA</td><td><code>OperationFailed::target_device_id</code> (kap. 3.4); v <code>apssh_c.h</code> doplnit klíč do popisu události <code>operation_failed</code></td></tr>
+<tr><td><code>src/apssh/CMakeLists.txt</code></td><td class="chg">ZMĚNA</td><td>cíl <code>ithaca_apssh_chat</code> za blok <code>apssh_device</code>; <code>c_api/apssh_c_chat.cpp</code> a <code>ithaca::apssh_chat</code> do <code>ithaca_apssh_shared</code>; <code>ithaca::apssh_chat</code> do <code>PRIVATE</code> u <code>ithaca_apssh_local_ui</code> (10.1)</td></tr>
+<tr><td><code>docs/layers.json</code></td><td class="chg">ZMĚNA</td><td>nové <code>apssh_chat</code>, <code>apssh_chat-tests</code>; <code>apssh_chat</code> přidat do <code>apssh_c</code>, <code>apssh_local_ui</code>, <code>apssh_local_ui-tests</code>, <code>examples</code> (10.1)</td></tr>
+<tr><td><code>include/ithaca/apssh/apssh_c.h</code></td><td class="chg">ZMĚNA</td><td><code>typedef struct apssh_chat apssh_chat;</code>, část „Chat (od verze 1.5.0)“ (kap. 12), <code>APSSH_API_VERSION 10500</code></td></tr>
+<tr><td><code>src/apssh/c_api/apssh_c_chat.cpp</code></td><td class="new">NOVÝ</td><td>C API chatu podle vzoru <code>apssh_c_access.cpp</code> (<code>guardedCall</code>, <code>ObjectReader</code>, <code>giveJson</code>, <code>hexOf</code>); převod rámců z/do JSON (7.8)</td></tr>
+<tr><td><code>src/apssh/c_api/device_handles.h</code></td><td class="chg">ZMĚNA</td><td><code>struct apssh_chat { std::unique_ptr&lt;ithaca::apssh::chat::ChatService&gt; service; };</code></td></tr>
+<tr><td><code>tools/apssh/apssh_log_catalog.py</code>, <code>tools/apssh/generate.py</code></td><td class="chg">ZMĚNA</td><td>katalog (10.2) a vzorové hodnoty nových polí v <code>log_samples</code>; pak regenerace</td></tr>
+<tr><td><code>tools/apssh/generate_chat_fixture.py</code>, <code>tests/fixtures/apssh/chat-frames.json</code></td><td class="new">NOVÝ</td><td>generátor vektorů (10.3) a jeho výstup</td></tr>
+<tr><td><code>tests/apssh/chat/test_chat_frames.cpp</code>, <code>test_chat_store.cpp</code>, <code>test_chat_peer.cpp</code>, <code>test_chat_service.cpp</code></td><td class="new">NOVÝ</td><td>doctest (kap. 16)</td></tr>
+<tr><td><code>tests/apssh/CMakeLists.txt</code></td><td class="chg">ZMĚNA</td><td>za ř. 34 (<code>_apssh_tests(device …)</code>): <code>_apssh_tests(chat ithaca::apssh_chat ithaca::apssh_device ithaca::apssh_profile ithaca::apssh_control ${_apssh_all})</code></td></tr>
+<tr><td><code>tests/apssh/c_api/test_apssh_c.cpp</code></td><td class="chg">ZMĚNA</td><td>pomocné funkce chatu a verze 10500</td></tr>
+<tr><td><code>python/apssh/chat.py</code></td><td class="new">NOVÝ</td><td><code>ChatService</code>, háčky, <code>run_chat</code>, pomocné funkce (kap. 13)</td></tr>
+<tr><td><code>python/apssh/__init__.py</code></td><td class="chg">ZMĚNA</td><td><code>ChatService</code>, <code>run_chat</code> do <code>__all__</code> a líného <code>__getattr__</code></td></tr>
+<tr><td><code>python/apssh/_native.py</code></td><td class="chg">ZMĚNA</td><td><code>BYTES_KEYS</code> += <code>"conversation_id", "origin_device_id", "stream", "members", "delivered_to"</code></td></tr>
+<tr><td><code>python/tests/apssh_api/test_chat.py</code></td><td class="new">NOVÝ</td><td>toky proti <code>device_relay</code> (16.3)</td></tr>
+<tr><td><code>examples/apssh/main.cpp</code>, <code>examples/apssh/CMakeLists.txt</code></td><td class="chg">ZMĚNA</td><td>příkazy a <code>listen</code> (kap. 14), české texty, link <code>ithaca::apssh_chat</code></td></tr>
+<tr><td><code>src/apssh/local_ui/local_service.cpp</code>, <code>include/ithaca/apssh/local_ui/local_service.h</code></td><td class="chg">ZMĚNA</td><td>krok 1c (14.4)</td></tr>
+<tr><td><code>docs/protocols/apssh-chat.md</code>, <code>docs/api/apssh_chat.md</code></td><td class="new">NOVÝ</td><td>závazný formát, stránka komponenty</td></tr>
+<tr><td><code>docs/api/apssh_c.md</code>, <code>docs/api/apssh_python.md</code>, <code>docs/api/apssh_device.md</code>, <code>docs/apssh/design.md</code> (A11)</td><td class="chg">ZMĚNA</td><td>dokumentace</td></tr>
+</table></div>
+
+<h3>10.1 CMake, testovací makro a vrstvy</h3>
+<pre># src/apssh/CMakeLists.txt – za blok "apssh_device (L6): fasada"
+    # --- apssh_chat (L6): chat nad fasadou zarizeni ----------------------------------------------
+    add_library(ithaca_apssh_chat STATIC
+        chat/chat_frames.cpp
+        chat/chat_store.cpp
+        chat/chat_peer.cpp
+        chat/chat_service.cpp)
+    add_library(ithaca::apssh_chat ALIAS ithaca_apssh_chat)
+    ithaca_target_defaults(ithaca_apssh_chat)
+    target_compile_features(ithaca_apssh_chat PUBLIC cxx_std_20)
+    target_link_libraries(ithaca_apssh_chat
+        PUBLIC  ithaca::core ithaca::crypto ithaca::apssh_secure ithaca::apssh_control ithaca::apssh_device
+        PRIVATE ithaca::apssh_codec ithaca::apssh_events ithaca::io)</pre>
+<p>Testovací makro v <code>tests/apssh/CMakeLists.txt</code> (ř. 8–19, beze změny):</p>
+<pre>set(_apssh_all ithaca::apssh_identity ithaca::apssh_secure ithaca::apssh_events ithaca::apssh_codec ithaca::crypto ithaca::io)
+function(_apssh_tests layer)   # každý tests/apssh/&lt;layer&gt;/test_*.cpp = jeden test test_apssh_&lt;layer&gt;_&lt;jméno&gt;
+    ...                        # s knihovnami ${ARGN} a definicí APSSH_TEST_FIXTURE_DIR = tests/fixtures/apssh
+endfunction()</pre>
+<pre>// docs/layers.json – nové položky (za "apssh_device")
+  "apssh_chat":       ["core", "log", "util", "io", "crypto", "net", "apssh_codec", "apssh_events", "apssh_secure", "apssh_identity", "apssh_control", "apssh_transport", "apssh_connection", "apssh_profile", "apssh_device"],
+  "apssh_chat-tests": ["apssh_chat", "apssh_device", "apssh_profile", "core", "log", "util", "io", "crypto", "net", "apssh_codec", "apssh_events", "apssh_secure", "apssh_identity", "apssh_control", "apssh_transport", "apssh_connection", "testkit", "io-tests", "apssh-tests"],
+// a do seznamů "apssh_local_ui", "apssh_c", "apssh_local_ui-tests" a "examples" přidat "apssh_chat".
+// Přesný tvar ostatních položek opsat ze souboru; codemap lint ohlásí každou chybějící závislost.</pre>
+
+<h3>10.2 Katalog logu</h3>
+<p>Jak to funguje (ověřeno): <code>tools/apssh/apssh_log_catalog.py</code> je seznam <code>SECTIONS</code> s řádky
+<code>(událost, úroveň, kanál, [(pole, typ)], kdy)</code>. Typy polí jsou <code>text</code>, <code>integer</code>, <code>boolean</code>, <code>id32</code>
+(v logu hex velkými) a <code>enum:&lt;jméno&gt;</code>. <code>generate.py</code> v <code>build_log</code> (ř. 951) vyrobí pro každou událost
+<b>příklad</b> do <code>tests/fixtures/apssh/log-events.json</code> (<code>"examples"</code>: kanál, úroveň, zpráva). Hodnotu výčtu vezme
+z <code>LOG_ENUM_SAMPLES</code>, jinak první hodnotu výčtu. Hodnotu ostatních polí vezme <b>podle jména pole</b> ze slovníku v <code>log_samples</code>
+(ř. 909). Chybějící jméno spadne na <code>KeyError</code>. Test v C++ čte příklad přes <code>apssh_test::goldenEvent(log_events, "jméno")</code>
+(<code>tests/apssh/support/apssh_test_util.h</code>).</p>
+<pre># tools/apssh/apssh_log_catalog.py
+CHANNELS = [..., "apssh.relay", "apssh.audit", "apssh.chat"]          # přidat na konec
+# do slovníku ENUMS:
+    "chat_direction": ["incoming", "outgoing"],
+    "chat_close_reason": ["idle", "shutdown", "disabled", "duplicate", "invalid", "version_incompatible",
+                          "limit", "timeout", "storage", "network"],
+    "chat_refusal": ["frame_length", "decode", "unknown_type", "field", "text", "have_order", "not_member",
+                     "conversation_kind", "origin", "hello_missing", "hello_repeated", "hello_identity", "version",
+                     "sync_repeated", "time_order", "rate"],
+    "chat_session_refusal": ["limit", "not_started"],
+    "chat_store_part": ["key", "state", "segment"],
+    "chat_store_failure": ["io", "format", "verification", "unsupported", "quota"],
+# nový oddíl NA KONEC SECTIONS (čísla EventId dřívějších událostí se nesmí posunout):
+    ("Chat (L6, aplikace chat)", "Klient. Text zpráv, poznámka ke stavu ani id konverzace se nelogují.", [
+        ("chat_session_opened", "INFO", "apssh.chat",
+         [("peer_device_id", "id32"), ("direction", "enum:chat_direction"), ("protocol_version", "integer")],
+         "relace chatu prošla výměnou `hello`"),
+        ("chat_session_closed", "INFO", "apssh.chat",
+         [("peer_device_id", "id32"), ("reason", "enum:chat_close_reason"), ("by_peer", "boolean"),
+          ("messages_sent", "integer"), ("messages_received", "integer")],
+         "relace chatu skončila; `by_peer` = důvod poslal protějšek"),
+        ("chat_session_refused", "INFO", "apssh.chat",
+         [("peer_device_id", "id32"), ("reason", "enum:chat_session_refusal")],
+         "příchozí relace odmítnuta bez otevření (`peer_device_id` od relay, neověřeno)"),
+        ("chat_frame_refused", "WARNING", "apssh.chat",
+         [("peer_device_id", "id32"), ("reason", "enum:chat_refusal")],
+         "protějšek poslal rámec mimo protokol; relace končí"),
+        ("chat_store_failed", "ERROR", "apssh.chat",
+         [("part", "enum:chat_store_part"), ("reason", "enum:chat_store_failure"), ("quarantined", "boolean")],
+         "čtení nebo zápis úložiště chatu selhal; `quarantined` = složka odložena stranou"),
+    ]),
+
+# tools/apssh/generate.py, slovník v log_samples (ř. ~909-927) – přidat hodnoty nových polí:
+        "by_peer": False, "messages_sent": 3, "messages_received": 2, "quarantined": False,
+# (peer_device_id a protocol_version už ve slovníku jsou; "direction" a "part" jsou výčty – vezme se první hodnota)</pre>
+<p>Pak spustit <code>python tools/apssh/generate.py</code> (přepíše <code>log-events.json</code> a tabulky v <code>docs/protocols/apssh-log-events.md</code>)
+a <code>python tools/apssh/generate_event_catalog.py</code> (přepíše <code>include/ithaca/apssh/events/event_id.h</code> a
+<code>src/apssh/events/event_catalog_table.inc</code>). Ověřit <code>--check</code> u obou a ctest <code>test_apssh_events_*</code>.
+Jména v C++ vyrobí generátor v CamelCase: <code>EventId::ChatSessionOpened</code>, … Zápis:</p>
+<pre>if (log::Logger* logger = device.logger()) {          // Device::logger() smí být nullptr
+    (void)events::writeEvent(*logger, events::EventId::ChatSessionOpened,
+                             {events::Field::bytes(peer_device_id), events::Field::text("outgoing"), events::Field::integer(1)});
+}</pre>
+
+<h3>10.3 Generátor vektorů <code>tools/apssh/generate_chat_fixture.py</code></h3>
+<p>Schéma výstupu <code>chat-frames.json</code>: <code>{"format":1, "ids":{user_id, device_a, device_b, stream_a, stream_b, self_conversation_id,
+device_conversation_id}, "keys":{master, conversation_key, state_key}, "frames":[{name, json, frame}], "refusals":[{name, body, reason}]}</code>.
+<code>frame</code> je hex rámce s délkou, <code>body</code> je hex těla bez délky, <code>reason</code> je text chyby <code>decodeFrame</code>. Soubor
+byl spuštěn a <code>--check</code> prošel. Zapsat ho přesně takto:</p>
+<pre>"""Zlate vektory chatu apssh: tests/fixtures/apssh/chat-frames.json.
+
+@component tools
+@purpose Vyrobi (nebo s --check overi) zlate vektory relace `chat`: id konverzaci, klice uloziste a ramce v1 i odmitnuta tela, referencnim kodekem apssh_cbor.
+@depends -
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import apssh_cbor  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+FIXTURE = ROOT / "tests" / "fixtures" / "apssh" / "chat-frames.json"
+
+A = bytes([0x11]) * 32
+B = bytes([0x22]) * 32
+STREAM_A = bytes([0xA1]) * 8
+STREAM_B = bytes([0xB2]) * 8
+USER_ID = "u_0123456789abcdef0123456789abcdef"
+MASTER = bytes(range(32))
+
+
+def self_conversation_id(user_id):
+    return hashlib.sha256(b"apssh-chat-self/1\x00" + user_id.encode("ascii")).digest()[:16]
+
+
+def device_conversation_id(a, b):
+    low, high = sorted([a, b])
+    return hashlib.sha256(b"apssh-chat-device/1\x00" + low + high).digest()[:16]
+
+
+def hkdf_sha256(ikm, info, length=32):
+    prk = hmac.new(b"\x00" * 32, ikm, hashlib.sha256).digest()   # prazdna sul = 32 nul (RFC 5869)
+    out, block, counter = b"", b"", 1
+    while len(out) &lt; length:
+        block = hmac.new(prk, block + info + bytes([counter]), hashlib.sha256).digest()
+        out += block
+        counter += 1
+    return out[:length]
+
+
+def hexed(value):
+    if isinstance(value, bytes):
+        return value.hex()
+    if isinstance(value, dict):
+        return {key: hexed(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [hexed(item) for item in value]
+    return value
+
+
+def build():
+    own = self_conversation_id(USER_ID)
+    pair = device_conversation_id(A, B)
+    message = {"type": "message", "conversation_id": pair, "origin_device_id": A, "stream": STREAM_A, "seq": 1,
+               "sent_at_ms": 1765700000000, "text": "Ahoj"}
+    frames = [
+        ("hello_1", {"type": "hello", "protocol_versions": [1], "device_id": A}),
+        ("hello_1_2", {"type": "hello", "protocol_versions": [1, 2], "device_id": A}),
+        ("sync_device", {"type": "sync", "conversation_id": pair, "kind": "device",
+                         "have": [{"origin_device_id": A, "stream": STREAM_A, "seq": 3}], "more": False}),
+        ("sync_self_empty", {"type": "sync", "conversation_id": own, "kind": "self", "have": [], "more": False}),
+        ("message_ahoj", message),
+        ("message_self_lines", {"type": "message", "conversation_id": own, "origin_device_id": B, "stream": STREAM_B,
+                                "seq": 2, "sent_at_ms": 1765700000001, "text": "řádek 1\nřádek 2"}),
+        ("ack_1", {"type": "ack", "conversation_id": pair, "origin_device_id": A, "stream": STREAM_A,
+                   "received": 1, "have": 1}),
+        ("ack_gap", {"type": "ack", "conversation_id": pair, "origin_device_id": A, "stream": STREAM_A,
+                     "received": 3, "have": 1}),
+        ("presence_away", {"type": "presence", "state": "away", "note": "", "changed_at": 1765700000}),
+        ("typing_on", {"type": "typing", "conversation_id": pair, "active": True}),
+        ("bye_idle", {"type": "bye", "reason": "idle"}),
+    ]
+    refusals = [
+        ("extra_key", dict(message, command="ls"), "field"),
+        ("missing_key", {key: item for key, item in message.items() if key != "stream"}, "field"),
+        ("text_empty", dict(message, text=""), "field"),
+        ("text_too_long", dict(message, text="a" * 8193), "field"),
+        ("text_control", dict(message, text="a\x01b"), "text"),
+        ("seq_zero", dict(message, seq=0), "field"),
+        ("seq_too_big", dict(message, seq=2 ** 53), "field"),
+        ("stream_short", dict(message, stream=bytes(7)), "field"),
+        ("versions_descending", {"type": "hello", "protocol_versions": [2, 1], "device_id": A}, "field"),
+        ("versions_empty", {"type": "hello", "protocol_versions": [], "device_id": A}, "field"),
+        ("have_unsorted", {"type": "sync", "conversation_id": pair, "kind": "device", "more": False,
+                           "have": [{"origin_device_id": B, "stream": STREAM_B, "seq": 1},
+                                    {"origin_device_id": A, "stream": STREAM_A, "seq": 1}]}, "have_order"),
+        ("have_duplicate", {"type": "sync", "conversation_id": pair, "kind": "device", "more": False,
+                            "have": [{"origin_device_id": A, "stream": STREAM_A, "seq": 1},
+                                     {"origin_device_id": A, "stream": STREAM_A, "seq": 2}]}, "have_order"),
+        ("kind_contact", {"type": "sync", "conversation_id": pair, "kind": "contact", "have": [], "more": False}, "field"),
+        ("ack_received_zero", {"type": "ack", "conversation_id": pair, "origin_device_id": A, "stream": STREAM_A,
+                               "received": 0, "have": 0}, "field"),
+        ("type_skip", {"type": "skip", "conversation_id": pair}, "unknown_type"),
+        ("bye_later", {"type": "bye", "reason": "later"}, "field"),
+        ("note_newline", {"type": "presence", "state": "away", "note": "a\nb", "changed_at": 1}, "text"),
+    ]
+    return {
+        "format": 1,
+        "ids": {"user_id": USER_ID, "device_a": A.hex(), "device_b": B.hex(), "stream_a": STREAM_A.hex(),
+                "stream_b": STREAM_B.hex(), "self_conversation_id": own.hex(), "device_conversation_id": pair.hex()},
+        "keys": {"master": MASTER.hex(),
+                 "conversation_key": hkdf_sha256(MASTER, b"apssh-chat-store/1\x00" + pair).hex(),
+                 "state_key": hkdf_sha256(MASTER, b"apssh-chat-state/1").hex()},
+        "frames": [{"name": name, "json": hexed(frame),
+                    "frame": (lambda body: (len(body).to_bytes(2, "big") + body).hex())(apssh_cbor.encode(frame))}
+                   for name, frame in frames],
+        "refusals": [{"name": name, "body": apssh_cbor.encode(frame).hex(), "reason": reason}
+                     for name, frame, reason in refusals],
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="jen porovnat se souborem")
+    parser.add_argument("--output", default=str(FIXTURE))
+    arguments = parser.parse_args()
+    text = json.dumps(build(), indent=1, ensure_ascii=False) + "\n"
+    path = pathlib.Path(arguments.output)
+    if arguments.check:
+        if not path.exists() or path.read_text(encoding="utf-8") != text:
+            print("chat-frames.json is out of date: run tools/apssh/generate_chat_fixture.py", file=sys.stderr)
+            return 1
+        return 0
+    path.write_text(text, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())</pre>
+<p>Test v C++ čte soubor <code>apssh_test::loadFixture("chat-frames.json")</code> a hex <code>apssh_test::hexBytes</code> / <code>hexArray&lt;N&gt;</code>
+(<code>#include "../support/apssh_test_util.h"</code>, typ <code>ithaca::io::Json</code>).</p>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="cpp">
+<h2><span class="n">11</span>C++ API: přesné podpisy</h2>
+<p>Jmenný prostor <code>ithaca::apssh::chat</code>. Chyby se vracejí hodnotou (<code>Result&lt;T&gt;</code>, <code>Status</code>,
+<code>makeError(ErrorCode::…, "anglický text")</code>), bez výjimek. Komentáře v hlavičkách česky bez diakritiky, jako v sousedních souborech.</p>
+
+<h3>11.1 <code>include/ithaca/apssh/chat/chat_frames.h</code></h3>
+<pre>// @component apssh_chat
+// @purpose   Ramce relace aplikace `chat` (verze 1): typy, meze, prisny kodek deterministickeho CBOR, ramovani delkou, id konverzaci a kontrola textu.
+// @depends   core, crypto, apssh_codec, apssh_secure
+// @thread    any
+#pragma once
+
+#include &lt;ithaca/apssh/secure/types.h&gt;
+#include &lt;ithaca/core/result.h&gt;
+
+#include &lt;array&gt;
+#include &lt;compare&gt;
+#include &lt;cstdint&gt;
+#include &lt;optional&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;variant&gt;
+#include &lt;vector&gt;
+
+namespace ithaca::apssh::chat {
+
+using ByteView       = std::span&lt;const uint8_t&gt;;
+using ConversationId = std::array&lt;uint8_t, 16&gt;;
+using StreamId       = std::array&lt;uint8_t, 8&gt;;
+using DeviceId       = secure::DeviceId;                      // std::array&lt;uint8_t, 32&gt;
+
+inline constexpr const char* kApplication      = "chat";
+inline constexpr uint16_t    kProtocolVersion  = 1;
+inline constexpr size_t      kMaxFrameBytes    = 16384;     // telo ramce bez 2 B delky
+inline constexpr size_t      kMaxTextBytes     = 8192;
+inline constexpr size_t      kMaxNoteBytes     = 128;
+inline constexpr size_t      kMaxHaveEntries   = 64;        // v jednom ramci sync
+inline constexpr size_t      kMaxVersions      = 8;
+inline constexpr uint64_t    kMaxSeq           = 9007199254740991ull;   // 2^53 - 1
+inline constexpr uint64_t    kMaxTimeMs        = 253402300799999ull;
+inline constexpr uint64_t    kMaxTimeSeconds   = 253402300799ull;
+
+enum class ConversationKind : uint8_t { Self, Device };
+enum class PresenceState    : uint8_t { Available, Away, Busy };
+enum class ByeReason        : uint8_t { Idle, Shutdown, Disabled, Duplicate, Invalid, VersionIncompatible, Limit, Timeout, Storage };
+enum class Refusal          : uint8_t { FrameLength, Decode, UnknownType, Field, Text, HaveOrder, NotMember, ConversationKind,
+                                        Origin, HelloMissing, HelloRepeated, HelloIdentity, Version, SyncRepeated, TimeOrder, Rate };
+
+// Jmena na drate / v logu ("self", "available", "idle", "frame_length", ...). Vlakno: libovolne, RT-SAFE.
+const char* conversationKindName(ConversationKind kind) noexcept;
+const char* presenceStateName(PresenceState state) noexcept;
+const char* byeReasonName(ByeReason reason) noexcept;
+const char* refusalName(Refusal refusal) noexcept;
+std::optional&lt;ConversationKind&gt; parseConversationKind(std::string_view name) noexcept;
+std::optional&lt;PresenceState&gt;    parsePresenceState(std::string_view name) noexcept;
+std::optional&lt;ByeReason&gt;        parseByeReason(std::string_view name) noexcept;
+
+// Polozka `have`; usporadani (origin_device_id, stream) bajtove.
+struct StreamSeq {
+    DeviceId origin_device_id{};
+    StreamId stream{};
+    uint64_t seq = 0;
+    bool operator==(const StreamSeq&amp;) const = default;
+};
+
+struct HelloFrame    { std::vector&lt;uint16_t&gt; protocol_versions{kProtocolVersion}; DeviceId device_id{}; };
+struct SyncFrame     { ConversationId conversation_id{}; ConversationKind kind = ConversationKind::Self; std::vector&lt;StreamSeq&gt; have; bool more = false; };
+struct MessageFrame  { ConversationId conversation_id{}; DeviceId origin_device_id{}; StreamId stream{}; uint64_t seq = 0;
+                       uint64_t sent_at_ms = 0; std::string text; };
+struct AckFrame      { ConversationId conversation_id{}; DeviceId origin_device_id{}; StreamId stream{}; uint64_t received = 0; uint64_t have = 0; };
+struct PresenceFrame { PresenceState state = PresenceState::Available; std::string note; uint64_t changed_at = 0; };
+struct TypingFrame   { ConversationId conversation_id{}; bool active = false; };
+struct ByeFrame      { ByeReason reason = ByeReason::Shutdown; };
+using Frame = std::variant&lt;HelloFrame, SyncFrame, MessageFrame, AckFrame, PresenceFrame, TypingFrame, ByeFrame&gt;;
+
+const char* frameTypeName(const Frame&amp; frame) noexcept;   // "hello", "sync", ...
+
+// Telo ramce (bez delky). Kontroluje tytez meze jako decodeFrame:
+// encodeFrame(f).ok() &lt;=&gt; decodeFrame(encodeFrame(f).value()) vrati f. Chyba: InvalidArgument, text = refusalName.
+Result&lt;std::vector&lt;uint8_t&gt;&gt; encodeFrame(const Frame&amp; frame);
+// Prisne dekodovani tela (7.1, 7.2, 7.5). Chyba: Format, text chyby = presne refusalName ("decode", "field", ...).
+// Nekontroluje clenstvi, autora, hello_identity, sync_repeated, time_order ani rate - to dela ChatPeer.
+Result&lt;Frame&gt; decodeFrame(ByteView body);
+// 2 B big-endian delka + telo. Predpoklad: 1 &lt;= body.size() &lt;= kMaxFrameBytes.
+std::vector&lt;uint8_t&gt; withLength(ByteView body);
+
+// Sklada ramce z proudu bajtu. Vlakno: jedno.
+class FrameReader {
+public:
+    // Prida bajty. Chyba Format "frame_length" (delka 0 nebo &gt; kMaxFrameBytes); pak uz vraci jen tuto chybu.
+    Status feed(ByteView data);
+    // Dalsi cele telo, nebo nullopt.
+    std::optional&lt;std::vector&lt;uint8_t&gt;&gt; next();
+private:
+    std::vector&lt;uint8_t&gt; buffer_;
+    size_t               offset_ = 0;
+    bool                 failed_ = false;
+};
+
+// Id konverzaci (6.1). Chyba: InvalidArgument (user_id neni "u_" + 32 hex malymi), Internal (crypto::sha256 vraci Result).
+Result&lt;ConversationId&gt; selfConversationId(std::string_view user_id);
+Result&lt;ConversationId&gt; deviceConversationId(const DeviceId&amp; a, const DeviceId&amp; b);   // poradi a, b nehraje roli
+
+// Znaky (7.5). Predpoklad: platne UTF-8. note = true: zakazane vsechny C0 vcetne \t \n \r.
+bool        isAllowedText(std::string_view utf8, bool note) noexcept;
+std::string normalizeNewlines(std::string_view text);   // "\r\n" a samotne "\r" -&gt; "\n"
+
+}  // namespace ithaca::apssh::chat</pre>
+
+<h3>11.2 <code>include/ithaca/apssh/chat/chat_store.h</code></h3>
+<pre>// @component apssh_chat
+// @purpose   Uloziste chatu: sifrovane segmenty historie a stav ve slozce profilu (nebo jen v pameti), souvisle rady proudu, dvoufazovy zapis, razeni, precteni, odlozeni poskozene slozky.
+// @depends   core, crypto, io, util, apssh_codec, apssh_secure
+// @thread    worker
+//
+// Neni vlaknove bezpecne: ChatService ho vola jen pod svym zamkem. append() pripravi, commit() zapise;
+// mezi nimi se nesmi pustit zamek. Format: docs/protocols/apssh-chat.md.
+#pragma once
+
+#include &lt;ithaca/apssh/chat/chat_frames.h&gt;
+#include &lt;ithaca/crypto/secret_bytes.h&gt;
+
+#include &lt;memory&gt;
+#include &lt;optional&gt;
+
+namespace ithaca::apssh::chat {
+
+inline constexpr const char* kStoreFolder         = "apssh.chat";
+inline constexpr const char* kStoreLockSuffix     = ".lock";          // apssh.chat.lock
+inline constexpr size_t      kSegmentRecords      = 64;
+inline constexpr size_t      kSegmentTextBytes    = 65536;
+inline constexpr size_t      kMaxStreamsPerAuthor = 128;              // v jedne konverzaci
+inline constexpr uint64_t    kAuthorTextQuota     = 16ull &lt;&lt; 20;     // bajty textu autora v konverzaci
+inline constexpr uint64_t    kAuthorRecordQuota   = 65536;            // zprav autora v konverzaci
+inline constexpr uint64_t    kStoreQuota          = 256ull &lt;&lt; 20;    // bajty textu celkem
+inline constexpr uint64_t    kStoreRecordQuota    = 524288;           // zprav celkem
+inline constexpr size_t      kMaxPeerEntries      = 262144;           // zaznamu "co ma protejsek"
+// ChatStore::deleteConversation(id): smaze mistni kopii a uvolni kvoty (NotFound, Io, Busy)
+
+struct StoredMessage {
+    ConversationId conversation_id{};
+    DeviceId       origin_device_id{};
+    StreamId       stream{};
+    uint64_t       seq = 0;
+    uint64_t       sent_at_ms = 0;
+    uint64_t       received_at_ms = 0;
+    uint64_t       arrival = 0;          // prideli append()
+    std::string    text;
+};
+
+// Poloha v historii (stejna na vsech zarizenich).
+struct MessagePosition {
+    uint64_t sent_at_ms = 0;
+    DeviceId origin_device_id{};
+    StreamId stream{};
+    uint64_t seq = 0;
+    auto operator&lt;=&gt;(const MessagePosition&amp;) const = default;
+};
+MessagePosition positionOf(const StoredMessage&amp; message) noexcept;
+
+struct ConversationMeta {
+    ConversationId        conversation_id{};
+    ConversationKind      kind = ConversationKind::Self;
+    std::vector&lt;DeviceId&gt; members;       // device: obe zarizeni serazena; self: prazdne
+};
+
+struct StoredSettings {
+    bool          enabled = false;
+    bool          hidden = false;        // false = "devices", true = "hidden"
+    PresenceState state = PresenceState::Available;
+    std::string   note;
+    uint64_t      changed_at = 0;        // s
+};
+
+struct CommitResult {
+    std::vector&lt;StoredMessage&gt; committed;   // trvale zapsane, v poradi pripravy
+    Status                     status;      // chyba = zbytek byl vracen z pameti
+};
+
+struct OpenReport {
+    bool        quarantined = false;
+    std::string quarantined_to;          // jmeno odlozene slozky
+    std::string part;                    // "key" | "state" | "segment"
+    std::string reason;                  // "format" | "verification"
+    std::string detail;                  // anglicky, s cestou souboru, bez obsahu
+};
+
+// Klice (8.2), verejne kvuli testu. Chyba: Internal.
+Result&lt;crypto::SecretBytes&gt; deriveConversationKey(ByteView master, const ConversationId&amp; id);
+Result&lt;crypto::SecretBytes&gt; deriveStateKey(ByteView master);
+
+class ChatStore {
+public:
+    struct Options {
+        std::string directory;           // slozka apssh.chat
+        bool        create = false;      // chybi-li slozka: true = zalozit, false = NotFound
+        bool        memory = false;      // JEN TESTY: nic na disk, directory se ignoruje
+    };
+    static bool exists(const std::string&amp; directory);
+    // Chyby: NotFound (neni a create=false), Io (vcetne neuspesneho prejmenovani), Unsupported. Poskozeni = odlozeni (report()).
+    static Result&lt;std::unique_ptr&lt;ChatStore&gt;&gt; open(const Options&amp; options);
+    ~ChatStore();
+    ChatStore(const ChatStore&amp;) = delete;
+    ChatStore&amp; operator=(const ChatStore&amp;) = delete;
+
+    const OpenReport&amp; report() const noexcept;
+
+    // ---- proud ----
+    StreamId ownStream() const noexcept;
+    Status   rotateOwnStream();                                   // novy nahodny proud, stav zapise hned
+
+    // ---- konverzace ----
+    Status                          ensureConversation(const ConversationMeta&amp; meta);   // zapise stav, je-li nova
+    std::vector&lt;ConversationMeta&gt;   conversations() const;
+    std::optional&lt;ConversationMeta&gt; conversation(const ConversationId&amp; id) const;
+
+    // ---- zpravy (jen zapsane, krome append v teze davce) ----
+    uint64_t               have(const ConversationId&amp; id, const DeviceId&amp; origin, const StreamId&amp; stream) const;
+    std::vector&lt;StreamSeq&gt; haveAll(const ConversationId&amp; id) const;          // serazene, jen seq &gt; 0
+    // Pripravi zpravu (vyplni arrival). true = nova, false = duplicita (seq &lt;= have vcetne pripravenych).
+    // Chyba: InvalidArgument (seq &gt; have + 1, neznama konverzace), Busy "quota" (proudy, kvoty).
+    Result&lt;bool&gt;           append(StoredMessage message);
+    CommitResult           commit();                                          // 8.5
+    const StoredMessage*   find(const ConversationId&amp; id, const DeviceId&amp; origin, const StreamId&amp; stream, uint64_t seq) const;
+    // Nejvys `limit` zprav pred `before` (nullopt = od konce), vracene vzestupne podle MessagePosition.
+    std::vector&lt;StoredMessage&gt; history(const ConversationId&amp; id, size_t limit, const std::optional&lt;MessagePosition&gt;&amp; before) const;
+    uint64_t                   count(const ConversationId&amp; id) const;
+    std::optional&lt;StoredMessage&gt; last(const ConversationId&amp; id) const;      // podle MessagePosition
+
+    // ---- precteni ----
+    uint64_t unread(const ConversationId&amp; id, const DeviceId&amp; self) const;
+    Status   markRead(const ConversationId&amp; id);                              // zapise stav
+
+    // ---- co maji protejsky ----
+    uint64_t peerHave(const DeviceId&amp; peer, const ConversationId&amp; id, const DeviceId&amp; origin, const StreamId&amp; stream) const;
+    void     setPeerHave(const DeviceId&amp; peer, const ConversationId&amp; id, const DeviceId&amp; origin, const StreamId&amp; stream, uint64_t seq);   // jen roste
+
+    // ---- nastaveni a stav ----
+    StoredSettings settings() const;
+    Status         setSettings(const StoredSettings&amp; settings);              // zapise stav hned
+    Status         flushState();                                             // je-li zmeneny
+    bool           stateDirty() const noexcept;
+
+private:
+    struct Impl;
+    explicit ChatStore(std::unique_ptr&lt;Impl&gt; impl);
+    std::unique_ptr&lt;Impl&gt; impl_;
+};
+
+}  // namespace ithaca::apssh::chat</pre>
+
+<h3>11.3 <code>include/ithaca/apssh/chat/chat_peer.h</code> (bez I/O)</h3>
+<pre>// @component apssh_chat
+// @purpose   Automat jedne relace chatu bez I/O: hello a verze, sync po castech, okno a ack, odmitnute proudy, presence, typing, bye, meze a chyby protejsku.
+// @depends   core, apssh_secure
+// @thread    worker
+#pragma once
+
+#include &lt;ithaca/apssh/chat/chat_store.h&gt;
+
+namespace ithaca::apssh::chat {
+
+struct PeerTime {
+    uint64_t steady_ms = 0;   // monotonni (meze, casovace)
+    uint64_t wall_ms = 0;     // system_clock (received_at_ms)
+};
+
+struct PeerContext {
+    DeviceId                      self_device_id{};
+    DeviceId                      peer_device_id{};      // overeny: Session::peerDeviceId() po waitOpen()
+    bool                          outgoing = false;
+    std::vector&lt;ConversationMeta&gt; shared;                // self (ma-li ucet), pak device(self, peer)
+    std::vector&lt;DeviceId&gt;         account_devices;       // aktualni seznam uctu (vcetne self)
+    std::vector&lt;uint16_t&gt;         protocol_versions{kProtocolVersion};
+    bool                          enabled = true;        // false: prvni vystup je bye disabled
+};
+
+struct PeerLimits {
+    size_t   window_bytes = 262144;
+    size_t   burst_frames = 400;
+    size_t   frames_per_second = 100;
+    uint64_t hello_timeout_ms = 10000;
+    uint64_t idle_close_ms = 120000;
+    uint64_t ack_timeout_ms = 60000;
+    uint64_t typing_send_every_ms = 3000;
+    uint64_t typing_local_idle_ms = 5000;
+    uint64_t typing_expire_ms = 6000;
+};
+
+struct PeerOpened   { uint16_t protocol_version = 0; };
+struct PeerStored   { StoredMessage message; };                 // nova zprava trvale zapsana
+struct PeerAcked    { ConversationId conversation_id{}; DeviceId origin_device_id{}; StreamId stream{}; uint64_t have = 0; };   // peerHave vzrostl
+struct PeerBehind   { ConversationId conversation_id{}; };      // protejsek ma z meho proudu vic nez ja (8.7)
+struct PeerPresence { PresenceFrame presence; };
+struct PeerTyping   { ConversationId conversation_id{}; bool active = false; };
+struct PeerRefused  { Refusal refusal; };                        // pred PeerClosed
+struct PeerStorage  { std::string part; std::string reason; };  // zapis selhal / kvota (pred PeerClosed)
+struct PeerClosed   { ByeReason reason = ByeReason::Shutdown; bool by_peer = false; bool network = false; };
+using PeerOutput = std::variant&lt;PeerOpened, PeerStored, PeerAcked, PeerBehind, PeerPresence, PeerTyping, PeerRefused, PeerStorage, PeerClosed&gt;;
+
+class ChatPeer {
+public:
+    enum class State : uint8_t { AwaitHello, Open, Closing, Closed };
+    struct Counters { uint64_t frames_sent = 0, frames_received = 0, messages_sent = 0, messages_received = 0, messages_ignored = 0; };
+
+    ChatPeer(ChatStore&amp; store, PeerContext context, PeerLimits limits, PeerTime now);   // zaradi hello / bye disabled
+
+    std::vector&lt;PeerOutput&gt; receive(ByteView data, PeerTime now);        // jedna davka: append..., commit, ack
+    std::vector&lt;uint8_t&gt;    takeOutput(size_t max_bytes, PeerTime now);  // cele ramce s delkou; aspon jeden, je-li co
+    std::vector&lt;PeerOutput&gt; tick(PeerTime now);                          // hello mez, ack mez, necinnost, typing
+    std::vector&lt;PeerOutput&gt; transportClosed();                           // konec bez bye
+
+    void storeChanged();
+    void setAccountDevices(std::vector&lt;DeviceId&gt; devices);
+    void setPresence(std::optional&lt;PresenceFrame&gt; presence);              // nullopt = skryty
+    void setTyping(const ConversationId&amp; id, bool active, PeerTime now);
+    void close(ByeReason reason);
+
+    State    state() const noexcept;
+    bool     closed() const noexcept;           // Closed a vystup prazdny
+    uint16_t protocolVersion() const noexcept;  // 0 pred Open
+    Counters counters() const noexcept;
+    const PeerContext&amp; context() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr&lt;Impl&gt; impl_;
+};
+
+}  // namespace ithaca::apssh::chat</pre>
+<div class="say"><b>Uvnitř <code>ChatPeer</code>:</b>
+<ul>
+  <li><code>FrameReader</code> → <code>decodeFrame</code> → kontrola stavu a pravidel 7.3 → <code>store.append</code> → po dávce <code>store.commit</code>.</li>
+  <li>Struktury: kurzory <code>next[c][(o,s)]</code>; seznam nezodpovězených <code>(c, o, s, seq, velikost, odesláno_ms)</code> pro okno a mez 60 s;
+  množina odmítnutých proudů; <code>ack</code>-y k odeslání sloučené podle <code>(c, o, s)</code>; vědro žetonů; rozpracované <code>sync</code> po konverzacích.</li>
+  <li>Pořadí výstupu v <code>takeOutput</code>: <code>bye</code> &gt; <code>hello</code> &gt; <code>ack</code> &gt; <code>presence</code> &gt; <code>sync</code> &gt; <code>typing</code> &gt; <code>message</code>.</li>
+  <li>Další zprávu hledá v synchronizovaných konverzacích. Pro proudy z <code>store.haveAll(c)</code>, jejichž autor smí, vezme
+  <code>store.find(c, o, s, next)</code>, dokud <code>next ≤ have</code> a okno stačí.</li>
+  <li><code>PeerBehind</code> vydá, když <code>sync</code> nebo <code>ack</code> protějšku ukáže víc z mého proudu, než mám. Služba pak volá <code>rotateOwnStream</code>.</li>
+</ul></div>
+
+<h3>11.4 <code>include/ithaca/apssh/chat/chat_service.h</code></h3>
+<pre>// @component apssh_chat
+// @purpose   Sluzba chatu nad fasadou Device: relace aplikace `chat` s vlastnimi zarizenimi uctu, synchronizace historie, fronta nedorucenych, pritomnost, udalosti frontou.
+// @depends   core, log, crypto, apssh_events, apssh_secure, apssh_control, apssh_device
+// @thread    any
+//
+// Metody smi volat libovolne vlakno. Sluzba ma vlakno planovace a jedno vlakno na relaci; do aplikace se
+// nic nevola. Sluzbu zavrit (close / destruktor) DRIV nez Device. Text zprav a poznamka se nikdy nelogují. NENI RT-SAFE.
+#pragma once
+
+#include &lt;ithaca/apssh/chat/chat_peer.h&gt;
+#include &lt;ithaca/apssh/device/device.h&gt;
+
+namespace ithaca::apssh::chat {
+
+enum class Visibility : uint8_t { Hidden, Devices };
+const char* visibilityName(Visibility visibility) noexcept;
+std::optional&lt;Visibility&gt; parseVisibility(std::string_view name) noexcept;
+
+// ---- Udalosti ----
+struct MessageAdded        { StoredMessage message; bool own = false; };
+struct MessageDelivered    { ConversationId conversation_id{}; DeviceId device_id{}; StreamId stream{}; uint64_t through_seq = 0; };   // jen moje zpravy
+struct PresenceChanged     { DeviceId device_id{}; };
+struct TypingChanged       { ConversationId conversation_id{}; DeviceId device_id{}; bool active = false; };
+struct PeerLinkChanged     { DeviceId device_id{}; bool live = false; std::string path; };
+struct ConversationChanged { ConversationId conversation_id{}; };            // nova, neprectene, archivace
+struct StorageFailed       { std::string what; std::string detail; };        // what: "key" | "state" | "segment"
+struct EventsDropped       { uint64_t count = 0; };
+using ChatEvent = std::variant&lt;MessageAdded, MessageDelivered, PresenceChanged, TypingChanged, PeerLinkChanged,
+                               ConversationChanged, StorageFailed, EventsDropped&gt;;
+// "message_added", "message_delivered", "presence_changed", "typing_changed", "peer_link_changed",
+// "conversation_changed", "storage_failed", "events_dropped".
+const char* chatEventName(const ChatEvent&amp; event) noexcept;
+
+struct ChatSettings {
+    bool          enabled = false;
+    bool          store_open = false;              // slozka existuje a je otevrena
+    Visibility    visibility = Visibility::Devices;
+    PresenceState state = PresenceState::Available;
+    std::string   note;
+    uint64_t      changed_at = 0;
+};
+
+struct ConversationInfo {
+    ConversationId               conversation_id{};
+    ConversationKind             kind = ConversationKind::Self;
+    std::vector&lt;DeviceId&gt;        members;
+    std::string                  title;            // device: jmeno protejsku ze seznamu; self: ""
+    bool                         archived = false;
+    uint64_t                     message_count = 0;
+    uint64_t                     unread = 0;
+    std::optional&lt;StoredMessage&gt; last;
+};
+
+struct HistoryEntry {
+    StoredMessage         message;
+    bool                  own = false;             // origin_device_id == toto zarizeni
+    std::vector&lt;DeviceId&gt; delivered_to;            // jen u vlastnich: ostatni zarizeni seznamu s peerHave &gt;= seq
+    uint32_t              recipients = 0;          // jen u vlastnich: device = 1, self = pocet ostatnich zarizeni seznamu
+};
+
+struct PeerInfo {
+    DeviceId                     device_id{};
+    std::string                  name;
+    bool                         status_known = false, online = false;
+    bool                         live = false;
+    std::string                  path;             // "" bez relace
+    std::optional&lt;PresenceState&gt; state;            // nullopt = nevime
+    std::string                  note;
+    uint64_t                     changed_at = 0;
+    uint64_t                     pending = 0;      // moje zpravy v device(ja, P), ktere P neprokazalo
+};
+
+class ChatService {
+public:
+    struct Options {
+        int         idle_close_ms = 120000;
+        int         poll_ms = 3000;
+        int         connect_timeout_ms = 30000;    // connectTo + waitOpen
+        int         retry_first_ms = 5000;
+        int         retry_max_ms = 300000;
+        size_t      max_sessions = 16;
+        size_t      max_queued_events = 10000;
+        std::string store_directory;               // "" = &lt;Device::status().directory&gt;/apssh.chat
+        bool        memory_store = false;          // JEN TESTY
+    };
+
+    // Otevre uloziste, jen kdyz slozka existuje (nezaklada ji). Chyby: Io, Unsupported. Nic nespousti.
+    static Result&lt;std::unique_ptr&lt;ChatService&gt;&gt; open(device::Device&amp; device, Options options);
+    ~ChatService();                                // close()
+    ChatService(const ChatService&amp;) = delete;
+    ChatService&amp; operator=(const ChatService&amp;) = delete;
+
+    void start();
+    void close();
+
+    ChatSettings settings() const;
+    Status setEnabled(bool enabled);               // true: zalozi slozku (Io); false: bye disabled vsem relacim
+    Status setVisibility(Visibility visibility);   // InvalidArgument: slozka neni (chat nikdy nezapnut)
+    Status setPresence(PresenceState state, std::string_view note);
+
+    // IncomingSession s application == kApplication -&gt; accept() a true.
+    // OperationFailed{"connect"} s target_device_id, ke kteremu sluzba v poslednich 10 s neuspesne vytacela -&gt; true.
+    // Connected, ConnectionChanged, DevicesChanged -&gt; wake() a false. Ostatni -&gt; false.
+    bool   handleDeviceEvent(const device::Event&amp; event);
+    // Prijme a obslouzi prichozi relaci. Nesmi nechat relaci viset:
+    //  - neni start() nebo close() probehl: rejectIncoming, log not_started, vrati Io;
+    //  - max_sessions: rejectIncoming, log limit, vrati Busy;
+    //  - acceptIncoming selze (NotFound = vyprsela): vrati jeho chybu;
+    //  - waitOpen selze: vlakno relace skonci, bez prodlevy a bez udalosti.
+    Status accept(const control::Id16&amp; session_id);
+    void   wake();
+
+    std::vector&lt;ConversationInfo&gt;     conversations() const;
+    Result&lt;std::vector&lt;HistoryEntry&gt;&gt; history(const ConversationId&amp; id, size_t limit, const std::optional&lt;MessagePosition&gt;&amp; before) const;   // limit 1..500
+    // Chyby: InvalidArgument (chat vypnuty, text, archivovana), NotFound (konverzace), Busy "quota", Io (zprava NENI ulozena).
+    Result&lt;StoredMessage&gt;             send(const ConversationId&amp; id, std::string_view text);
+    Status                            markRead(const ConversationId&amp; id);
+    Status                            setTyping(const ConversationId&amp; id, bool active);
+    std::vector&lt;PeerInfo&gt;             peers() const;
+
+    // Udalosti v poradi vzniku; ceka nejdele timeout_ms (0 = neceka, &lt; 0 = bez meze). Kazda udalost dojde
+    // prave jednomu volajicimu. Po close() vyda zbytek fronty, pak vraci Io "the chat service is closed".
+    Result&lt;std::vector&lt;ChatEvent&gt;&gt; waitEvents(int timeout_ms);
+
+private:
+    struct Impl;
+    explicit ChatService(std::unique_ptr&lt;Impl&gt; impl);
+    std::unique_ptr&lt;Impl&gt; impl_;
+};
+
+}  // namespace ithaca::apssh::chat</pre>
+<p class="mute">Rámování <code>src/apssh/device/frame.h</code> (<code>sendFrame</code>/<code>readFrame</code>) se pro chat <b>nepoužije</b>. <code>readFrame</code> čeká na
+jediný rámec a data navíc bere jako chybu, kdežto chat potřebuje proud rámců.</p>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="capi">
+<h2><span class="n">12</span>C API: <code>apssh_c.h</code>, část „Chat (od verze 1.5.0)“</h2>
+<p>Vložit před <code>/* APSSH-CDEF-END */</code> (podmnožina C, kterou umí cffi). <code>APSSH_API_VERSION</code> = <code>10500</code>.
+Každá funkce jde přes <code>c_api::guardedCall</code>. Neznámý klíč ve vstupním JSON = <code>APSSH_INVALID_ARGUMENT</code> (<code>ObjectReader</code>).</p>
+<p><b>Klíče s bajty (hex malými) ve vstupu i výstupu chatu:</b> <code>conversation_id</code>, <code>origin_device_id</code>, <code>stream</code>,
+<code>device_id</code>, <code>members[]</code>, <code>delivered_to[]</code>, <code>session_id</code>. Python je převádí <b>rekurzivně podle jména klíče</b>
+(<code>_native.decode</code> předává jméno klíče do polí, vnořené objekty dekóduje podle jejich klíčů), takže platí i pro <code>before.origin_device_id</code>,
+<code>have[].stream</code>, <code>members[]</code> a <code>delivered_to[]</code>.</p>
+<p><b>Jednotný JSON tvar zprávy</b> („zpráva“ níže): <code>{"conversation_id","origin_device_id","stream","seq","sent_at_ms","received_at_ms","arrival","text","own"}</code>.
+V historii navíc <code>"delivered_to":[hex]</code> a <code>"recipients":n</code> (u cizích <code>[]</code> a <code>0</code>).</p>
+<pre>typedef struct apssh_chat apssh_chat;
+
+// ---- Chat mezi zarizenimi uctu (od verze 1.5.0) ----
+// Sluzba nad apssh_device; vlastni vlakna; vysledky frontou (apssh_chat_wait_events). Uvolnit DRIV nez zarizeni.
+
+// options_json (smi byt NULL): {"idle_close_ms","poll_ms","connect_timeout_ms","retry_first_ms","retry_max_ms",
+// "max_sessions","max_queued_events","store_directory","memory_store"}. Slozku nezaklada. Chyby: IO, UNSUPPORTED, INVALID_ARGUMENT.
+APSSH_API int32_t apssh_chat_open(apssh_device* device, const uint8_t* options_json, size_t options_size, apssh_chat** out_chat);
+APSSH_API void    apssh_chat_free(apssh_chat* chat);                 // zavre a uvolni; NULL nic nedela
+APSSH_API int32_t apssh_chat_start(apssh_chat* chat);
+APSSH_API int32_t apssh_chat_close(apssh_chat* chat);
+// {"enabled","store_open","visibility":"hidden"|"devices","state":"available"|"away"|"busy","note","changed_at"}
+APSSH_API int32_t apssh_chat_settings(const apssh_chat* chat, apssh_buffer* out_json);
+APSSH_API int32_t apssh_chat_set_enabled(apssh_chat* chat, int32_t enabled);
+APSSH_API int32_t apssh_chat_set_visibility(apssh_chat* chat, const char* visibility);
+APSSH_API int32_t apssh_chat_set_presence(apssh_chat* chat, const char* state, const char* note);   // note NULL = ""
+// Prichozi relace z udalosti zarizeni "incoming_session" s "application":"chat". Chyby: IO (nespustena; odmitnuto),
+// BUSY (moc relaci; odmitnuto), NOT_FOUND (vyprsela).
+APSSH_API int32_t apssh_chat_accept(apssh_chat* chat, const uint8_t* session_id, size_t size);
+APSSH_API int32_t apssh_chat_wake(apssh_chat* chat);
+// Rozhodne o udalosti zarizeni (JSON jednoho prvku z apssh_device_wait_events). *out_handled = 1, kdyz ji spotrebovala.
+APSSH_API int32_t apssh_chat_handle_device_event(apssh_chat* chat, const uint8_t* event_json, size_t size, int32_t* out_handled);
+// [{"conversation_id","kind","members":[hex],"title","archived","message_count","unread", a kdyz je: "last":zprava}]
+APSSH_API int32_t apssh_chat_conversations(const apssh_chat* chat, apssh_buffer* out_json);
+// query_json (smi byt NULL): {"limit": 1..500 (vychozi 50), "before": {"sent_at_ms","origin_device_id","stream","seq"}} (before nepovinne)
+APSSH_API int32_t apssh_chat_history(const apssh_chat* chat, const uint8_t* conversation_id, size_t size,
+                                     const uint8_t* query_json, size_t query_size, apssh_buffer* out_json);
+// out_json = ulozena zprava ("own": true). Chyby: INVALID_ARGUMENT, NOT_FOUND, BUSY ("quota"), IO (neulozena).
+APSSH_API int32_t apssh_chat_send(apssh_chat* chat, const uint8_t* conversation_id, size_t size, const char* text,
+                                  apssh_buffer* out_json);
+APSSH_API int32_t apssh_chat_mark_read(apssh_chat* chat, const uint8_t* conversation_id, size_t size);
+APSSH_API int32_t apssh_chat_set_typing(apssh_chat* chat, const uint8_t* conversation_id, size_t size, int32_t active);
+// [{"device_id","name","status_known","online","live","path","state":"unknown"|"available"|"away"|"busy","note","changed_at","pending"}]
+APSSH_API int32_t apssh_chat_peers(const apssh_chat* chat, apssh_buffer* out_json);
+// Pole udalosti: {"event":"message_added", ...zprava} · {"event":"message_delivered","conversation_id","device_id","stream","through_seq"}
+// · {"event":"presence_changed","device_id"} · {"event":"typing_changed","conversation_id","device_id","active"}
+// · {"event":"peer_link_changed","device_id","live","path"} · {"event":"conversation_changed","conversation_id"}
+// · {"event":"storage_failed","what","detail"} · {"event":"events_dropped","count"}.
+// Po close a prazdne fronte: APSSH_IO.
+APSSH_API int32_t apssh_chat_wait_events(apssh_chat* chat, int32_t timeout_ms, apssh_buffer* out_json);
+
+// Bez site a vlaken. kind "self": user_id, zarizeni NULL/0; kind "device": user_id NULL, dve zarizeni po 32 B. Chyba: INVALID_ARGUMENT.
+APSSH_API int32_t apssh_chat_conversation_id(const char* kind, const char* user_id, const uint8_t* device_a, size_t device_a_size,
+                                             const uint8_t* device_b, size_t device_b_size, apssh_buffer* out_id);
+// Ramec JSON (7.8) &lt;-&gt; telo (CBOR bez delky). Chyby: INVALID_ARGUMENT (encode), FORMAT (decode; text = duvod).
+APSSH_API int32_t apssh_chat_frame_encode(const uint8_t* frame_json, size_t frame_size, apssh_buffer* out_body);
+APSSH_API int32_t apssh_chat_frame_decode(const uint8_t* body, size_t size, apssh_buffer* out_json);</pre>
+<p>Funkce s <code>const apssh_chat*</code> jen čtou a smí běžet souběžně s ostatními. <code>apssh_chat_handle_device_event</code> je tu proto, aby
+Python nemusel opakovat rozhodování podle <code>target_device_id</code> a 10 s okna (A8.5: logika se v Pythonu nepíše podruhé). Převod JSON → <code>device::Event</code>
+stačí pro <code>incoming_session</code>, <code>operation_failed</code>, <code>connected</code>, <code>connection_changed</code> a <code>devices_changed</code>.
+Jiné hodnoty <code>event</code> vrátí <code>out_handled = 0</code> bez chyby.</p>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="python">
+<h2><span class="n">13</span>Python: <code>python/apssh/chat.py</code> s háčky</h2>
+<ul>
+  <li>Žádná logika protokolu, každá metoda je jedno volání C API. Test <code>test_python_package_uses_exactly_the_declared_functions</code>
+  (<code>python/tests/apssh_api/test_api.py</code>) vyžaduje, aby balíček použil každou novou funkci.</li>
+  <li>Pomocné funkce <code>call_bytes</code>, <code>call_json</code>, <code>check</code>, <code>text</code>, <code>data</code>, <code>json_argument</code> a <code>Record</code>
+  jsou v <code>python/apssh/_native.py</code> (ř. 132–211). <code>text(None)</code> vyhodí <code>TypeError</code>, proto se místo chybějícího řetězce
+  předává <code>ffi.NULL</code>. <code>json_argument</code> vynechá klíče s <code>None</code>.</li>
+  <li><b>Jeden čtenář událostí:</b> buď háčky (<code>start_hooks</code>), nebo <code>wait_events</code>/<code>events_async</code>. Když běží háčky,
+  <code>wait_events</code> z jiného vlákna vyhodí <code>RuntimeError</code>.</li>
+  <li><b><code>free()</code> uvnitř háčku</b> vyhodí <code>RuntimeError</code>, protože vlákno háčků by pak četlo uvolněný objekt. <code>stop_hooks()</code>
+  uvnitř háčku jen nastaví stop a nečeká.</li>
+</ul>
+<pre>"""Chat mezi zarizenimi uctu: sluzba nad apssh.Device, historie, pritomnost a hacky.
+
+@component apssh-python
+@purpose Trida ChatService (relace "chat", historie, pritomnost, udalosti a hacky v Pythonu), run_chat a pomocne funkce ramcu nad funkcemi apssh_chat_* C API.
+@depends -
+"""
+from __future__ import annotations
+
+import asyncio
+import threading
+import traceback
+
+from ._native import call_bytes, call_json, check, data, ffi, json_argument, lib, text
+from .core import _Handle
+from .errors import ApsshError
+
+CHAT_APPLICATION = "chat"
+EVENT_NAMES = ("message_added", "message_delivered", "presence_changed", "typing_changed",
+               "peer_link_changed", "conversation_changed", "storage_failed", "events_dropped")
+
+
+class ChatService(_Handle):
+    """Chat tohoto zarizeni. Device musi sluzbu prezit; free() ji zavre."""
+
+    _free = staticmethod(lib.apssh_chat_free)
+
+    def __init__(self, device, **options):
+        out = ffi.new("apssh_chat**")
+        check(lib.apssh_chat_open(device.pointer, *json_argument(options), out))
+        super().__init__(out[0])
+        self._device = device
+        self._hooks: dict[str, list] = {}
+        self._hooks_lock = threading.Lock()
+        self._hook_thread = None
+        self._hook_stop = threading.Event()
+        self.on_error = None            # f(event, exception); jinak traceback na stderr
+
+    def free(self) -&gt; None:
+        if self._hook_thread is threading.current_thread():
+            raise RuntimeError("call free() outside a chat hook")
+        self.stop_hooks()
+        super().free()
+
+    def start(self) -&gt; None: check(lib.apssh_chat_start(self.pointer))
+    def close(self) -&gt; None: check(lib.apssh_chat_close(self.pointer))
+    def settings(self): return call_json(lib.apssh_chat_settings, self.pointer)
+    def set_enabled(self, enabled: bool) -&gt; None: check(lib.apssh_chat_set_enabled(self.pointer, 1 if enabled else 0))
+    def set_visibility(self, visibility: str) -&gt; None: check(lib.apssh_chat_set_visibility(self.pointer, text(visibility)))
+    def set_presence(self, state: str, note: str = "") -&gt; None:
+        check(lib.apssh_chat_set_presence(self.pointer, text(state), text(note)))
+
+    def accept(self, session_id: bytes) -&gt; None: check(lib.apssh_chat_accept(self.pointer, *data(session_id)))
+    def wake(self) -&gt; None: check(lib.apssh_chat_wake(self.pointer))
+
+    def handle_device_event(self, event) -&gt; bool:
+        """True = udalost patrila chatu (spotrebovana)."""
+        handled = ffi.new("int32_t*")
+        check(lib.apssh_chat_handle_device_event(self.pointer, *json_argument(event), handled))
+        return bool(handled[0])
+
+    def conversations(self) -&gt; list: return call_json(lib.apssh_chat_conversations, self.pointer)
+    def history(self, conversation_id: bytes, limit: int = 50, before=None) -&gt; list:
+        """before: zprava (Record) nebo slovnik se sent_at_ms, origin_device_id, stream, seq."""
+        query = {"limit": limit}
+        if before is not None:
+            query["before"] = {key: before[key] for key in ("sent_at_ms", "origin_device_id", "stream", "seq")}
+        return call_json(lib.apssh_chat_history, self.pointer, *data(conversation_id), *json_argument(query))
+    def send(self, conversation_id: bytes, message: str):
+        return call_json(lib.apssh_chat_send, self.pointer, *data(conversation_id), text(message))
+    def mark_read(self, conversation_id: bytes) -&gt; None: check(lib.apssh_chat_mark_read(self.pointer, *data(conversation_id)))
+    def set_typing(self, conversation_id: bytes, active: bool) -&gt; None:
+        check(lib.apssh_chat_set_typing(self.pointer, *data(conversation_id), 1 if active else 0))
+    def peers(self) -&gt; list: return call_json(lib.apssh_chat_peers, self.pointer)
+
+    def wait_events(self, timeout_ms: int = 0) -&gt; list:
+        """Po close() vyda zbytek fronty, pak ApsshError (IO)."""
+        thread = self._hook_thread
+        if thread is not None and thread is not threading.current_thread():
+            raise RuntimeError("chat hooks are running: events go to the hooks")
+        return call_json(lib.apssh_chat_wait_events, self.pointer, timeout_ms)
+
+    async def events_async(self, timeout_ms: int = 1000):
+        """async for event in chat.events_async(): ...  Skonci po close()."""
+        while True:
+            try:
+                events = await asyncio.to_thread(self.wait_events, timeout_ms)
+            except ApsshError:
+                return
+            for event in events:
+                yield event
+
+    def on(self, name: str, callback):
+        """callback(event) pro udalost `name` (EVENT_NAMES) nebo "*". Vraci funkci pro odregistrovani."""
+        if name != "*" and name not in EVENT_NAMES:
+            raise ValueError("unknown chat event: " + name)
+        with self._hooks_lock:
+            self._hooks.setdefault(name, []).append(callback)
+        def remove():
+            with self._hooks_lock:
+                if callback in self._hooks.get(name, []):
+                    self._hooks[name].remove(callback)
+        return remove
+
+    def start_hooks(self) -&gt; None:
+        if self._hook_thread is not None:
+            return
+        self._hook_stop.clear()
+        self._hook_thread = threading.Thread(target=self._dispatch, name="apssh-chat-hooks", daemon=True)
+        self._hook_thread.start()
+
+    def stop_hooks(self) -&gt; None:
+        thread = self._hook_thread
+        if thread is None:
+            return
+        self._hook_stop.set()
+        if thread is not threading.current_thread():
+            thread.join()
+            self._hook_thread = None
+
+    def _dispatch(self) -&gt; None:
+        try:
+            while not self._hook_stop.is_set():
+                try:
+                    events = call_json(lib.apssh_chat_wait_events, self.pointer, 200)
+                except (ApsshError, ValueError):     # sluzba zavrena nebo uvolnena
+                    return
+                for event in events:
+                    with self._hooks_lock:
+                        callbacks = list(self._hooks.get(event.event, ())) + list(self._hooks.get("*", ()))
+                    for callback in callbacks:
+                        try:
+                            callback(event)
+                        except Exception as error:
+                            if self.on_error is not None:
+                                self.on_error(event, error)
+                            else:
+                                traceback.print_exception(error)
+        finally:
+            if self._hook_stop.is_set() and self._hook_thread is threading.current_thread():
+                self._hook_thread = None
+
+
+def run_chat(device, chat: ChatService, stop: threading.Event, on_device_event=None, timeout_ms: int = 200) -&gt; None:
+    """Smycka udalosti zarizeni pro skripty: chat dostane sve udalosti, ostatni on_device_event.
+    Zarizeni smi mit jedineho ctenare udalosti."""
+    while not stop.is_set():
+        for event in device.wait_events(timeout_ms):
+            if not chat.handle_device_event(event) and on_device_event is not None:
+                on_device_event(event)
+
+
+def conversation_id_self(user_id: str) -&gt; bytes:
+    return call_bytes(lib.apssh_chat_conversation_id, text("self"), text(user_id), ffi.NULL, 0, ffi.NULL, 0)
+
+def conversation_id_device(device_a: bytes, device_b: bytes) -&gt; bytes:
+    return call_bytes(lib.apssh_chat_conversation_id, text("device"), ffi.NULL, *data(device_a), *data(device_b))
+
+def encode_frame(frame: dict) -&gt; bytes:
+    return call_bytes(lib.apssh_chat_frame_encode, *json_argument(frame))
+
+def decode_frame(body: bytes):
+    return call_json(lib.apssh_chat_frame_decode, *data(body))</pre>
+<h4>Příklad: bot</h4>
+<pre>import threading
+import apssh
+
+device = apssh.Device("/home/srv/apssh-profil")
+device.connect(); device.wait_connected()
+chat = apssh.ChatService(device)
+chat.set_enabled(True)
+chat.start()
+
+def answer(event):
+    if event.own:
+        return
+    if event.text.strip().lower() == "stav":
+        chat.send(event.conversation_id, "disk: 42 % volno")   # text NIKDY nespoustet jako prikaz
+
+chat.on("message_added", answer)
+chat.start_hooks()
+apssh.run_chat(device, chat, threading.Event())</pre>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="cli">
+<h2><span class="n">14</span>Program <code>apssh</code> a <code>apssh gui</code> (povinná část etapy 1)</h2>
+<h3>14.1 Příkazy (<code>examples/apssh/main.cpp</code>)</h3>
+<pre>chat                           konverzace s počtem nepřečtených a stav chatu (bez relay)
+chat on | off                  zapne (založí apssh.chat) / vypne chat (bez relay)
+chat &lt;cíl&gt;                     interaktivně: řádek z klávesnice = zpráva, příchozí se vypisují; konec Ctrl+D (Windows Ctrl+Z)
+chat &lt;cíl&gt; [--timeout S] -- &lt;text&gt;   pošle jednu zprávu a čeká na doručení (výchozí 30 s):
+                               kExitOk 0 = doručeno, kExitTimeout 5 = uloženo, ale zatím nedoručeno, kExitFailed 1 = neuloženo
+chat-history &lt;cíl&gt; [--limit N] posledních N zpráv (výchozí 20), bez relay
+listen                         vždy obsluhuje i relace chatu (vypnutý chat odpoví bye disabled)
+&lt;cíl&gt; = "notes" (Poznámky), nebo zařízení jako u ostatních příkazů (jméno, nebo začátek device_id aspoň 6 znaků)</pre>
+<ul>
+  <li><b>Kdo přijímá relace chatu:</b> každý program, který čte <code>Device::waitEvents</code> a zůstává běžet (<code>listen</code>, interaktivní
+  <code>chat</code>, <code>apssh gui</code>), má otevřenou <code>ChatService</code> (i při vypnutém chatu) a volá <code>handleDeviceEvent</code> jako
+  <b>první</b>. Vypnutý chat relaci přijme a odpoví <code>bye disabled</code>, takže volající nečeká.</li>
+  <li>V <code>listen</code> (ř. ~1332) před větvemi <code>kRouteApplication</code> / <code>kPunchApplication</code>:
+  <code>if (chat &amp;&amp; chat-&gt;handleDeviceEvent(event)) continue;</code>. Tím se relace <code>chat</code> nedostane do ozvěny (ř. 1359).</li>
+  <li>Krátké příkazy s vlastní smyčkou <code>waitFor</code> (ř. ~820) chat nemají. Příchozí relace chatu tam vyprší u volajícího (30 s) a ten si
+  založí prodlevu.</li>
+  <li>Interaktivní režim čte klávesnici ve vedlejším vlákně (<code>std::getline</code>) do fronty. Hlavní vlákno střídá <code>device-&gt;waitEvents(100)</code>
+  a <code>chat-&gt;waitEvents(0)</code>. Výpis má tvar <code>[HH:MM] &lt;autor&gt;: &lt;text&gt;</code>, autor je jméno zařízení nebo „já“. Vypisuje se
+  jen na standardní výstup.</li>
+</ul>
+<h3>14.2 Nové texty a čeština (do <code>kCzech</code>, ř. ~151; vyhledává se <code>T(en)</code>)</h3>
+<div class="scroll"><table>
+<tr><th>Anglicky</th><th>Česky</th></tr>
+<tr><td><code>Chat is on.\n</code></td><td><code>Chat je zapnutý.\n</code></td></tr>
+<tr><td><code>Chat is off.\n</code></td><td><code>Chat je vypnutý.\n</code></td></tr>
+<tr><td><code>Chat is off. Turn it on with: apssh chat on\n</code></td><td><code>Chat je vypnutý. Zapni ho: apssh chat on\n</code></td></tr>
+<tr><td><code>Notes (all my devices)</code></td><td><code>Poznámky (všechna má zařízení)</code></td></tr>
+<tr><td><code>%s – unread %llu\n</code></td><td><code>%s – nepřečteno %llu\n</code></td></tr>
+<tr><td><code>%s – archived\n</code></td><td><code>%s – archivováno\n</code></td></tr>
+<tr><td><code>me</code></td><td><code>já</code></td></tr>
+<tr><td><code>Chat with '%s'. Type a message and press Enter; end with Ctrl+D (Ctrl+Z on Windows).\n</code></td><td><code>Chat s '%s'. Napiš zprávu a stiskni Enter; konec Ctrl+D (na Windows Ctrl+Z).\n</code></td></tr>
+<tr><td><code>(%s is typing)\n</code></td><td><code>(%s píše)\n</code></td></tr>
+<tr><td><code>Delivered.\n</code></td><td><code>Doručeno.\n</code></td></tr>
+<tr><td><code>Not delivered yet; it will be delivered when the device is online and apssh runs on both.\n</code></td><td><code>Zatím nedoručeno; doručí se, až bude zařízení online a apssh poběží na obou.\n</code></td></tr>
+<tr><td><code>error: unknown conversation '%s'\n</code></td><td><code>chyba: neznámá konverzace '%s'\n</code></td></tr>
+<tr><td><code>error: the message is empty, too long (at most 8192 bytes) or contains control characters\n</code></td><td><code>chyba: zpráva je prázdná, příliš dlouhá (nejvýš 8192 bajtů) nebo obsahuje řídicí znaky\n</code></td></tr>
+<tr><td><code>error: the chat store cannot be opened: %s\n</code></td><td><code>chyba: úložiště chatu nejde otevřít: %s\n</code></td></tr>
+<tr><td><code>The chat store was damaged and has been moved aside to %s; the history will be synchronised again from your other devices.\n</code></td><td><code>Úložiště chatu bylo poškozené a je odložené jako %s; historie se znovu stáhne z tvých ostatních zařízení.\n</code></td></tr>
+<tr><td><code>error: the chat cannot send: %s\n</code></td><td><code>chyba: chat nemůže poslat: %s\n</code></td></tr>
+</table></div>
+<p>Rozšířit i text nápovědy (<code>usage: apssh …</code>) o řádky ze 14.1. Je to jeden dlouhý řetězec s anglickou i českou podobou
+v <code>kCzech</code> (ř. ~154 a ~173), měnit obě zároveň.</p>
+<h3>14.3 Odkud program bere <code>&lt;cíl&gt;</code></h3>
+<p><code>notes</code> = <code>selfConversationId(status().user_id)</code>. Zařízení se najde stejnou funkcí jako u <code>apssh connect</code> (jméno nebo začátek id)
+a konverzace = <code>deviceConversationId(já, cíl)</code>.</p>
+<h3>14.4 <code>apssh gui</code>, krok 1c (bez stránky chatu)</h3>
+<ul>
+  <li><code>LocalService::open</code> (<code>src/apssh/local_ui/local_service.cpp</code>) otevře <code>ChatService</code> nad zařízením, a to vždy, i při vypnutém chatu.
+  Chyba otevření službu nezastaví, snímek ji ukáže v <code>chat.error</code>. <code>start()</code> spustí i chat, <code>close()</code> ho zavře
+  <b>před</b> koncem zařízení.</li>
+  <li>V <code>Impl::onEvent</code> (ř. 529) <b>jako první řádek</b>: <code>if (chat &amp;&amp; chat-&gt;handleDeviceEvent(event)) return;</code>. Relace
+  <code>chat</code> se pak neobjeví v příchozích ani v událostech a selhání vlastních <code>connect</code> služby chatu nevyvolají chybový pruh (ř. 561).</li>
+  <li>Ve výpisech <code>pendingIncoming()</code> a <code>sessions()</code> (ř. ~691, ~707) přeskočit <code>chat::kApplication</code> jako <code>kRouteApplication</code>.</li>
+  <li>Snímek: <code>"chat": {"available": bool, "enabled": bool, "unread": součet, "error": text | null}</code>. Akce <code>chat/settings</code>
+  s tělem <code>{"enabled": bool}</code> vrátí 200 a snímek. Přidat ji do <code>kActions</code> (ř. 1320, velikost pole +1).</li>
+  <li>Událost <code>StorageFailed</code> chatu (odložení stranou) ukázat jako řádek v událostech: „Úložiště chatu odloženo …“.</li>
+</ul>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="vlakna">
+<h2><span class="n">15</span>Vlákna a životnost</h2>
+<div class="grid2">
+<div class="card"><h4>Vlákna <code>ChatService</code></h4>
+<ul>
+<li><b>Plánovač</b> (1 vlákno) každých <code>poll_ms</code> nebo po <code>wake()</code>:
+  <ul>
+    <li>přečte <code>Device::status()</code> a <code>devices()</code>;</li>
+    <li>založí konverzace a předá seznam relacím (<code>setAccountDevices</code>);</li>
+    <li>rozhodne o odchozích relacích;</li>
+    <li>zapisuje stav (nejvýš 1× za s);</li>
+    <li>hlídá přechody offline → online.</li>
+  </ul></li>
+<li><b>Relace</b> (1 vlákno na relaci, nejvýš <code>max_sessions</code>): odchozí volá <code>connectTo</code> a <code>waitOpen</code>, příchozí
+<code>acceptIncoming</code> a <code>waitOpen</code>. Pak cyklus:
+  <ol>
+    <li><code>receive(50)</code>;</li>
+    <li>pod zámkem <code>peer.receive</code> a <code>peer.tick</code>;</li>
+    <li><code>peer.takeOutput(65536)</code>;</li>
+    <li>bez zámku <code>Session::send</code>.</li>
+  </ol>
+Na konci <code>Session::close()</code> a výstupy převést na události a log.</li>
+<li><b>Odchozí relace k P</b> se otevře, když platí všechno:
+  <ul>
+    <li>chat je zapnutý, úložiště otevřené, P ≠ já;</li>
+    <li>P je online (<code>status_known &amp;&amp; online</code>); role P nehraje roli (relay chat pouští i na <code>client</code> a zařízení s rolí <code>client</code> přijímá právě <code>chat</code> a <code>direct</code>, kap. 18.2);</li>
+    <li>s P neběží relace ani pokus;</li>
+    <li>prodleva uplynula.</li>
+  </ul>
+  A k tomu aspoň jedna z podmínek:
+  <ol type="a">
+    <li>s P v tomto běhu od posledního přechodu do online neproběhla úplná synchronizace;</li>
+    <li>mám něco, o čem nevím, že to P má (<code>have &gt; peerHave</code> v některém proudu sdílené konverzace, autor smí);</li>
+    <li>změnila se moje přítomnost, není skrytá a od posledního vytočení kvůli přítomnosti uběhlo 60 s.</li>
+  </ol></li>
+</ul></div>
+<div class="card"><h4>Pravidla</h4>
+<ul>
+<li>Jeden zámek <code>Impl::mutex</code> chrání <code>ChatStore</code>, všechny <code>ChatPeer</code>, mapu relací, frontu událostí a zápis do logu.</li>
+<li><b>Pod zámkem se nikdy nevolá</b> <code>Device::*</code> ani <code>Session::*</code> (mohou čekat).</li>
+<li>Nová data v úložišti vedou na <code>storeChanged()</code> u všech <code>ChatPeer</code>. Vlákno relace je odešle do 50 ms.</li>
+<li><code>PeerBehind</code> vede na <code>rotateOwnStream()</code> (pod zámkem).</li>
+<li><code>waitEvents</code> smí volat víc vláken, každá událost dojde právě jednomu. Při přetečení fronty se zahodí nejstarší a přidá se <code>EventsDropped</code>.</li>
+<li>Vlastní neúspěšné <code>connectTo</code> si služba pamatuje 10 s (<code>target_device_id</code>, čas), aby <code>handleDeviceEvent</code> poznal
+svou <code>OperationFailed</code>.</li>
+</ul></div>
+<div class="card"><h4>Životnost</h4>
+<ul>
+<li>Pořadí: <code>Device::open</code> → <code>ChatService::open</code> → <code>start</code> → … → <code>ChatService::close</code> → <code>Device</code> zanikne
+(jako <code>AccessService</code>).</li>
+<li><code>close()</code>:
+  <ol>
+    <li>zastaví plánovač;</li>
+    <li>všem relacím <code>close(Shutdown)</code> a odešle <code>bye</code>;</li>
+    <li><code>Session::close()</code>;</li>
+    <li>počká na vlákna (nejdéle zhruba 50 ms a odeslání);</li>
+    <li><code>flushState()</code>.</li>
+  </ol>
+Opakované volání nic nedělá. Pak <code>send</code> a ostatní zápisy vracejí <code>Io</code> „the chat service is closed“, čtení
+(<code>conversations</code>, <code>history</code>) funguje dál a <code>waitEvents</code> vydá zbytek fronty, pak <code>Io</code>.</li>
+<li>C API: <code>apssh_chat_free</code> volá <code>close</code>. Python: <code>free()</code> nejdřív zastaví vlákno háčků.</li>
+</ul></div>
+<div class="card"><h4>Hodiny</h4>
+<ul>
+<li>Meze a časovače: <code>steady_clock</code>. Časy zpráv a <code>changed_at</code>: <code>system_clock</code>. <code>ChatPeer</code> dostává obojí v <code>PeerTime</code>,
+takže v testech jde čas zadat pevně.</li>
+</ul></div>
+</div>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="testy">
+<h2><span class="n">16</span>Testy s očekávanými výsledky</h2>
+<h3>16.1 C++ doctest bez sítě (<code>tests/apssh/chat/</code>)</h3>
+<p>Vektory: <code>apssh_test::loadFixture("chat-frames.json")</code> (<code>#include "../support/apssh_test_util.h"</code>). Dočasné složky:
+<code>test_support::TempDir dir("chat")</code>, cesta <code>dir.str()</code> (<code>#include "../../io/io_test_dir.h"</code>). Vzor kodeku:
+<code>tests/apssh/device/test_route_share.cpp</code>.</p>
+<div class="scroll"><table>
+<tr><th>Test</th><th>Očekávání</th></tr>
+<tr><td><b>frames:</b> vektory</td><td>pro každý z 11 prvků <code>frames</code>: <code>withLength(encodeFrame(f))</code> = <code>frame</code> a <code>decodeFrame</code> vrátí totéž <code>f</code>.
+<code>f</code> se staví ručně v C++ z hodnot v <code>json</code>.</td></tr>
+<tr><td>frames: id</td><td><code>selfConversationId(ids.user_id)</code> = <code>ids.self_conversation_id</code>; <code>deviceConversationId(A,B) == deviceConversationId(B,A)</code> = <code>ids.device_conversation_id</code>;
+<code>selfConversationId("x")</code> → <code>InvalidArgument</code> (obě funkce vracejí <code>Result</code>)</td></tr>
+<tr><td>frames: odmítnutí</td><td>pro každý ze 17 prvků <code>refusals</code>: <code>decodeFrame(body)</code> = <code>Format</code> a text chyby přesně <code>reason</code>; bajty <code>ff 00</code> → <code>decode</code></td></tr>
+<tr><td>frames: <code>FrameReader</code></td><td>rámce <code>hello_1</code> + <code>ack_1</code> + <code>bye_idle</code> po 1 bajtu → 3 těla v pořadí; najednou → totéž; <code>00 00</code> → <code>frame_length</code>; <code>40 01</code> (16385) → totéž</td></tr>
+<tr><td>frames: text</td><td><code>normalizeNewlines("a\r\nb\rc") == "a\nb\nc"</code>; <code>isAllowedText("a\tb\n", false)</code> true; <code>isAllowedText("a\tb", true)</code> false; <code>isAllowedText("a\x7f", false)</code> false</td></tr>
+<tr><td><b>store:</b> klíče (jeden test)</td><td><code>deriveConversationKey(hexBytes(keys.master), ids.device_conversation_id)</code> = <code>keys.conversation_key</code>; <code>deriveStateKey(master)</code> = <code>keys.state_key</code></td></tr>
+<tr><td>store: řada</td><td>proud (A, a1…): append 1, 2, 3 + commit → <code>have = 3</code>, výsledky true; append 2 → false; append 5 → <code>InvalidArgument</code>; <code>haveAll</code> = [{A, a1…, 3}]</td></tr>
+<tr><td>store: návrat</td><td>paměťový store s přepínačem pro test „zápis selže“ (<code>Options</code> jen pro test, nebo složka jen pro čtení): append 1 → commit → <code>status = Io</code>,
+<code>committed</code> prázdné, <code>have = 0</code>, <code>count = 0</code>; po vypnutí přepínače append 1 → true</td></tr>
+<tr><td>store: trvalost</td><td>3 zprávy, commit, nové <code>open</code> → stejné zprávy, <code>have</code>, <code>ownStream</code>; 300 zpráv po 10 B → <code>00000001.seg</code> (256) a <code>00000002.seg</code> (44);
+130 zpráv po 8192 B → první segment má 128 (128 × 8192 = 1048576), druhý 2</td></tr>
+<tr><td>store: šifra</td><td>segment začíná <code>41 50 43 48 01 00 00 00 01</code>; „tajne-slovo-123“ není jako bajty v žádném souboru složky</td></tr>
+<tr><td>store: odložení</td><td>převrácený poslední bajt <code>00000001.seg</code> → <code>open</code> uspěje, <code>report().quarantined</code>, <code>part = "segment"</code>, <code>reason = "verification"</code>;
+složka <code>apssh.chat.broken-…</code> existuje; nové úložiště je prázdné a má jiný <code>ownStream</code>; smazaný <code>key</code> při existujícím segmentu → totéž s <code>part = "key"</code>;
+<code>format_version</code> 2 ve stavu → <code>Unsupported</code> a složka beze změny</td></tr>
+<tr><td>store: řazení</td><td>A: <code>sent_at_ms</code> 1000, 1000; B: 950 → historie B1, A1, A2; <code>history(limit 2)</code> = A1, A2; <code>history(limit 5, before = A1)</code> = B1</td></tr>
+<tr><td>store: přečtení</td><td>já = A. Přijde B1 (sent 2000), <code>markRead</code>, pak pozdě B2 se <code>sent_at_ms</code> 1500 → v historii před B1, <code>unread = 1</code>; vlastní zprávy se nepočítají</td></tr>
+<tr><td>store: kvóta</td><td>129. proud autora → <code>Busy</code>, jiný autor dál píše; text autora přes 16 MiB a 65537. zpráva autora → <code>Busy</code></td></tr>
+<tr><td><b>peer:</b> start</td><td>první <code>takeOutput</code> = přesně <code>withLength(encodeFrame(HelloFrame{{1}, self}))</code>; s <code>enabled=false</code> přesně <code>withLength(encodeFrame(ByeFrame{ByeReason::Disabled}))</code> a stav <code>Closing</code></td></tr>
+<tr><td>peer: dvojice</td><td>A má 3 zprávy v <code>C</code>, B nic. Pumpovat A↔B (cyklus <code>takeOutput</code> → <code>receive</code>, dokud oba prázdné). B: 3× <code>PeerStored</code> v pořadí seq, <code>have = 3</code>.
+A: <code>PeerAcked{…, have 3}</code>, <code>peerHave(B, C, A, a1) = 3</code>. Počítadla: A <code>messages_sent = 3</code>, B <code>messages_sent = 0</code>.</td></tr>
+<tr><td>peer: Poznámky přes třetího</td><td>A↔B, pak B↔C (A už ne) → C má zprávy (A, a1…) jako B</td></tr>
+<tr><td>peer: autor mimo seznam</td><td>B pošle C zprávu v <code>self</code> od X, který v seznamu C není → C neuloží, <code>ack</code> má <code>have 0 &lt; received 1</code>; B proud X v relaci dál neposílá; relace <code>Open</code>; <code>messages_ignored = 1</code></td></tr>
+<tr><td>peer: obnovená kopie</td><td>A má <code>have(C, A, a1) = 2</code>, B má 5 → A dostane <code>PeerBehind</code> a zprávy 3–5 uloží</td></tr>
+<tr><td>peer: verze a ozvěna</td><td>A [1], B [1,2] → oba <code>PeerOpened{1}</code>; A [2], B [1] → <code>bye version_incompatible</code>; výstup A zapojený zpět do A → <code>hello_identity</code>, <code>bye invalid</code></td></tr>
+<tr><td>peer: chyby</td><td>první rámec <code>ack</code> → <code>hello_missing</code>; zpráva v <code>device(B,X)</code> → <code>not_member</code>; autor X v <code>device(A,B)</code> → <code>origin</code>; <code>sent_at_ms</code> seq 2 &lt; seq 1 → <code>time_order</code>;
+druhá úplná <code>sync</code> → <code>sync_repeated</code>; 401 rámců v jednom <code>receive</code> → <code>bye limit</code></td></tr>
+<tr><td>peer: díra, duplicita</td><td>B má <code>have = 1</code>, přijde seq 3 → nic, <code>ack{received 3, have 1}</code>, <code>Open</code>; seq 1 znovu → <code>ack{received 1, have 1}</code></td></tr>
+<tr><td>peer: sync po částech</td><td>70 proudů → dva rámce <code>sync</code> (64 + 6), první <code>more: true</code>; zprávy jdou až po druhém</td></tr>
+<tr><td>peer: okno</td><td>A má 100 zpráv po 8000 B, B neodpovídá → odejde přesně 32 rámců <code>message</code> (8149 B); po <code>ack{received 2}</code> odejdou další 2; po 60 000 ms bez <code>ack</code> → <code>bye timeout</code></td></tr>
+<tr><td>peer: přítomnost</td><td><code>setPresence(nullopt)</code> → po <code>hello</code> žádný <code>presence</code>; <code>setPresence({Away,"",t})</code> → po <code>hello</code> první <code>presence</code>, pak <code>sync</code>; změna v <code>Open</code> → nový <code>presence</code> v dalším <code>takeOutput</code></td></tr>
+<tr><td>peer: časovače</td><td>bez <code>hello</code> 10 000 ms → <code>bye timeout</code>; nečinnost 120 000 ms → <code>bye idle</code>; <code>typing true</code> od B a 6000 ms nic → <code>PeerTyping{false}</code>;
+<code>setTyping(true)</code> 3× během 1 s → jeden rámec; 5000 ms bez volání → rámec <code>active false</code></td></tr>
+<tr><td>peer: zápis selže</td><td>store s přepínačem selhání → <code>PeerStorage</code>, <code>bye storage</code>, žádný <code>ack</code>, <code>have</code> beze změny</td></tr>
+<tr><td><b>service</b> bez relay</td><td>profil bez účtu, bez složky: <code>open</code> OK, <code>settings().store_open == false</code>, složka nevznikla; <code>send</code> → <code>InvalidArgument</code>; <code>setEnabled(true)</code> →
+složka existuje; nové <code>open</code> → <code>enabled == true</code>; po <code>close()</code> <code>waitEvents(0)</code> → <code>Io</code>; <code>chatEventName</code> pro všech 8 událostí</td></tr>
+<tr><td><b>C API</b></td><td><code>apssh_chat_conversation_id("device", NULL, A, 32, B, 32)</code> = <code>ece7…83d1</code>; <code>apssh_chat_frame_encode({"type":"bye","reason":"idle"})</code> → <code>a264…6c65</code>; decode zpět stejný JSON;
+klíč navíc → <code>APSSH_INVALID_ARGUMENT</code>; <code>apssh_api_version() == 10500</code>; <code>handle_device_event({"event":"connected","registered":true})</code> → <code>out_handled 0</code></td></tr>
+<tr><td><b>device</b></td><td><code>OperationFailed</code> z odmítnutého <code>connect</code> má <code>target_device_id</code> = cíl (rozšířit existující test fasády s odmítnutím)</td></tr>
+<tr><td><b>log</b></td><td>po regeneraci projdou <code>test_apssh_events_*</code> a <code>--check</code> obou generátorů; <code>goldenEvent(log_events, "chat_session_closed")</code> existuje</td></tr>
+</table></div>
+
+<h3>16.2 Lint a celé sestavení</h3>
+<ul>
+  <li><code>python tools/codemap.py --root . --lint --layers docs/layers.json</code> bez chyb (ctest <code>test_layers</code>).</li>
+  <li><code>python tools/apssh/generate_chat_fixture.py --check</code> vrací 0.</li>
+  <li><code>ctest</code> celé knihovny projde, včetně <code>test_apssh_c_api</code>, <code>test_apssh_python</code> a <code>test_layers</code>.</li>
+</ul>
+
+<h3>16.3 Python proti malému relay (<code>python/tests/apssh_api/test_chat.py</code>)</h3>
+<p>Postavit podle <code>python/tests/apssh_api/test_access.py</code>: <code>device_relay.start()</code> a párování jako <code>pair()</code> (pro třetí zařízení zopakovat přidání).
+Každé zařízení: <code>ChatService(device)</code>, <code>set_enabled(True)</code>, <code>start()</code> a vlákno s <code>apssh.run_chat(device, chat, stop)</code>.
+Události chatu sbírat přes <code>on("*", seznam.append)</code> a <code>start_hooks()</code>. Čekat <code>wait_until</code> nejvýš 20 s.</p>
+<div class="scroll"><table>
+<tr><th>Test</th><th>Očekávání</th></tr>
+<tr><td>živá zpráva</td><td><code>mac.send(conversation_id_device(pc_id, mac_id), "Ahoj")</code>. Na pc <code>message_added</code>: <code>text == "Ahoj"</code>, <code>own False</code>, <code>origin_device_id == mac_id</code>, <code>seq 1</code>.
+Na mac <code>message_delivered</code>: <code>device_id == pc_id</code>, <code>through_seq 1</code>. <code>mac.history(…)[-1]</code>: <code>delivered_to == [pc_id]</code>, <code>recipients == 1</code>.</td></tr>
+<tr><td>offline fronta</td><td>pc <code>chat.free()</code> a <code>device.disconnect()</code>; mac pošle 3 zprávy → <code>delivered_to == []</code>, <code>mac.peers()</code> u pc <code>pending == 3</code>. pc znovu → má seq 1–3 v pořadí, mac <code>through_seq 3</code>, <code>pending == 0</code>.</td></tr>
+<tr><td>Poznámky přes třetí</td><td>a, b, c; c offline; a pošle do <code>self</code> „n1“, b ji dostane; a se odpojí; c se připojí → c má „n1“ s <code>origin_device_id == a_id</code>. a: <code>delivered_to == [b_id]</code>, <code>recipients == 2</code>.</td></tr>
+<tr><td>vypnutý chat</td><td>pc <code>set_enabled(False)</code>; mac pošle → bez <code>delivered_to</code>; v <code>apssh.log</code> mac je <code>chat_session_closed</code> s <code>"reason":"disabled"</code> a <code>"by_peer":true</code>; pc v historii nic</td></tr>
+<tr><td>chat nikdy nezapnutý</td><td>pc bez <code>set_enabled</code> → složka <code>apssh.chat</code> neexistuje; mac pošle → relace skončí <code>disabled</code> do 5 s (nevisí)</td></tr>
+<tr><td>restart</td><td>mac pošle 2 zprávy, <code>free()</code>, nová <code>ChatService</code> → <code>history</code> má 2, další <code>send</code> vrátí <code>seq 3</code> a stejný <code>stream</code></td></tr>
+<tr><td>smazané úložiště</td><td>mac pošle 2 zprávy pc, <code>free()</code>, smazat <code>apssh.chat</code> na mac, nová služba a <code>set_enabled(True)</code> → nový <code>stream</code>; po synchronizaci s pc má mac obě staré zprávy jako <code>own True</code>;
+nová zpráva má <code>seq 1</code> v novém proudu a pc ji uloží (nezahodí jako duplicitu)</td></tr>
+<tr><td>log bez obsahu</td><td><code>apssh.log</code> obou zařízení neobsahuje „Ahoj“, obsahuje <code>"event":"chat_session_opened"</code>; žádný soubor pod <code>apssh.chat/</code> neobsahuje bajty „Ahoj“</td></tr>
+<tr><td>přítomnost</td><td>mac <code>set_presence("busy", "porada")</code> → pc <code>presence_changed</code>, <code>peers()</code> u mac: <code>state "busy"</code>, <code>note "porada"</code>; mac <code>set_visibility("hidden")</code> a restart služby → u pc <code>state "unknown"</code></td></tr>
+<tr><td>píše</td><td>mac <code>set_typing(cid, True)</code> při otevřené relaci → pc <code>typing_changed active True</code>, do 8 s <code>active False</code></td></tr>
+<tr><td>háčky</td><td>callback s výjimkou nezastaví další; <code>on_error</code> dostane <code>(event, výjimka)</code>; <code>on("neco")</code> → <code>ValueError</code>; <code>wait_events</code> při běžících háčcích → <code>RuntimeError</code>; <code>free()</code> z háčku → <code>RuntimeError</code></td></tr>
+<tr><td>asyncio</td><td><code>async for event in chat.events_async()</code> dostane <code>message_added</code> a po <code>close()</code> smyčka skončí</td></tr>
+<tr><td>rámce</td><td>pro každý vektor: <code>encode_frame(json) == bytes.fromhex(frame)[2:]</code>, <code>decode_frame(body) == json</code> (po převodu hex)</td></tr>
+<tr><td>program</td><td>(<code>ProgramFlow</code> v <code>test_device.py</code>) <code>apssh chat on</code> → „Chat is on.“; <code>--lang cs chat off</code> → „Chat je vypnutý.“; <code>chat notes --timeout 2 -- test</code> bez jiného online zařízení → kód 5 a „Not delivered yet“</td></tr>
+</table></div>
+<p><b>Ruční zkouška na dvou počítačích</b> (uživatel): na obou <code>apssh chat on</code>; PC1 <code>apssh listen</code>; PC2 <code>apssh chat PC1</code> a napsat řádek →
+na PC1 vypsán. Pak <code>apssh gui</code> na PC1 místo <code>listen</code> → totéž. Odpojit PC1, napsat na PC2, připojit PC1 → zpráva dojde.</p>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="postup">
+<h2><span class="n">17</span>Pořadí prací</h2>
+<p>Každý krok končí zeleným lintem a testy. <b>Všechny kroky 1–13 jsou povinná součást etapy 1</b>, včetně programu (11) a <code>apssh gui</code> (12).</p>
+<ol class="check">
+  <li><b>Katalog logu</b> (10.2): katalog, <code>log_samples</code>, oba generátory, <code>--check</code>, ctest <code>test_apssh_events_*</code>. Čísla starých <code>EventId</code> se nezmění.</li>
+  <li><b>Fasáda:</b> <code>OperationFailed::target_device_id</code> (3.4) a test.</li>
+  <li><b>Kostra komponenty:</b> <code>docs/layers.json</code>, CMake (10.1), prázdné soubory s hlavičkami, <code>tests/apssh/CMakeLists.txt</code>. Hotovo = překlad a <code>test_layers</code>.</li>
+  <li><b>Vektory:</b> <code>tools/apssh/generate_chat_fixture.py</code> (10.3) a <code>tests/fixtures/apssh/chat-frames.json</code>.</li>
+  <li><b>Rámce</b> (<code>chat_frames.*</code>) a <code>test_chat_frames.cpp</code>.</li>
+  <li><b>Úložiště</b> (<code>chat_store.*</code>) a <code>test_chat_store.cpp</code>.</li>
+  <li><b>Automat relace</b> (<code>chat_peer.*</code>) a <code>test_chat_peer.cpp</code> (pumpování dvou a tří automatů v paměti).</li>
+  <li><b>Služba</b> (<code>chat_service.*</code>) a <code>test_chat_service.cpp</code>.</li>
+  <li><b>C API:</b> <code>apssh_c.h</code>, <code>device_handles.h</code>, <code>apssh_c_chat.cpp</code>, verze 10500, <code>test_apssh_c.cpp</code>.</li>
+  <li><b>Python:</b> <code>chat.py</code>, <code>__init__.py</code>, <code>BYTES_KEYS</code>, <code>test_chat.py</code>; <code>test_api.py</code> projde.</li>
+  <li><b>Program (povinné):</b> <code>examples/apssh/main.cpp</code> (14.1–14.3), test v <code>ProgramFlow</code>.</li>
+  <li><b><code>apssh gui</code> 1c (povinné):</b> <code>LocalService</code> (14.4) a <code>tests/apssh/local_ui/test_local_ui.cpp</code> (snímek má <code>chat.available</code>,
+  akce <code>chat/settings</code> přepne <code>enabled</code>).</li>
+  <li><b>Dokumentace:</b> <code>docs/protocols/apssh-chat.md</code>, <code>docs/api/apssh_chat.md</code>, <code>apssh_c.md</code>, <code>apssh_python.md</code>,
+  <code>apssh_device.md</code> (nové pole), <code>docs/apssh/design.md</code> (A11 řádek <code>apssh_chat</code>). Celé testy na Windows i Linuxu.</li>
+</ol>
+<div class="warn"><b>Větve a commity</b> určuje koordinátor (kap. 3.1) při zadání implementace: v jaké větvi ithaca-lib se pracuje, jak často se commituje
+a pushuje, a kdo slučuje. Implementátor do <code>main</code> neslučuje a posun submodulu v repozitáři apssh dělá koordinátor. Repozitáře jsou
+<b>veřejné</b>: v kódu, testech ani dokumentaci nesmí být skutečná jména hostů, osob, e-maily ani IP. Používat jen <code>relay.example.org</code>,
+<code>example.org</code> a adresy z dokumentačních rozsahů (203.0.113.0/24).</div>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="otazky">
+<h2><span class="n">18</span>Předpoklady a otevřené body</h2>
+<div class="scroll"><table>
+<tr><th>#</th><th>Předpoklad / bod</th><th>Proč tak / co by šlo jinak</th></tr>
+<tr><td>P1</td><td>Chat etapy 1 se staví už teď, ačkoli D4 ho má v M3.</td><td>Požadavek uživatele. Etapa 1 nepotřebuje nic z M2 a M3.</td></tr>
+<tr><td>P2</td><td>Bez schránky se zpráva doručí, jen když je příjemce online zároveň s odesílatelem nebo s jiným zařízením, které ji má.</td><td>Schránka je etapa 3.</td></tr>
+<tr><td>P3</td><td>Klíč historie leží v souboru profilu.</td><td>Stejná úroveň jako dnešní klíče zařízení. Obalení čipem přijde později beze změny formátu.</td></tr>
+<tr><td>P4</td><td>Bez mazání historie a retence.</td><td>Vyžaduje záznam a rámec <code>skip</code>, etapa 2.</td></tr>
+<tr><td>P5</td><td>Zprávám vlastních zařízení se věří bez podpisu zprávy, autor jen ze seznamu.</td><td>Podpisy a MLS přijdou s přáteli (etapa 4).</td></tr>
+<tr><td>P6</td><td>Historie je celá v paměti (kvóty na autora a celkem 256 MiB / 524288 zpráv; pořadí přes setříděný index).</td><td>Líné čtení segmentů jde doplnit beze změny formátu.</td></tr>
+<tr><td>P7</td><td>Zařízení s rolí <code>client</code> přijímá relace <code>chat</code> a <code>direct</code>; ostatní aplikace na něj relay dál odmítá (<code>not_allowed</code>, B1).</td>
+<td><b>Rozhodnuto uživatelem</b> a provedeno v relay (<code>relay/apssh_relay/connect.py</code>). Text pravidla: <code>docs/protocols/apssh-messages.md</code>.</td></tr>
+<tr><td>P8</td><td>„Doručeno“ jen podle přímého potvrzení daného zařízení (tranzitivní doručení se ukáže až po přímém setkání).</td><td>Jednoduché a pravdivé. Šíření „kdo co má“ přes třetí zařízení je možné v rámcích v2.</td></tr>
+<tr><td>P9</td><td>Obnovená ručně vrácená záloha <code>apssh.chat</code> může ztratit pár nově poslaných zpráv (8.7).</td><td>Vzácné a v dokumentaci odrazené. Plná ochrana by potřebovala nový proud při každém startu (víc proudů).</td></tr>
+<tr><td>P10</td><td>Poškozené úložiště se odloží stranou a nastavení se převezme, jen když stav šel přečíst. Jinak je chat vypnutý a program to ohlásí.</td><td>Bezpečnější než chat sám zapnout.</td></tr>
+<tr><td>P11</td><td>Text bez formátování, příloh, reakcí a úprav. „Přečteno“ se nesynchronizuje.</td><td>Pozdější verze rámců.</td></tr>
+<tr><td>P12</td><td>Pořadí podle hodin autora: zpráva se špatnými hodinami stojí na špatném místě, ale všude stejně.</td><td>Alternativa (hodiny příjemce) by rozbila shodu mezi zařízeními.</td></tr>
+</table></div>
+<h3>18.1 Odchylky při stavbě etapy 1 (větev <code>apssh-chat</code> v ithaca-lib)</h3>
+<p>Kroky 1–13 jsou hotové. Od plachty se stavba liší jen v tomto (vše už zapracované v kódu a v <code>docs/</code>):</p>
+<ul>
+  <li><b>Pomůcky pro testy a dotazy navíc:</b> <code>ChatStore::lastSentAt</code> (poslední <code>sent_at_ms</code> proudu pro pravidlo času),
+  <code>ChatStore::setWriteFailureForTest</code>, <code>ChatPeer::synced()</code>, pole <code>PeerStorage::detail</code>, <code>FrameReader::pending()</code>,
+  <code>operator==</code> na rámcích a záznamech.</li>
+  <li><b>Částečně neúspěšný zápis dávky</b> (8.5): místo <code>ack</code> za zapsanou část jde rovnou <code>bye storage</code>. Zapsané zprávy
+  odesílatel příště dostane jako duplicity a potvrdí se tehdy; výsledek je stejný, automat je jednodušší.</li>
+  <li><b>Přítomnost protějšku</b> se zapomene (událost <code>presence_changed</code>, stav „nevíme“), když skončí jeho poslední relace (7.6).</li>
+  <li><b><code>close()</code></b> služby může čekat až <code>connect_timeout_ms</code>, když právě běží odchozí <code>connectTo</code> (fasáda ho přerušit neumí).</li>
+  <li><b>Vektory:</b> generátor zapisuje bajty (vždy LF) a <code>--check</code> porovnává bajty; nový ctest <code>test_apssh_chat_fixture_generated</code>.
+  <code>tools/apssh/generate.py --check</code> soubor <code>chat-frames.json</code> ve stejné složce přeskakuje.</li>
+  <li><b>Katalog logu:</b> sekce má štítek „L7“ (chat je aplikace nad fasádou L6); test počtu událostí 93 → 98.</li>
+  <li><b>Testovací relay</b> <code>python/tests/apssh_api/device_relay.py</code> má stejné pravidlo role <code>client</code> jako skutečný relay (P7).</li>
+  <li><b>Program:</b> <code>chat &lt;cíl&gt; -- text</code> nejdřív uloží zprávu a pak se připojí; nepovedené připojení = kód 5 (uloženo, nedoručeno).
+  Přibyly texty <code>error: the chat store: %s (%s)</code> a <code>chat history</code> (s češtinou) a volba <code>--limit</code>. <code>listen</code>
+  vypisuje jen chyby úložiště chatu, ne zprávy.</li>
+  <li><b><code>apssh gui</code>:</b> akce <code>chat/settings</code> vrací <code>400 invalid_enabled</code> pro špatné tělo a <code>409 chat_unavailable</code>, když chat nejde otevřít.</li>
+</ul>
+<h3>18.2 Změny návrhu po nezávislé revizi (větev <code>apssh-chat</code>)</h3>
+<ul>
+  <li><b>Co tvrdí protějšek, se ořízne:</b> <code>ack.have</code>, <code>sync.have</code> a seq poslané zprávy zvednou kurzor a <code>peerHave</code> nejvýš na můj
+  <code>have</code> a jen u proudů, které mám; <code>ack</code> cizího proudu se ignoruje. „Doručeno“ tak nepředběhne napsané zprávy a stav neroste o vymyšlené proudy.
+  Počet záznamů „co má protějšek“ má strop 262144; <code>sync</code> jedné konverzace v relaci nejvýš 8192 položek (<code>have_order</code>).</li>
+  <li><b>Výměnu vlastního proudu spouští jen <code>sync</code></b> (ne <code>ack</code>) a zpráva protějšku do mého aktuálního proudu; ta se neuloží
+  (<code>ack</code> s <code>have &lt; received</code>). Služba proud vymění nejvýš jednou za hodinu. Je-li poslední vlastní zpráva víc než 24 h v budoucnosti,
+  <code>send</code> nejdřív vylosuje nový proud.</li>
+  <li><b>Kvóty na autora</b> místo kvót konverzace (jedno zařízení nezablokuje ostatní) a kvóta počtu zpráv; segment 64 zpráv / 64 KiB, takže dávka
+  nepřepisuje velký soubor. <code>history</code>/<code>last</code> jdou přes setříděný index.</li>
+  <li><b>Smazání konverzace</b> uvolní místo: <code>ChatService::deleteConversation</code>, <code>apssh_chat_delete_conversation</code> (C API má 184 funkcí, verze dál 1.5.0),
+  Python <code>delete_conversation</code>, program <code>apssh chat-delete &lt;cíl&gt; [--yes]</code> (cíl smí být i id konverzace). Zprávy autorů z aktuálního seznamu
+  se znovu stáhnou, zprávy odvolaných zařízení ne.</li>
+  <li><b>Zámek složky</b> <code>&lt;profil&gt;/apssh.chat.lock</code>: druhá služba nad stejnou složkou = <code>Busy</code>. Destruktor služby počká na volání z jiných vláken;
+  <code>apssh_device_free</code> chaty nad zařízením nejdřív zavře (vazba zařízení – chat v C API).</li>
+  <li><b>Otevření:</b> soubor nad mez = poškození (odložit stranou), ne <code>Io</code>; cizí složky a zbytek smazané konverzace se ignorují (dřív poškození);
+  každé zjištění existence souboru má vlastní kontrolu chyby. Složky chatu jsou jen pro uživatele (POSIX 0700).</li>
+  <li><b>Relace:</b> nejvýš 2 souběžné s jedním zařízením; skončí-li relace a protějšek odmítl proud nebo pro něj stále něco mám, další pokus čeká s rostoucí prodlevou;
+  otevření relace prodlevu nenuluje.</li>
+  <li><b>Selhání <code>connect</code>:</b> událost <code>OperationFailed</code> nese <code>application</code> (C API klíč <code>"application"</code>); chat spolkne jen svá selhání.</li>
+  <li><b>Role <code>client</code> v knihovně:</b> <code>ControlClient</code> zařízení s rolí <code>client</code> přijímá relace <code>chat</code> a <code>direct</code>, ostatní odmítá sám.</li>
+  <li><b>Program</b> vypisuje cizí text bezpečně: řídicí znaky C0/C1, DEL, znaky směru textu a neplatné UTF-8 → <code>�</code>, nový řádek odsazený.</li>
+</ul>
+</section>
+
+</main>
+</body>
+</html>
