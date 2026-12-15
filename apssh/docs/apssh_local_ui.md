@@ -66,7 +66,20 @@ Celé použití je příkaz `gui` v `app/main.cpp`.
 
 Kódy z autentikátoru a heslo účtu cíle jdou jen parametrem do fasády; nejsou v logu profilu, ve
 stavu, v událostech ani v textu chyby. Akce `exec` heslo navíc vyjme z rozebraného JSON a přepíše.
-Spouštění příkazů z mých zařízení je po startu **vypnuté** (jen v paměti).
+Spouštění příkazů z mých zařízení je jen v paměti. Program po startu zná **přístupové heslo** zvolené v terminálu
+(aspoň 6 znaků, není to heslo účtu OS) a příkazy jsou pak **zapnuté**; vypnout je jde akcí `access/allow`.
+
+## Rozložení stránky
+
+Stránka řadí části podle použití (návrh a přesné texty: [gui-flow.md](gui-flow.md)): **Připojení** (`#view=service`),
+Zařízení, Soubory, Tunely, Spojení, Příchozí, Mapa, Nastavení. Průvodce prvním připojením v části Připojení čte jen
+dosavadní stav ze snímku (`settings.relay`, `connected`, `started`, `pending`, `registration`, `pairing_code_display`);
+žádný nový stav služby. Je hotov, když `registration = registered` a `pending = none` – pak se schová a zbude řádek
+„Setup is done“. Tlačítka „Create a new account…“ a „Add to an existing account…“ jsou zakázaná s viditelným důvodem
+(žádný relay, nepřipojeno, připojování, jiná operace). Před novým založením účtu stránka vždy ukáže obecné varování
+(relay se nemění, neprozrazuje, zda e-mail zná). Stav `registration = lost` má zkratku „Delete account from profile and
+add again…“ (`account/reset`, pak přidání k existujícímu účtu). Testy stránky: `test_gui.py` (pořadí, prvky, texty)
+a `test_local_service.cpp`.
 
 ## Akce a snímek
 

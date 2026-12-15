@@ -135,7 +135,7 @@ počítač A:  apssh exec &lt;jméno B&gt; -- hostname
 si majitel cíle v terminálu zvolí <b>vlastní přístupové heslo</b> (aspoň 6 znaků). Žije jen v paměti; volající ho zadá před prvním příkazem
 a stejné heslo chce i stránka <code>gui</code>.</div>
 <ul>
-<li><b>Výchozí stav je zakázáno.</b> <code>listen</code> bez <code>--allow-exec</code> každou relaci <code>apssh</code> odmítne; <code>gui</code> příkazy povolí zadáním hesla a jde je vypnout (vypnutí odvolá všechna povolení).</li>
+<li><b>Výchozí stav je zakázáno.</b> <code>listen</code> bez <code>--allow-exec</code> každou relaci <code>apssh</code> odmítne; <code>gui</code> je po zadání přístupového hesla při startu má zapnuté a jde je vypnout (vypnutí odvolá všechna povolení).</li>
 <li><b>Povolení patří zařízení:</b> po správném hesle další spojení téhož zařízení projdou bez hesla. Je jen v paměti cíle; končí <code>--end-access</code>, odvoláním na cíli nebo koncem programu. Bez časové meze.</li>
 <li><b>Tři špatná hesla</b> = blokace dvojice zařízení × účet na 15 minut; počítadla přežijí restart (<code>apssh.ssh_attempts.json</code>).</li>
 <li><b>Kdo projde, má shell s právy účtu, pod kterým cíl běží.</b> Jemnější oprávnění (jen některé příkazy, jen čtení) nejsou. Program nespouštět pod účtem s vyššími právy, než je potřeba.</li>
@@ -150,6 +150,7 @@ a stejné heslo chce i stránka <code>gui</code>.</div>
 <p>Program spustí server <b>jen na 127.0.0.1</b> a otevře stránku vloženou v programu. Texty anglicky, česky volbou.</p>
 <div class="grid2">
 <div class="card"><h3>Co umí</h3><ul>
+<li><b>průvodce prvním připojením</b> (relay a jméno → připojit → účet → schválení → hotovo); stránka je řazená podle použití: Připojení, Zařízení, akce, Nastavení; zakázaná tlačítka říkají proč; před novým založením účtu varuje a nabízí přidání k existujícímu; „účet ztracen“ má zkratku k nápravě</li>
 <li>registrace, přidání zařízení, schvalování žádostí, přejmenování a odvolání</li>
 <li>seznam zařízení, zkouška spojení (odezva, propustnost), otevřené relace a příchozí žádosti (ozvěna, do 30 s)</li>
 <li>jeden příkaz na jiném zařízení (nejdéle 2 min, z každého proudu 256 KiB)</li>
@@ -157,7 +158,7 @@ a stejné heslo chce i stránka <code>gui</code>.</div>
 <li>mapa cest k relay, graf přenosu, nastavení (relay, realm, role, jméno, proxy, jazyk, log)</li>
 </ul></div>
 <div class="card"><h3>Co neumí</h3><ul>
-<li><b>terminál v okně</b> – tlačítko je neaktivní (rozpracováno)</li>
+<li><b>terminál v okně</b> – tlačítko je neaktivní (rozpracováno); interaktivní terminál je v příkazové řádce <code>apssh shell &lt;zařízení&gt;</code></li>
 <li>soubory a obrazovka – tlačítka neaktivní, nepostaveno</li>
 <li>není to nativní okno ani ikona v liště; běží, dokud běží program v terminálu</li>
 </ul>

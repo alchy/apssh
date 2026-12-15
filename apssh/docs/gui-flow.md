@@ -55,6 +55,11 @@ zařízení hlásí „Účet ztracen“. Relay se nemění a neprozrazuje, zda 
 > Pokud už účet máš, zvol „Přidat k existujícímu účtu“. Nové založení starý účet nahradí a ostatní zařízení
 > ztratí přístup.
 
+Anglický text (výchozí jazyk rozhraní, zdroj překladu):
+
+> If you already have an account, choose Add to an existing account. Creating it again replaces the old account
+> and the other devices lose access.
+
 Zobrazí se pod volbou „Založit nový účet“ v průvodci a ve výzvě pro e-mail (okno registrace), kde je i
 tlačítko „Místo toho přidat k existujícímu účtu“.
 
@@ -78,3 +83,18 @@ tlačítka karty zařízení, když nejsou připojeno / zařízení offline: „
 
 Hláška „Terminál zatím není“ zůstává, ale místo slepé uličky říká: interaktivní terminál je v příkazové
 řádce: `apssh shell <zařízení>`.
+
+## Anglické texty rozhraní (výchozí)
+
+Angličtina je výchozí jazyk a zdroj textů, čeština je překlad (`--lang cs`, `APSSH_LANGUAGE`, volba v Nastavení).
+
+| Místo | Text (en) |
+|-------|-----------|
+| menu | Setup, Devices, Files, Tunnels, Connections, Incoming, Map, Settings |
+| průvodce | First connection; Relay and device name; Connect to the relay; Account; Approval and pairing code; Done; štítky „now“ / „done“ |
+| krok 1 | Save and continue |
+| krok 3 | Create a new account…; Add to an existing account…; Continue…; Delete account from profile and add again… |
+| okno registrace | Add to an existing account instead (vedle Send e-mail) |
+| hotovo | Setup is done – connected to {relay}.; Setup is done – not connected to {relay}.; Go to Devices |
+| ztracený účet | Account lost: the relay does not know this device in the account (it was revoked, or the account was created again). |
+| Spojení | The terminal in this window is not available yet. The interactive terminal works on the command line: `apssh shell <device>` |

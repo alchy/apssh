@@ -62,8 +62,14 @@ profil, návratový kód 0. Druhý program nad stejným profilem skončí kódem
 
 - Odkaz nese **token sezení** (32 náhodných bajtů) ve fragmentu `#token=` – prohlížeč ho serveru
   neposílá; stránka ho dává do hlavičky `Authorization: Bearer`. Odkaz nesdílet.
-- Spouštění příkazů z mých zařízení na tomto počítači je po startu **vypnuté**; zapíná se
-  v rozhraní (jen v paměti, restart ho vypne). Hesla ověřuje operační systém.
+- **Přístupové heslo:** po startu se program v terminálu zeptá na vlastní přístupové heslo (aspoň 6 znaků,
+  dvakrát; jen v paměti, po každém startu znovu). Není to heslo účtu operačního systému ani PIN; ověřuje ho
+  program sám. Po zadání je v rozhraní „Spouštění příkazů“ **zapnuté** (vypnout jde v části Připojení; vypnutí
+  odvolá všechna povolení). Stejné heslo chce od volajícího první příkaz a stránka rozhraní.
+- **Pořadí stránky podle použití:** Připojení (průvodce prvním připojením a účet, relay, příkazy z mých
+  zařízení, log), Zařízení, akce (Soubory, Tunely, Spojení, Příchozí, Mapa), Nastavení. Průvodce a přesné
+  důvody zakázaných tlačítek: [gui-flow.md](gui-flow.md). Terminál v okně zatím není; interaktivní
+  terminál je v příkazové řádce `apssh shell <zařízení>`.
 - `APSSH_TEST_ACCESS_PASSWORD` je **jen pro testy**: hesla příkazů pak ověřuje testovací ověřovač
   knihovny (přijme přesně tuto hodnotu), ne systém. Program to vypíše jako varování a proměnnou
   z prostředí procesu smaže (příkazy ji nezdědí).
@@ -84,7 +90,8 @@ volající:  apssh exec PC-pracovna -- hostname
   PowerShell (`pwsh`, jinak `powershell.exe`), jinde shell účtu. Výstup příkazu jde na stdout a
   stderr programu beze změny, **návratový kód programu je kód příkazu**; `255` = příkaz se
   nevykonal (spojení, heslo, zákaz), `2` = špatné použití.
-- **Heslo:** při prvním příkazu chce cíl heslo účtu, pod kterým `listen` běží. Program se zeptá
+- **Heslo:** při prvním příkazu chce cíl své **přístupové heslo** (to, které si majitel cíle zvolil při startu
+  `listen --allow-exec` nebo `gui`; není to heslo účtu operačního systému). Program se zeptá
   na chybovém výstupu a čte z klávesnice **bez zobrazení** (není-li vstup klávesnice, vezme první
   řádek standardního vstupu). Heslo nejde zadat argumentem ani proměnnou prostředí a nikam se
   neukládá. Po správném hesle má toto zařízení na cíli povolení, dokud tam `listen` běží;
