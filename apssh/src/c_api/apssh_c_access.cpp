@@ -1,0 +1,325 @@
+// @component apssh_c
+// @purpose   C API vzdaleneho pristupu (od 1.4.0): sluzba cile (apssh_access_service_*) a prikaz na jinem zarizeni (apssh_device_exec); bez SSH v sestaveni vse vraci APSSH_UNSUPPORTED.
+// @depends   apssh_access, osauth
+// @thread    any
+//
+// Heslo prichazi jen parametrem `password` (bajty), drzi se v crypto::SecretBytes a po jedinem
+// pouziti se nuluje. Do JSON, logu ani textu chyby se nedostane.
+#include <ithaca/apssh/apssh_c.h>
+
+#include "c_api_support.h"
+#include "device_handles.h"
+#include "json_values.h"
+
+#include <array>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+
+#if defined(ITHACA_APSSH_WITH_SSH)
+#  include <ithaca/apssh/access/remote_access.h>
+#  include <ithaca/osauth/test_password_verifier.h>
+#endif
+
+using namespace ithaca;
+using namespace ithaca::apssh;
+using c_api::Json;
+using c_api::ObjectReader;
+using c_api::guardedCall;
+using c_api::hexOf;
+
+namespace {
+
+Error invalid(const char* message) { return makeError(ErrorCode::InvalidArgument, message); }
+
+}  // namespace
+
+#if defined(ITHACA_APSSH_WITH_SSH)
+
+struct apssh_access_service {
+    apssh_device*                          device = nullptr;
+    std::unique_ptr<access::AccessService> service;
+};
+
+namespace {
+
+template <typename Body>
+int32_t onService(const apssh_access_service* handle, Body&& body) noexcept {
+    return guardedCall([&]() -> Status {
+        if (handle == nullptr) return invalid("service is NULL");
+        return body(*handle);
+    });
+}
+
+template <size_t N>
+Result<std::array<uint8_t, N>> fixedArray(const uint8_t* data, size_t size, const char* what) {
+    if (data == nullptr || size != N) return makeError(ErrorCode::InvalidArgument, std::string(what) + " has a wrong length");
+    std::array<uint8_t, N> out{};
+    std::memcpy(out.data(), data, N);
+    return out;
+}
+
+Status openService(apssh_device* device, const uint8_t* options_json, size_t options_size,
+                   std::shared_ptr<osauth::PasswordVerifier> verifier, apssh_access_service** out_service) {
+    if (out_service == nullptr) return invalid("out_service is NULL");
+    *out_service = nullptr;
+    if (device == nullptr) return invalid("device is NULL");
+    access::AccessService::Options options;
+    options.verifier = std::move(verifier);
+    if (options_json != nullptr && options_size != 0) {
+        const Result<Json> parsed = c_api::parseObject(c_api::viewOf(options_json, options_size), "options");
+        if (!parsed.ok()) return parsed.error();
+        ObjectReader reader(parsed.value(), "options");
+        options.allow_exec = reader.booleanOr("allow_exec", false);
+        options.failure_delay_ms = static_cast<int>(reader.numberOr("failure_delay_ms", 1000));
+        options.limits.max_failures = static_cast<int>(reader.numberOr("max_failures", 3));
+        options.limits.block_ms = reader.numberOr("block_seconds", 900) * 1000;
+        options.max_connections = static_cast<size_t>(reader.numberOr("max_connections", 16));
+        const Status status = reader.finish();
+        if (!status.ok()) return status;
+        if (options.failure_delay_ms < 0 || options.failure_delay_ms > 60000 || options.limits.max_failures < 1 ||
+            options.limits.max_failures > 100 || options.limits.block_ms == 0 || options.max_connections == 0) {
+            return invalid("options are out of range");
+        }
+    }
+    Result<std::unique_ptr<access::AccessService>> opened = access::AccessService::open(*device->device, std::move(options));
+    if (!opened.ok()) return opened.error();
+    auto handle = std::make_unique<apssh_access_service>();
+    handle->device = device;
+    handle->service = opened.take();
+    *out_service = handle.release();
+    return okStatus();
+}
+
+}  // namespace
+
+extern "C" {
+
+int32_t apssh_access_available(void) { return 1; }
+
+int32_t apssh_access_service_open(apssh_device* device, const uint8_t* options_json, size_t options_size,
+                                  apssh_access_service** out_service) {
+    return guardedCall([&]() -> Status { return openService(device, options_json, options_size, nullptr, out_service); });
+}
+
+int32_t apssh_access_service_open_for_tests(apssh_device* device, const uint8_t* options_json, size_t options_size,
+                                            const uint8_t* test_password, size_t test_password_size,
+                                            apssh_access_service** out_service) {
+    return guardedCall([&]() -> Status {
+        if (out_service != nullptr) *out_service = nullptr;
+        if (test_password == nullptr || test_password_size < 8) return invalid("test_password must have at least 8 bytes");
+        const std::string expected(reinterpret_cast<const char*>(test_password), test_password_size);
+        return openService(device, options_json, options_size, std::make_shared<osauth::TestPasswordVerifier>(expected), out_service);
+    });
+}
+
+void apssh_access_service_free(apssh_access_service* service) {
+    try {
+        delete service;
+    } catch (...) {
+    }
+}
+
+int32_t apssh_access_service_info(const apssh_access_service* service, apssh_buffer* out_json) {
+    c_api::resetBuffer(out_json);
+    return onService(service, [&](const apssh_access_service& handle) -> Status {
+        const access::AccessService::Info info = handle.service->info();
+        return c_api::giveJson(out_json, Json{{"account", info.account},
+                                              {"host_key_fingerprint", info.host_key_fingerprint},
+                                              {"allow_exec", info.allow_exec},
+                                              {"verifier", info.verifier},
+                                              {"verifier_available", info.verifier_available},
+                                              {"verifier_test_only", info.verifier_test_only},
+                                              {"connections", info.connections}});
+    });
+}
+
+int32_t apssh_access_service_set_allow_exec(apssh_access_service* service, int32_t allow) {
+    return onService(service, [&](const apssh_access_service& handle) -> Status {
+        handle.service->setAllowExec(allow != 0);
+        return okStatus();
+    });
+}
+
+int32_t apssh_access_service_accept(apssh_access_service* service, const uint8_t* session_id, size_t size) {
+    return onService(service, [&](const apssh_access_service& handle) -> Status {
+        const Result<control::Id16> id = fixedArray<16>(session_id, size, "session_id");
+        if (!id.ok()) return id.error();
+        // Jina aplikace nez "apssh" se neprijima (a zadost zustava cekat na rozhodnuti volajiciho).
+        bool found = false;
+        for (const device::IncomingSession& incoming : handle.device->device->pendingIncoming()) {
+            if (incoming.session_id != id.value()) continue;
+            if (incoming.application != access::kApplication) return invalid("the session is not a remote access session");
+            found = true;
+        }
+        if (!found) return makeError(ErrorCode::NotFound, "no such incoming session");
+        Result<std::unique_ptr<device::Session>> accepted = handle.device->device->acceptIncoming(id.value());
+        if (!accepted.ok()) return accepted.error();
+        return handle.service->serve(accepted.take());
+    });
+}
+
+int32_t apssh_access_service_grants(const apssh_access_service* service, apssh_buffer* out_json) {
+    c_api::resetBuffer(out_json);
+    return onService(service, [&](const apssh_access_service& handle) -> Status {
+        Json list = Json::array();
+        for (const access::AccessService::Grant& grant : handle.service->grants()) {
+            list.push_back(Json{{"device_id", hexOf(grant.device_id)}, {"granted_at_ms", grant.granted_at_ms}});
+        }
+        return c_api::giveJson(out_json, list);
+    });
+}
+
+int32_t apssh_access_service_revoke(apssh_access_service* service, const uint8_t* device_id, size_t size) {
+    return onService(service, [&](const apssh_access_service& handle) -> Status {
+        const Result<secure::DeviceId> id = fixedArray<32>(device_id, size, "device_id");
+        if (!id.ok()) return id.error();
+        if (!handle.service->revoke(id.value())) return makeError(ErrorCode::NotFound, "the device has no access grant");
+        return okStatus();
+    });
+}
+
+int32_t apssh_access_service_revoke_all(apssh_access_service* service, int32_t* out_count) {
+    if (out_count != nullptr) *out_count = 0;
+    return onService(service, [&](const apssh_access_service& handle) -> Status {
+        const size_t count = handle.service->revokeAll();
+        if (out_count != nullptr) *out_count = static_cast<int32_t>(count);
+        return okStatus();
+    });
+}
+
+int32_t apssh_device_exec(apssh_device* device, const uint8_t* device_id, size_t size, const uint8_t* request_json,
+                          size_t request_size, const uint8_t* input, size_t input_size, const uint8_t* password,
+                          size_t password_size, apssh_buffer* out_result_json, apssh_buffer* out_stdout,
+                          apssh_buffer* out_stderr) {
+    c_api::resetBuffer(out_result_json);
+    c_api::resetBuffer(out_stdout);
+    c_api::resetBuffer(out_stderr);
+    return guardedCall([&]() -> Status {
+        if (device == nullptr) return invalid("device is NULL");
+        if (out_result_json == nullptr || out_stdout == nullptr || out_stderr == nullptr) return invalid("an output buffer is NULL");
+        if (input == nullptr && input_size != 0) return invalid("input is NULL");
+        if (password == nullptr && password_size != 0) return invalid("password is NULL");
+        const Result<secure::DeviceId> target = fixedArray<32>(device_id, size, "device_id");
+        if (!target.ok()) return target.error();
+        const Result<Json> parsed = c_api::parseObject(c_api::viewOf(request_json, request_size), "request");
+        if (!parsed.ok()) return parsed.error();
+        ObjectReader reader(parsed.value(), "request");
+        ssh::ExecRequest request;
+        access::ConnectOptions options;
+        request.command = reader.text("command");
+        request.timeout_ms = static_cast<int>(reader.numberOr("timeout_ms", 0));
+        options.timeout_ms = static_cast<int>(reader.numberOr("connect_timeout_ms", 30000));
+        const int64_t max_output = static_cast<int64_t>(reader.numberOr("max_output_bytes", static_cast<int64_t>(ssh::kDefaultMaxOutputBytes)));
+        const Status read = reader.finish();
+        if (!read.ok()) return read;
+        if (request.command.empty() || request.command.find('\0') != std::string::npos) return invalid("command is empty or contains a NUL");
+        if (request.timeout_ms < 0 || options.timeout_ms <= 0) return invalid("a timeout is out of range");
+        if (max_output < 0) return invalid("max_output_bytes is negative");
+        request.max_output_bytes = static_cast<size_t>(max_output);
+        if (input_size != 0) request.input.assign(input, input + input_size);
+        if (password != nullptr) {
+            // Jedina kopie hesla; pri prvnim dotazu cile se vyda a zahodi. Jedno volani = jeden pokus.
+            auto secret = std::make_shared<std::optional<crypto::SecretBytes>>(crypto::SecretBytes(crypto::ByteView(password, password_size)));
+            options.max_password_attempts = 1;
+            options.password = [secret](const ssh::PasswordRequest&) -> std::optional<crypto::SecretBytes> {
+                std::optional<crypto::SecretBytes> out = std::move(*secret);
+                secret->reset();
+                return out;
+            };
+        }
+        Result<access::ExecOutcome> done = access::exec(*device->device, target.value(), request, options);
+        if (!done.ok()) return done.error();
+        const access::ExecOutcome& outcome = done.value();
+        Json result = {{"exit_status", nullptr},
+                       {"exit_signal", outcome.result.exit_signal},
+                       {"used_password", outcome.used_password},
+                       {"output_truncated", outcome.result.output_truncated},
+                       {"host_key_fingerprint", outcome.host_key_fingerprint}};
+        if (outcome.result.exit_status >= 0) result["exit_status"] = outcome.result.exit_status;
+        Status given = c_api::giveBytes(out_stdout, outcome.result.output);
+        if (given.ok()) given = c_api::giveBytes(out_stderr, outcome.result.error_output);
+        if (given.ok()) given = c_api::giveJson(out_result_json, result);
+        return given;
+    });
+}
+
+int32_t apssh_device_end_access(apssh_device* device, const uint8_t* device_id, size_t size, int32_t timeout_ms) {
+    return guardedCall([&]() -> Status {
+        if (device == nullptr) return invalid("device is NULL");
+        if (timeout_ms <= 0) return invalid("timeout_ms must be positive");
+        const Result<secure::DeviceId> target = fixedArray<32>(device_id, size, "device_id");
+        if (!target.ok()) return target.error();
+        return access::endAccess(*device->device, target.value(), timeout_ms);
+    });
+}
+
+}  // extern "C"
+
+#else  // sestaveni bez SSH
+
+struct apssh_access_service {};
+
+namespace {
+
+int32_t unsupported() noexcept {
+    return guardedCall([]() -> Status {
+        return makeError(ErrorCode::Unsupported, "this build of the library has no remote access (ITHACA_LIB_WITH_APSSH_SSH is off)");
+    });
+}
+
+}  // namespace
+
+extern "C" {
+
+int32_t apssh_access_available(void) { return 0; }
+
+int32_t apssh_access_service_open(apssh_device*, const uint8_t*, size_t, apssh_access_service** out_service) {
+    if (out_service != nullptr) *out_service = nullptr;
+    return unsupported();
+}
+
+int32_t apssh_access_service_open_for_tests(apssh_device*, const uint8_t*, size_t, const uint8_t*, size_t,
+                                            apssh_access_service** out_service) {
+    if (out_service != nullptr) *out_service = nullptr;
+    return unsupported();
+}
+
+void apssh_access_service_free(apssh_access_service*) {}
+
+int32_t apssh_access_service_info(const apssh_access_service*, apssh_buffer* out_json) {
+    c_api::resetBuffer(out_json);
+    return unsupported();
+}
+
+int32_t apssh_access_service_set_allow_exec(apssh_access_service*, int32_t) { return unsupported(); }
+
+int32_t apssh_access_service_accept(apssh_access_service*, const uint8_t*, size_t) { return unsupported(); }
+
+int32_t apssh_access_service_grants(const apssh_access_service*, apssh_buffer* out_json) {
+    c_api::resetBuffer(out_json);
+    return unsupported();
+}
+
+int32_t apssh_access_service_revoke(apssh_access_service*, const uint8_t*, size_t) { return unsupported(); }
+
+int32_t apssh_access_service_revoke_all(apssh_access_service*, int32_t* out_count) {
+    if (out_count != nullptr) *out_count = 0;
+    return unsupported();
+}
+
+int32_t apssh_device_exec(apssh_device*, const uint8_t*, size_t, const uint8_t*, size_t, const uint8_t*, size_t, const uint8_t*,
+                          size_t, apssh_buffer* out_result_json, apssh_buffer* out_stdout, apssh_buffer* out_stderr) {
+    c_api::resetBuffer(out_result_json);
+    c_api::resetBuffer(out_stdout);
+    c_api::resetBuffer(out_stderr);
+    return unsupported();
+}
+
+int32_t apssh_device_end_access(apssh_device*, const uint8_t*, size_t, int32_t) { return unsupported(); }
+
+}  // extern "C"
+
+#endif

@@ -1,0 +1,357 @@
+"""Vzdaleny pristup: prikaz na jinem zarizeni uctu (SSH uvnitr relace) pres apssh.Device.exec a program apssh.
+
+@component apssh-python-tests
+@purpose Test vzdaleneho pristupu proti malemu relay na 127.0.0.1: heslo jen poprve a pak povoleni, spatna hesla a blokace, ktera prezije restart sluzby, vychozi zakaz, zruseni a odvolani povoleni, program apssh exec a listen --allow-exec.
+@depends apssh-python
+
+Heslo overuje POJMENOVANY TESTOVACI OVEROVAC (apssh.AccessService.for_tests) - skutecne heslo uctu se
+v testech nepouziva nikdy a proti overovaci operacniho systemu se zadne heslo neposila (u programu
+`apssh listen --allow-exec` se zkousi jen stav "cil chce heslo"). Prikazy vykonava skutecny shell
+uctu (PowerShell / sh): "echo apssh-ok; exit 3" je platny v obou.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+import apssh
+import device_relay
+from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
+from test_device import Watch, wait_until
+
+RELAY, ADDRESS = device_relay.start()
+TRANSPORT = {"test_root": TEST_ROOT_FILE.read_bytes(), "connect_timeout_ms": 5000, "open_timeout_ms": 8000}
+RECONNECT = {"first_delay_ms": 100, "max_delay_ms": 400}
+EMAIL = "tomas@firma.cz"
+TEST_PASSWORD = "zkusebni-heslo-1"      # prijima jen testovaci overovac
+WRONG_PASSWORD = "spatne-heslo-2"
+COMMAND = "echo apssh-ok; exit 3"
+PROGRAM = os.environ.get("APSSH_PROGRAM", "")
+
+
+class Acceptor:
+    """Cil: vlakno, ktere cte udalosti zarizeni a relace vzdaleneho pristupu predava sluzbe."""
+
+    def __init__(self, device, service):
+        self.device, self.service = device, service
+        self.accepted = 0
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        while not self.stop.is_set():
+            for event in self.device.wait_events(100):
+                if event.event == "incoming_session" and event.application == "apssh":
+                    self.service.accept(event.session_id)
+                    self.accepted += 1
+
+    def close(self):
+        self.stop.set()
+        self.thread.join()
+
+
+@unittest.skipUnless(apssh.access_available(), "the library is built without SSH (ITHACA_LIB_WITH_APSSH_SSH)")
+class AccessFlow(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory(prefix="apssh-access-", ignore_cleanup_errors=True)
+        self.addCleanup(self.folder.cleanup)
+        self.cleanups = []
+        self.running = []
+
+    def tearDown(self):
+        for process in self.running:
+            if process.poll() is None:
+                process.kill()
+            process.communicate()
+        for close in reversed(self.cleanups):
+            close()
+        self.assertEqual(RELAY.failures, [])
+
+    def profile(self, name: str) -> str:
+        return os.path.join(self.folder.name, name)
+
+    def open(self, name: str) -> apssh.Device:
+        device = apssh.Device(self.profile(name), transport=TRANSPORT, reconnect=RECONNECT)
+        self.cleanups.append(device.free)
+        return device
+
+    def pair(self):
+        """Dve zarizeni jednoho uctu, obe pripojena: (cil "pc", volajici "mac")."""
+        pc, mac = self.open("pc"), self.open("mac")
+        for device, name in ((pc, "PC-pracovna"), (mac, "MacBook")):
+            device.set_setting("name", name)
+            device.set_setting("relay", ADDRESS)
+        pc_seen, mac_seen = Watch(pc), Watch(mac)
+        pc.connect()
+        pc.wait_connected(20000)
+        pc.register_account(EMAIL)
+        pc_seen.wait("registration_email_confirmed")
+        pc.complete_registration(REGISTRATION_TOTP)
+        pc_seen.wait("registration_completed")
+        mac.connect()
+        mac.wait_connected(20000)
+        mac.request_device_add(EMAIL)
+        mac_seen.wait("device_add_started")
+        mac.confirm_device_add(DEVICE_ADD_TOTP)
+        mac_seen.wait("pairing_code_ready")
+        request = pc_seen.wait("device_add_requested")
+        mac.confirm_pairing_code()
+        pc.approve_device_add(request.pairing_id)
+        mac_seen.wait("device_add_completed")
+        wait_until(lambda: all(record.status_known and record.online for record in mac.devices()), "both devices online")
+        return pc, mac
+
+    def serve(self, device, **options):
+        """Sluzba cile s testovacim overovacem a vlakno, ktere ji predava prichozi relace."""
+        service = apssh.AccessService.for_tests(device, TEST_PASSWORD, failure_delay_ms=0, **options)
+        acceptor = Acceptor(device, service)
+        self.cleanups.append(service.free)
+        self.cleanups.append(acceptor.close)
+        return service
+
+    def reason(self, call) -> tuple:
+        with self.assertRaises(apssh.ApsshError) as raised:
+            call()
+        return raised.exception.name, raised.exception.detail
+
+    def test_password_only_the_first_time_then_grant_end_and_revoke(self):
+        pc, mac = self.pair()
+        pc_id, mac_id = pc.status().device_id, mac.status().device_id
+        service = self.serve(pc, allow_exec=True)
+        info = service.info()
+        self.assertEqual((info.verifier, info.verifier_test_only, info.verifier_available, info.allow_exec), ("test", True, True, True))
+        self.assertTrue(info.account)
+        self.assertTrue(info.host_key_fingerprint.startswith("SHA256:"))
+        self.assertTrue(os.path.isfile(os.path.join(self.profile("pc"), "apssh.ssh_host_key")))
+
+        # Bez hesla a bez povoleni: cil chce heslo. Spatne heslo je odmitnuto.
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND)), ("VerificationFailed", "password_required"))
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND, password=WRONG_PASSWORD)), ("VerificationFailed", "bad_password"))
+        self.assertEqual(service.grants(), [])
+
+        # Spravne heslo: prikaz probehne a zarizeni dostane povoleni.
+        done = mac.exec(pc_id, COMMAND, password=TEST_PASSWORD)
+        self.assertEqual(done.exit_status, 3)
+        self.assertIn(b"apssh-ok", done.stdout)
+        self.assertTrue(done.used_password)
+        self.assertEqual(done.host_key_fingerprint, info.host_key_fingerprint)
+        self.assertEqual([grant.device_id for grant in service.grants()], [mac_id])
+
+        # Dalsi prikaz uz heslo nechce (a predane heslo se nepouzije).
+        done = mac.exec(pc_id, COMMAND)
+        self.assertEqual((done.exit_status, done.used_password), (3, False))
+        # Chyba prikazu jde na stderr a navratovy kod neni nula (prikaz plati v PowerShellu i v sh).
+        done = mac.exec(pc_id, "ls apssh-neexistuje-xyz", password=WRONG_PASSWORD)
+        self.assertFalse(done.used_password)
+        self.assertNotEqual(done.exit_status, 0)
+        self.assertIn(b"apssh-neexistuje-xyz", done.stderr)
+        self.assertEqual(done.stdout, b"")
+
+        # Volajici zrusi sve povoleni: priste znovu heslo. Zruseni bez povoleni nic nedela.
+        mac.end_access(pc_id)
+        self.assertEqual(service.grants(), [])
+        mac.end_access(pc_id)
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND)), ("VerificationFailed", "password_required"))
+
+        # Cil povoleni odvola.
+        mac.exec(pc_id, COMMAND, password=TEST_PASSWORD)
+        service.revoke(mac_id)
+        self.assertEqual(self.reason(lambda: service.revoke(mac_id))[0], "NotFound")
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND)), ("VerificationFailed", "password_required"))
+        mac.exec(pc_id, COMMAND, password=TEST_PASSWORD)
+        self.assertEqual(service.revoke_all(), 1)
+
+        # Log obou stran nese udalosti SSH, ale zadne heslo ani prikaz.
+        wait_until(lambda: service.info().connections == 0, "the target finished all sessions")
+        for name, expected in (("pc", ("ssh_authenticated", "access_granted", "exec_finished", "access_ended")),
+                               ("mac", ("ssh_started", "exec_started"))):
+            with open(os.path.join(self.profile(name), "apssh.log"), encoding="utf-8", errors="replace") as file:
+                log = file.read()
+            for event in expected:
+                self.assertIn(event, log, name)
+            for secret in (TEST_PASSWORD, WRONG_PASSWORD, "apssh-ok"):
+                self.assertNotIn(secret, log, name)
+
+    def test_three_bad_passwords_block_and_the_block_survives_a_restart(self):
+        pc, mac = self.pair()
+        pc_id = pc.status().device_id
+        service = self.serve(pc, allow_exec=True)
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND, password=WRONG_PASSWORD)), ("VerificationFailed", "bad_password"))
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND, password=WRONG_PASSWORD)), ("VerificationFailed", "bad_password"))
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND, password=WRONG_PASSWORD)), ("Busy", "blocked:900"))
+        # Behem blokace neprojde ani spravne heslo (cil ho vubec neoveruje).
+        name, detail = self.reason(lambda: mac.exec(pc_id, COMMAND, password=TEST_PASSWORD))
+        self.assertEqual(name, "Busy")
+        self.assertRegex(detail, r"^blocked:(900|8\d\d)$")
+        self.assertEqual(service.grants(), [])
+        attempts = os.path.join(self.profile("pc"), "apssh.ssh_attempts.json")
+        with open(attempts, encoding="utf-8") as file:
+            stored = file.read()
+        self.assertIn('"blocked_until"', stored)
+        self.assertNotIn(WRONG_PASSWORD, stored)
+
+        # Novy start sluzby: blokace plati dal (povoleni by se naopak ztratilo).
+        self.cleanups.pop()()      # vlakno prijimani
+        self.cleanups.pop()()      # sluzba
+        self.serve(pc, allow_exec=True)
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND, password=TEST_PASSWORD))[0], "Busy")
+
+    def test_remote_commands_are_denied_by_default(self):
+        pc, mac = self.pair()
+        pc_id = pc.status().device_id
+        service = self.serve(pc)
+        self.assertFalse(service.info().allow_exec)
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND, password=TEST_PASSWORD)), ("Unsupported", "policy_denied"))
+        service.set_allow_exec(True)
+        done = mac.exec(pc_id, COMMAND, password=TEST_PASSWORD)
+        self.assertEqual(done.exit_status, 3)
+        self.assertFalse(done.output_truncated)
+        # Mez vystupu: zbytek se zahodi, kod prikazu plati.
+        cut = mac.exec(pc_id, COMMAND, max_output_bytes=4)
+        self.assertEqual((cut.exit_status, cut.output_truncated, len(cut.stdout) + len(cut.stderr)), (3, True, 4))
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND, max_output_bytes=-1))[0], "InvalidArgument")
+        # Po konci prikazu nezustava na cili ani u volajiciho zadna relace (nehromadi se).
+        deadline = time.monotonic() + 15
+        while (pc.sessions() or mac.sessions()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual((pc.sessions(), mac.sessions()), ([], []))
+        self.assertEqual(service.info().connections, 0)
+
+        # Vypnuti spousteni ukonci i to, co uz bezi: povoleni zmizi a bezici prikaz skonci.
+        self.assertEqual(len(service.grants()), 1)
+        outcome = {}
+
+        def long_command():
+            try:
+                outcome["done"] = mac.exec(pc_id, "sleep 30")
+            except apssh.ApsshError as error:
+                outcome["error"] = error
+
+        runner = threading.Thread(target=long_command, daemon=True)
+        runner.start()
+        wait_until(lambda: service.info().connections > 0, "the long command runs on the target")
+        time.sleep(0.5)
+        started = time.monotonic()
+        service.set_allow_exec(False)
+        runner.join(20)
+        self.assertFalse(runner.is_alive())
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertNotEqual(getattr(outcome.get("done"), "exit_status", None), 0)
+        self.assertEqual(service.grants(), [])
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND)), ("Unsupported", "policy_denied"))
+        # Po novem zapnuti chce cil zase heslo.
+        service.set_allow_exec(True)
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND)), ("VerificationFailed", "password_required"))
+        # Spatne argumenty.
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, ""))[0], "InvalidArgument")
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id[:8], COMMAND))[0], "InvalidArgument")
+        self.assertEqual(self.reason(lambda: apssh.AccessService.for_tests(pc, "kratke"))[0], "InvalidArgument")
+
+    # --- program apssh ---
+
+    def program(self, profile: str, *arguments, keyboard: str = ""):
+        if not PROGRAM or not os.path.isfile(PROGRAM):
+            self.fail("APSSH_PROGRAM does not point to the built apssh program: %r" % PROGRAM)
+        environment = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE))
+        environment.pop("ITHACA_CONFIG_DIR", None)
+        process = subprocess.Popen([PROGRAM, "--profile", self.profile(profile), "--timeout", "30", *arguments],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment)
+        process.stdin.write(keyboard.encode("utf-8"))
+        process.stdin.close()
+        self.running.append(process)
+        return process
+
+    def finish(self, process, expected: int) -> tuple:
+        try:
+            process.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        output, errors = process.stdout.read(), process.stderr.read()
+        process.stdout.close()
+        process.stderr.close()
+        self.running.remove(process)
+        self.assertEqual(process.returncode, expected, "output:\n%r\nerrors:\n%s" % (output, errors.decode("utf-8", "replace")))
+        return output, errors.decode("utf-8", "replace")
+
+    def test_program_exec_against_a_target_with_the_test_verifier(self):
+        pc, mac = self.pair()
+        self.serve(pc, allow_exec=True)
+        # Profil volajiciho prevezme program (profil smi mit otevreny jediny proces).
+        self.cleanups.remove(mac.free)
+        mac.free()
+
+        # Heslo jde klavesnici (zde rourou), nikdy argumentem; navratovy kod je kod prikazu.
+        output, errors = self.finish(self.program("mac", "exec", "PC-pracovna", "--", "echo", "apssh-ok;", "exit", "3",
+                                                  keyboard=TEST_PASSWORD + "\n"), 3)
+        self.assertIn(b"apssh-ok", output)
+        self.assertIn("Password for", errors)
+        self.assertNotIn(TEST_PASSWORD, errors)
+        self.assertNotIn(TEST_PASSWORD.encode(), output)
+        # Podruhe uz heslo nechce; --end-access povoleni zrusi.
+        output, errors = self.finish(self.program("mac", "exec", "PC-pracovna", "--end-access", "--", COMMAND), 3)
+        self.assertIn(b"apssh-ok", output)
+        self.assertNotIn("Password for", errors)
+        # Bez hesla (vstup hned konci) a bez povoleni: 255.
+        output, errors = self.finish(self.program("mac", "exec", "PC-pracovna", "--", COMMAND), 255)
+        self.assertEqual(output, b"")
+        self.assertIn("password", errors)
+        # Spatne heslo a pak spravne v jednom spojeni.
+        output, errors = self.finish(self.program("mac", "exec", "PC-pracovna", "--", COMMAND,
+                                                  keyboard=WRONG_PASSWORD + "\n" + TEST_PASSWORD + "\n"), 3)
+        self.assertIn("The password does not match", errors)
+        # Spatne pouziti a nezname zarizeni.
+        self.finish(self.program("mac", "exec", "PC-pracovna"), 2)
+        self.finish(self.program("mac", "exec", "Neznamy", "--", COMMAND), 255)
+
+    def test_program_shell_against_a_target_with_the_test_verifier(self):
+        pc, mac = self.pair()
+        self.serve(pc, allow_exec=True)
+        self.cleanups.remove(mac.free)
+        mac.free()
+
+        # Heslo a pak prikazy terminalu jdou rourou; 42 se ve vstupu nevyskytuje, takze nejde o ozvenu.
+        if os.name == "nt":
+            typed = "echo apssh-shell-$(40+2)\r" + "exit 4\r"
+        else:
+            typed = "echo apssh-shell-$((40+2))\n" + "exit 4\n"
+        output, errors = self.finish(self.program("mac", "shell", "PC-pracovna", keyboard=TEST_PASSWORD + "\n" + typed), 4)
+        self.assertIn(b"apssh-shell-42", output)
+        self.assertIn("Password for", errors)
+        self.assertNotIn(TEST_PASSWORD.encode(), output)
+        self.finish(self.program("mac", "shell"), 2)
+        self.finish(self.program("mac", "shell", "Neznamy"), 255)
+
+    def test_program_listen_denies_by_default_and_asks_for_the_password_when_allowed(self):
+        pc, mac = self.pair()
+        pc_id = pc.status().device_id
+        self.cleanups.remove(pc.free)
+        pc.free()
+        wait_until(lambda: pc_id not in RELAY.online, "the target device is offline")
+
+        # listen bez --allow-exec: vzdaleny prikaz se odmitne.
+        listener = self.program("pc", "listen", "--wait", "60")
+        wait_until(lambda: pc_id in RELAY.online, "the listening program is online")
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND)), ("Unsupported", "policy_denied"))
+        listener.kill()
+        self.finish(listener, listener.wait())
+        wait_until(lambda: pc_id not in RELAY.online, "the listening program is offline")
+
+        # listen --allow-exec: po startu se zepta na pristupove heslo (dvakrat). Neshoda = konec.
+        self.finish(self.program("pc", "listen", "--allow-exec", "--wait", "60", keyboard="prvni-heslo\njine-heslo\n"), 2)
+        listener = self.program("pc", "listen", "--allow-exec", "--wait", "60", keyboard=TEST_PASSWORD + "\n" + TEST_PASSWORD + "\n")
+        wait_until(lambda: pc_id in RELAY.online, "the listening program is online again")
+        self.assertEqual(self.reason(lambda: mac.exec(pc_id, COMMAND)), ("VerificationFailed", "password_required"))
+        # Heslo zvolene po startu plati (neoveruje ho operacni system).
+        self.assertEqual(mac.exec(pc_id, COMMAND, password=TEST_PASSWORD)["exit_status"], 3)
+        listener.kill()
+        output, _ = self.finish(listener, listener.wait())
+        self.assertIn("Remote commands are ALLOWED", output.decode("utf-8", "replace"))
+
+
+if __name__ == "__main__":
+    unittest.main()

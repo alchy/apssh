@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en" translate="no">
+<head>
+<meta charset="utf-8">
+<!-- Stranka ma vlastni preklad (en / cs); automaticky preklad prohlizece delal z "Close" "Blizko". -->
+<meta name="google" content="notranslate">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>apssh</title>
+<!--
+  Webove rozhrani programu apssh gui. Stranka je vlozena primo do programu apssh (zadne soubory vedle);
+  rozlozeni a styly podle navrhu docs/gui/apssh-gui.html. Data dava objekt `backend` v app.js (HTTP +
+  proud udalosti mistni sluzby). Texty preklada app.js podle atributu data-i18n* (vychozi obsah je
+  anglicky, stranka bez skriptu je tedy anglicky). Zadne vnejsi zdroje, zadny inline skript ani styl,
+  zadna obsluha v atributech (CSP programu je nepusti).
+-->
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="gate" id="gate" hidden>
+  <h2>apssh</h2>
+  <p id="gate_text"></p>
+  <form id="gate_login" autocomplete="off" hidden>
+    <input type="password" id="gate_password" class="field" autocomplete="current-password" maxlength="1024" required>
+    <p class="small warn" id="gate_error" role="alert"></p>
+    <div class="btns"><button class="btn primary" type="submit" data-i18n="gate.login_button">Sign in</button></div>
+  </form>
+</div>
+
+<div class="app" id="app" hidden>
+  <header>
+    <span class="name">apssh</span>
+    <span class="state"><span class="dot" id="relay_dot"></span><span id="relay_text"></span></span>
+    <span class="spacer"></span>
+    <span class="state" id="account_text"></span>
+  </header>
+
+  <nav aria-label="Application sections" data-i18n-aria-label="nav.label" id="nav"></nav>
+
+  <main>
+    <div class="banner" id="banner" role="alert" hidden>
+      <span id="banner_text"></span><span class="spacer"></span>
+      <button class="btn" type="button" id="banner_close" data-i18n="common.close">Close</button>
+    </div>
+
+    <!-- ZARIZENI -->
+    <section id="view_devices">
+      <div class="head">
+        <h2 data-i18n="nav.devices">Devices</h2><span class="spacer"></span>
+        <button class="btn" type="button" id="add_device_button" data-i18n="devices.add">Add device…</button>
+        <p data-i18n="devices.intro">Your devices in the account. You can connect only to those that accept connections and are online.</p>
+      </div>
+      <div id="requests"></div>
+      <div class="card onboarding" id="onboarding" hidden>
+        <h3 id="onboarding_title"></h3>
+        <p id="onboarding_text"></p>
+        <div class="actions">
+          <button class="btn primary" type="button" id="onboarding_register" data-i18n="onboarding.register">Create account…</button>
+          <button class="btn" type="button" id="onboarding_add" data-i18n="onboarding.add">Add to an existing account…</button>
+          <button class="btn" type="button" id="onboarding_service">Set relay…</button>
+        </div>
+      </div>
+      <div class="cards" id="device_cards"></div>
+      <p class="small muted" data-i18n="devices.legend">Name, type, date added and fingerprint come from the signed device list of your account.
+        Account, system, apssh version, role and addresses are reported by the device or the relay.</p>
+    </section>
+
+    <!-- SPOJENI -->
+    <section id="view_sessions" hidden>
+      <div class="head"><h2 data-i18n="nav.sessions">Connections</h2>
+        <p data-i18n="sessions.intro">Open sessions with other devices of the account. Encrypted end to end – the relay sees only ciphertext.</p></div>
+      <div class="soon"><b data-i18n="sessions.soon_title">Terminal is not available yet.</b>
+        <span data-i18n="sessions.soon_text">Over SSH the library can so far run only single commands (Devices – Run command…); an interactive shell comes later. You start the connection test in Devices – Verify connection.</span></div>
+      <div id="sessions_empty" class="empty" data-i18n="sessions.empty">No open connection.</div>
+      <table id="sessions_table" hidden><thead><tr><th data-i18n="col.device">Device</th><th data-i18n="col.application">Application</th>
+        <th data-i18n="col.direction">Direction</th><th data-i18n="col.traffic">Sent / received</th><th data-i18n="col.since">Since</th><th></th></tr></thead>
+        <tbody id="session_rows"></tbody></table>
+    </section>
+
+    <!-- SOUBORY -->
+    <!-- MAPA -->
+    <section id="view_map" hidden>
+      <div class="head"><h2 data-i18n="nav.map">Map</h2>
+        <p data-i18n="map.intro">Routers between your computers and the relay, with the response time seen by the computer that measured it.</p></div>
+      <div class="map">
+        <canvas id="map_canvas" aria-label="Map of the routes to the relay" data-i18n-aria-label="map.label"></canvas>
+        <div class="map-tip mono" id="map_tip" hidden></div>
+      </div>
+    </section>
+
+    <section id="view_files" hidden>
+      <div class="head"><h2 data-i18n="nav.files">Files</h2>
+        <p data-i18n="files.intro">Transfer over sftp. An interrupted transfer resumes where it stopped.</p></div>
+      <div class="soon"><b data-i18n="files.soon_title">Files are not available yet.</b>
+        <span data-i18n="files.soon_text">Transfer over sftp needs SSH over the session, which the library does not have yet.</span></div>
+    </section>
+
+    <!-- TUNELY -->
+    <section id="view_tunnels" hidden>
+      <div class="head"><h2 data-i18n="nav.tunnels">Tunnels</h2>
+        <p data-i18n="tunnels.intro">A local port leads to a service on the remote device (or the other way round). The tunnel restores itself after an outage.</p></div>
+      <div class="soon"><b data-i18n="tunnels.soon_title">Tunnels are not available yet.</b>
+        <span data-i18n="tunnels.soon_a">Tunnels</span> <span class="mono">-L / -D / -R</span>
+        <span data-i18n="tunnels.soon_b">need SSH over the session, which the library does not have yet.</span></div>
+    </section>
+
+    <!-- PRICHOZI (role server) -->
+    <section id="view_incoming" hidden>
+      <div class="head"><h2 data-i18n="nav.incoming">Incoming</h2>
+        <p data-i18n="incoming.intro">Who wants to connect to this device and who is connected. A request without an answer within 30 s is rejected.</p></div>
+      <h3 class="subhead" data-i18n="incoming.requests">Connection requests</h3>
+      <table><thead><tr><th data-i18n="col.device">Device</th><th data-i18n="col.application">Application</th>
+        <th data-i18n="col.left">Remaining</th><th></th></tr></thead>
+        <tbody id="incoming_rows"></tbody></table>
+      <h3 class="subhead" data-i18n="incoming.connected">Connected devices</h3>
+      <table><thead><tr><th data-i18n="col.device">Device</th><th data-i18n="col.open">What is open</th><th data-i18n="col.since">Since</th>
+        <th data-i18n="col.path">Path</th><th></th></tr></thead>
+        <tbody id="connected_rows"></tbody></table>
+      <h3 class="subhead" data-i18n="incoming.grants">Command permissions</h3>
+      <p class="small muted" id="grants_state"></p>
+      <table id="grants_table"><thead><tr><th data-i18n="col.device">Device</th><th data-i18n="col.password_at">Password entered</th><th></th></tr></thead>
+        <tbody id="grant_rows"></tbody></table>
+      <div class="note" data-i18n="incoming.note">A device with permission runs commands without a password until you remove the permission, the caller
+        ends it or the service restarts. The caller enters this account's password only on the first command; the password is not stored
+        anywhere. You accept the connection test (echo) manually above; commands are served by the service itself according to the
+        setting in Service.</div>
+    </section>
+
+    <!-- SLUZBA -->
+    <section id="view_service" hidden>
+      <div class="head"><h2 data-i18n="nav.service">Service</h2>
+        <p data-i18n="service.intro">Connection to the intermediary (relay) and registration of this device. The relay only connects – it does not see the content.</p></div>
+      <form class="form" id="service_form" autocomplete="off">
+        <label for="service_relay" data-i18n="service.relay">Relay</label><input type="text" id="service_relay" spellcheck="false" placeholder="relay.example.org">
+        <label for="service_realm" data-i18n="service.realm">Realm</label><input type="text" id="service_realm" spellcheck="false">
+        <span class="lbl" data-i18n="service.role">Device role</span>
+        <div class="radios" role="radiogroup" aria-label="Device role" data-i18n-aria-label="service.role">
+          <label><input type="radio" name="role" value="client"> <span data-i18n="role.client">I only connect</span></label>
+          <label><input type="radio" name="role" value="server"> <span data-i18n="role.server">I only accept</span></label>
+          <label><input type="radio" name="role" value="both"> <span data-i18n="role.both">both</span></label>
+        </div>
+        <label for="service_name" data-i18n="service.name">Device name</label><input type="text" id="service_name" spellcheck="false" maxlength="64">
+        <span class="hint" data-i18n="service.hint">Changing the relay, realm or role while connected disconnects and connects again.</span>
+        <span class="lbl"></span>
+        <div class="actions" id="service_save_row">
+          <button class="btn primary" type="submit" data-i18n="service.save">Save</button>
+        </div>
+        <span class="lbl" data-i18n="service.link">Connection</span>
+        <div class="actions" id="service_link_row">
+          <span id="service_link"></span>
+          <button class="btn" type="button" id="connect_button" data-i18n="service.connect">Connect</button>
+          <button class="btn" type="button" id="disconnect_relay_button" data-i18n="service.disconnect">Disconnect</button>
+        </div>
+        <span class="lbl" data-i18n="service.pin">Service key</span><span class="mono fingerprint" id="service_pin"></span>
+        <span class="lbl" data-i18n="service.account">Account</span><span id="service_account"></span>
+        <span class="lbl" data-i18n="service.safety">Account fingerprint</span><span class="mono fingerprint" id="service_safety"></span>
+        <span class="lbl" data-i18n="service.device">This device</span><span id="service_device"></span>
+        <span class="lbl" data-i18n="service.fingerprint">Device fingerprint</span><span class="mono fingerprint" id="service_fingerprint"></span>
+        <span class="lbl" data-i18n="service.key_store">Device key</span><span id="service_key_store"></span>
+        <span class="lbl" data-i18n="service.list_label">Device list</span><span id="service_list"></span>
+        <span class="lbl"></span>
+        <div class="actions">
+          <button class="btn" type="button" id="register_button" data-i18n="service.register">Register…</button>
+          <button class="btn" type="button" id="join_button" data-i18n="service.join">Add to account…</button>
+          <button class="btn danger" type="button" id="reset_button" data-i18n="service.reset">Delete account from profile…</button>
+          <button class="btn danger" type="button" id="forget_key_button" data-i18n="service.forget">Forget service key…</button>
+        </div>
+      </form>
+      <h3 class="subhead" data-i18n="access.title">Commands from my devices</h3>
+      <div class="form" id="access_form">
+        <span class="lbl" data-i18n="access.label">Running commands</span>
+        <label class="check"><input type="checkbox" id="access_allow"> <span data-i18n="access.allow">allow running commands from my devices</span></label>
+        <span class="hint" id="access_hint"></span>
+        <span class="lbl" data-i18n="access.password_label">Access password</span>
+        <div class="actions">
+          <span id="access_password_state"></span>
+          <button class="btn" type="button" id="access_password_button" data-i18n="access.password_button">Set or change…</button>
+        </div>
+        <span class="lbl" data-i18n="access.account">Account on this device</span><span id="access_account"></span>
+        <span class="lbl" data-i18n="access.verifier">Password check</span><span id="access_verifier"></span>
+        <span class="lbl" data-i18n="access.host_key">SSH host key</span><span class="mono" id="access_host_key"></span>
+      </div>
+      <h3 class="subhead" data-i18n="service.log">Recent events</h3>
+      <div class="log" id="service_log" tabindex="0" aria-label="Recent events" data-i18n-aria-label="service.log"></div>
+    </section>
+
+    <!-- NASTAVENI -->
+    <section id="view_settings" hidden>
+      <div class="head"><h2 data-i18n="nav.settings">Settings</h2></div>
+      <div class="form">
+        <label for="settings_language" data-i18n="settings.language">Language</label>
+        <select id="settings_language"><option value="en">English</option><option value="cs">Čeština</option></select>
+        <span class="hint" data-i18n="settings.language_hint">Language of this page. The choice is remembered in this browser and in the profile.</span>
+        <label for="settings_log" data-i18n="settings.log">Log level</label>
+        <select id="settings_log">
+          <option value="info">INFO</option><option value="debug">DEBUG</option><option value="warning">WARNING</option>
+          <option value="error">ERROR</option><option value="off" data-i18n="settings.log_off">off</option></select>
+        <span class="hint" data-i18n="settings.log_hint">The log is in the file apssh.log in the profile folder. Codes, keys and e-mail do not go into it.</span>
+        <label for="settings_proxy" data-i18n="settings.proxy">HTTP proxy</label>
+        <input id="settings_proxy" type="text" spellcheck="false" autocomplete="off">
+        <span class="hint" data-i18n="settings.proxy_hint">auto (the system setting), none, or user@host:port. A change applies from the next connection; a proxy password is asked for in the terminal at start.</span>
+        <label for="settings_path" data-i18n="settings.path">Direct path</label>
+        <select id="settings_path"><option value="auto" data-i18n="settings.path_auto">automatic</option><option value="off" data-i18n="settings.path_relay">relay only</option></select>
+        <span class="hint" data-i18n="settings.path_hint">Automatic: data goes directly between the devices when their networks allow it (UDP), otherwise through the relay. Encrypted end to end both ways.</span>
+        <span class="lbl" data-i18n="settings.dir">Settings folder</span><span class="mono" id="settings_dir"></span>
+        <span class="lbl" data-i18n="settings.version_label">Version</span><span id="settings_version"></span>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Registrace / pridani tohoto zarizeni k uctu -->
+<dialog id="account_dialog" aria-labelledby="account_title">
+  <form id="account_form" autocomplete="off">
+    <h3 id="account_title"></h3>
+    <div id="account_body"></div>
+    <p class="error" id="account_error" role="alert"></p>
+    <div class="btns" id="account_buttons"></div>
+  </form>
+</dialog>
+
+<!-- Pridani zarizeni: parovaci kod (schvaluje tento pocitac) -->
+<dialog id="pairing_dialog" aria-labelledby="pairing_title">
+  <form id="pairing_form">
+    <h3 id="pairing_title" data-i18n="pairing.title">Add device</h3>
+    <p><span data-i18n="pairing.new">New device</span> <b id="pairing_name"></b>
+      <span data-i18n="pairing.asks">asks to join the account. Compare the code with what the new device shows. It must be</span>
+      <b data-i18n="pairing.exactly">exactly the same</b>.</p>
+    <div class="code" id="pairing_code" aria-label="Pairing code" data-i18n-aria-label="pairing.code_label"></div>
+    <p class="small" data-i18n="pairing.differs">If the code differs, someone is trying to slip in another device – choose Reject.</p>
+    <p class="small" id="pairing_meta"></p>
+    <div class="btns"><button class="btn" type="button" id="pairing_later" data-i18n="pairing.later">Later</button>
+      <button class="btn danger" type="button" id="pairing_reject" data-i18n="pairing.reject">Reject</button>
+      <button class="btn primary" type="button" id="pairing_approve" data-i18n="pairing.approve">Code matches – add</button></div>
+  </form>
+</dialog>
+
+<!-- Jak pridat dalsi zarizeni -->
+<dialog id="add_info_dialog" aria-labelledby="add_info_title">
+  <form id="add_info_form">
+    <h3 id="add_info_title" data-i18n="pairing.title">Add device</h3>
+    <p><span data-i18n="add_info.a">On the new device start apssh and choose</span> <b data-i18n="add_info.b">Add to an existing account</b><span
+      data-i18n="add_info.c">. Enter the account e-mail and the authenticator code.</span></p>
+    <p data-i18n="add_info.d">The request then appears here with a pairing code to compare. It must be approved by a computer that is already in the account and online.</p>
+    <div class="btns"><button class="btn primary" type="button" id="add_info_close" data-i18n="add_info.ok">Got it</button></div>
+  </form>
+</dialog>
+
+<!-- Prejmenovani -->
+<dialog id="rename_dialog" aria-labelledby="rename_title">
+  <form id="rename_form" autocomplete="off">
+    <h3 id="rename_title">Rename device</h3>
+    <label for="rename_input" data-i18n="rename.new_name">New name</label>
+    <input type="text" id="rename_input" class="field" maxlength="64" required spellcheck="false">
+    <p class="small" data-i18n="rename.note">The name is in the signed device list of the account; renaming works only from a computer that is online.</p>
+    <div class="btns"><button class="btn" type="button" id="rename_cancel" data-i18n="common.cancel">Cancel</button>
+      <button class="btn primary" type="submit" data-i18n="rename.ok">Rename</button></div>
+  </form>
+</dialog>
+
+<!-- Prikaz na jinem zarizeni -->
+<dialog id="exec_dialog" class="wide" aria-labelledby="exec_title">
+  <form id="exec_form" autocomplete="off">
+    <h3 id="exec_title"></h3>
+    <p class="small" data-i18n="exec.intro">The command runs the account shell on the target device (Windows PowerShell, Mac zsh), without a terminal.
+      The output arrives when the command ends (at most 2 min).</p>
+    <label for="exec_command" data-i18n="exec.command">Command</label>
+    <input type="text" id="exec_command" class="field mono" maxlength="4096" required spellcheck="false" autocomplete="off">
+    <div id="exec_password_box" hidden>
+      <label for="exec_password" id="exec_password_label">Access password of the target</label>
+      <input type="password" id="exec_password" class="field" autocomplete="off" maxlength="1024">
+      <p class="small" data-i18n="exec.password_note">The password set in apssh on the target (not its system password or PIN). It goes encrypted all the
+        way to the target – the relay does not see it. The target asks only the first time; then this device has permission until you end it.</p>
+    </div>
+    <p class="small" id="exec_status" role="status"></p>
+    <div class="exec-output" id="exec_output" tabindex="0" aria-label="Command output" data-i18n-aria-label="exec.output" hidden></div>
+    <div class="btns">
+      <button class="btn danger" type="button" id="exec_end_access" data-i18n="exec.end_access" data-i18n-title="exec.end_access_title"
+              title="The target forgets this device's permission; the next command will ask for the password">End permission</button>
+      <span class="spacer"></span>
+      <button class="btn" type="button" id="exec_close" data-i18n="common.close">Close</button>
+      <button class="btn primary" type="submit" id="exec_run">Run</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Pristupove heslo tohoto pocitace (po startu programu) -->
+<dialog id="access_dialog" aria-labelledby="access_dialog_title">
+  <form id="access_dialog_form" autocomplete="off">
+    <h3 id="access_dialog_title" data-i18n="access.dialog_title">Access password for this computer</h3>
+    <p class="small" data-i18n="access.dialog_text">Your other devices will have to enter this password before they can run commands on this
+      computer. It is not your system password or PIN. It is kept only in memory, so you enter it again after every start of apssh.</p>
+    <label for="access_new" data-i18n="access.dialog_new">New password (at least 6 characters)</label>
+    <input type="password" id="access_new" class="field" autocomplete="new-password" maxlength="1024">
+    <label for="access_repeat" data-i18n="access.dialog_repeat">Repeat the password</label>
+    <input type="password" id="access_repeat" class="field" autocomplete="new-password" maxlength="1024">
+    <p class="small warn" id="access_dialog_error" role="alert"></p>
+    <div class="btns"><button class="btn" type="button" id="access_dialog_later" data-i18n="access.dialog_later">Cancel</button>
+      <button class="btn primary" type="submit" data-i18n="access.dialog_set">Change password</button></div>
+  </form>
+</dialog>
+
+<!-- Potvrzeni -->
+<dialog id="confirm_dialog" aria-labelledby="confirm_title">
+  <form id="confirm_form">
+    <h3 id="confirm_title"></h3>
+    <p id="confirm_text"></p>
+    <div class="btns"><button class="btn" type="button" id="confirm_cancel" data-i18n="common.cancel">Cancel</button>
+      <button class="btn danger" type="button" id="confirm_ok"></button></div>
+  </form>
+</dialog>
+</body>
+</html>

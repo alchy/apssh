@@ -1,0 +1,199 @@
+// @component apssh_ssh
+// @purpose   Povoleni pristupu v pameti a pocitani spatnych hesel s blokaci; vyvoz a nacteni stavu pokusu jako JSON.
+// @depends   apssh_codec
+// @thread    any
+#include <ithaca/apssh/ssh/access_control.h>
+
+#include <ithaca/apssh/codec/text.h>
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <chrono>
+
+namespace ithaca::apssh::ssh {
+
+AccessControl::AccessControl(Options options) : options_(options) {
+    if (options_.max_failures < 1) options_.max_failures = 1;
+    if (options_.block_ms == 0) options_.block_ms = 1;
+}
+
+bool AccessControl::hasGrant(const secure::DeviceId& device_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return grants_.find(device_id) != grants_.end();
+}
+
+void AccessControl::grant(const secure::DeviceId& device_id, uint64_t now_ms) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    grants_.emplace(device_id, now_ms);   // prvni povoleni plati (cas vzniku se neprepisuje)
+}
+
+bool AccessControl::revoke(const secure::DeviceId& device_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return grants_.erase(device_id) > 0;
+}
+
+size_t AccessControl::revokeAll() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const size_t count = grants_.size();
+    grants_.clear();
+    return count;
+}
+
+std::vector<AccessControl::Grant> AccessControl::grants() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Grant> result;
+    result.reserve(grants_.size());
+    for (const auto& [device_id, granted_at] : grants_) result.push_back(Grant{device_id, granted_at});
+    return result;
+}
+
+AccessControl::Attempts* AccessControl::liveEntry(const Key& key, uint64_t now_ms) {
+    const auto found = attempts_.find(key);
+    if (found == attempts_.end()) return nullptr;
+    Attempts& entry = found->second;
+    const bool block_over = entry.blocked_until_ms != 0 && now_ms >= entry.blocked_until_ms;
+    const bool forgotten = entry.blocked_until_ms == 0 && now_ms >= entry.last_failure_ms &&
+                           now_ms - entry.last_failure_ms >= options_.block_ms;
+    if (block_over || forgotten || entry.failures <= 0) {
+        attempts_.erase(found);
+        return nullptr;
+    }
+    return &entry;
+}
+
+uint64_t AccessControl::blockedUntil(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const Attempts* entry = liveEntry(Key(device_id, std::string(account)), now_ms);
+    return entry != nullptr ? entry->blocked_until_ms : 0;
+}
+
+int AccessControl::attemptsLeft(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const Attempts* entry = liveEntry(Key(device_id, std::string(account)), now_ms);
+    if (entry == nullptr) return options_.max_failures;
+    if (entry->blocked_until_ms != 0) return 0;
+    return std::max(0, options_.max_failures - entry->failures);
+}
+
+AccessControl::FailureResult AccessControl::recordFailure(const secure::DeviceId& device_id, std::string_view account,
+                                                          uint64_t now_ms) {
+    FailureResult         result;
+    std::function<void()> changed;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const Key key(device_id, std::string(account));
+        Attempts* entry = liveEntry(key, now_ms);
+        if (entry != nullptr && entry->blocked_until_ms != 0) {
+            return FailureResult{0, entry->blocked_until_ms};   // uz blokovano: nic se nemeni
+        }
+        if (entry == nullptr) entry = &attempts_[key];
+        entry->failures += 1;
+        entry->last_failure_ms = now_ms;
+        if (entry->failures >= options_.max_failures) entry->blocked_until_ms = now_ms + options_.block_ms;
+        result.attempts_left = std::max(0, options_.max_failures - entry->failures);
+        result.blocked_until_ms = entry->blocked_until_ms;
+        changed = changed_;
+    }
+    if (changed) changed();
+    return result;
+}
+
+void AccessControl::recordSuccess(const secure::DeviceId& device_id, std::string_view account) {
+    std::function<void()> changed;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (attempts_.erase(Key(device_id, std::string(account))) == 0) return;
+        changed = changed_;
+    }
+    if (changed) changed();
+}
+
+AccessControl::VerificationSlot AccessControl::beginVerification(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms,
+                                                                 int wait_ms) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    const Key key(device_id, std::string(account));
+    const bool free = verified_.wait_for(lock, std::chrono::milliseconds(wait_ms < 0 ? 0 : wait_ms),
+                                         [&] { return verifying_.find(key) == verifying_.end(); });
+    VerificationSlot slot;
+    const Attempts* entry = liveEntry(key, now_ms);
+    if (entry != nullptr && entry->blocked_until_ms != 0) {
+        slot.blocked_until_ms = entry->blocked_until_ms;
+        return slot;
+    }
+    if (!free) return slot;
+    verifying_.insert(key);
+    slot.started = true;
+    return slot;
+}
+
+void AccessControl::endVerification(const secure::DeviceId& device_id, std::string_view account) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        verifying_.erase(Key(device_id, std::string(account)));
+    }
+    verified_.notify_all();
+}
+
+std::string AccessControl::exportState(uint64_t now_ms) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    nlohmann::ordered_json entries = nlohmann::ordered_json::array();
+    std::vector<Key> keys;
+    for (const auto& [key, unused] : attempts_) keys.push_back(key);
+    for (const Key& key : keys) {
+        const Attempts* entry = liveEntry(key, now_ms);
+        if (entry == nullptr) continue;
+        nlohmann::ordered_json item;
+        item["device_id"] = codec::toHexLower(key.first);
+        item["account"] = key.second;
+        item["failures"] = entry->failures;
+        item["last_failure_at"] = entry->last_failure_ms;
+        item["blocked_until"] = entry->blocked_until_ms;
+        entries.push_back(std::move(item));
+    }
+    nlohmann::ordered_json root;
+    root["version"] = 1;
+    root["entries"] = std::move(entries);
+    // Jmeno uctu nemusi byt platne UTF-8 (Linux): neplatne bajty se nahradi, vyjimka by ukoncila
+    // vlakno serveru SSH (a s nim cely proces).
+    return root.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
+}
+
+Status AccessControl::importState(std::string_view json_text, uint64_t now_ms) {
+    const nlohmann::json root = nlohmann::json::parse(json_text.begin(), json_text.end(), nullptr, false);
+    const auto bad = [](const char* what) { return makeError(ErrorCode::Format, std::string("access state: ") + what); };
+    if (root.is_discarded() || !root.is_object()) return bad("not a JSON object");
+    if (!root.contains("version") || !root["version"].is_number_unsigned() || root["version"].get<uint64_t>() != 1) return bad("unknown version");
+    if (!root.contains("entries") || !root["entries"].is_array()) return bad("entries are missing");
+    std::map<Key, Attempts> loaded;
+    for (const nlohmann::json& item : root["entries"]) {
+        if (!item.is_object() || !item.contains("device_id") || !item["device_id"].is_string() || !item.contains("account") ||
+            !item["account"].is_string() || !item.contains("failures") || !item["failures"].is_number_unsigned() ||
+            !item.contains("last_failure_at") || !item["last_failure_at"].is_number_unsigned() || !item.contains("blocked_until") ||
+            !item["blocked_until"].is_number_unsigned()) {
+            return bad("an entry is malformed");
+        }
+        const Result<std::vector<uint8_t>> id = codec::fromHex(item["device_id"].get<std::string>());
+        secure::DeviceId device_id{};
+        if (!id.ok() || id.value().size() != device_id.size()) return bad("an entry has a bad device id");
+        std::copy(id.value().begin(), id.value().end(), device_id.begin());
+        Attempts entry;
+        entry.failures = static_cast<int>(std::min<uint64_t>(item["failures"].get<uint64_t>(), static_cast<uint64_t>(options_.max_failures)));
+        entry.last_failure_ms = std::min<uint64_t>(item["last_failure_at"].get<uint64_t>(), now_ms);
+        entry.blocked_until_ms = item["blocked_until"].get<uint64_t>();
+        // Hodiny se mohly posunout: blokace nikdy nesaha dal nez jednu celou dobu blokace od ted.
+        if (entry.blocked_until_ms > now_ms + options_.block_ms) entry.blocked_until_ms = now_ms + options_.block_ms;
+        if (entry.failures >= options_.max_failures && entry.blocked_until_ms == 0) entry.blocked_until_ms = entry.last_failure_ms + options_.block_ms;
+        if (entry.failures > 0) loaded[Key(device_id, item["account"].get<std::string>())] = entry;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    attempts_ = std::move(loaded);
+    return okStatus();
+}
+
+void AccessControl::setChangeHandler(std::function<void()> handler) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    changed_ = std::move(handler);
+}
+
+}  // namespace ithaca::apssh::ssh

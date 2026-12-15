@@ -1,0 +1,112 @@
+// @component apssh_ssh
+// @purpose   AccessControl: povoleni pristupu pro volajici zarizeni (jen v pameti) a omezeni pokusu o heslo s blokaci, kterou jde ulozit a nacist.
+// @depends   core, apssh_secure
+// @thread    any
+//
+// Pravidla (apssh docs/spec/design.md, B2):
+//   - Po prvnim spravnem hesle dostane VOLAJICI ZARIZENI povoleni; dalsi spojeni tehoz zarizeni
+//     SSH prijme bez hesla. Povoleni je jen v pameti: konci odvolanim (volajici `access-end@apssh`,
+//     nebo cil) a koncem programu. Nikam se neuklada.
+//   - Spatna hesla se pocitaji na dvojici volajici zarizeni x ucet: po `max_failures` (3) je
+//     dvojice na `block_ms` (15 min) zablokovana driv, nez by ucet zamkl operacni system. Stav
+//     pokusu a blokaci jde vyvezt (exportState) a nacist (importState) - fasada ho drzi v profilu,
+//     aby blokace prezila restart.
+//
+// Trida nema hodiny, disk ani vlakna: cas (ms od 1. 1. 1970 UTC) se predava. Vlakna: vsechny
+// metody smi volat libovolne vlakno (vnitrni zamek). NENI RT-SAFE.
+#pragma once
+
+#include <ithaca/apssh/secure/types.h>
+#include <ithaca/core/result.h>
+
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace ithaca::apssh::ssh {
+
+class AccessControl {
+public:
+    struct Options {
+        int      max_failures = 3;                 // tolikate spatne heslo blokuje
+        uint64_t block_ms = 15ull * 60 * 1000;     // delka blokace; po teze dobe bez pokusu se pocitadlo nuluje
+    };
+    struct Grant {
+        secure::DeviceId device_id{};
+        uint64_t         granted_at_ms = 0;
+    };
+    struct FailureResult {
+        int      attempts_left = 0;        // kolik pokusu zbyva do blokace
+        uint64_t blocked_until_ms = 0;     // 0 = dvojice blokovana neni
+    };
+    // Vysledek beginVerification: started = smi se overovat (a pak MUSI prijit endVerification).
+    struct VerificationSlot {
+        bool     started = false;
+        uint64_t blocked_until_ms = 0;     // != 0: dvojice je blokovana, neoverovat
+    };
+
+    AccessControl() : AccessControl(Options{}) {}
+    explicit AccessControl(Options options);
+
+    // ---- Povoleni (jen v pameti) ----
+    bool   hasGrant(const secure::DeviceId& device_id) const;
+    void   grant(const secure::DeviceId& device_id, uint64_t now_ms);
+    // true = povoleni existovalo a je zrusene.
+    bool   revoke(const secure::DeviceId& device_id);
+    size_t revokeAll();
+    std::vector<Grant> grants() const;
+
+    // ---- Pokusy o heslo (dvojice zarizeni x ucet) ----
+    // Do kdy je dvojice blokovana; 0 = neni.
+    uint64_t      blockedUntil(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms);
+    int           attemptsLeft(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms);
+    // Zapocita spatne heslo. Pokus u jiz blokovane dvojice blokaci neprodluzuje.
+    FailureResult recordFailure(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms);
+    // Spravne heslo: pocitadlo dvojice se nuluje.
+    void          recordSuccess(const secure::DeviceId& device_id, std::string_view account);
+    // Overeni hesla dvojice jedno po druhem: overeni (pomale, system) a zapocteni vysledku musi byt
+    // jeden krok, jinak by soubezna spojeni teze dvojice prosla kontrolou blokace drive, nez se
+    // zapocte prvni spatne heslo. Ceka nejdele wait_ms, dokud bezi jine overeni teze dvojice;
+    // pak zkontroluje blokaci. Vraci started = false pri blokaci (blocked_until_ms) nebo po
+    // vyprseni cekani (blocked_until_ms == 0). Po started = true volat endVerification.
+    VerificationSlot beginVerification(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms, int wait_ms);
+    void             endVerification(const secure::DeviceId& device_id, std::string_view account);
+
+    // ---- Ulozeni stavu pokusu ----
+    // JSON: {"version":1,"entries":[{"device_id":"<hex>","account":"..","failures":N,
+    // "last_failure_at":<ms>,"blocked_until":<ms>}]}; jen zive zaznamy, poradi podle klice.
+    std::string exportState(uint64_t now_ms);
+    // Nahradi stav pokusu ulozenym. Blokace delsi nez `block_ms` od ted se zkrati (posunute
+    // hodiny). Chyba: Format (stav se nezmeni).
+    Status      importState(std::string_view json_text, uint64_t now_ms);
+    // Vola se po kazde zmene stavu pokusu (mimo zamek, z vlakna, ktere zmenu udelalo) - fasada
+    // v nem stav ulozi. Nastavit pred pouzitim z vice vlaken.
+    void        setChangeHandler(std::function<void()> handler);
+
+private:
+    struct Attempts {
+        int      failures = 0;
+        uint64_t last_failure_ms = 0;
+        uint64_t blocked_until_ms = 0;
+    };
+    using Key = std::pair<secure::DeviceId, std::string>;
+
+    Attempts* liveEntry(const Key& key, uint64_t now_ms);   // pod zamkem; vyprsele zaznamy maze
+
+    Options                                   options_;
+    mutable std::mutex                        mutex_;
+    std::map<secure::DeviceId, uint64_t>      grants_;
+    std::map<Key, Attempts>                   attempts_;
+    std::set<Key>                             verifying_;    // dvojice, jejichz heslo se prave overuje
+    std::condition_variable                   verified_;
+    std::function<void()>                     changed_;
+};
+
+}  // namespace ithaca::apssh::ssh
