@@ -332,7 +332,9 @@ viděl člověk; zařízení, které ji uložilo, může selhat dřív, než ji 
 - **Přečteno** potvrzuje **jen uživatel výslovným úkonem** jedním tlačítkem: s textem ve vstupním poli
   zprávu **odešle** (a tím potvrdí čtení), s prázdným polem a nepřečtenou zprávou od kontaktu
   **pošle potvrzení o přečtení**; bez nepřečtené zprávy je neaktivní a ukáže důvod. Nikdy
-  automaticky při zobrazení a ne klávesou Enter v prázdném poli (jen kliknutím na tlačítko). Je to **kumulativní kurzor** `(origin_device_id, stream,
+  automaticky při zobrazení a ne klávesou Enter v prázdném poli (jen kliknutím na tlačítko).
+  Název tlačítka: s textem **Send / Odeslat**, s prázdným polem **Got it / Mám to** (s ikonou zaškrtnutí),
+  bez nepřečtené zprávy neaktivní s důvodem „No unread message / Žádná nepřečtená zpráva“. Je to **kumulativní kurzor** `(origin_device_id, stream,
   seq)` na proud; nelze ho vzít zpět.
   - **Odpověď** potvrzuje čtení sama: zpráva v řetězu nese `seen` (hashe posledních viděných zpráv,
     kap. 12), z něhož odesílatel čtení odvodí. Nový rámec netřeba.
