@@ -1,7 +1,7 @@
 """Vzdaleny pristup aplikace apssh: prikaz na jinem zarizeni uctu (SSH uvnitr relace) a sluzba cile.
 
 @component apssh_app-python
-@purpose Device (apssh.Device s metodami exec a end_access) a AccessService (cil vzdalenych prikazu) nad funkcemi apssh_device_exec, apssh_device_end_access a apssh_access_* ze sdilene knihovny aplikace apssh.
+@purpose Device (ap.Device s metodami exec a end_access) a AccessService (cil vzdalenych prikazu) nad funkcemi apssh_device_exec, apssh_device_end_access a apssh_access_* ze sdilene knihovny aplikace apssh.
 @depends -
 
 Prikaz na jinem zarizeni uctu (knihovna aplikace musi byt sestavena s SSH - access_available()):
@@ -11,17 +11,17 @@ Prikaz na jinem zarizeni uctu (knihovna aplikace musi byt sestavena s SSH - acce
     done = device.exec(target_id, "hostname", password=heslo_uctu_na_cili)   # heslo jen poprve
     done.exit_status, done.stdout, done.stderr
 
-Zadna logika: kazda metoda je jedno volani C API. Chyby jsou vyjimky ApsshError balicku apssh.
+Zadna logika: kazda metoda je jedno volani C API. Chyby jsou vyjimky ApError balicku ithaca.ap.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 
-import apssh
-from apssh import _native as apssh_native
-from apssh._native import Record, call_json, check, data, json_argument
-from apssh.core import _Handle
+from ithaca import ap
+from ithaca.ap import _native as ap_native
+from ithaca.ap._native import Record, call_json, check, data, json_argument
+from ithaca.ap.core import _Handle
 
 from ._native import ffi, lib
 
@@ -34,7 +34,7 @@ def access_available() -> bool:
     return bool(lib.apssh_access_available())
 
 
-class Device(apssh.Device):
+class Device(ap.Device):
     """apssh.Device a navic prikaz na jinem zarizeni uctu (exec) a zruseni povoleni (end_access)."""
 
     # --- prikaz na jinem zarizeni ---
@@ -51,9 +51,9 @@ class Device(apssh.Device):
 
         password: heslo uctu, pod kterym na cili apssh bezi. Cil ho chce jen poprve (pak ma toto
         zarizeni povoleni); None = heslo neni k dispozici. Heslo nikam neukladej ani neloguj.
-        Vyjimky (duvod v error.detail): ApsshError Unsupported "policy_denied" /
+        Vyjimky (duvod v error.detail): ApError Unsupported "policy_denied" /
         "verifier_unavailable", VerificationFailedError "password_required" / "bad_password" /
-        "host_key_mismatch", ApsshError Busy "blocked:<sekund>", NotFound (cil je offline), Timeout, Io."""
+        "host_key_mismatch", ApError Busy "blocked:<sekund>", NotFound (cil je offline), Timeout, Io."""
         request = {"command": command, "timeout_ms": timeout_ms, "connect_timeout_ms": connect_timeout_ms}
         if max_output_bytes is not None:
             request["max_output_bytes"] = max_output_bytes
@@ -61,14 +61,14 @@ class Device(apssh.Device):
             secret, secret_size = ffi.NULL, 0
         else:
             secret, secret_size = data(password.encode("utf-8") if isinstance(password, str) else password)
-        result = ffi.new("apssh_buffer*")
-        output = ffi.new("apssh_buffer*")
-        error_output = ffi.new("apssh_buffer*")
+        result = ffi.new("ap_buffer*")
+        output = ffi.new("ap_buffer*")
+        error_output = ffi.new("ap_buffer*")
         check(lib.apssh_device_exec(self.pointer, *data(device_id), *json_argument(request), *data(input), secret, secret_size,
                                     result, output, error_output))
-        record = apssh_native.decode(json.loads(apssh_native.take(result).decode("utf-8")))
-        record["stdout"] = apssh_native.take(output)
-        record["stderr"] = apssh_native.take(error_output)
+        record = ap_native.decode(json.loads(ap_native.take(result).decode("utf-8")))
+        record["stdout"] = ap_native.take(output)
+        record["stderr"] = ap_native.take(error_output)
         return record
 
     async def exec_async(self, device_id: bytes, command: str, **options) -> Record:

@@ -1,6 +1,6 @@
 // @component apssh_local_ui
 // @purpose   Sluzba mistniho rozhrani nad fasadou Device: snimek stavu jako JSON, akce rozhrani (registrace, pridani zarizeni, zkouska spojeni, prichozi relace, prikaz na jinem zarizeni), cerpadlo udalosti a mez 30 s prichozich zadosti.
-// @depends   core, apssh_device, apssh_local_web
+// @depends   core, ap_device, ap_local_web
 // @thread    any
 //
 // Vse, co rozhrani `apssh gui` potrebuje nad fasadou: jeden objekt drzi zarizeni (Device patri
@@ -19,7 +19,7 @@
 // text (`text`); do jineho jazyka je preklada rozhrani podle kodu.
 //
 // Vzdaleny pristup (prikaz na jinem zarizeni, prikazy z mych zarizeni) je jen v sestaveni s
-// ITHACA_LIB_WITH_APSSH_SSH; bez nej snimek hlasi `access.available = false` a akce `exec`,
+// APSSH_WITH_SSH; bez nej snimek hlasi `access.available = false` a akce `exec`,
 // `access/allow`, `access/revoke` a `devices/end-access` vraci 409 `no_ssh`.
 //
 // Vlakna: metody smi volat libovolne vlakno (obsluha HTTP je vola soubezne). Sluzba ma vlakno
@@ -30,8 +30,8 @@
 // nezapisuje do logu, do stavu, do udalosti ani do textu chyby; heslo se po pouziti prepise nulami.
 #pragma once
 
-#include <ithaca/apssh/device/device.h>
-#include <ithaca/apssh/local_ui/ui_backend.h>
+#include <ithaca/ap/device/device.h>
+#include <ithaca/ap/local_ui/ui_backend.h>
 #include <ithaca/core/result.h>
 
 #include <functional>
@@ -41,6 +41,9 @@
 #include <string_view>
 
 namespace ithaca::apssh::local_ui {
+
+// Obecne webove rozhrani knihovny (UiBackend, Reply, LocalUi, Asset) - stranka apssh nad nim.
+using namespace ::ithaca::ap::local_ui;
 
 // Aplikace zkusebni relace (ozvena; stejna jako `apssh connect` / `apssh listen`).
 inline constexpr const char* kTestApplication = "apsshtest";
@@ -66,7 +69,7 @@ public:
     // Vytvori sluzbu nad otevrenym zarizenim; nic nespousti. `device` musi sluzbu prezit.
     // Sluzba prikazu (cil) se otevre hned, se spoustenim VYPNUTYM; kdyz se neotevre, sluzba bezi dal
     // a duvod je ve snimku (`access.error`). Chyba: InvalidArgument (testovaci heslo kratsi nez 8 bajtu).
-    static Result<std::unique_ptr<LocalService>> open(device::Device& device, Options options);
+    static Result<std::unique_ptr<LocalService>> open(ap::device::Device& device, Options options);
     // close().
     ~LocalService() override;
     LocalService(const LocalService&) = delete;
@@ -86,7 +89,7 @@ public:
     bool setAccessPassword(std::string_view password);
     bool accessPasswordMatches(std::string_view password);
 
-    // true = sestaveni umi vzdaleny pristup (ITHACA_LIB_WITH_APSSH_SSH).
+    // true = sestaveni umi vzdaleny pristup (APSSH_WITH_SSH).
     static bool accessAvailable() noexcept;
 
     // Snimek stavu pro rozhrani (text JSON v UTF-8).

@@ -3,7 +3,7 @@
 // @depends   core, crypto
 // @thread    any
 //
-// Vrstva L0 protokolu apssh (docs/apssh/design.md, A2): cil vzdaleneho pristupu overuje heslo
+// Vrstva L0 aplikace apssh (ithaca-lib docs/ap/design.md, A2): cil vzdaleneho pristupu overuje heslo
 // uctu, pod kterym apssh bezi - prikazy a shell pak bezi pod timtez uctem jako podprocesy. Jineho
 // uctu se komponenta nedotyka a proces pod jinym uctem nespousti (to by chtelo prava sluzby).
 //

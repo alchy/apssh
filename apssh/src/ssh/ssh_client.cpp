@@ -1,12 +1,12 @@
 // @component apssh_ssh
 // @purpose   Klient SSH nad proudem: uvodni vymena, overeni klice hostitele, prihlaseni, `exec` a zruseni povoleni nad libssh.
-// @depends   apssh_events
+// @depends   ap_events
 // @thread    worker
 #include <ithaca/apssh/ssh/ssh_client.h>
 
 #include "bridge.h"
 
-#include <ithaca/apssh/events/event.h>
+#include <ithaca/apssh/ssh/ssh_events.h>
 
 #include <libssh/callbacks.h>
 #include <libssh/libssh.h>
@@ -18,8 +18,8 @@ namespace ithaca::apssh::ssh {
 
 namespace {
 
-using events::EventId;
-using events::Field;
+
+using ap::events::Field;
 using Clock = std::chrono::steady_clock;
 
 // Zprava cile pred odmitnutim prihlaseni ("apssh:blocked:<s>", "apssh:unavailable"); prazdne = zadna.
@@ -67,7 +67,7 @@ struct ClientConnection::Impl {
     ~Impl() { shutdown(); }
 
     void log(EventId id, std::initializer_list<Field> fields) const {
-        if (config.logger != nullptr) (void)events::writeEvent(*config.logger, id, fields);
+        if (config.logger != nullptr) (void)ssh::writeEvent(*config.logger, id, fields);
     }
     Field sessionField() const { return Field::bytes(config.session_id); }
     Field peerField() const { return Field::bytes(config.peer_device_id); }

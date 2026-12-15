@@ -3,7 +3,7 @@
 Služba `LocalService` nad fasádou zařízení a stránka `apssh gui` (`apssh_page.h`: `apsshPage()`,
 `findAsset()`), za obecným místním webovým rozhraním knihovny ithaca-lib (komponenta
 `apssh_local_web`: `HttpServer`, `UiBackend`, `LocalUi`; popis ochrany a cest v
-`deps/ithaca-lib/docs/api/apssh_local_ui.md`).
+`deps/ithaca-lib/docs/api/ap_local_ui.md`).
 
 Cíl CMake `ithaca::apssh_local_ui` (statická knihovna v `apssh/CMakeLists.txt`, veřejně připojuje
 `apssh_local_web`). S `APSSH_WITH_SSH=ON` (výchozí) umí navíc příkazy na jiném zařízení. Vrstva L6
@@ -46,7 +46,7 @@ událostí, zkouška spojení s ozvěnou, příchozí relace s mezí 30 s, pří
 ```cpp
 #include <ithaca/apssh/local_ui/apssh_page.h>
 #include <ithaca/apssh/local_ui/local_service.h>
-#include <ithaca/apssh/local_ui/local_ui.h>
+#include <ithaca/ap/local_ui/local_ui.h>
 
 auto service = ithaca::apssh::local_ui::LocalService::open(*device, {});    // device: device::Device
 ithaca::apssh::local_ui::LocalUi::Options options;

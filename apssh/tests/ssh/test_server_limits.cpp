@@ -3,7 +3,7 @@
 // @depends   -
 //
 // Posledni test mluvi s cilem primo pres libssh (kanal bez exec klient knihovny neumi otevrit) a
-// pouziva vnitrni most src/apssh/ssh/bridge.h.
+// pouziva vnitrni most src/ssh/bridge.h.
 #include <doctest.h>
 
 #include "ssh_test_util.h"

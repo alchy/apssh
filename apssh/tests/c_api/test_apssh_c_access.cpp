@@ -10,15 +10,15 @@
 
 TEST_CASE("c_api: vzdaleny pristup - bez SSH v sestaveni vse vraci UNSUPPORTED, jinak se kontroluji argumenty") {
     apssh_access_service* service = reinterpret_cast<apssh_access_service*>(static_cast<uintptr_t>(1));
-    apssh_buffer first{};
-    apssh_buffer second{};
-    apssh_buffer third{};
+    ap_buffer first{};
+    ap_buffer second{};
+    ap_buffer third{};
     const uint8_t device_id[32] = {};
     const std::string request = "{\"command\":\"echo\"}";
     const auto* request_bytes = reinterpret_cast<const uint8_t*>(request.data());
     const int32_t available = apssh_access_available();
     REQUIRE((available == 0 || available == 1));
-    const int32_t expected = available == 1 ? APSSH_INVALID_ARGUMENT : APSSH_UNSUPPORTED;
+    const int32_t expected = available == 1 ? AP_INVALID_ARGUMENT : AP_UNSUPPORTED;
     CHECK(apssh_access_service_open(nullptr, nullptr, 0, &service) == expected);
     CHECK(service == nullptr);
     const uint8_t password[] = "zkusebni-heslo";
@@ -37,8 +37,8 @@ TEST_CASE("c_api: vzdaleny pristup - bez SSH v sestaveni vse vraci UNSUPPORTED, 
     CHECK(first.data == nullptr);
     apssh_access_service_free(nullptr);
     // Text chyby rika, proc to nejde.
-    apssh_buffer text{};
-    REQUIRE(apssh_last_error(&text) == APSSH_OK);
+    ap_buffer text{};
+    REQUIRE(ap_last_error(&text) == AP_OK);
     CHECK(text.size > 0);
-    apssh_buffer_free(&text);
+    ap_buffer_free(&text);
 }

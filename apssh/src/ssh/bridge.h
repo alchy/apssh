@@ -27,7 +27,7 @@
 
 namespace ithaca::apssh::ssh::detail {
 
-// Uvodni vymena pred SSH (docs/protocols/apssh-protocol.md, kap. "SSH uvnitr relace").
+// Uvodni vymena pred SSH (ithaca-lib docs/protocols/ap-protocol.md, kap. "SSH uvnitr relace").
 inline constexpr uint8_t kPreambleVersion = 1;
 inline constexpr size_t  kPreambleMagicSize = 8;
 inline constexpr char    kPreambleMagic[kPreambleMagicSize + 1] = "apsshssh";

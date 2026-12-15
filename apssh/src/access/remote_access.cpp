@@ -1,10 +1,10 @@
 // @component apssh_access
 // @purpose   Sluzba vzdaleneho pristupu (klic hostitele a pokusy v profilu, vlakno na prichozi relaci) a spojeni volajiciho nad relaci fasady.
-// @depends   io, util, apssh_ssh, apssh_events
+// @depends   io, util, apssh_ssh, ap_events
 // @thread    any
 #include <ithaca/apssh/access/remote_access.h>
 
-#include <ithaca/apssh/events/event.h>
+#include <ithaca/apssh/ssh/ssh_events.h>
 #include <ithaca/apssh/ssh/byte_stream.h>
 #include <ithaca/apssh/ssh/host_key.h>
 #include <ithaca/apssh/ssh/ssh_server.h>
@@ -36,10 +36,10 @@ std::string profileFile(const std::string& directory, const char* name) {
 // Relace fasady jako proud bajtu pro SSH.
 class SessionStream final : public ssh::ByteStream {
 public:
-    explicit SessionStream(device::Session& session) : session_(session) {}
+    explicit SessionStream(ap::device::Session& session) : session_(session) {}
     Status send(std::span<const uint8_t> data) override { return session_.send(data); }
     Received receive(int timeout_ms) override {
-        device::Session::Received got = session_.receive(timeout_ms);
+        ap::device::Session::Received got = session_.receive(timeout_ms);
         Received out;
         out.data = std::move(got.data);
         out.closed = got.closed;
@@ -48,7 +48,7 @@ public:
     void close() override { session_.close(); }
 
 private:
-    device::Session& session_;
+    ap::device::Session& session_;
 };
 
 }  // namespace
@@ -58,9 +58,9 @@ private:
 struct AccessService::Impl {
     // Jedna obsluhovana relace.
     struct Connection {
-        std::unique_ptr<device::Session> session;
+        std::unique_ptr<ap::device::Session> session;
         std::unique_ptr<SessionStream>   stream;
-        secure::DeviceId                 peer{};
+        ap::secure::DeviceId                 peer{};
         std::thread                      thread;
         std::atomic<bool>                done{false};
     };
@@ -131,7 +131,7 @@ struct AccessService::Impl {
         connection.done.store(true);
     }
 
-    size_t closePeer(const secure::DeviceId* peer) {
+    size_t closePeer(const ap::secure::DeviceId* peer) {
         const std::lock_guard<std::mutex> lock(mutex);
         size_t closed = 0;
         for (const auto& connection : connections) {
@@ -170,7 +170,7 @@ AccessService::AccessService(std::unique_ptr<Impl> impl) : impl_(std::move(impl)
 
 AccessService::~AccessService() { shutdown(); }
 
-Result<std::unique_ptr<AccessService>> AccessService::open(device::Device& device, Options options) {
+Result<std::unique_ptr<AccessService>> AccessService::open(ap::device::Device& device, Options options) {
     auto impl = std::make_unique<Impl>(std::move(options));
     impl->logger = device.logger();
     impl->directory = device.status().directory;
@@ -246,7 +246,7 @@ void AccessService::setAllowExec(bool allow) {
     if (!allow) (void)revokeAll();
 }
 
-Status AccessService::serve(std::unique_ptr<device::Session> session) {
+Status AccessService::serve(std::unique_ptr<ap::device::Session> session) {
     if (session == nullptr || session->application() != kApplication) {
         return makeError(ErrorCode::InvalidArgument, "the session is not a remote access session");
     }
@@ -279,11 +279,11 @@ std::vector<AccessService::Grant> AccessService::grants() const {
     return result;
 }
 
-bool AccessService::revoke(const secure::DeviceId& device_id) {
+bool AccessService::revoke(const ap::secure::DeviceId& device_id) {
     const bool revoked = impl_->access.revoke(device_id);
     if (revoked && impl_->logger != nullptr) {
-        (void)events::writeEvent(*impl_->logger, events::EventId::AccessEnded,
-                                 {events::Field::bytes(device_id), events::Field::text("local_revoke")});
+        (void)ssh::writeEvent(*impl_->logger, ssh::EventId::AccessEnded,
+                                 {ap::events::Field::bytes(device_id), ap::events::Field::text("local_revoke")});
     }
     (void)impl_->closePeer(&device_id);
     return revoked;
@@ -317,7 +317,7 @@ void AccessService::shutdown() {
 // ---- Volajici -----------------------------------------------------------------------------------------
 
 struct RemoteConnection::Impl {
-    std::unique_ptr<device::Session>       session;
+    std::unique_ptr<ap::device::Session>       session;
     std::unique_ptr<SessionStream>         stream;
     std::unique_ptr<ssh::ClientConnection> client;
 };
@@ -326,9 +326,9 @@ RemoteConnection::RemoteConnection(std::unique_ptr<Impl> impl) : impl_(std::move
 
 RemoteConnection::~RemoteConnection() { close(); }
 
-Result<std::unique_ptr<RemoteConnection>> RemoteConnection::open(device::Device& device, const secure::DeviceId& target,
+Result<std::unique_ptr<RemoteConnection>> RemoteConnection::open(ap::device::Device& device, const ap::secure::DeviceId& target,
                                                                 const ConnectOptions& options) {
-    Result<std::unique_ptr<device::Session>> session = device.connectTo(target, kApplication, options.timeout_ms);
+    Result<std::unique_ptr<ap::device::Session>> session = device.connectTo(target, kApplication, options.timeout_ms);
     if (!session.ok()) return session.error();
     auto impl = std::make_unique<Impl>();
     impl->session = session.take();
@@ -361,7 +361,7 @@ void RemoteConnection::close() {
     if (impl_->session != nullptr) impl_->session->close();
 }
 
-Result<ExecOutcome> exec(device::Device& device, const secure::DeviceId& target, const ssh::ExecRequest& request,
+Result<ExecOutcome> exec(ap::device::Device& device, const ap::secure::DeviceId& target, const ssh::ExecRequest& request,
                          const ConnectOptions& options) {
     Result<std::unique_ptr<RemoteConnection>> connection = RemoteConnection::open(device, target, options);
     if (!connection.ok()) return connection.error();
@@ -375,7 +375,7 @@ Result<ExecOutcome> exec(device::Device& device, const secure::DeviceId& target,
     return outcome;
 }
 
-Status endAccess(device::Device& device, const secure::DeviceId& target, int timeout_ms) {
+Status endAccess(ap::device::Device& device, const ap::secure::DeviceId& target, int timeout_ms) {
     ConnectOptions options;
     options.timeout_ms = timeout_ms;
     Result<std::unique_ptr<RemoteConnection>> connection = RemoteConnection::open(device, target, options);

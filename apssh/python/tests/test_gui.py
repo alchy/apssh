@@ -2,7 +2,7 @@
 
 @component apssh-python-tests
 @purpose Test weboveho rozhrani apssh gui: odkaz s tokenem, registrace, pridani zarizeni se schvalenim, zkouska spojeni s prijetim a odmitnutim, prikaz na jinem zarizeni s testovacim overovacem (APSSH_TEST_ACCESS_PASSWORD), zamek profilu, radny konec po Ctrl+C a zadne tajemstvi v logu, vystupu ani odpovedich.
-@depends apssh-python, apssh_app-python
+@depends ap-python, apssh_app-python
 
 Heslo prikazu overuje TESTOVACI OVEROVAC knihovny - program ho pouzije jen s promennou prostredi
 APSSH_TEST_ACCESS_PASSWORD (dostane ji jen cil "pc"). Skutecne heslo uctu se nepouziva nikdy.
@@ -24,7 +24,7 @@ import time
 import unittest
 
 import apssh_app  # pred apssh: balicek apssh pak nacte knihovnu aplikace (s vzdalenym pristupem)
-import apssh
+from ithaca import ap
 import device_relay
 from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
 
@@ -107,7 +107,7 @@ class Gui:
         if token:
             sent["Authorization"] = "Bearer " + self.token
         if self.session:
-            sent["X-Apssh-Session"] = self.session
+            sent["X-Ap-Session"] = self.session
         raw = None
         if body is not None:
             raw = json.dumps(body).encode("utf-8")
@@ -200,7 +200,7 @@ class GuiFlow(unittest.TestCase):
         # Proud udalosti: hned prvni snimek.
         connection = http.client.HTTPConnection("127.0.0.1", pc.port, timeout=10)
         connection.request("GET", "/api/events", headers={"Host": "127.0.0.1:%d" % pc.port, "Authorization": "Bearer " + pc.token,
-                                                        "X-Apssh-Session": pc.session})
+                                                        "X-Ap-Session": pc.session})
         response = connection.getresponse()
         self.assertEqual(response.status, 200)
         self.assertTrue(response.getheader("Content-Type").startswith("text/event-stream"))
@@ -314,7 +314,7 @@ class GuiFlow(unittest.TestCase):
         self.assertEqual(pc.interrupt(), 0, pc.output())
         self.assertEqual(mac.interrupt(), 0, mac.output())
         for gui, name in ((pc, "pc"), (mac, "mac")):
-            with open(os.path.join(self.profile(name), "apssh.log"), encoding="utf-8", errors="replace") as file:
+            with open(os.path.join(self.profile(name), "ap.log"), encoding="utf-8", errors="replace") as file:
                 log = file.read()
             self.assertIn("hello_completed", log)
             for secret in (REGISTRATION_TOTP, DEVICE_ADD_TOTP, EMAIL, TEST_PASSWORD, WRONG_PASSWORD):

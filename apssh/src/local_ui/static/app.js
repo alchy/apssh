@@ -13,7 +13,7 @@
 "use strict";
 
 const TOKEN_KEY = "apssh_token";
-const SESSION_KEY = "apssh_session";
+const SESSION_KEY = "ap_session";
 const LANGUAGE_KEY = "apssh_language";
 const LANGUAGES = ["en", "cs"];
 const LOCALES = { en: "en-GB", cs: "cs-CZ" };
@@ -1097,7 +1097,7 @@ const backend = {
 
   headers(json) {
     const headers = { "Authorization": "Bearer " + this.token };
-    if (this.session) headers["X-Apssh-Session"] = this.session;
+    if (this.session) headers["X-Ap-Session"] = this.session;
     if (json) headers["Content-Type"] = "application/json";
     return headers;
   },
@@ -1517,7 +1517,7 @@ function render_devices() {
     const roles = { client: "card.role.client", server: "card.role.server", both: "card.role.both" };
     row(t("card.account"), info.os_account);
     row(t("card.system"), info.os_version);
-    row("apssh", info.apssh_version);
+    row("ap", info.ap_version);
     row(t("card.role"), roles[info.role] ? t(roles[info.role]) : "");
     row(t("card.addresses"), (device.recent_addresses || []).map((entry) => entry.address).join(", "));
     row(t("card.class"), class_label(device.device_class));

@@ -1,10 +1,10 @@
 # apssh – SSH uvnitř relace (vrstva L3), verze 1
 
 Závazný popis toho, co teče **uvnitř relace mezi zařízeními** s aplikací `apssh` (pole `application`
-zprávy `connect`, [`apssh-messages.md`](../../deps/ithaca-lib/docs/protocols/apssh-messages.md)): krátká úvodní výměna a za ní běžný
+zprávy `connect`, [`ap-messages.md`](../../deps/ithaca-lib/docs/protocols/ap-messages.md)): krátká úvodní výměna a za ní běžný
 protokol SSH-2. Vše v tomto dokumentu je uvnitř apssh obalu
-([`apssh-protocol.md`](../../deps/ithaca-lib/docs/protocols/apssh-protocol.md), kap. 5) – relay vidí jen šifrované rámce.
-Návrh a důvody: [`apssh/design.md`](../../deps/ithaca-lib/docs/apssh/design.md), A5 (L3). Implementace: komponenta
+([`ap-protocol.md`](../../deps/ithaca-lib/docs/protocols/ap-protocol.md), kap. 5) – relay vidí jen šifrované rámce.
+Návrh a důvody: [`ap/design.md`](../../deps/ithaca-lib/docs/ap/design.md), A5 (L3). Implementace: komponenta
 [`apssh_ssh`](apssh_ssh.md).
 
 ## 1. Proč úvodní výměna
@@ -82,7 +82,7 @@ Návratový kód: příkaz, který cíl neumí spustit, končí kódem `126` a h
 
 ## 5. Log
 
-Události vrstvy L3 jsou v katalogu [`apssh-log-events.md`](../../deps/ithaca-lib/docs/protocols/apssh-log-events.md) (kanál
+Události vrstvy L3 jsou v katalogu aplikace (`ssh_events.h`, [apssh_ssh.md](apssh_ssh.md), kap. Log; kanál
 `apssh.session`): `ssh_started`, `ssh_authentication_requested`, `ssh_authenticated`,
 `ssh_authentication_failed`, `access_granted`, `access_ended`, `access_blocked`, `channel_opened`,
 `exec_started`, `exec_finished`, `channel_closed`. Heslo, text příkazu ani jeho výstup se nelogují.

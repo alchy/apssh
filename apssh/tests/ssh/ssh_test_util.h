@@ -1,9 +1,9 @@
 // @component apssh_ssh-tests
 // @purpose   Pomucky testu SSH nad proudem: falesny spoustec prikazu, server ve vlakne nad parem proudu v pameti, hesla jako SecretBytes.
-// @depends   apssh_ssh, osauth
+// @depends   apssh_ssh, osauth, ap-tests
 #pragma once
 
-#include "support/apssh_test_util.h"
+#include "support/ap_test_util.h"
 
 #include <ithaca/apssh/ssh/access_control.h>
 #include <ithaca/apssh/ssh/byte_stream.h>
@@ -22,6 +22,9 @@
 #include <vector>
 
 namespace apssh_test {
+
+// Pomucky testu knihovny (EventLog, LoggedEvent, patternBytes, ...).
+using namespace ::ap_test;
 
 // Heslo, ktere prijima testovaci overovac. Skutecne heslo uctu se v testech nepouziva.
 inline constexpr const char* kTestPassword = "zkusebni-heslo-1";
@@ -130,7 +133,7 @@ struct Target {
     FakeRunner                                runner;
     std::atomic<uint64_t>                     clock_ms{1'700'000'000'000ull};
     EventLog                                  log;
-    ithaca::apssh::secure::DeviceId           caller_id{};
+    ithaca::ap::secure::DeviceId           caller_id{};
     bool                                      allow_exec = true;
     ithaca::apssh::ssh::CommandRunner*        custom_runner = nullptr;
     ithaca::osauth::PasswordVerifier*         custom_verifier = nullptr;   // jinak `verifier`

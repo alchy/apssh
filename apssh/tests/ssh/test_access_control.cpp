@@ -18,8 +18,8 @@ namespace {
 
 constexpr uint64_t kMinute = 60ull * 1000;
 
-secure::DeviceId deviceId(uint8_t fill) {
-    secure::DeviceId id{};
+ap::secure::DeviceId deviceId(uint8_t fill) {
+    ap::secure::DeviceId id{};
     id.fill(fill);
     return id;
 }
@@ -28,8 +28,8 @@ secure::DeviceId deviceId(uint8_t fill) {
 
 TEST_CASE("access_control: povoleni je na zarizeni, jen v pameti, rusi se odvolanim") {
     ssh::AccessControl access;
-    const secure::DeviceId first = deviceId(1);
-    const secure::DeviceId second = deviceId(2);
+    const ap::secure::DeviceId first = deviceId(1);
+    const ap::secure::DeviceId second = deviceId(2);
     CHECK_FALSE(access.hasGrant(first));
     access.grant(first, 1000);
     access.grant(first, 5000);   // druhe povoleni cas vzniku neprepise
@@ -52,7 +52,7 @@ TEST_CASE("access_control: povoleni je na zarizeni, jen v pameti, rusi se odvola
 
 TEST_CASE("access_control: treti spatne heslo blokuje dvojici zarizeni x ucet na 15 minut") {
     ssh::AccessControl access;
-    const secure::DeviceId device = deviceId(3);
+    const ap::secure::DeviceId device = deviceId(3);
     const uint64_t start = 1'700'000'000'000ull;
     CHECK(access.attemptsLeft(device, "ucet", start) == 3);
     CHECK(access.blockedUntil(device, "ucet", start) == 0);
@@ -82,7 +82,7 @@ TEST_CASE("access_control: treti spatne heslo blokuje dvojici zarizeni x ucet na
 
 TEST_CASE("access_control: spravne heslo a cas pocitadlo nuluji") {
     ssh::AccessControl access;
-    const secure::DeviceId device = deviceId(5);
+    const ap::secure::DeviceId device = deviceId(5);
     access.recordFailure(device, "ucet", 1000);
     access.recordFailure(device, "ucet", 2000);
     CHECK(access.attemptsLeft(device, "ucet", 3000) == 1);
@@ -99,7 +99,7 @@ TEST_CASE("access_control: stav pokusu jde ulozit a nacist; zmenu hlasi zpetne v
     ssh::AccessControl access;
     int changes = 0;
     access.setChangeHandler([&] { ++changes; });
-    const secure::DeviceId device = deviceId(0xAB);
+    const ap::secure::DeviceId device = deviceId(0xAB);
     const uint64_t start = 1'700'000'000'000ull;
     access.recordFailure(device, "ucet", start);
     access.recordFailure(device, "ucet", start);
@@ -198,7 +198,7 @@ TEST_CASE("access_control: ucet, ktery neni platne UTF-8, vyvoz stavu neshodi") 
         (void)access.exportState(1000);   // jako fasada: uklada stav pri kazde zmene
     });
     const std::string account = std::string("u\xff\xfe") + "cet";
-    const secure::DeviceId first = deviceId(1);
+    const ap::secure::DeviceId first = deviceId(1);
     // Bez nahrazeni neplatnych bajtu hazi nlohmann::json type_error.316 (a vlakno serveru konci std::terminate).
     CHECK_NOTHROW(access.recordFailure(first, account, 1000));
     CHECK(changes == 1);
@@ -212,8 +212,8 @@ TEST_CASE("access_control: overeni hesla dvojice jedno po druhem - cekajici vidi
     ssh::AccessControl::Options options;
     options.max_failures = 1;
     ssh::AccessControl access(options);
-    const secure::DeviceId first = deviceId(1);
-    const secure::DeviceId second = deviceId(2);
+    const ap::secure::DeviceId first = deviceId(1);
+    const ap::secure::DeviceId second = deviceId(2);
     const ssh::AccessControl::VerificationSlot own = access.beginVerification(first, "ucet", 1000, 0);
     REQUIRE(own.started);
     // Jina dvojice neceka.

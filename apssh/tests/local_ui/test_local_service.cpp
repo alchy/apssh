@@ -4,15 +4,15 @@
 //
 // Cely prubeh dvou programu `apssh gui` proti relay (registrace, pridani, zkouska spojeni, prikaz
 // s testovacim overovacem) zkousi python/tests/test_gui.py. Obecnou cast weboveho rozhrani
-// (LocalUi bez sluzby aplikace) zkousi knihovna (tests/apssh/local_ui/test_local_ui.cpp).
+// (LocalUi bez sluzby aplikace) zkousi knihovna (tests/ap/local_ui/test_local_ui.cpp).
 #include <doctest.h>
 
 #include "io/io_test_dir.h"
 
-#include <ithaca/apssh/device/device.h>
+#include <ithaca/ap/device/device.h>
 #include <ithaca/apssh/local_ui/apssh_page.h>
 #include <ithaca/apssh/local_ui/local_service.h>
-#include <ithaca/apssh/local_ui/local_ui.h>
+#include <ithaca/ap/local_ui/local_ui.h>
 
 #include <memory>
 #include <string>
@@ -29,15 +29,15 @@ constexpr const char* kToken = "test-token-0123456789abcdef";
 
 struct Fixture {
     test_support::TempDir           dir{"apssh-local-ui"};
-    std::unique_ptr<device::Device> device;
+    std::unique_ptr<ap::device::Device> device;
     std::unique_ptr<LocalService>   service;
     std::unique_ptr<LocalUi>        ui;
     std::string                     host;
 
     Fixture() {
-        device::Device::Options options;
+        ap::device::Device::Options options;
         options.directory = dir.str();
-        Result<std::unique_ptr<device::Device>> opened = device::Device::open(std::move(options));
+        Result<std::unique_ptr<ap::device::Device>> opened = ap::device::Device::open(std::move(options));
         REQUIRE_MESSAGE(opened.ok(), errorText(opened.error()));
         device = opened.take();
         Result<std::unique_ptr<LocalService>> created = LocalService::open(*device, {});

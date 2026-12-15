@@ -2,7 +2,7 @@
 
 Cíl CMake `ithaca::apssh_ssh` (statická knihovna v `apssh/CMakeLists.txt`). Staví se jen s volbou
 `APSSH_WITH_SSH=ON` (výchozí zapnuto). Vrstva L3 protokolu apssh
-([apssh/design.md](../../deps/ithaca-lib/docs/apssh/design.md), A5); bajty na drátě popisuje
+([ap/design.md](../../deps/ithaca-lib/docs/ap/design.md), A5); bajty na drátě popisuje
 [apssh-ssh.md](apssh-ssh.md).
 
 ## Účel
@@ -149,6 +149,28 @@ if (!connection.ok()) return connection.error();            // policy_denied, ba
 auto result = connection.value()->exec({.command = "hostname"});
 // result.value().exit_status, .output, .error_output
 ```
+
+## Log
+
+Události SSH a vzdáleného přístupu patří aplikaci, ne protokolu ap – katalog knihovny
+(`docs/protocols/ap-log-events.md` v ithaca-lib) je nezná. Popisuje je katalog aplikace
+`include/ithaca/apssh/ssh/ssh_events.h` (tabulka `src/ssh/ssh_events.cpp`) nad kodérem knihovny
+`ap::events::EventSpec`: stejná pravidla zprávy `{"event":…}`, typů polí a výčtů, kanál `apssh.session`.
+
+| událost | úroveň | pole |
+|---|---|---|
+| `ssh_started` | INFO | `session_id`, `role` (`client` · `server`) |
+| `ssh_authentication_requested` | INFO | `session_id`, `peer_device_id`, `request` (`none` · `keyboard_interactive`) |
+| `ssh_authenticated` | INFO | `session_id`, `peer_device_id`, `method` (`password` · `grant`) |
+| `ssh_authentication_failed` | WARNING | `session_id`, `peer_device_id`, `reason`, `attempts_left` |
+| `access_granted` | INFO | `peer_device_id` |
+| `access_ended` | INFO | `peer_device_id`, `reason` (`caller_request` · `local_revoke`) |
+| `access_blocked` | WARNING | `peer_device_id`, `blocked_until` |
+| `channel_opened` | INFO | `session_id`, `channel`, `channel_type` |
+| `exec_started` / `channel_closed` | INFO | `session_id`, `channel` |
+| `exec_finished` | INFO | `session_id`, `channel`, `exit_status` |
+
+Příkaz ani jeho výstup se nelogují.
 
 ## Testy
 

@@ -2,7 +2,7 @@
 
 Cíl CMake `ithaca::apssh_access` (statická knihovna v `apssh/CMakeLists.txt`). Staví se jen s volbou
 `APSSH_WITH_SSH=ON` (výchozí). Vrstva L6 (fasáda) protokolu apssh
-([apssh/design.md](../../deps/ithaca-lib/docs/apssh/design.md), A7).
+([ap/design.md](../../deps/ithaca-lib/docs/ap/design.md), A7).
 
 ## Přístupové heslo apssh
 
@@ -12,7 +12,7 @@ spuštění) a `apssh listen --allow-exec` (dotaz v terminálu); knihovna sama m
 
 ## Účel
 
-Spojit fasádu zařízení ([`apssh_device`](../../deps/ithaca-lib/docs/api/apssh_device.md): profil, účet, relace mezi zařízeními)
+Spojit fasádu zařízení ([`ap_device`](../../deps/ithaca-lib/docs/api/ap_device.md): profil, účet, relace mezi zařízeními)
 s SSH nad proudem ([`apssh_ssh`](apssh_ssh.md)) do dvou věcí, které aplikace potřebuje:
 
 - **cíl** – `AccessService`: přijímá relace aplikace `apssh`, každou obslouží ve vlastním vlákně,
@@ -20,8 +20,8 @@ s SSH nad proudem ([`apssh_ssh`](apssh_ssh.md)) do dvou věcí, které aplikace 
 - **volající** – `RemoteConnection` a funkce `exec()` / `endAccess()`: relace k cílovému zařízení
   účtu + SSH nad ní.
 
-Nad komponentou stojí C API 1.4.0 (kapitola C API níže, nad [`apssh_c`](../../deps/ithaca-lib/docs/api/apssh_c.md)), balíček Pythonu
-`apssh_app` (nad [`apssh_python`](../../deps/ithaca-lib/docs/api/apssh_python.md)) a příkazy `exec` a `listen --allow-exec` programu `apssh`.
+Nad komponentou stojí C API 1.4.0 (kapitola C API níže, nad [`ap_c`](../../deps/ithaca-lib/docs/api/ap_c.md)), balíček Pythonu
+`apssh_app` (nad [`ap_python`](../../deps/ithaca-lib/docs/api/ap_python.md)) a příkazy `exec` a `listen --allow-exec` programu `apssh`.
 
 **Výchozí stav je zakázáno**: bez `allow_exec` cíl každou relaci vzdáleného přístupu odmítne.
 
@@ -108,10 +108,10 @@ if (done.ok()) use(done.value().result.exit_status, done.value().result.output);
 
 ## C API (`apssh_access_c.h`)
 
-Deklarace v `include/apssh/apssh_access_c.h` (vložená `apssh_c.h` knihovny), zdroj
+Deklarace v `include/apssh/apssh_access_c.h` (vložená `ap_c.h` knihovny), zdroj
 `src/c_api/apssh_c_access.cpp` (cíl `ithaca_apssh_c_access`); funkce jsou jen ve sdílené knihovně
 `apssh` této aplikace (cíl `apssh_shared`). Sestavení bez SSH (`APSSH_WITH_SSH=OFF`) je má také,
-jen vracejí `APSSH_UNSUPPORTED` a `apssh_access_available()` vrací 0. Funkce: `apssh_access_available`,
+jen vracejí `AP_UNSUPPORTED` a `apssh_access_available()` vrací 0. Funkce: `apssh_access_available`,
 `apssh_access_service_open`, `apssh_access_service_open_for_tests` (jen testy),
 `apssh_access_service_free`, `apssh_access_service_info`, `apssh_access_service_set_allow_exec`,
 `apssh_access_service_accept`, `apssh_access_service_grants`, `apssh_access_service_revoke`,
@@ -138,14 +138,14 @@ jen když ho cíl chce, a jen jednou: jedno volání = nejvýš jeden pokus. Kni
 kterou po použití nuluje, a nikam ho nepíše. Aplikace volá nejdřív bez hesla; chybu
 `VERIFICATION_FAILED` s textem končícím `password_required` bere jako pokyn zeptat se uživatele.
 
-| Kód | Konec textu `apssh_last_error` | Význam |
+| Kód | Konec textu `ap_last_error` | Význam |
 |---|---|---|
-| `APSSH_UNSUPPORTED` | `policy_denied` | cíl vzdálené příkazy nepovoluje |
-| `APSSH_UNSUPPORTED` | `verifier_unavailable` | cíl heslo neumí ověřit |
-| `APSSH_VERIFICATION_FAILED` | `password_required` | cíl chce heslo a žádné nebylo předáno |
-| `APSSH_VERIFICATION_FAILED` | `bad_password` | heslo cíl odmítl (třetí špatné = blokace) |
-| `APSSH_VERIFICATION_FAILED` | `host_key_mismatch` | SSH se prokázalo jiným klíčem než ověřená relace |
-| `APSSH_BUSY` | `blocked:<sekund>` | příliš mnoho špatných hesel |
+| `AP_UNSUPPORTED` | `policy_denied` | cíl vzdálené příkazy nepovoluje |
+| `AP_UNSUPPORTED` | `verifier_unavailable` | cíl heslo neumí ověřit |
+| `AP_VERIFICATION_FAILED` | `password_required` | cíl chce heslo a žádné nebylo předáno |
+| `AP_VERIFICATION_FAILED` | `bad_password` | heslo cíl odmítl (třetí špatné = blokace) |
+| `AP_VERIFICATION_FAILED` | `host_key_mismatch` | SSH se prokázalo jiným klíčem než ověřená relace |
+| `AP_BUSY` | `blocked:<sekund>` | příliš mnoho špatných hesel |
 
 `apssh_access_service_open_for_tests` je **jen pro testy**: heslo neověřuje operační systém, přijme
 se přesně předané testovací heslo (služba hlásí `"verifier_test_only": true`). Žádný program ji

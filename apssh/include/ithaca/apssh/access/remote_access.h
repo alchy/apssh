@@ -1,9 +1,9 @@
 // @component apssh_access
 // @purpose   Vzdaleny pristup nad fasadou zarizeni: AccessService (cil - prijima relace SSH, klic hostitele a pokusy drzi v profilu) a RemoteConnection / exec (volajici).
-// @depends   core, osauth, apssh_ssh, apssh_device
+// @depends   core, osauth, apssh_ssh, ap_device
 // @thread    any
 //
-// Spojuje fasadu zarizeni (apssh_device: relace mezi zarizenimi uctu) s SSH nad proudem
+// Spojuje fasadu zarizeni (ap_device: relace mezi zarizenimi uctu) s SSH nad proudem
 // (apssh_ssh). Relace vzdaleneho pristupu ma jmeno aplikace "apssh".
 //
 //   Cil (pocitac, na kterem se prikazy vykonavaji):
@@ -27,7 +27,7 @@
 // RemoteConnection obsluhuje jedno vlakno. NENI RT-SAFE.
 #pragma once
 
-#include <ithaca/apssh/device/device.h>
+#include <ithaca/ap/device/device.h>
 #include <ithaca/apssh/ssh/access_control.h>
 #include <ithaca/apssh/ssh/command_runner.h>
 #include <ithaca/apssh/ssh/ssh_client.h>
@@ -94,14 +94,14 @@ public:
         size_t      connections = 0;         // prave obsluhovane relace
     };
     struct Grant {
-        secure::DeviceId device_id{};
+        ap::secure::DeviceId device_id{};
         uint64_t         granted_at_ms = 0;
     };
 
     // Otevre sluzbu nad profilem zarizeni: nacte nebo vytvori klic hostitele, nacte stav pokusu.
     // `device` musi sluzbu prezit. Chyba: Io (soubory profilu), Format (poskozeny klic hostitele),
     // Internal (ucet procesu nejde zjistit).
-    static Result<std::unique_ptr<AccessService>> open(device::Device& device, Options options);
+    static Result<std::unique_ptr<AccessService>> open(ap::device::Device& device, Options options);
     ~AccessService();
     AccessService(const AccessService&) = delete;
     AccessService& operator=(const AccessService&) = delete;
@@ -114,12 +114,12 @@ public:
     // Prevezme prijatou relaci (Device::acceptIncoming) a obslouzi ji ve vlastnim vlakne.
     // Chyba: InvalidArgument (relace neni aplikace "apssh"), Busy (prilis mnoho relaci; relace se
     // zavre), Io (vlakno).
-    Status serve(std::unique_ptr<device::Session> session);
+    Status serve(std::unique_ptr<ap::device::Session> session);
 
     // Zarizeni, ktera maji povoleni (uz zadala heslo).
     std::vector<Grant> grants() const;
     // Odvola povoleni zarizeni a zavre jeho bezici relace. true = povoleni existovalo.
-    bool   revoke(const secure::DeviceId& device_id);
+    bool   revoke(const ap::secure::DeviceId& device_id);
     size_t revokeAll();
 
     // Zavre vsechny relace a pocka na jejich vlakna. Dalsi serve() vraci Busy.
@@ -145,7 +145,7 @@ struct ConnectOptions {
 // "blocked:<s>", "verifier_unavailable", "host_key_mismatch").
 class RemoteConnection {
 public:
-    static Result<std::unique_ptr<RemoteConnection>> open(device::Device& device, const secure::DeviceId& target,
+    static Result<std::unique_ptr<RemoteConnection>> open(ap::device::Device& device, const ap::secure::DeviceId& target,
                                                           const ConnectOptions& options);
     ~RemoteConnection();
     RemoteConnection(const RemoteConnection&) = delete;
@@ -167,9 +167,9 @@ struct ExecOutcome {
 };
 
 // Jeden prikaz na cilovem zarizeni: spojeni, prihlaseni, prikaz, konec spojeni.
-Result<ExecOutcome> exec(device::Device& device, const secure::DeviceId& target, const ssh::ExecRequest& request,
+Result<ExecOutcome> exec(ap::device::Device& device, const ap::secure::DeviceId& target, const ssh::ExecRequest& request,
                          const ConnectOptions& options);
 // Zrusi na cili povoleni tohoto zarizeni. Kdyz povoleni neexistuje, nic se nedeje (Ok).
-Status endAccess(device::Device& device, const secure::DeviceId& target, int timeout_ms = 30000);
+Status endAccess(ap::device::Device& device, const ap::secure::DeviceId& target, int timeout_ms = 30000);
 
 }  // namespace ithaca::apssh::access

@@ -1,6 +1,6 @@
 // @component apssh_ssh
 // @purpose   AccessControl: povoleni pristupu pro volajici zarizeni (jen v pameti) a omezeni pokusu o heslo s blokaci, kterou jde ulozit a nacist.
-// @depends   core, apssh_secure
+// @depends   core, ap_secure
 // @thread    any
 //
 // Pravidla (apssh docs/spec/design.md, B2):
@@ -16,7 +16,7 @@
 // metody smi volat libovolne vlakno (vnitrni zamek). NENI RT-SAFE.
 #pragma once
 
-#include <ithaca/apssh/secure/types.h>
+#include <ithaca/ap/secure/types.h>
 #include <ithaca/core/result.h>
 
 #include <condition_variable>
@@ -39,7 +39,7 @@ public:
         uint64_t block_ms = 15ull * 60 * 1000;     // delka blokace; po teze dobe bez pokusu se pocitadlo nuluje
     };
     struct Grant {
-        secure::DeviceId device_id{};
+        ap::secure::DeviceId device_id{};
         uint64_t         granted_at_ms = 0;
     };
     struct FailureResult {
@@ -56,28 +56,28 @@ public:
     explicit AccessControl(Options options);
 
     // ---- Povoleni (jen v pameti) ----
-    bool   hasGrant(const secure::DeviceId& device_id) const;
-    void   grant(const secure::DeviceId& device_id, uint64_t now_ms);
+    bool   hasGrant(const ap::secure::DeviceId& device_id) const;
+    void   grant(const ap::secure::DeviceId& device_id, uint64_t now_ms);
     // true = povoleni existovalo a je zrusene.
-    bool   revoke(const secure::DeviceId& device_id);
+    bool   revoke(const ap::secure::DeviceId& device_id);
     size_t revokeAll();
     std::vector<Grant> grants() const;
 
     // ---- Pokusy o heslo (dvojice zarizeni x ucet) ----
     // Do kdy je dvojice blokovana; 0 = neni.
-    uint64_t      blockedUntil(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms);
-    int           attemptsLeft(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms);
+    uint64_t      blockedUntil(const ap::secure::DeviceId& device_id, std::string_view account, uint64_t now_ms);
+    int           attemptsLeft(const ap::secure::DeviceId& device_id, std::string_view account, uint64_t now_ms);
     // Zapocita spatne heslo. Pokus u jiz blokovane dvojice blokaci neprodluzuje.
-    FailureResult recordFailure(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms);
+    FailureResult recordFailure(const ap::secure::DeviceId& device_id, std::string_view account, uint64_t now_ms);
     // Spravne heslo: pocitadlo dvojice se nuluje.
-    void          recordSuccess(const secure::DeviceId& device_id, std::string_view account);
+    void          recordSuccess(const ap::secure::DeviceId& device_id, std::string_view account);
     // Overeni hesla dvojice jedno po druhem: overeni (pomale, system) a zapocteni vysledku musi byt
     // jeden krok, jinak by soubezna spojeni teze dvojice prosla kontrolou blokace drive, nez se
     // zapocte prvni spatne heslo. Ceka nejdele wait_ms, dokud bezi jine overeni teze dvojice;
     // pak zkontroluje blokaci. Vraci started = false pri blokaci (blocked_until_ms) nebo po
     // vyprseni cekani (blocked_until_ms == 0). Po started = true volat endVerification.
-    VerificationSlot beginVerification(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms, int wait_ms);
-    void             endVerification(const secure::DeviceId& device_id, std::string_view account);
+    VerificationSlot beginVerification(const ap::secure::DeviceId& device_id, std::string_view account, uint64_t now_ms, int wait_ms);
+    void             endVerification(const ap::secure::DeviceId& device_id, std::string_view account);
 
     // ---- Ulozeni stavu pokusu ----
     // JSON: {"version":1,"entries":[{"device_id":"<hex>","account":"..","failures":N,
@@ -96,13 +96,13 @@ private:
         uint64_t last_failure_ms = 0;
         uint64_t blocked_until_ms = 0;
     };
-    using Key = std::pair<secure::DeviceId, std::string>;
+    using Key = std::pair<ap::secure::DeviceId, std::string>;
 
     Attempts* liveEntry(const Key& key, uint64_t now_ms);   // pod zamkem; vyprsele zaznamy maze
 
     Options                                   options_;
     mutable std::mutex                        mutex_;
-    std::map<secure::DeviceId, uint64_t>      grants_;
+    std::map<ap::secure::DeviceId, uint64_t>      grants_;
     std::map<Key, Attempts>                   attempts_;
     std::set<Key>                             verifying_;    // dvojice, jejichz heslo se prave overuje
     std::condition_variable                   verified_;

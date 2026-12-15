@@ -1,10 +1,10 @@
 // @component apssh_ssh
 // @purpose   Povoleni pristupu v pameti a pocitani spatnych hesel s blokaci; vyvoz a nacteni stavu pokusu jako JSON.
-// @depends   apssh_codec
+// @depends   ap_codec
 // @thread    any
 #include <ithaca/apssh/ssh/access_control.h>
 
-#include <ithaca/apssh/codec/text.h>
+#include <ithaca/ap/codec/text.h>
 
 #include <nlohmann/json.hpp>
 
@@ -18,17 +18,17 @@ AccessControl::AccessControl(Options options) : options_(options) {
     if (options_.block_ms == 0) options_.block_ms = 1;
 }
 
-bool AccessControl::hasGrant(const secure::DeviceId& device_id) const {
+bool AccessControl::hasGrant(const ap::secure::DeviceId& device_id) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return grants_.find(device_id) != grants_.end();
 }
 
-void AccessControl::grant(const secure::DeviceId& device_id, uint64_t now_ms) {
+void AccessControl::grant(const ap::secure::DeviceId& device_id, uint64_t now_ms) {
     std::lock_guard<std::mutex> lock(mutex_);
     grants_.emplace(device_id, now_ms);   // prvni povoleni plati (cas vzniku se neprepisuje)
 }
 
-bool AccessControl::revoke(const secure::DeviceId& device_id) {
+bool AccessControl::revoke(const ap::secure::DeviceId& device_id) {
     std::lock_guard<std::mutex> lock(mutex_);
     return grants_.erase(device_id) > 0;
 }
@@ -62,13 +62,13 @@ AccessControl::Attempts* AccessControl::liveEntry(const Key& key, uint64_t now_m
     return &entry;
 }
 
-uint64_t AccessControl::blockedUntil(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms) {
+uint64_t AccessControl::blockedUntil(const ap::secure::DeviceId& device_id, std::string_view account, uint64_t now_ms) {
     std::lock_guard<std::mutex> lock(mutex_);
     const Attempts* entry = liveEntry(Key(device_id, std::string(account)), now_ms);
     return entry != nullptr ? entry->blocked_until_ms : 0;
 }
 
-int AccessControl::attemptsLeft(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms) {
+int AccessControl::attemptsLeft(const ap::secure::DeviceId& device_id, std::string_view account, uint64_t now_ms) {
     std::lock_guard<std::mutex> lock(mutex_);
     const Attempts* entry = liveEntry(Key(device_id, std::string(account)), now_ms);
     if (entry == nullptr) return options_.max_failures;
@@ -76,7 +76,7 @@ int AccessControl::attemptsLeft(const secure::DeviceId& device_id, std::string_v
     return std::max(0, options_.max_failures - entry->failures);
 }
 
-AccessControl::FailureResult AccessControl::recordFailure(const secure::DeviceId& device_id, std::string_view account,
+AccessControl::FailureResult AccessControl::recordFailure(const ap::secure::DeviceId& device_id, std::string_view account,
                                                           uint64_t now_ms) {
     FailureResult         result;
     std::function<void()> changed;
@@ -99,7 +99,7 @@ AccessControl::FailureResult AccessControl::recordFailure(const secure::DeviceId
     return result;
 }
 
-void AccessControl::recordSuccess(const secure::DeviceId& device_id, std::string_view account) {
+void AccessControl::recordSuccess(const ap::secure::DeviceId& device_id, std::string_view account) {
     std::function<void()> changed;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -109,7 +109,7 @@ void AccessControl::recordSuccess(const secure::DeviceId& device_id, std::string
     if (changed) changed();
 }
 
-AccessControl::VerificationSlot AccessControl::beginVerification(const secure::DeviceId& device_id, std::string_view account, uint64_t now_ms,
+AccessControl::VerificationSlot AccessControl::beginVerification(const ap::secure::DeviceId& device_id, std::string_view account, uint64_t now_ms,
                                                                  int wait_ms) {
     std::unique_lock<std::mutex> lock(mutex_);
     const Key key(device_id, std::string(account));
@@ -127,7 +127,7 @@ AccessControl::VerificationSlot AccessControl::beginVerification(const secure::D
     return slot;
 }
 
-void AccessControl::endVerification(const secure::DeviceId& device_id, std::string_view account) {
+void AccessControl::endVerification(const ap::secure::DeviceId& device_id, std::string_view account) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         verifying_.erase(Key(device_id, std::string(account)));
@@ -144,7 +144,7 @@ std::string AccessControl::exportState(uint64_t now_ms) {
         const Attempts* entry = liveEntry(key, now_ms);
         if (entry == nullptr) continue;
         nlohmann::ordered_json item;
-        item["device_id"] = codec::toHexLower(key.first);
+        item["device_id"] = ap::codec::toHexLower(key.first);
         item["account"] = key.second;
         item["failures"] = entry->failures;
         item["last_failure_at"] = entry->last_failure_ms;
@@ -173,8 +173,8 @@ Status AccessControl::importState(std::string_view json_text, uint64_t now_ms) {
             !item["blocked_until"].is_number_unsigned()) {
             return bad("an entry is malformed");
         }
-        const Result<std::vector<uint8_t>> id = codec::fromHex(item["device_id"].get<std::string>());
-        secure::DeviceId device_id{};
+        const Result<std::vector<uint8_t>> id = ap::codec::fromHex(item["device_id"].get<std::string>());
+        ap::secure::DeviceId device_id{};
         if (!id.ok() || id.value().size() != device_id.size()) return bad("an entry has a bad device id");
         std::copy(id.value().begin(), id.value().end(), device_id.begin());
         Attempts entry;

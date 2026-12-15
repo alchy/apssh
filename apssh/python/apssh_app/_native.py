@@ -1,13 +1,13 @@
 """Nacteni casti C API vzdaleneho pristupu ze sdilene knihovny aplikace apssh (cffi, rezim ABI).
 
 @component apssh_app-python
-@purpose Najde sdilenou knihovnu aplikace apssh (APSSH_LIBRARY, slozka balicku, build*apssh*/ ve zdrojovem stromu), nastavi ji balicku apssh jako APSSH_LIBRARY a nacte deklarace casti APSSH-ACCESS-CDEF z apssh_access_c.h.
+@purpose Najde sdilenou knihovnu aplikace apssh (APSSH_LIBRARY, slozka balicku, build*apssh*/ ve zdrojovem stromu), preda ji balicku ithaca.ap (ap.use_library) a nacte deklarace casti APSSH-ACCESS-CDEF z apssh_access_c.h.
 @depends -
 
 Balicek apssh (ithaca-lib) nese C API protokolu; funkce vzdaleneho pristupu (apssh_access_*,
 apssh_device_exec, apssh_device_end_access) ma jen sdilena knihovna aplikace apssh (apssh/CMakeLists.txt,
 cil apssh_shared), ne sdilena knihovna samotne knihovny. Balicek apssh se proto musi nacist az pote,
-co APSSH_LIBRARY ukazuje na knihovnu aplikace: zarizeni (apssh_device) a vzdaleny pristup musi byt ze
+co ap.use_library dostane knihovnu aplikace: zarizeni (ap_device) a vzdaleny pristup musi byt ze
 stejne knihovny.
 
 Hlavicka: promenna APSSH_ACCESS_HEADER, slozka balicku, jinak include/apssh/apssh_access_c.h ve
@@ -76,25 +76,27 @@ def declarations(header_text: str) -> str:
     start, end = header_text.find(CDEF_BEGIN), header_text.find(CDEF_END)
     if start < 0 or end < 0:
         raise LibraryNotFoundError("apssh_app: v hlavicce apssh_access_c.h chybi znacky APSSH-ACCESS-CDEF")
-    return re.sub(r"\bAPSSH_API\b", "", header_text[start + len(CDEF_BEGIN):end])
+    return re.sub(r"\bAP_API\b", "", header_text[start + len(CDEF_BEGIN):end])
 
 
 LIBRARY_PATH = library_path()
-os.environ["APSSH_LIBRARY"] = str(LIBRARY_PATH)
+from ithaca import ap as _ap  # noqa: E402
+
+_ap.use_library(LIBRARY_PATH)   # balicek ithaca.ap nacte knihovnu aplikace (ne knihovnu ithaca-lib)
 
 import cffi  # noqa: E402
 
-from apssh import _native as apssh_native  # noqa: E402
+from ithaca.ap import _native as ap_native  # noqa: E402
 
-if Path(apssh_native.LIBRARY_PATH).resolve() != LIBRARY_PATH:
-    raise LibraryNotFoundError("apssh_app: balicek apssh uz nacetl jinou knihovnu (%s); importuj apssh_app drive nez apssh"
-                               % apssh_native.LIBRARY_PATH)
+if Path(ap_native.LIBRARY_PATH).resolve() != LIBRARY_PATH:
+    raise LibraryNotFoundError("apssh_app: balicek ithaca.ap uz nacetl jinou knihovnu (%s); importuj apssh_app drive nez pouzijes ithaca.ap"
+                               % ap_native.LIBRARY_PATH)
 
 
 def _load():
     header = header_path()
     ffi = cffi.FFI()
-    ffi.include(apssh_native.ffi)
+    ffi.include(ap_native.ffi)
     ffi.cdef(declarations(header.read_text(encoding="utf-8")))
     try:
         lib = ffi.dlopen(str(LIBRARY_PATH))

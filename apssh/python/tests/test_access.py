@@ -2,7 +2,7 @@
 
 @component apssh-python-tests
 @purpose Test vzdaleneho pristupu proti malemu relay na 127.0.0.1: heslo jen poprve a pak povoleni, spatna hesla a blokace, ktera prezije restart sluzby, vychozi zakaz, zruseni a odvolani povoleni, program apssh exec a listen --allow-exec.
-@depends apssh-python, apssh_app-python
+@depends ap-python, apssh_app-python
 
 Heslo overuje POJMENOVANY TESTOVACI OVEROVAC (apssh_app.AccessService.for_tests) - skutecne heslo uctu se
 v testech nepouziva nikdy a proti overovaci operacniho systemu se zadne heslo neposila (u programu
@@ -19,7 +19,7 @@ import time
 import unittest
 
 import apssh_app  # pred apssh: balicek apssh pak nacte knihovnu aplikace (s vzdalenym pristupem)
-import apssh
+from ithaca import ap
 import device_relay
 from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
 from test_device import Watch, wait_until
@@ -116,7 +116,7 @@ class AccessFlow(unittest.TestCase):
         return service
 
     def reason(self, call) -> tuple:
-        with self.assertRaises(apssh.ApsshError) as raised:
+        with self.assertRaises(ap.ApError) as raised:
             call()
         return raised.exception.name, raised.exception.detail
 
@@ -171,7 +171,7 @@ class AccessFlow(unittest.TestCase):
         wait_until(lambda: service.info().connections == 0, "the target finished all sessions")
         for name, expected in (("pc", ("ssh_authenticated", "access_granted", "exec_finished", "access_ended")),
                                ("mac", ("ssh_started", "exec_started"))):
-            with open(os.path.join(self.profile(name), "apssh.log"), encoding="utf-8", errors="replace") as file:
+            with open(os.path.join(self.profile(name), "ap.log"), encoding="utf-8", errors="replace") as file:
                 log = file.read()
             for event in expected:
                 self.assertIn(event, log, name)
@@ -230,7 +230,7 @@ class AccessFlow(unittest.TestCase):
         def long_command():
             try:
                 outcome["done"] = mac.exec(pc_id, "sleep 30")
-            except apssh.ApsshError as error:
+            except ap.ApError as error:
                 outcome["error"] = error
 
         runner = threading.Thread(target=long_command, daemon=True)

@@ -17,8 +17,8 @@ nlohmann/json, KCP, doctest) bere z knihovny ithaca-lib
   sestavení. Volba `APSSH_WITH_SSH` (výchozí `ON`) je jen v projektu `apssh/`; knihovna ithaca-lib
   libssh nezná – sestavení pro relay a apchat libssh vůbec nepřekládají a jejich Mbed TLS se nemění.
 - **Symboly ven nejdou:** libssh se překládá s `LIBSSH_STATIC` a skrytou viditelností. Sdílená
-  knihovna `apssh` exportuje dál jen `apssh_*` (Windows: jen funkce s `APSSH_API`; Linux: seznam
-  exportů a `--exclude-libs,ALL`; macOS: seznam exportů) – hlídá to `test_apssh_python`
+  knihovna `apssh` exportuje dál jen `ap_*` a `apssh_*` (Windows: jen funkce s `AP_API`; Linux: seznam
+  exportů a `--exclude-libs,ALL`; macOS: seznam exportů) – hlídá to `test_ap_python`
   knihovny pro její sdílenou knihovnu (Linux a macOS přes `nm`).
 - Cíl je definovaný v `cmake/Libssh.cmake` ze souborů `3rd-party/libssh/src/*.c` (vlastní CMake
   libssh se nepoužívá, zdrojáky jsou beze změny). Ručně psaná konfigurace je v

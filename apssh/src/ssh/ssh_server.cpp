@@ -1,12 +1,12 @@
 // @component apssh_ssh
 // @purpose   Server SSH nad proudem: uvodni vymena, prihlaseni povolenim nebo heslem uctu OS, `exec` pres port CommandRunner, zruseni povoleni.
-// @depends   apssh_events
+// @depends   ap_events
 // @thread    worker
 #include <ithaca/apssh/ssh/ssh_server.h>
 
 #include "bridge.h"
 
-#include <ithaca/apssh/events/event.h>
+#include <ithaca/apssh/ssh/ssh_events.h>
 
 #include <libssh/libssh.h>
 #include <libssh/server.h>
@@ -20,8 +20,8 @@ namespace ithaca::apssh::ssh {
 
 namespace {
 
-using events::EventId;
-using events::Field;
+
+using ap::events::Field;
 using Clock = std::chrono::steady_clock;
 
 // Duvod odmitnuti hesla pro log a volajiciho (vycet ssh_failure). Kody overovace, ktere nejsou
@@ -53,7 +53,7 @@ struct Connection {
         else std::this_thread::sleep_for(std::chrono::milliseconds(ms));
     }
     void log(EventId id, std::initializer_list<Field> fields) const {
-        if (config.logger != nullptr) (void)events::writeEvent(*config.logger, id, fields);
+        if (config.logger != nullptr) (void)ssh::writeEvent(*config.logger, id, fields);
     }
     Field sessionField() const { return Field::bytes(config.session_id); }
     Field peerField() const { return Field::bytes(config.peer_device_id); }
@@ -136,7 +136,7 @@ struct Connection {
         }
         struct SlotGuard {
             AccessControl&          access;
-            const secure::DeviceId& device_id;
+            const ap::secure::DeviceId& device_id;
             const std::string&      account;
             ~SlotGuard() { access.endVerification(device_id, account); }
         } const guard{*config.access, config.peer_device_id, config.account};

@@ -1,6 +1,6 @@
 // @component apssh_ssh
 // @purpose   Klient SSH nad proudem ByteStream (volajici): overeni klice hostitele z uvodni vymeny, prihlaseni povolenim nebo heslem uctu OS, `exec`, zruseni povoleni.
-// @depends   core, log, crypto, process, apssh_secure
+// @depends   core, log, crypto, process, ap_secure
 // @thread    worker
 //
 //   auto connection = ssh::ClientConnection::open(stream, config);       // uvodni vymena, SSH, prihlaseni
@@ -21,7 +21,7 @@
 // Vlakna: jeden objekt obsluhuje jedno vlakno; close() smi volat i jine (zavre proud). NENI RT-SAFE.
 #pragma once
 
-#include <ithaca/apssh/secure/types.h>
+#include <ithaca/ap/secure/types.h>
 #include <ithaca/apssh/ssh/byte_stream.h>
 #include <ithaca/core/result.h>
 #include <ithaca/crypto/secret_bytes.h>
@@ -47,8 +47,8 @@ struct PasswordRequest {
 using PasswordProvider = std::function<std::optional<crypto::SecretBytes>(const PasswordRequest&)>;
 
 struct ClientConfig {
-    secure::DeviceId  peer_device_id{};   // cil (do logu)
-    secure::SessionId session_id{};       // do logu
+    ap::secure::DeviceId  peer_device_id{};   // cil (do logu)
+    ap::secure::SessionId session_id{};       // do logu
     log::Logger*      logger = nullptr;
     PasswordProvider  password;           // prazdne = heslo neni k dispozici (projde jen povoleni)
     int               timeout_ms = 30000; // uvodni vymena a jednotlive kroky SSH

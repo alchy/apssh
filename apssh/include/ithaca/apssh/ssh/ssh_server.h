@@ -1,6 +1,6 @@
 // @component apssh_ssh
 // @purpose   Server SSH nad proudem ByteStream (cil vzdaleneho pristupu): klic hostitele z uvodni vymeny, prihlaseni povolenim nebo heslem uctu OS, `exec` s vystupem a navratovym kodem.
-// @depends   core, log, osauth, apssh_secure
+// @depends   core, log, osauth, ap_secure
 // @thread    worker
 //
 // Jedno spojeni = jedno volani serveConnection() na vlastnim vlakne volajiciho (fasada ma vlakno
@@ -25,11 +25,11 @@
 // Heslo: zije jen v odpovedi SSH a v crypto::SecretBytes po dobu overeni; nikam se nepise.
 // Log (je-li `logger`): ssh_started, ssh_authentication_requested, ssh_authenticated,
 // ssh_authentication_failed, access_granted, access_ended, access_blocked, channel_opened,
-// exec_started, exec_finished, channel_closed (katalog docs/protocols/apssh-log-events.md).
+// exec_started, exec_finished, channel_closed (katalog aplikace ssh_events.h).
 // Prikaz ani jeho vystup se neloguji. NENI RT-SAFE.
 #pragma once
 
-#include <ithaca/apssh/secure/types.h>
+#include <ithaca/ap/secure/types.h>
 #include <ithaca/apssh/ssh/access_control.h>
 #include <ithaca/apssh/ssh/byte_stream.h>
 #include <ithaca/apssh/ssh/command_runner.h>
@@ -56,8 +56,8 @@ struct ServerConfig {
     bool                      allow_exec = false;
     CommandRunner*            runner = nullptr;
 
-    secure::DeviceId  peer_device_id{};   // volajici zarizeni (overil apssh obal)
-    secure::SessionId session_id{};       // do logu
+    ap::secure::DeviceId  peer_device_id{};   // volajici zarizeni (overil apssh obal)
+    ap::secure::SessionId session_id{};       // do logu
     std::string       account;            // jmeno uctu do vyzvy a klic pocitani pokusu
     log::Logger*      logger = nullptr;
 
