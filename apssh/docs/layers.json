@@ -1,0 +1,14 @@
+{
+  "osauth":              ["core", "crypto"],
+  "apssh_ssh":           ["core", "log", "util", "hooks", "tasks", "process", "crypto", "net", "osauth", "apssh_codec", "apssh_events", "apssh_secure"],
+  "apssh_access":        ["core", "log", "util", "io", "crypto", "net", "apssh_codec", "apssh_events", "apssh_secure", "apssh_identity", "apssh_control", "apssh_transport", "apssh_connection", "apssh_profile", "apssh_device", "hooks", "tasks", "process", "osauth", "apssh_ssh"],
+  "apssh_local_ui":      ["apssh_local_web", "core", "log", "util", "io", "crypto", "net", "apssh_codec", "apssh_events", "apssh_secure", "apssh_identity", "apssh_control", "apssh_transport", "apssh_connection", "apssh_profile", "apssh_device", "hooks", "tasks", "process", "osauth", "apssh_ssh", "apssh_access"],
+  "apssh_c":             ["core", "log", "crypto", "net", "apssh_codec", "apssh_events", "apssh_secure", "apssh_identity", "apssh_control", "apssh_transport", "apssh_connection", "apssh_profile", "apssh_device", "osauth", "apssh_ssh", "apssh_access"],
+  "examples":            ["core", "log", "util", "io", "hooks", "view", "tasks", "process", "artifact", "workflow", "audio_port", "audio", "midi_port", "midi", "video", "gui", "view3d_core", "view3d", "view-tests", "crypto", "net", "apssh_codec", "apssh_events", "apssh_secure", "apssh_identity", "apssh_control", "apssh_transport", "apssh_connection", "apssh_profile", "apssh_device", "osauth", "apssh_ssh", "apssh_access", "apssh_local_web", "apssh_local_ui"],
+  "osauth-tests":        ["osauth", "core", "crypto", "testkit"],
+  "apssh_ssh-tests":     ["apssh_ssh", "osauth", "core", "log", "io", "process", "crypto", "apssh_codec", "apssh_events", "apssh_secure", "testkit", "apssh-tests"],
+  "apssh_local_ui-tests": ["apssh_local_ui", "apssh_local_web", "core", "log", "util", "io", "crypto", "net", "apssh_codec", "apssh_events", "apssh_secure", "apssh_identity", "apssh_control", "apssh_transport", "apssh_connection", "apssh_profile", "apssh_device", "testkit", "io-tests"],
+  "apssh_c-tests":       ["apssh_c", "testkit"],
+  "apssh-python-tests":  ["apssh-python", "apssh_app-python", "apssh_transport-tests"],
+  "apssh_app-python":    ["apssh-python"]
+}

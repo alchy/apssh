@@ -138,7 +138,9 @@ def test_package_builds_linux_archive_and_takes_windows(tmp_path):
     assert COMMIT in readme and "./apssh status" in readme and "{" not in readme
     assert "glibc 2.34" in readme and "libpam.so.0" in readme
     assert "./apssh listen --allow-exec" in readme and "./apssh exec <device-name> -- hostname" in readme and "./apssh gui" in readme
-    assert "libssh (LGPL-2.1" in readme and f"git checkout {COMMIT}" in readme
+    # program apssh se stavi ze slozky apssh/ repozitare apssh nad knihovnou na COMMIT
+    assert "libssh (LGPL-2.1" in readme and "cmake -S apssh -B build-apssh" in readme
+    assert f"https://github.com/alchy/apssh/tree/{APCHAT_COMMIT}/apssh" in readme
     # apchat: oba jazyky, spusteni, pridani k uctu, druhy pocitac, poznamka; profily obou programu
     assert "apchat 0.2.0" in readme and f"git checkout {APCHAT_COMMIT}" in readme
     assert f"https://github.com/alchy/apssh/tree/{APCHAT_COMMIT}/apchat" in readme

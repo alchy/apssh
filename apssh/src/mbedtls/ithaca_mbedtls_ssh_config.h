@@ -1,10 +1,11 @@
-// @component crypto
-// @purpose   Doplnek konfigurace mbedTLS pro sestaveni s SSH (ITHACA_LIB_WITH_APSSH_SSH): moduly, ktere navic potrebuje libssh.
+// @component apssh_ssh
+// @purpose   Doplnek konfigurace mbedTLS pro sestaveni apssh s SSH (APSSH_WITH_SSH): moduly, ktere navic potrebuje libssh.
 // @depends   -
 //
 // libssh se linkuje staticky a v jednom programu smi byt jen jedna kopie mbedTLS. Sestaveni s SSH
-// proto pouziva konfiguraci komponenty crypto (ithaca_mbedtls_config.h) a k ni tento doplnek
-// (definice MBEDTLS_USER_CONFIG_FILE, viz cmake/ThirdParty.cmake). Bez SSH se soubor nevklada
+// proto pouziva konfiguraci komponenty crypto knihovny (ithaca_mbedtls_config.h) a k ni tento doplnek:
+// apssh/CMakeLists.txt ho preda knihovne volbou ITHACA_LIB_MBEDTLS_USER_CONFIG (knihovna z nej udela
+// MBEDTLS_USER_CONFIG_FILE, viz cmake/ThirdParty.cmake v ithaca-lib). Bez SSH se soubor nevklada
 // a preklad mbedTLS je stejny jako driv.
 //
 // Doplnek jen pridava; komponente crypto nic neubira a jeji chovani nemeni:
@@ -15,7 +16,7 @@
 //   - rezim CTR, generovani prvocisel, zapis klicu (PK, PEM), texty chyb a verze: vola je libssh.
 // Zamerne tu NENI rezim CBC ani krivka P-521: s nimi by klient TLS zacal nabizet sady CBC a dalsi
 // skupinu. SSH je nepotrebuje - komponenta apssh_ssh nabizi jen vymenu klice nad Curve25519
-// a sifry AEAD (docs/protocols/apssh-ssh.md). Sady TLS 1.2 se SHA-1 jsou vsechny CBC, takze
+// a sifry AEAD (docs/apssh-ssh.md). Sady TLS 1.2 se SHA-1 jsou vsechny CBC, takze
 // zapnuti SHA-1 nabidku klienta TLS nemeni; overovani certifikatu SHA-1 ani MD5 neprijima
 // (vychozi profil mbedTLS).
 //

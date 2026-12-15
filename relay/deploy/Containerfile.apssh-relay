@@ -1,5 +1,5 @@
 # @component relay_deploy
-# @purpose Obraz relay: stage 1 prelozi jadro protokolu (libapssh bez SSH), program apssh s SSH a program apchat ke stazeni (jeden balik) ze stejneho commitu ithaca-lib, stage 2 = Python 3.12 + relay.
+# @purpose Obraz relay: stage 1 prelozi jadro protokolu (libapssh z ithaca-lib, bez SSH), programy apssh (s SSH) a apchat ke stazeni (jeden balik) z repozitare apssh nad stejnym commitem ithaca-lib, stage 2 = Python 3.12 + relay.
 # @depends -
 #
 # Stavi se z adresare relay/:
@@ -7,9 +7,10 @@
 # Commit knihovny (build argument; vychozi = commit ithaca-lib, se kterym relay prosla testy - drzet
 # stejny jako podmodul deps/ithaca-lib):
 #     podman build --build-arg ITHACA_LIB_COMMIT=<commit> ...
-# Program apchat je v repozitari apssh (slozka apchat/): APCHAT_COMMIT = PUSHNUTY commit toho
-# repozitare (ne pracovni kopie - stavba nezavisi na necommitnutych souborech, kontext zustava relay/).
-# Jeho podmodul deps/ithaca-lib musi ukazovat na ITHACA_LIB_COMMIT, jinak stavba skonci chybou.
+# Programy apssh a apchat jsou v repozitari apssh (slozky apssh/ a apchat/): APCHAT_COMMIT = PUSHNUTY
+# commit toho repozitare (ne pracovni kopie - stavba nezavisi na necommitnutych souborech, kontext
+# zustava relay/). Jmeno ARG zustalo z doby, kdy z repozitare apssh byl jen apchat; plati pro oba
+# programy. Podmodul deps/ithaca-lib v nem musi ukazovat na ITHACA_LIB_COMMIT, jinak stavba skonci chybou.
 # Sestaveni pro Windows (relay/dist/, deploy/build-windows-client.ps1) musi byt ze STEJNYCH commitu,
 # jinak stavba skonci chybou. Bez nej obraz nabidne ke stazeni jen Linux.
 #
@@ -21,16 +22,18 @@
 # V obrazu NENI konfigurace ani tajemstvi: conf.d se montuje jen pro cteni,
 # tajemstvi prijdou v promennych prostredi (--env-file ve wrapperu).
 
-# == Stage 1: jadro protokolu a program apssh ===================================
-# Dve slozky sestaveni ze STEJNYCH zdroju (jeden commit):
-#   build/        jadro pro relay: sdileny cil `ithaca_apssh_shared` (libapssh.so) a komponenta
-#                 `apssh` (libapssh.so + include/ithaca/apssh/apssh_c.h) - BEZ SSH a PAM. Relay
-#                 vzdaleny pristup nepotrebuje; libapssh s SSH by do obrazu relay zatahla libssh
-#                 a libpam (vetsi plocha utoku, zavislost na PAM v kontejneru) jen kvuli programu.
-#   build-client/ program `apssh` ke stazeni: ITHACA_LIB_WITH_APSSH_SSH=ON (exec, listen
-#                 --allow-exec), libssh zakompilovana v programu, libstdc++ a libgcc staticky;
+# == Stage 1: jadro protokolu a programy apssh a apchat ===========================
+# Tri slozky sestaveni nad STEJNOU knihovnou (jeden commit ithaca-lib):
+#   build/        jadro pro relay z ithaca-lib: sdileny cil `ithaca_apssh_shared` (libapssh.so)
+#                 a komponenta `apssh` (libapssh.so + include/ithaca/apssh/apssh_c.h) - knihovna
+#                 SSH ani PAM nema (vzdaleny pristup je jen v aplikaci apssh). Relay ho nepotrebuje;
+#                 libssh a libpam by do obrazu relay jen pridaly plochu utoku.
+#   build-client/ program `apssh` ke stazeni z apssh/ repozitare apssh: APSSH_WITH_SSH=ON (exec,
+#                 listen --allow-exec), libssh zakompilovana v programu, libstdc++ a libgcc staticky;
 #                 ze systemu potrebuje jen glibc a libpam.so.0 (overeni hesla uctu OS).
-# Cizi knihovny (mbedTLS, libssh, nlohmann_json) jsou v repozitari knihovny (3rd-party/) - sit jen pro git.
+#   build-apchat/ program `apchat` z apchat/ repozitare apssh (bez SSH).
+# Cizi knihovny jsou v repozitarich (mbedTLS, nlohmann_json, KCP v ithaca-lib/3rd-party, libssh
+# v apssh/3rd-party repozitare apssh) - sit jen pro git.
 FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217 AS core
 
 ARG ITHACA_LIB_REPOSITORY=https://github.com/alchy/ithaca-lib.git
@@ -53,7 +56,6 @@ RUN cmake -S ithaca-lib -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_LIBDIR=lib \
         -DITHACA_LIB_WITH_APSSH=ON \
-        -DITHACA_LIB_WITH_APSSH_SSH=OFF \
         -DITHACA_LIB_WITH_GUI=OFF \
         -DITHACA_LIB_WITH_AUDIO=OFF \
         -DITHACA_LIB_WITH_MIDI=OFF \
@@ -67,21 +69,8 @@ RUN cmake -S ithaca-lib -B build -G Ninja \
  && if readelf -d /opt/apssh/lib/libapssh.so | grep -E 'NEEDED.*(libpam|libssh)'; then \
         echo "CHYBA: jadro relay nema zaviset na PAM ani libssh" >&2; exit 1; fi
 
-RUN cmake -S ithaca-lib -B build-client -G Ninja \
-        -DCMAKE_BUILD_TYPE=Release \
-        "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
-        -DITHACA_LIB_WITH_APSSH=ON \
-        -DITHACA_LIB_WITH_APSSH_SSH=ON \
-        -DITHACA_LIB_WITH_GUI=OFF \
-        -DITHACA_LIB_WITH_AUDIO=OFF \
-        -DITHACA_LIB_WITH_MIDI=OFF \
-        -DITHACA_LIB_WITH_VIEW3D=OFF \
-        -DITHACA_LIB_BUILD_TESTS=OFF \
- && cmake --build build-client --target apssh
-
-# Program apchat (chat; bez SSH): zdroje z repozitare apssh na APCHAT_COMMIT, knihovna = uz stazena
-# ithaca-lib (podmodul deps/ithaca-lib musi ukazovat na ITHACA_LIB_COMMIT). libstdc++ a libgcc
-# staticky; ze systemu potrebuje jen glibc.
+# Repozitar apssh na APCHAT_COMMIT (programy apssh a apchat); knihovna = uz stazena ithaca-lib
+# (podmodul deps/ithaca-lib musi ukazovat na ITHACA_LIB_COMMIT).
 RUN git init apssh \
  && git -C apssh remote add origin "$APCHAT_REPOSITORY" \
  && git -C apssh fetch --depth 1 origin "$APCHAT_COMMIT" \
@@ -91,8 +80,19 @@ RUN git init apssh \
  && if [ "$pinned" != "$ITHACA_LIB_COMMIT" ]; then \
         echo "CHYBA: apchat na $APCHAT_COMMIT stavi na ithaca-lib $pinned, obraz na $ITHACA_LIB_COMMIT" >&2; exit 1; fi \
  && rmdir apssh/deps/ithaca-lib \
- && ln -s /src/ithaca-lib apssh/deps/ithaca-lib \
- && cmake -S apssh/apchat -B build-apchat -G Ninja \
+ && ln -s /src/ithaca-lib apssh/deps/ithaca-lib
+
+# Program apssh (s SSH: libssh staticky v programu). libstdc++ a libgcc staticky; ze systemu potrebuje
+# jen glibc a libpam.so.0.
+RUN cmake -S apssh/apssh -B build-client -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
+        -DAPSSH_WITH_SSH=ON \
+        -DAPSSH_BUILD_TESTS=OFF \
+ && cmake --build build-client --target apssh
+
+# Program apchat (chat; bez SSH). libstdc++ a libgcc staticky; ze systemu potrebuje jen glibc.
+RUN cmake -S apssh/apchat -B build-apchat -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
         -DAPCHAT_BUILD_TESTS=OFF \
@@ -100,12 +100,15 @@ RUN git init apssh \
 
 # Programy ke stazeni (/opt/apssh/download + manifest.json). dist/ se kopiruje az tady, aby zmena
 # v nem neprekladala knihovnu znovu; wrapper sestaveni dist/ zalozi, kdyz chybi.
+# downloads.py cte verzi a licencni texty z jedne slozky zdroju (--library-source): od rozdeleni
+# knihovny a aplikace lezi libssh v repozitari apssh, ostatni v ithaca-lib - slozka package-source
+# je sklada odkazy (include/ a 3rd-party/* z ithaca-lib, 3rd-party/libssh z apssh/apssh).
 # Kontroly: jediny soubor (zadna sdilena libssh vedle), ze systemu jen glibc a libpam, program jde
 # spustit a umi exec (neni "sestaven bez SSH").
 COPY apssh_relay/downloads.py deploy/client-readme.txt /src/package/
 COPY dist/ /src/dist/
 RUN set -eu; \
-    program=build-client/examples/apssh/apssh; \
+    program=build-client/apssh; \
     strip "$program"; \
     readelf -d "$program" | grep NEEDED; \
     unexpected=$(readelf -d "$program" | sed -n 's/.*NEEDED.*\[\(.*\)\].*/\1/p' \
@@ -137,8 +140,12 @@ RUN set -eu; \
     mkdir -p /tmp/apchat-smoke; cp "$chat" /tmp/apchat-smoke/apchat; \
     /tmp/apchat-smoke/apchat --profile /tmp/apchat-smoke/profil status; \
     rm -rf /tmp/apchat-smoke; \
+    mkdir -p /src/package-source/3rd-party; \
+    ln -s /src/ithaca-lib/include /src/package-source/include; \
+    for name in mbedtls nlohmann_json kcp; do ln -s "/src/ithaca-lib/3rd-party/$name" "/src/package-source/3rd-party/$name"; done; \
+    ln -s /src/apssh/apssh/3rd-party/libssh /src/package-source/3rd-party/libssh; \
     python /src/package/downloads.py package --out /opt/apssh/download --program "$program" \
-        --readme /src/package/client-readme.txt --library-source ithaca-lib \
+        --readme /src/package/client-readme.txt --library-source /src/package-source \
         --library-commit "$ITHACA_LIB_COMMIT" --glibc "$glibc" --dist /src/dist \
         --apchat-program "$chat" --apchat-source apssh/apchat --apchat-commit "$APCHAT_COMMIT"
 

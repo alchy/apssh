@@ -8,7 +8,7 @@
 
 #include "ssh_test_util.h"
 
-#include "../../../src/apssh/ssh/bridge.h"
+#include "../../src/ssh/bridge.h"
 
 #include <libssh/libssh.h>
 

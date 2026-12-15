@@ -1,21 +1,20 @@
 # apchat - chat nad protokolem ap (ithaca-lib). Samostatna aplikace: knihovna chatu, sdilena knihovna
-# `apchat` (C API apchat_* + cele apssh_* bez vzdaleneho pristupu), program `apchat` s oknem a testy.
+# `apchat` (C API apchat_* + cele C API protokolu apssh_*), program `apchat` s oknem a testy.
 #
 #   cmake -S apchat -B build-apchat -G Ninja -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build-apchat && ctest --test-dir build-apchat
 #
-# apchat nelinkuje nic z SSH (apssh_ssh, apssh_access, libssh): webove rozhrani bere z komponenty
-# apssh_local_web, C API z objektovych knihoven ithaca_apssh_c a ithaca_apssh_c_no_access.
+# apchat nelinkuje nic z SSH (to je jen v aplikaci apssh/): webove rozhrani bere z komponenty
+# apssh_local_web, C API z objektove knihovny ithaca_apssh_c.
 cmake_minimum_required(VERSION 3.22)
 project(apchat VERSION 0.1.0 LANGUAGES C CXX)
 
-# Knihovna: jen protokol, bez okna, zvuku, MIDI a bez SSH (lze zapnout, apchat ho nepouzije).
+# Knihovna: jen protokol, bez okna, zvuku a MIDI.
 set(ITHACA_LIB_WITH_APSSH ON CACHE BOOL "" FORCE)
 set(ITHACA_LIB_WITH_GUI OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_AUDIO OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_MIDI OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_VIEW3D OFF CACHE BOOL "")
-set(ITHACA_LIB_WITH_APSSH_SSH OFF CACHE BOOL "")
 set(ITHACA_LIB_BUILD_TESTS OFF CACHE BOOL "")
 set(ITHACA_LIB_POSITION_INDEPENDENT_CODE ON CACHE BOOL "")
 # Vse, co jde do sdilene knihovny apchat (apchat_core i cile knihovny), musi byt -fPIC (Linux, macOS).
@@ -42,7 +41,7 @@ target_link_libraries(apchat_core
     PRIVATE ithaca::apssh_codec ithaca::io)
 
 # --- sdilena knihovna apchat ------------------------------------------------------------------------
-# Objekty C API knihovny (bez SSH) + apchat_c.cpp; exportuje apssh_* a apchat_*.
+# Objekty C API knihovny + apchat_c.cpp; exportuje apssh_* a apchat_*.
 add_library(apchat_shared SHARED src/apchat_c.cpp)
 ithaca_target_defaults(apchat_shared)
 target_compile_definitions(apchat_shared PRIVATE APCHAT_BUILDING_SHARED)
@@ -54,7 +53,7 @@ set_target_properties(apchat_shared PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"   # dll vedle programu a testu
     LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib"
     ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib")
-target_link_libraries(apchat_shared PRIVATE ithaca_apssh_c ithaca_apssh_c_no_access apchat_core ithaca::apssh_codec)
+target_link_libraries(apchat_shared PRIVATE ithaca_apssh_c apchat_core ithaca::apssh_codec)
 if(APPLE)
     target_link_options(apchat_shared PRIVATE "LINKER:-exported_symbol,_apssh_*" "LINKER:-exported_symbol,_apchat_*")
 elseif(UNIX)

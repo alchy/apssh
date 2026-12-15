@@ -2,7 +2,7 @@
 
 @component apssh-python-tests
 @purpose Test weboveho rozhrani apssh gui: odkaz s tokenem, registrace, pridani zarizeni se schvalenim, zkouska spojeni s prijetim a odmitnutim, prikaz na jinem zarizeni s testovacim overovacem (APSSH_TEST_ACCESS_PASSWORD), zamek profilu, radny konec po Ctrl+C a zadne tajemstvi v logu, vystupu ani odpovedich.
-@depends apssh-python
+@depends apssh-python, apssh_app-python
 
 Heslo prikazu overuje TESTOVACI OVEROVAC knihovny - program ho pouzije jen s promennou prostredi
 APSSH_TEST_ACCESS_PASSWORD (dostane ji jen cil "pc"). Skutecne heslo uctu se nepouziva nikdy.
@@ -23,6 +23,7 @@ import threading
 import time
 import unittest
 
+import apssh_app  # pred apssh: balicek apssh pak nacte knihovnu aplikace (s vzdalenym pristupem)
 import apssh
 import device_relay
 from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
@@ -214,7 +215,7 @@ class GuiFlow(unittest.TestCase):
         self.assertEqual(pc.interrupt(), 0, pc.output())
         self.assertIn("apssh: konec", pc.output())
 
-    @unittest.skipUnless(apssh.access_available(), "the library is built without SSH (ITHACA_LIB_WITH_APSSH_SSH)")
+    @unittest.skipUnless(apssh_app.access_available(), "the apssh library is built without SSH (APSSH_WITH_SSH)")
     def test_register_add_test_and_exec_through_the_api(self):
         pc = self.gui("pc", "--relay", ADDRESS, "--name", "PC-pracovna",
                       environment={"APSSH_TEST_ACCESS_PASSWORD": TEST_PASSWORD})
@@ -404,7 +405,7 @@ class GuiThroughProxy(unittest.TestCase):
         self.assertNotIn(BasicProxy.PASSWORD, running.output())
         return running
 
-    @unittest.skipUnless(apssh.access_available(), "the library is built without SSH (ITHACA_LIB_WITH_APSSH_SSH)")
+    @unittest.skipUnless(apssh_app.access_available(), "the apssh library is built without SSH (APSSH_WITH_SSH)")
     def test_everything_goes_through_the_proxy(self):
         self.proxy = BasicProxy()
         self.addCleanup(self.proxy.close)

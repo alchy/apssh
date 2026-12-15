@@ -1,5 +1,5 @@
 // @component apchat-tests
-// @purpose   C API apchat proti sdilene knihovne apchat: id konverzaci podle uctu, ramce bez site, NULL argumenty, sluzba nad profilem, apssh_* ve stejne knihovne a vzdaleny pristup jen jako UNSUPPORTED.
+// @purpose   C API apchat proti sdilene knihovne apchat: id konverzaci podle uctu, ramce bez site, NULL argumenty, sluzba nad profilem, apssh_* ve stejne knihovne.
 // @depends   apchat
 #include <doctest.h>
 
@@ -37,10 +37,9 @@ std::string hex(const apssh_buffer& buffer) {
 
 }  // namespace
 
-TEST_CASE("apchat_c: one library with apssh_* and apchat_*, remote access unsupported") {
+TEST_CASE("apchat_c: one library with apssh_* and apchat_*") {
     CHECK(apchat_api_version() == APCHAT_API_VERSION);
     CHECK(apssh_api_version() == APSSH_API_VERSION);
-    CHECK(apssh_access_available() == 0);   // apchat nema SSH
 }
 
 TEST_CASE("apchat_c: chat helpers without a network") {

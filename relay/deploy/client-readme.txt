@@ -12,11 +12,10 @@ Both go through a relay. The relay sees only encrypted data: trust between the
 devices rests on device keys and on the device list signed by your account
 key, not on the relay.
 
-Built from the sources:
-  apssh   ithaca-lib library, commit {commit}
-          https://github.com/alchy/ithaca-lib/tree/{commit}/examples/apssh
+Built from the sources (both over the ithaca-lib library, commit {commit}):
+  apssh   apssh repository, commit {apchat_commit}
+          https://github.com/alchy/apssh/tree/{apchat_commit}/apssh
   apchat  apssh repository, commit {apchat_commit}
-          (with the same ithaca-lib commit)
           https://github.com/alchy/apssh/tree/{apchat_commit}/apchat
 
 Requirements:
@@ -158,24 +157,20 @@ Licences
   nlohmann/json (MIT) and KCP (MIT) - texts in licenses/. apchat does not
   contain libssh.
   You can build apssh with your own version of libssh from the sources at
-  commit {commit}:
-    git clone https://github.com/alchy/ithaca-lib.git
-    cd ithaca-lib
-    git checkout {commit}
-    (replace the sources in 3rd-party/libssh with your own libssh version; the
-     list of compiled libssh files is in cmake/ThirdParty.cmake)
-    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DITHACA_LIB_WITH_APSSH=ON
-          -DITHACA_LIB_WITH_APSSH_SSH=ON -DITHACA_LIB_WITH_GUI=OFF
-          -DITHACA_LIB_WITH_AUDIO=OFF -DITHACA_LIB_WITH_MIDI=OFF
-          -DITHACA_LIB_WITH_VIEW3D=OFF -DITHACA_LIB_BUILD_TESTS=OFF
-    cmake --build build --target apssh
-  The program appears in build/examples/apssh/. On Linux the build needs the
-  PAM headers (e.g. libpam0g-dev / pam-devel).
-  apchat from the sources at commit {apchat_commit}:
+  commit {apchat_commit} of the apssh repository:
     git clone https://github.com/alchy/apssh.git
     cd apssh
     git checkout {apchat_commit}
     git submodule update --init deps/ithaca-lib
+    (replace the sources in apssh/3rd-party/libssh with your own libssh
+     version; the list of compiled libssh files is in apssh/cmake/Libssh.cmake)
+    cmake -S apssh -B build-apssh -DCMAKE_BUILD_TYPE=Release
+          -DAPSSH_BUILD_TESTS=OFF
+    cmake --build build-apssh --target apssh
+  The program appears in build-apssh/. On Linux the build needs the PAM
+  headers (e.g. libpam0g-dev / pam-devel).
+  apchat from the same sources (commit {apchat_commit}, after the submodule
+  step above):
     cmake -S apchat -B build-apchat -DCMAKE_BUILD_TYPE=Release
           -DAPCHAT_BUILD_TESTS=OFF
     cmake --build build-apchat --target apchat

@@ -7,13 +7,14 @@
 #
 # Co dela:
 #   1. z deploy\Containerfile.apssh-relay vezme ITHACA_LIB_REPOSITORY, ITHACA_LIB_COMMIT,
-#      APCHAT_REPOSITORY a APCHAT_COMMIT (pushnuty commit repozitare apssh se slozkou apchat\),
+#      APCHAT_REPOSITORY a APCHAT_COMMIT (pushnuty commit repozitare apssh se slozkami apssh\
+#      a apchat\; jmeno ARG zustalo z doby, kdy z nej byl jen apchat),
 #   2. zdroje stahne z repozitaru (git fetch --depth 1 <commit>) do docasne slozky MIMO pracovni
 #      kopii (%TEMP%\apssh-client-build\<lib7>-<apchat7>): repozitar apssh na APCHAT_COMMIT a do
 #      jeho deps\ithaca-lib knihovnu na ITHACA_LIB_COMMIT; podmodul deps/ithaca-lib v APCHAT_COMMIT
 #      musi ukazovat prave na ITHACA_LIB_COMMIT (git ls-tree), jinak konec. Pracovni kopii
-#      (deps\ithaca-lib ani apchat\) nepouziva - balik nezavisi na necommitnutych souborech,
-#   3. prelozi cil apssh s SSH (ITHACA_LIB_WITH_APSSH_SSH=ON: exec, listen --allow-exec; libssh
+#      (deps\ithaca-lib, apssh\ ani apchat\) nepouziva - balik nezavisi na necommitnutych souborech,
+#   3. prelozi cil apssh z apssh\ s SSH (APSSH_WITH_SSH=ON: exec, listen --allow-exec; libssh
 #      zakompilovana v programu) (MSVC, Ninja, Release) se STATICKY linkovanym CRT
 #      (CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded) - program nepotrebuje VC++ Redistributable,
 #      a cil apchat (apchat\, bez SSH, stejny staticky CRT; apchat_core je v programu - zadna
@@ -23,8 +24,8 @@
 #   5. `apssh.exe status` a `apchat.exe status` s prazdnym profilem musi skoncit kodem 0 a
 #      `apssh.exe exec` se nesmi hlasit jako "sestaven bez SSH",
 #   6. do relay\dist\ ulozi apssh-<verze>-<lib7>-windows-x86_64.zip (apssh.exe, apchat.exe,
-#      README.txt pro oba programy, licenses\ - libssh COPYING/BSD/AUTHORS, Mbed TLS,
-#      nlohmann/json, KCP) a apssh-windows-x86_64.json (soubor, commity, SHA-256, velikost, verze,
+#      README.txt pro oba programy, licenses\ - libssh COPYING/BSD/AUTHORS z apssh\3rd-party, Mbed TLS,
+#      nlohmann/json, KCP z knihovny) a apssh-windows-x86_64.json (soubor, commity, SHA-256, velikost, verze,
 #      zavislosti). Jine soubory v dist\ nemaze - jen predchozi balik apssh-*-windows-x86_64.zip.
 #
 # Obraz relay soubor z dist\ pribali, jen kdyz commity v JSON odpovidaji ITHACA_LIB_COMMIT
@@ -129,7 +130,7 @@ if ($Commit -notmatch '^[0-9a-f]{40}$') { Fail "ITHACA_LIB_COMMIT neni plny comm
 if ($ChatCommit -notmatch '^[0-9a-f]{40}$') { Fail "APCHAT_COMMIT neni plny commit (40 hex): $ChatCommit" }
 $Short = $Commit.Substring(0, 7)
 Write-Host "knihovna: $Repository @ $Commit"
-Write-Host "apchat:   $ChatRepository @ $ChatCommit"
+Write-Host "apssh:    $ChatRepository @ $ChatCommit (programy apssh a apchat)"
 
 foreach ($tool in 'git.exe', 'cmake.exe', 'ninja.exe', 'tar.exe') {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { Fail "chybi $tool v PATH" }
@@ -171,16 +172,15 @@ $ChatVersion = $Matches[1]
 Import-MsvcEnvironment
 if (-not (Test-Path (Join-Path $Build 'CMakeCache.txt'))) {
     Write-Host 'konfiguruji (Ninja, MSVC, Release, staticky CRT) ...'
-    $out = Invoke-Tool ("cmake -S `"$Source`" -B `"$Build`" -G Ninja -DCMAKE_BUILD_TYPE=Release " +
+    $out = Invoke-Tool ("cmake -S `"$(Join-Path $ChatRoot 'apssh')`" -B `"$Build`" -G Ninja -DCMAKE_BUILD_TYPE=Release " +
         '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW ' +
-        '-DITHACA_LIB_WITH_APSSH=ON -DITHACA_LIB_WITH_APSSH_SSH=ON -DITHACA_LIB_WITH_GUI=OFF -DITHACA_LIB_WITH_AUDIO=OFF ' +
-        '-DITHACA_LIB_WITH_MIDI=OFF -DITHACA_LIB_WITH_VIEW3D=OFF -DITHACA_LIB_BUILD_TESTS=OFF')
+        '-DAPSSH_WITH_SSH=ON -DAPSSH_BUILD_TESTS=OFF')
     if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 30 | ForEach-Object { [Console]::Error.WriteLine($_) }; Fail 'konfigurace CMake selhala' }
 }
 Write-Host 'prekladam cil apssh ...'
 $out = Invoke-Tool "cmake --build `"$Build`" --target apssh"
 if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 40 | ForEach-Object { [Console]::Error.WriteLine($_) }; Fail 'preklad selhal' }
-$Exe = Join-Path $Build 'examples\apssh\apssh.exe'
+$Exe = Join-Path $Build 'apssh.exe'
 if (-not (Test-Path $Exe)) { Fail "program nevznikl: $Exe" }
 
 if (-not (Test-Path (Join-Path $ChatBuild 'CMakeCache.txt'))) {
@@ -223,16 +223,19 @@ New-Item -ItemType Directory -Force $Stage | Out-Null
 Copy-Item $Exe (Join-Path $Stage 'apssh.exe')
 Copy-Item $ChatExe (Join-Path $Stage 'apchat.exe')
 # Licence zakompilovanych knihoven - stejny seznam jako LICENSE_FILES v apssh_relay/downloads.py.
+# libssh je v aplikaci apssh (apssh\3rd-party repozitare apssh), ostatni v knihovne.
+$AppSource = Join-Path $ChatRoot 'apssh'
 $licenses = @(
-    @('3rd-party\libssh\COPYING', 'licenses\libssh\COPYING'),
-    @('3rd-party\libssh\BSD', 'licenses\libssh\BSD'),
-    @('3rd-party\libssh\AUTHORS', 'licenses\libssh\AUTHORS'),
-    @('3rd-party\mbedtls\LICENSE', 'licenses\mbedtls\LICENSE'),
-    @('3rd-party\nlohmann_json\LICENSE.MIT', 'licenses\nlohmann_json\LICENSE.MIT'),
-    @('3rd-party\kcp\LICENSE', 'licenses\kcp\LICENSE'))
-foreach ($pair in $licenses) {
-    $from = Join-Path $Source $pair[0]
-    if (-not (Test-Path $from)) { Fail "ve zdrojich knihovny chybi licence $($pair[0])" }
+    @($AppSource, '3rd-party\libssh\COPYING', 'licenses\libssh\COPYING'),
+    @($AppSource, '3rd-party\libssh\BSD', 'licenses\libssh\BSD'),
+    @($AppSource, '3rd-party\libssh\AUTHORS', 'licenses\libssh\AUTHORS'),
+    @($Source, '3rd-party\mbedtls\LICENSE', 'licenses\mbedtls\LICENSE'),
+    @($Source, '3rd-party\nlohmann_json\LICENSE.MIT', 'licenses\nlohmann_json\LICENSE.MIT'),
+    @($Source, '3rd-party\kcp\LICENSE', 'licenses\kcp\LICENSE'))
+foreach ($entry in $licenses) {
+    $pair = $entry[1], $entry[2]
+    $from = Join-Path $entry[0] $pair[0]
+    if (-not (Test-Path $from)) { Fail "ve zdrojich chybi licence $from" }
     $to = Join-Path $Stage $pair[1]
     New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
     Copy-Item $from $to

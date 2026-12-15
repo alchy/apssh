@@ -3,7 +3,7 @@
 // @depends   apssh_ssh, osauth
 #pragma once
 
-#include "../support/apssh_test_util.h"
+#include "support/apssh_test_util.h"
 
 #include <ithaca/apssh/ssh/access_control.h>
 #include <ithaca/apssh/ssh/byte_stream.h>

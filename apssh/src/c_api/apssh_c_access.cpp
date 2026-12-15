@@ -5,8 +5,9 @@
 //
 // Heslo prichazi jen parametrem `password` (bajty), drzi se v crypto::SecretBytes a po jedinem
 // pouziti se nuluje. Do JSON, logu ani textu chyby se nedostane.
-#include <ithaca/apssh/apssh_c.h>
+#include <apssh/apssh_access_c.h>
 
+// Vnitrni hlavicky C API knihovny (ithaca-lib src/apssh/c_api; cesta v apssh/CMakeLists.txt).
 #include "c_api_support.h"
 #include "device_handles.h"
 #include "json_values.h"

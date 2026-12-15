@@ -1,10 +1,10 @@
-"""Vzdaleny pristup: prikaz na jinem zarizeni uctu (SSH uvnitr relace) pres apssh.Device.exec a program apssh.
+"""Vzdaleny pristup: prikaz na jinem zarizeni uctu (SSH uvnitr relace) pres apssh_app.Device.exec a program apssh.
 
 @component apssh-python-tests
 @purpose Test vzdaleneho pristupu proti malemu relay na 127.0.0.1: heslo jen poprve a pak povoleni, spatna hesla a blokace, ktera prezije restart sluzby, vychozi zakaz, zruseni a odvolani povoleni, program apssh exec a listen --allow-exec.
-@depends apssh-python
+@depends apssh-python, apssh_app-python
 
-Heslo overuje POJMENOVANY TESTOVACI OVEROVAC (apssh.AccessService.for_tests) - skutecne heslo uctu se
+Heslo overuje POJMENOVANY TESTOVACI OVEROVAC (apssh_app.AccessService.for_tests) - skutecne heslo uctu se
 v testech nepouziva nikdy a proti overovaci operacniho systemu se zadne heslo neposila (u programu
 `apssh listen --allow-exec` se zkousi jen stav "cil chce heslo"). Prikazy vykonava skutecny shell
 uctu (PowerShell / sh): "echo apssh-ok; exit 3" je platny v obou.
@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 
+import apssh_app  # pred apssh: balicek apssh pak nacte knihovnu aplikace (s vzdalenym pristupem)
 import apssh
 import device_relay
 from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
@@ -55,7 +56,7 @@ class Acceptor:
         self.thread.join()
 
 
-@unittest.skipUnless(apssh.access_available(), "the library is built without SSH (ITHACA_LIB_WITH_APSSH_SSH)")
+@unittest.skipUnless(apssh_app.access_available(), "the apssh library is built without SSH (APSSH_WITH_SSH)")
 class AccessFlow(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix="apssh-access-", ignore_cleanup_errors=True)
@@ -75,8 +76,8 @@ class AccessFlow(unittest.TestCase):
     def profile(self, name: str) -> str:
         return os.path.join(self.folder.name, name)
 
-    def open(self, name: str) -> apssh.Device:
-        device = apssh.Device(self.profile(name), transport=TRANSPORT, reconnect=RECONNECT)
+    def open(self, name: str) -> apssh_app.Device:
+        device = apssh_app.Device(self.profile(name), transport=TRANSPORT, reconnect=RECONNECT)
         self.cleanups.append(device.free)
         return device
 
@@ -108,7 +109,7 @@ class AccessFlow(unittest.TestCase):
 
     def serve(self, device, **options):
         """Sluzba cile s testovacim overovacem a vlakno, ktere ji predava prichozi relace."""
-        service = apssh.AccessService.for_tests(device, TEST_PASSWORD, failure_delay_ms=0, **options)
+        service = apssh_app.AccessService.for_tests(device, TEST_PASSWORD, failure_delay_ms=0, **options)
         acceptor = Acceptor(device, service)
         self.cleanups.append(service.free)
         self.cleanups.append(acceptor.close)
@@ -250,7 +251,7 @@ class AccessFlow(unittest.TestCase):
         # Spatne argumenty.
         self.assertEqual(self.reason(lambda: mac.exec(pc_id, ""))[0], "InvalidArgument")
         self.assertEqual(self.reason(lambda: mac.exec(pc_id[:8], COMMAND))[0], "InvalidArgument")
-        self.assertEqual(self.reason(lambda: apssh.AccessService.for_tests(pc, "kratke"))[0], "InvalidArgument")
+        self.assertEqual(self.reason(lambda: apssh_app.AccessService.for_tests(pc, "kratke"))[0], "InvalidArgument")
 
     # --- program apssh ---
 

@@ -1,5 +1,0 @@
-# Zavislosti mistni sluzby apssh (app/). Balicek apssh je v deps/ithaca-lib/python (sluzba ho najde sama).
-aiohttp>=3.9
-cffi>=1.16
-# jen testy:
-pytest>=8
