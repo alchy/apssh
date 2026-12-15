@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>apssh polopatě (plachta)</title>
+<style>
+/* Samostatná stránka bez vnějších zdrojů; vzhled jako ap.html. */
+:root{color-scheme:light dark;
+  --bg:#f6f8f7;--surface:#fff;--ink:#10201c;--mute:#5b6b66;--rule:#d9e3df;--accent:#00594c;--accent-ink:#fff;--soft:#e4f3ef;
+  --ok:#2d7600;--warn:#9a6b00;--warnbg:#fff7e0;--bad:#c2412c;--code:#eef3f1;--deep:#00463c;--lime:#e6f5c8;
+  --mono:ui-monospace,"Cascadia Mono","Cascadia Code",Consolas,Menlo,monospace}
+@media(prefers-color-scheme:dark){:root{
+  --bg:#0b1512;--surface:#111d1a;--ink:#e4eee9;--mute:#93a59f;--rule:#22332e;--accent:#7fd3c2;--accent-ink:#06201b;--soft:#10302a;
+  --ok:#8fd16a;--warn:#f0c24a;--warnbg:#221c08;--bad:#ff9a87;--code:#0e1916}}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--accent)}
+header.top{background:var(--deep);color:var(--lime);padding:32px max(4vw,16px) 26px}
+header.top h1{margin:0 0 6px;font-size:clamp(26px,3.6vw,40px);letter-spacing:-.02em;line-height:1.1}
+header.top p{margin:6px 0 0;max-width:95ch;color:#cfe6d8}
+header.top a{color:var(--lime)}
+header.top .eyebrow{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:#a9d3bf}
+nav.toc{display:flex;flex-wrap:wrap;gap:6px;margin-top:16px}
+nav.toc a{border:1px solid #2c6b5c;border-radius:8px;padding:4px 9px;text-decoration:none;font-size:13px;font-weight:600}
+main{max-width:1200px;margin:0 auto;padding:0 max(3vw,14px) 80px}
+section{border-top:1px solid var(--rule);padding:26px 0 8px}
+section:first-child{border-top:0}
+h2{font-size:24px;margin:0 0 10px;letter-spacing:-.01em}
+h2 .n{color:var(--accent);margin-right:8px}
+h3{font-size:17px;margin:22px 0 6px}
+p,li{max-width:100ch}
+code,pre{font-family:var(--mono);font-size:13px}
+p code,li code,td code{background:var(--code);padding:1px 4px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--rule);border-radius:8px;padding:12px 14px;overflow-x:auto;line-height:1.45;margin:8px 0 14px}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:8px 0 14px}
+th,td{text-align:left;padding:6px 9px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{color:var(--mute);font-weight:600}
+.scroll{overflow-x:auto}
+.say{border-left:4px solid var(--accent);background:var(--soft);padding:8px 14px;border-radius:0 8px 8px 0;margin:10px 0 14px}
+.warn{border-left:4px solid var(--warn);background:var(--warnbg);padding:8px 14px;border-radius:0 8px 8px 0;margin:10px 0 14px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media(max-width:860px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.card{border:1px solid var(--rule);border-radius:10px;background:var(--surface);padding:2px 14px}
+.no{color:var(--bad);font-weight:700}
+.maybe{color:var(--warn);font-weight:700}
+.yes{color:var(--ok);font-weight:700}
+pre{position:relative;user-select:all}
+.tbl-cmd td:first-child{white-space:nowrap}
+.see{border-left:4px solid var(--ok);padding:4px 12px;margin:6px 0 12px;color:var(--mute)}
+.see b{color:var(--ok)}
+.diff{border-left:4px solid var(--bad);padding:4px 12px;margin:6px 0 12px;color:var(--mute)}
+.diff b{color:var(--bad)}
+ol.steps{padding-left:22px}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="eyebrow">apssh · návod · plachta</div>
+  <h1>apssh polopatě: dva počítače v jednom účtu</h1>
+  <p>Postup pro člověka, který stáhl balík pro Windows (<code>apssh.exe</code> a <code>apchat.exe</code> vedle sebe) ze stránky relay. Každý příkaz stačí zkopírovat do PowerShellu; u každého je, co máte vidět a co dělat, když je to jinak. Protokol popisuje <a href="ap.html">ap.html</a>, provoz relay <a href="relay-deploy.html">relay-deploy.html</a>.</p>
+  <p><b>Zástupné hodnoty:</b> relay <code>relay.example.org</code>, pošta <code>user@example.org</code>, počítače <code>NOTEBOOK-A</code> (první) a <code>NOTEBOOK-B</code> (druhý). Nahraďte vlastními; jméno relay vám sdělí správce.</p>
+  <nav class="toc">
+    <a href="#potreba">1 Co potřebujete</a><a href="#start">2 Rozbalení</a><a href="#profily">3 Profily</a><a href="#prvni">4 První počítač</a><a href="#druhy">5 Druhý počítač</a>
+    <a href="#kontrola">6 Kontrola</a><a href="#exec">7 Příkaz</a><a href="#shell">8 Terminál</a><a href="#gui">9 Okno</a><a href="#chat">10 apchat</a><a href="#zavady">11 Závady</a><a href="#neovereno">12 Neověřeno</a>
+  </nav>
+</header>
+<main>
+
+<section id="potreba">
+<h2><span class="n">1</span>Co potřebujete a kontrola stažení</h2>
+<ul>
+<li>dva počítače s Windows (zde <code>NOTEBOOK-A</code> a <code>NOTEBOOK-B</code>), oba s přístupem na internet;</li>
+<li>e-mailovou schránku, do které vám přijde odkaz (zde <code>user@example.org</code>);</li>
+<li>v telefonu aplikaci pro jednorázové kódy (autentikátor);</li>
+<li>jméno relay od správce (zde <code>relay.example.org</code>).</li>
+</ul>
+<p>Na stránce ke stažení je u balíku SHA-256. V PowerShellu ve složce se stažením spočítejte vlastní a porovnejte (v zip souboru nahraďte jméno skutečným):</p>
+<pre>Get-FileHash .\apssh-windows-x86_64.zip -Algorithm SHA256</pre>
+<div class="see"><b>Má být:</b> sloupec <code>Hash</code> shodný se stránkou.</div>
+<div class="diff"><b>Když se liší:</b> soubor je poškozený, stáhněte ho znovu.</div>
+<div class="warn"><b>Co součet nezaručí.</b> Relay je z návrhu nedůvěryhodný; součet na jeho stránce chrání jen proti poškození přenosu, ne proti podvrhu balíku. Jistotu dá jen vlastní sestavení ze zdrojů (odkazy a commity jsou v <code>README</code> uvnitř balíku).</div>
+</section>
+
+<section id="start">
+<h2><span class="n">2</span>Rozbalení a první spuštění</h2>
+<p>Rozbalte zip do vlastní složky (obě <code>.exe</code> vedle sebe), otevřete v ní PowerShell a zkuste:</p>
+<pre>cd C:\cesta\k\rozbalene\slozce
+.\apssh.exe status</pre>
+<div class="see"><b>Má být:</b> řádky <code>profile:</code> (složka profilu), <code>device:</code> (jméno počítače a účtu Windows), <code>device_id:</code>, u nového profilu účet <i>bez účtu / neregistrované</i>.</div>
+<p>Programy jsou ve výchozím nastavení anglicky. Česky: přidejte <code>--lang cs</code> (uloží se do profilu), nebo nastavte <code>APSSH_LANGUAGE=cs</code>. Příkazy níže píšu bez <code>.\</code>; pokud složka není v <code>PATH</code>, píšte <code>.\apssh.exe</code>. <code>apssh --help</code> vypíše všechny příkazy.</p>
+<div class="warn"><b>Poznámka k Windows.</b> Zdroje nic neříkají o varování SmartScreen ani o dotazu brány firewall. Objeví-li se, je to chování Windows; ve zdrojích k tomu není návod, proto ho nepředstírám.</div>
+</section>
+
+<section id="profily">
+<h2><span class="n">3</span>Profily a čistý začátek</h2>
+<p><code>apssh</code> a <code>apchat</code> mají každý <b>vlastní profil</b> (klíč zařízení, účet, historie), tedy jsou to <b>dvě samostatná zařízení</b> a mají <b>dva samostatné účty</b> – účet v apssh nezakládá účet v apchat:</p>
+<pre>%LOCALAPPDATA%\.ithaca-config\apssh
+%LOCALAPPDATA%\.ithaca-config\apchat</pre>
+<p><code>apssh status</code> vypíše skutečnou složku. Přepínač <code>--profile &lt;složka&gt;</code> nebo proměnná <code>ITHACA_CONFIG_DIR</code> ji změní.</p>
+<h3>Začít od nuly</h3>
+<p>Nejdřív program zastavte (Ctrl+C v jeho konzoli; profil drží vždy jen jeden proces), pak:</p>
+<pre>Remove-Item -Recurse -Force "$env:LOCALAPPDATA\.ithaca-config\apssh"
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\.ithaca-config\apchat"</pre>
+<p>Opatrnější varianta, nic nemaže (starý profil zůstane jako záloha):</p>
+<pre>Rename-Item "$env:LOCALAPPDATA\.ithaca-config\apssh" "apssh.old"
+Rename-Item "$env:LOCALAPPDATA\.ithaca-config\apchat" "apchat.old"</pre>
+<div class="warn"><b>Smazáním profilu ztratíte klíč zařízení.</b> Účet na relay o zařízení stále ví; ostatní zařízení ho vedou v seznamu, dokud ho někdo neodvolá (<code>apssh revoke</code>). Nové zařízení pak přidejte jako nové (kap. 5).</div>
+</section>
+
+<section id="prvni">
+<h2><span class="n">4</span>První počítač: založení účtu</h2>
+<div class="warn"><b>POZOR:</b> má-li váš e-mail na tomto relay už účet, „Založit účet“ (<i>Create account</i>) vytvoří účet <b>znovu</b> a stará zařízení pak ukážou <b>„Účet ztracen“</b> (<i>Account lost</i>). Existuje-li účet, jděte rovnou na kap. 5 (přidání zařízení).</div>
+<h3>Okno (doporučeno)</h3>
+<pre>apssh --lang cs gui</pre>
+<ol class="steps">
+<li>V konzoli se objeví odkaz s adresou <code>127.0.0.1</code> a <code>#token=…</code>; prohlížeč se otevře sám. <b>Odkaz nesdílejte.</b> (Konzole se před tím může zeptat na přístupové heslo – viz kap. 9.)</li>
+<li>Část <b>Služba</b> (<i>Service</i>): do pole <b>Relay</b> zadejte <code>relay.example.org</code>, do <b>Jméno zařízení</b> <code>NOTEBOOK-A</code>, klikněte <b>Uložit</b>, potom <b>Připojit</b>.</li>
+<li>Stav spojení má být <b>otevřené</b> (<i>open</i>). Tlačítka <b>Registrovat…</b> a <b>Přidat k účtu…</b> jsou šedá, dokud spojení není.</li>
+<li><b>Registrovat…</b> (nebo „Založit účet…“ na úvodní kartě): zadejte e-mail, <b>Odeslat e-mail</b>.</li>
+<li>Okno ukáže kód. Otevřete odkaz z e-mailu: stránka relay ukáže kód, který <b>musí být stejný</b>. Liší-li se, odkaz neotvírejte a registraci zrušte.</li>
+<li>Na stránce naskenujte QR kód autentikátorem v telefonu, do okna zadejte šestimístný kód a <b>Potvrdit</b>.</li>
+</ol>
+<div class="see"><b>Má být:</b> „Účet je založen“, v části Služba stav účtu <i>registrováno</i>, v části Zařízení vidíte <code>NOTEBOOK-A</code>.</div>
+<h3>Příkazová řádka</h3>
+<pre>apssh --relay relay.example.org --name NOTEBOOK-A register user@example.org</pre>
+<div class="see"><b>Má být:</b> <code>Na zadanou adresu odešel e-mail s odkazem. Kód registrace: …</code> a <code>Čekám na potvrzení e-mailu…</code>. Porovnejte kód s tím na stránce z e-mailu, naskenujte QR kód; program se zeptá <code>Kód z telefonu (6 číslic):</code>. Nakonec <code>Účet je založen: …</code> a otisk účtu.</div>
+<div class="diff"><b>Když to jde jinak:</b> <code>Kód neprošel</code> = opište kód znovu; <code>toto zařízení už účet má</code> = už je hotovo (<code>apssh status</code>); spojení s relay se nepovedlo = zkontrolujte jméno relay a internet. <code>--relay</code> a <code>--name</code> se uloží, příště je nepište. Nezadáte-li <code>--name</code>, jméno je <code>NÁZEV-POČÍTAČE (uživatel)</code>.</div>
+</section>
+
+<section id="druhy">
+<h2><span class="n">5</span>Druhý počítač: přidání k existujícímu účtu</h2>
+<p><b>Pořadí je důležité.</b> Schválit musí počítač, který už v účtu je, <b>běží a je online</b>. Nejdřív se ujistěte, že na <code>NOTEBOOK-A</code> běží okno (<code>apssh gui</code>) nebo <code>apssh approve</code>.</p>
+<p>Na <code>NOTEBOOK-B</code> (okno): spusťte <code>apssh --lang cs gui</code>, část <b>Služba</b>: relay, jméno <code>NOTEBOOK-B</code>, <b>Uložit</b>, <b>Připojit</b>, potom <b>Přidat k účtu…</b> (<i>Add to account…</i>), e-mail účtu <code>user@example.org</code>, <b>Odeslat žádost</b>, kód z autentikátoru <b>Potvrdit</b>. Okno ukáže <b>párovací kód</b>.</p>
+<p>Příkazová řádka na <code>NOTEBOOK-B</code>:</p>
+<pre>apssh --relay relay.example.org --name NOTEBOOK-B device-add user@example.org</pre>
+<p>Zeptá se na <code>Kód z telefonu (6 číslic):</code>, vypíše párovací kód a ptá se <code>Souhlasí kód na obou zařízeních? [a/N]:</code> (odpovědi <code>y</code>, <code>yes</code>, <code>a</code>, <code>ano</code>). Odpovězte až po porovnání (viz níže), pak čeká: <code>Čekám na schválení na počítači účtu…</code></p>
+<p>Na <code>NOTEBOOK-A</code> se žádost objeví v okně s párovacím kódem a tlačítky <b>Zamítnout</b> / <b>Později</b> / <b>Kód souhlasí – přidat</b>. Kód musí být <b>úplně stejný</b> jako na B; jinak zvolte Zamítnout. Příkazem místo okna:</p>
+<pre>apssh approve</pre>
+<div class="see"><b>Má být:</b> <code>Čekám na žádost o přidání zařízení…</code>, potom <code>Zařízení 'NOTEBOOK-B' (…) žádá o přidání do účtu</code>, párovací kód a <code>Souhlasí kód a chcete zařízení přidat? [a/N]:</code>. Po <code>a</code>: <code>Zařízení bylo přidáno do účtu.</code> A na B: <code>Zařízení je v účtu …</code>.</div>
+<div class="warn"><b>Jeden proces na profil.</b> Běží-li na A okno <code>gui</code> nebo <code>listen</code>, <code>apssh approve</code> ze druhé konzole skončí chybou (kód 4, profil drží jiný proces). Schvalte pak v okně.</div>
+<div class="diff"><b>Když to jde jinak:</b> „Žádný počítač účtu není online“ = na A nic neběží nebo není připojené; spusťte tam okno a zkuste znovu. „Platnost žádosti vypršela“ = začněte znovu. „Příliš mnoho pokusů“ = chvíli počkejte.</div>
+</section>
+
+<section id="kontrola">
+<h2><span class="n">6</span>Kontrola</h2>
+<pre>apssh devices
+apssh status</pre>
+<div class="see"><b>Má být:</b> seznam s oběma počítači (jméno, druh, prvních 12 znaků <code>device_id</code>, <code>online</code>/<code>offline</code>, u vašeho <code>(toto zařízení)</code>); <code>status</code> ukáže účet a spojení s relay.</div>
+<p>Jména mají tvar <code>NOTEBOOK-A</code> nebo <code>NÁZEV (uživatel)</code>. Zařízení zadáte přesným jménem v uvozovkách, nebo prvními alespoň 6 hex znaky <code>device_id</code>:</p>
+<pre>apssh exec "NOTEBOOK-B (user)" -- hostname
+apssh exec 3fa91c -- hostname</pre>
+<p>(Hex <code>3fa91c</code> je jen příklad; opište svůj z <code>apssh devices</code>.) Přesně toto jméno si vyžádá i chyba <code>device 'X' is not in the account</code>.</p>
+</section>
+
+<section id="exec">
+<h2><span class="n">7</span>Příkaz na druhém počítači</h2>
+<p><b>Na cíli</b> (<code>NOTEBOOK-B</code>), v konzoli, která zůstane otevřená:</p>
+<pre>apssh listen --allow-exec</pre>
+<p>Program se zeptá <code>Přístupové heslo, které budou ostatní zařízení zadávat…</code> a <code>Přístupové heslo znovu:</code>. Zvolte vlastní heslo, aspoň 6 znaků; <b>není to heslo ani PIN do Windows</b>, drží se jen v paměti (po každém spuštění se zadává znovu). Pak vypíše <code>Vzdálené příkazy jsou POVOLENÉ: vykonávají se pod účtem …</code> a klíč hostitele SSH. Místo toho lze použít okno <code>apssh gui</code> se zapnutým <b>Spouštěním příkazů</b> (<i>Running commands</i>, část Služba).</p>
+<div class="warn"><b>--allow-exec dovoluje ostatním zařízením vašeho účtu spouštět na tomto počítači příkazy pod účtem, který <code>listen</code> spustil</b> – po zadání přístupového hesla, a jen po dobu běhu programu (nebo do <code>exec --end-access</code>).</div>
+<p><b>Na volajícím</b> (<code>NOTEBOOK-A</code>):</p>
+<pre>apssh exec "NOTEBOOK-B" -- hostname</pre>
+<div class="see"><b>Má být:</b> při prvním příkazu dotaz na heslo (bez zobrazení znaků; zadejte přístupové heslo z cíle), potom výstup příkazu. Návratový kód <code>apssh</code> je kód příkazu; <code>255</code> = příkaz se nevykonal.</div>
+<ul>
+<li>Příkaz běží ve Windows PowerShellu (<code>pwsh</code>, jinak <code>powershell.exe</code>) pod účtem, který spustil <code>listen</code>. Výstup přijde až <b>po skončení</b> příkazu; v okně je mez 2 minuty na příkaz.</li>
+<li>Po správném heslu má volající povolení, dokud na cíli běží <code>listen</code>. Tři špatná hesla = blokace 15 minut. Povolení zruší <code>apssh exec "NOTEBOOK-B" --end-access -- hostname</code>.</li>
+<li><b>Program s okny</b> (Poznámkový blok): příkaz skončí hned a relace zavře i spuštěný program. Použijte čekání:
+<pre>apssh exec "NOTEBOOK-B" -- Start-Process notepad.exe -Wait</pre>
+Okno se objeví na ploše uživatele, který na cíli spustil <code>apssh</code>, a příkaz skončí, až ho zavře.</li>
+</ul>
+<div class="diff"><b>Když to jde jinak:</b> „vzdálené příkazy nepovoluje“ = na cíli běží <code>listen</code> bez <code>--allow-exec</code>; „Cílové zařízení je offline“ = cíl neběží; „Heslo nesouhlasí“ = špatné heslo; cíl nemá spouštění zapnuté = viz kap. 11.</div>
+</section>
+
+<section id="shell">
+<h2><span class="n">8</span>Interaktivní terminál</h2>
+<p>Cíl musí běžet jako v kap. 7 (<code>listen --allow-exec</code> nebo okno se zapnutým spouštěním).</p>
+<pre>apssh shell "NOTEBOOK-B"</pre>
+<p>Skončí příkazem <code>exit</code>, nebo zadáním <code>~.</code> na <b>začátku řádku</b> (po klávese Enter). Okno (<code>gui</code>) terminál zatím nemá.</p>
+</section>
+
+<section id="gui">
+<h2><span class="n">9</span>Okno (<code>apssh gui</code>)</h2>
+<pre>apssh --lang cs gui</pre>
+<p>Spustí místní službu jen na <code>127.0.0.1</code>, vypíše odkaz s <code>#token=</code> (<b>nesdílet</b>) a otevře prohlížeč. Přepínače: <code>--port N</code>, <code>--no-browser</code> (jen odkaz), <code>--no-connect</code> (nepřipojí se k relay po startu). Konec Ctrl+C. Druhý program nad stejným profilem skončí chybou (kód 4). Při startu se terminál zeptá na přístupové heslo (min. 6 znaků, ne heslo do Windows); chce ho i webová stránka.</p>
+<div class="scroll"><table>
+<tr><th>Část</th><th>K čemu je</th></tr>
+<tr><td>Zařízení</td><td>zařízení účtu, online stav, přidání zařízení, žádosti ke schválení, přejmenování</td></tr>
+<tr><td>Spojení</td><td>otevřené relace</td></tr>
+<tr><td>Mapa</td><td>cesty mezi počítači a relay (měří se každých 5 minut)</td></tr>
+<tr><td>Soubory, Tunely</td><td>okno hlásí, že zatím nejsou k dispozici (Soubory přes sftp, Tunely)</td></tr>
+<tr><td>Příchozí</td><td>příchozí zkoušky spojení (ozvěna) k ručnímu přijetí a povolení příkazů</td></tr>
+<tr><td>Služba</td><td>relay, realm, jméno zařízení a role, Uložit/Připojit/Odpojit, účet, Registrovat…, Přidat k účtu…, Smazat účet z profilu…, Zapomenout klíč služby…, Spouštění příkazů a přístupové heslo</td></tr>
+<tr><td>Nastavení</td><td>jazyk, úroveň logu (soubor <code>apssh.log</code> v profilu), přímá cesta, verze</td></tr>
+</table></div>
+<p>Zkouška spojení bez příkazů: na jednom počítači <code>apssh listen</code>, na druhém <code>apssh connect "NOTEBOOK-B" --size 1048576</code>.</p>
+</section>
+
+<section id="chat">
+<h2><span class="n">10</span>apchat</h2>
+<pre>apchat</pre>
+<p>Bez příkazu otevře okno v prohlížeči (odkaz s tokenem také nesdílejte). <b>Má vlastní účet</b> (kap. 3): v okně zadejte relay, e-mail a jméno a projděte stejné kroky jako v kap. 4 (nový účet) nebo kap. 5 (přidání, schválení v okně prvního počítače nebo příkazem <code>apchat approve</code>). Stejné příkazy existují i na příkazové řádce:</p>
+<pre>apchat --relay relay.example.org --name NOTEBOOK-A register user@example.org
+apchat --relay relay.example.org --name NOTEBOOK-B device-add user@example.org
+apchat approve
+apchat chat on
+apchat chat notes -- ahoj z A
+apchat history notes --limit 20</pre>
+<p><b>Poznámky</b> (<i>Já (Poznámky)</i>) se doručují mezi vašimi zařízeními apchat; je-li zařízení offline, dostane je po návratu. Česky: <code>--lang cs</code>.</p>
+</section>
+
+<section id="zavady">
+<h2><span class="n">11</span>Závady</h2>
+<div class="scroll"><table>
+<tr><th>Příznak</th><th>Příčina</th><th>Co dělat</th></tr>
+<tr><td>„Spojení s relay není otevřené“ (<i>The connection to the relay is not open</i>); tlačítka Registrovat / Přidat k účtu jsou šedá</td><td>není zadané jméno relay, nebo se program nepřipojil</td><td>Služba: vyplňte Relay, <b>Uložit</b>, <b>Připojit</b>; počkejte na stav „otevřené“. V příkazové řádce zadejte <code>--relay</code>.</td></tr>
+<tr><td>„Účet ztracen“ (<i>Account lost</i>); v terminálu „relay toto zařízení v účtu nezná“</td><td>účet byl založen znovu (kap. 4), nebo bylo zařízení odvoláno</td><td>Služba, <b>Smazat účet z profilu…</b> (příkazem <code>apssh reset-account</code>), potom zařízení znovu přidejte (kap. 5).</td></tr>
+<tr><td>„Žádný počítač účtu není online“</td><td>nikdo, kdo by žádost schválil, neběží; nebo byl profil prvního zařízení smazán</td><td>Spusťte okno na prvním počítači a zkuste znovu. Je-li jeho profil pryč a žádné zařízení účtu už nemáte, založte účet znovu (kap. 4); na tomto relay je to nový účet.</td></tr>
+<tr><td><code>device 'X' is not in the account</code> / v účtu není</td><td>špatné jméno zařízení</td><td>Zadejte jméno z <code>apssh devices</code> včetně části v závorce, v uvozovkách; nebo prvních 6+ hex znaků <code>device_id</code>. „prefix matches more devices“ = prodlužte začátek.</td></tr>
+<tr><td>„Cíl má spouštění příkazů vypnuté“ / „vzdálené příkazy nepovoluje“</td><td>na cíli běží <code>listen</code> bez <code>--allow-exec</code>, nebo je v okně vypnuté Spouštění příkazů</td><td>Spusťte <code>apssh listen --allow-exec</code>, nebo zapněte Spouštění příkazů v části Služba a nastavte přístupové heslo.</td></tr>
+<tr><td>„Cílové zařízení je offline“</td><td>cíl neběží nebo není připojený</td><td>Na cíli spusťte program a ověřte <code>apssh devices</code>.</td></tr>
+<tr><td>„Heslo nesouhlasí“; po třetím špatném blokace</td><td>špatné přístupové heslo</td><td>Zadejte heslo nastavené na <b>cíli</b>; po blokaci 15 minut počkejte nebo restartujte <code>listen</code> a nastavte heslo znovu.</td></tr>
+<tr><td>Příkaz s oknem (Notepad) skončí hned</td><td>PowerShell nečeká na program s oknem a relace ho zavře</td><td><code>Start-Process notepad.exe -Wait</code> (kap. 7).</td></tr>
+<tr><td>„profil má otevřený jiný proces“ (kód 4)</td><td>nad profilem už běží <code>apssh</code> (okno, <code>listen</code>)</td><td>Použijte tamní okno, nebo program zastavte (Ctrl+C).</td></tr>
+<tr><td>„Kód z autentikátoru nesouhlasí“</td><td>špatný nebo prošlý kód</td><td>Zadejte aktuální kód z telefonu znovu.</td></tr>
+<tr><td>„Platnost žádosti vypršela“</td><td>schválení trvalo moc dlouho</td><td>Začněte přidání znovu.</td></tr>
+<tr><td>Připnutý klíč služby nesouhlasí (<i>service key</i>)</td><td>relay se prokázal jiným klíčem, než je připnutý</td><td>Zapomeňte klíč jen tehdy, když víte, že správce klíč opravdu změnil (<code>apssh forget-service-key</code>).</td></tr>
+</table></div>
+<p>SmartScreen a firewall Windows zdroje neřeší, tabulka je proto neobsahuje.</p>
+</section>
+
+<section id="neovereno">
+<h2><span class="n">12</span>Co není ověřeno</h2>
+<ul>
+<li>Plachta je napsána ze zdrojů (<code>apssh/docs/program.md</code>, <code>apssh/app/main.cpp</code>, <code>relay/deploy/client-readme.txt</code>, <code>apssh/src/local_ui/static/app.js</code>, <code>apchat/docs/api.md</code>). Programy jsem nespustil ani na jednom, ani na dvou počítačích; přesné znění hlášek a rozložení okna se proto může lehce lišit.</li>
+<li>Příklad <code>Start-Process notepad.exe -Wait</code> a chování relace s oknem vychází ze zadání; ve zdrojích je jen věta, že příkaz běží v PowerShellu.</li>
+<li>Příkazy a výchozí cesta apchat (<code>approve</code>, <code>register</code>, profil) jsou z <code>apchat/docs/api.md</code>, ne z běhu.</li>
+<li>Rozpor ve zdrojích: <code>program.md</code> říká, že spouštění příkazů je v okně po startu vypnuté a že cíl chce heslo účtu; <code>main.cpp</code>, <code>client-readme.txt</code> a <code>app.js</code> mluví o samostatném přístupovém heslu a okno hlásí „po startu zapnuté“. Plachta následuje novější kód.</li>
+</ul>
+</section>
+
+</main>
+</body>
+</html>
