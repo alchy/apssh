@@ -91,6 +91,8 @@ public:
         size_t      max_queued_events = 10000;
         std::string store_directory;               // "" = <Device::status().directory>/apssh.chat
         bool        memory_store = false;          // JEN TESTY
+        // true: vytacet jen zarizeni uctu s roli client (zarizeni apchat); false: vsechna (testy).
+        bool        client_role_only = true;
     };
 
     // Otevre uloziste, jen kdyz slozka existuje (nezaklada ji). Chyby: Io, Unsupported, Busy (slozku uz ma

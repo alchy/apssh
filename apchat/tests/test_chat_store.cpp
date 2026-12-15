@@ -1,11 +1,10 @@
 // @component apchat-tests
 // @purpose   Uloziste chatu: klice z vektoru, souvisle rady, navrat pri selhani zapisu, trvalost a segmenty, sifra, odlozeni poskozene slozky, razeni, precteni, kvoty podle autora, mazani konverzace, orez tvrzeni protejsku, cizi slozky a soukroma prava.
-// @depends   apssh_chat
+// @depends   apchat
 // @thread    test
 #include <apchat/chat_store.h>
 
-#include "../../io/io_test_dir.h"
-#include "../support/apssh_test_util.h"
+#include "support/apchat_test_util.h"
 
 #include <doctest.h>
 
@@ -25,6 +24,8 @@ const chat::DeviceId       kA = [] { chat::DeviceId id{}; id.fill(0x11); return 
 const chat::DeviceId       kB = [] { chat::DeviceId id{}; id.fill(0x22); return id; }();
 const chat::StreamId       kStreamA = [] { chat::StreamId id{}; id.fill(0xa1); return id; }();
 const chat::StreamId       kStreamB = [] { chat::StreamId id{}; id.fill(0xb2); return id; }();
+const std::string kUserA = "u_0123456789abcdef0123456789abcdef";
+const std::string kUserB = "u_fedcba9876543210fedcba9876543210";
 const chat::ConversationId kC = [] { chat::ConversationId id{}; id.fill(0x0c); return id; }();
 
 chat::StoredMessage message(const chat::DeviceId& origin, const chat::StreamId& stream, uint64_t seq, uint64_t sent, std::string text = "x") {
@@ -52,7 +53,7 @@ std::unique_ptr<chat::ChatStore> memoryStore() {
 }
 
 void addConversation(chat::ChatStore& store) {
-    REQUIRE(store.ensureConversation({kC, chat::ConversationKind::Device, {kA, kB}}).ok());
+    REQUIRE(store.ensureConversation({kC, chat::ConversationKind::Contact, {kUserA, kUserB}}).ok());
 }
 
 void appendCommit(chat::ChatStore& store, chat::StoredMessage m) {
@@ -83,7 +84,7 @@ TEST_CASE("chat store keys match the golden vectors") {
     const ithaca::io::Json fixture = apssh_test::loadFixture("chat-frames.json");
     const std::vector<uint8_t> master = hexBytes(fixture["keys"]["master"]);
     ithaca::Result<ithaca::crypto::SecretBytes> conversation =
-        chat::deriveConversationKey(master, hexArray<16>(fixture["ids"]["device_conversation_id"]));
+        chat::deriveConversationKey(master, hexArray<16>(fixture["ids"]["contact_conversation_id"]));
     ithaca::Result<ithaca::crypto::SecretBytes> state = chat::deriveStateKey(master);
     REQUIRE(conversation.ok());
     REQUIRE(state.ok());
@@ -150,7 +151,7 @@ TEST_CASE("chat store survives reopening and splits segments") {
         CHECK(history[2].text == "zprava");
         CHECK(history[2].sent_at_ms == 1003);
         REQUIRE(store->conversation(kC).has_value());
-        CHECK(store->conversation(kC)->members == std::vector<chat::DeviceId>{kA, kB});
+        CHECK(store->conversation(kC)->members == std::vector<std::string>{kUserA, kUserB});
     }
 
     SUBCASE("by record count") {

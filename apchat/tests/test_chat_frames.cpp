@@ -1,10 +1,10 @@
 // @component apchat-tests
 // @purpose   Ramce chatu: zlate vektory tam a zpet, id konverzaci, prisna odmitnuti, skladani ramcu z proudu a znaky textu.
-// @depends   apssh_chat
+// @depends   apchat
 // @thread    test
 #include <apchat/chat_frames.h>
 
-#include "../support/apssh_test_util.h"
+#include "support/apchat_test_util.h"
 
 #include <doctest.h>
 
@@ -105,14 +105,16 @@ TEST_CASE("chat conversation ids") {
     ithaca::Result<chat::ConversationId> own = chat::selfConversationId(ids["user_id"].get<std::string>());
     REQUIRE(own.ok());
     CHECK(own.value() == hexArray<16>(ids["self_conversation_id"]));
-    const chat::DeviceId a = hexArray<32>(ids["device_a"]);
-    const chat::DeviceId b = hexArray<32>(ids["device_b"]);
-    ithaca::Result<chat::ConversationId> ab = chat::deviceConversationId(a, b);
-    ithaca::Result<chat::ConversationId> ba = chat::deviceConversationId(b, a);
+    const std::string a = ids["user_id"].get<std::string>();
+    const std::string b = ids["other_user_id"].get<std::string>();
+    ithaca::Result<chat::ConversationId> ab = chat::contactConversationId(a, b);
+    ithaca::Result<chat::ConversationId> ba = chat::contactConversationId(b, a);
     REQUIRE(ab.ok());
     REQUIRE(ba.ok());
     CHECK(ab.value() == ba.value());
-    CHECK(ab.value() == hexArray<16>(ids["device_conversation_id"]));
+    CHECK(ab.value() == hexArray<16>(ids["contact_conversation_id"]));
+    CHECK(chat::contactConversationId(a, a).error().code == ithaca::ErrorCode::InvalidArgument);   // dva ruzne ucty
+    CHECK_FALSE(chat::contactConversationId(a, "u_x").ok());
     ithaca::Result<chat::ConversationId> bad = chat::selfConversationId("x");
     REQUIRE_FALSE(bad.ok());
     CHECK(bad.error().code == ithaca::ErrorCode::InvalidArgument);

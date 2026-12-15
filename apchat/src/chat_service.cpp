@@ -5,7 +5,7 @@
 #include <apchat/chat_service.h>
 
 #include <ithaca/apssh/codec/text.h>
-#include <ithaca/apssh/events/event.h>
+#include <apchat/chat_log.h>
 #include <ithaca/io/private_file.h>
 #include <ithaca/util/utf8_path.h>
 
@@ -21,8 +21,6 @@
 namespace apchat {
 namespace {
 
-using events::EventId;
-using events::Field;
 
 constexpr uint64_t kPresenceDialMs = 60000;
 constexpr uint64_t kRotateEveryMs = 3600000;        // vymena proudu na popud protejsku nejvys jednou za hodinu
@@ -136,12 +134,10 @@ struct ChatService::Impl {
         events_changed.notify_all();
     }
 
-    void log(EventId id, std::initializer_list<Field> fields) {
-        if (logger != nullptr) (void)events::writeEvent(*logger, id, fields);
-    }
+    void log(LogEvent event, std::initializer_list<LogField> fields) { writeLog(logger, event, fields); }
 
     void storeFailed(const std::string& part, const std::string& reason, bool quarantined, const std::string& detail) {
-        log(EventId::ChatStoreFailed, {Field::text(part), Field::text(reason), Field::boolean(quarantined)});
+        log(LogEvent::StoreFailed, {{"part", part}, {"reason", reason}, {"quarantined", quarantined}});
         push(StorageFailed{part, detail});
     }
 
@@ -182,6 +178,12 @@ struct ChatService::Impl {
             }
         }
         return shared;
+    }
+
+    // Zarizeni apchat: role client (apchat jinou roli nepouziva). Udaj je od relay a slouzi jen k vyberu,
+    // komu volat - duveru nese apssh obal a seznam uctu.
+    bool chatDevice(const device::DeviceRecord& item) const {
+        return !options.client_role_only || item.info.role == control::DeviceRole::Client;
     }
 
     // Druhy ucet konverzace contact ("" u self).
@@ -287,8 +289,8 @@ struct ChatService::Impl {
                 entry.live = true;
                 PeerRuntime& peer = runtime[entry.peer_id];
                 peer.presence_seen = presence_version;
-                log(EventId::ChatSessionOpened, {Field::bytes(entry.peer_id), Field::text(entry.outgoing ? "outgoing" : "incoming"),
-                                                 Field::integer(opened->protocol_version)});
+                log(LogEvent::SessionOpened, {{"peer_device_id", logHex(entry.peer_id)}, {"direction", entry.outgoing ? "outgoing" : "incoming"},
+                                              {"protocol_version", opened->protocol_version}});
                 push(PeerLinkChanged{entry.peer_id, true, entry.path});
                 resolveDuplicate(entry);
             } else if (PeerStored* stored = std::get_if<PeerStored>(&output)) {
@@ -306,7 +308,7 @@ struct ChatService::Impl {
             } else if (const PeerTyping* typing = std::get_if<PeerTyping>(&output)) {
                 push(TypingChanged{typing->conversation_id, entry.peer_id, typing->active});
             } else if (const PeerRefused* refused = std::get_if<PeerRefused>(&output)) {
-                log(EventId::ChatFrameRefused, {Field::bytes(entry.peer_id), Field::text(refusalName(refused->refusal))});
+                log(LogEvent::FrameRefused, {{"peer_device_id", logHex(entry.peer_id)}, {"reason", refusalName(refused->refusal)}});
             } else if (const PeerStorage* failed = std::get_if<PeerStorage>(&output)) {
                 storeFailed(failed->part, failed->reason, false, failed->detail);
             } else if (const PeerClosed* closed_output = std::get_if<PeerClosed>(&output)) {
@@ -475,7 +477,7 @@ void ChatService::Impl::runSession(std::shared_ptr<Entry> entry, std::optional<c
         entry->peer = std::make_unique<ChatPeer>(*use, context, limits, nowTime());
         if (on && !member) {
             // Protejsek neni v seznamu (nebo jsem to ja): bye invalid misto disabled.
-            log(EventId::ChatFrameRefused, {Field::bytes(peer_id), Field::text(refusalName(Refusal::NotMember))});
+            log(LogEvent::FrameRefused, {{"peer_device_id", logHex(peer_id)}, {"reason", refusalName(Refusal::NotMember)}});
             entry->reason = ByeReason::Invalid;
         } else if (!on) {
             entry->reason = ByeReason::Disabled;
@@ -536,9 +538,9 @@ void ChatService::Impl::runSession(std::shared_ptr<Entry> entry, std::optional<c
         const std::lock_guard<std::mutex> lock(mutex);
         const ChatPeer::Counters counters = entry->peer->counters();
         if (entry->opened || entry->reason == ByeReason::Disabled || entry->by_peer) {
-            log(EventId::ChatSessionClosed, {Field::bytes(peer_id), Field::text(entry->network ? "network" : byeReasonName(entry->reason)),
-                                             Field::boolean(entry->by_peer), Field::integer(counters.messages_sent),
-                                             Field::integer(counters.messages_received)});
+            log(LogEvent::SessionClosed, {{"peer_device_id", logHex(peer_id)}, {"reason", entry->network ? "network" : byeReasonName(entry->reason)},
+                                          {"by_peer", entry->by_peer}, {"messages_sent", counters.messages_sent},
+                                          {"messages_received", counters.messages_received}});
         }
         if (!closed) retryAfterBye(peer_id, entry->reason, entry->by_peer, entry->network, counters.streams_refused);
         entry->live = false;
@@ -588,6 +590,7 @@ void ChatService::Impl::runScheduler() {
                 if (!online) peer.presence.reset();
                 peer.online = online;
                 if (!online || !enabled() || sessionWith(item.device_id) || now < peer.retry_at) continue;
+                if (!chatDevice(item)) continue;   // apssh na pocitaci chat neobslouzi: vytacet jen zarizeni apchat
                 if (sessions.size() >= options.max_sessions) continue;
                 const bool presence_due = ownPresence().has_value() && peer.presence_seen != presence_version &&
                                           now >= peer.presence_dial_ms + kPresenceDialMs;
@@ -671,8 +674,8 @@ Result<std::unique_ptr<ChatService>> ChatService::open(device::Device& device, O
         Result<std::unique_ptr<ChatStore>> store = ChatStore::open({impl->directory, false, false});
         if (!store.ok()) {
             const ErrorCode code = store.error().code;
-            impl->log(EventId::ChatStoreFailed, {Field::text("state"), Field::text(code == ErrorCode::Unsupported ? "unsupported" : "io"),
-                                                 Field::boolean(false)});
+            impl->log(LogEvent::StoreFailed, {{"part", "state"}, {"reason", code == ErrorCode::Unsupported ? "unsupported" : "io"},
+                                              {"quarantined", false}});
             return store.error();
         }
         impl->store = store.take();
@@ -724,7 +727,7 @@ void ChatService::close() {
     const std::lock_guard<std::mutex> lock(s.mutex);
     if (s.store != nullptr) {
         Status flushed = s.store->flushState();
-        if (!flushed.ok()) s.log(EventId::ChatStoreFailed, {Field::text("state"), Field::text("io"), Field::boolean(false)});
+        if (!flushed.ok()) s.log(LogEvent::StoreFailed, {{"part", "state"}, {"reason", "io"}, {"quarantined", false}});
     }
     s.events_changed.notify_all();
 }
@@ -866,7 +869,7 @@ Status ChatService::accept(const control::Id16& session_id) {
             // Jedno zarizeni nesmi obsadit vsechna mista (nejvys dve relace: kazda strana vytoci jednu).
             if (running >= s.options.max_sessions || s.sessionsWith(from) >= kSessionsPerPeer) refusal = "limit";
         }
-        if (refusal.has_value()) s.log(EventId::ChatSessionRefused, {Field::bytes(from), Field::text(*refusal)});
+        if (refusal.has_value()) s.log(LogEvent::SessionRefused, {{"peer_device_id", logHex(from)}, {"reason", *refusal}});
     }
     if (refusal.has_value()) {
         (void)s.device.rejectIncoming(session_id);
@@ -922,8 +925,8 @@ Result<std::vector<HistoryEntry>> ChatService::history(const ConversationId& id,
     if (!meta.has_value()) return makeError(ErrorCode::NotFound, "no such conversation");
     // Prijemci: ostatni moje zarizeni (a u contact zarizeni kontaktu - zatim zadna).
     std::vector<DeviceId> others;
-    for (const DeviceId& device_id : s.accountIds()) {
-        if (device_id != s.self_id) others.push_back(device_id);
+    for (const device::DeviceRecord& item : s.devices) {
+        if (item.device_id != s.self_id && !item.this_device && s.chatDevice(item)) others.push_back(item.device_id);
     }
     std::vector<HistoryEntry> result;
     for (StoredMessage& message : s.store->history(id, limit, before)) {
@@ -1037,7 +1040,7 @@ std::vector<PeerInfo> ChatService::peers() const {
     const std::lock_guard<std::mutex> lock(s.mutex);
     std::vector<PeerInfo>             result;
     for (const device::DeviceRecord& item : s.devices) {
-        if (item.this_device || item.device_id == s.self_id) continue;
+        if (item.this_device || item.device_id == s.self_id || !s.chatDevice(item)) continue;
         PeerInfo info;
         info.device_id = item.device_id;
         info.name = item.name;

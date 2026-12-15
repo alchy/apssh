@@ -1,6 +1,6 @@
 // @component apchat-tests
 // @purpose   Automat relace chatu bez site: dva a tri automaty proti sobe v pameti, sync po castech, okno, odmitnute proudy, obnovena kopie, chyby protejsku a casovace.
-// @depends   apssh_chat
+// @depends   apchat
 // @thread    test
 #include <apchat/chat_peer.h>
 
@@ -23,16 +23,28 @@ const chat::DeviceId kB = device(0x22);
 const chat::DeviceId kC = device(0x33);
 const chat::DeviceId kX = device(0x44);
 
+// Ucet pro zkousku: "u_" + 32 hex z prvniho bajtu id zarizeni (kA -> u_1111...).
+std::string userOf(const chat::DeviceId& device_id) {
+    static const char* digits = "0123456789abcdef";
+    std::string out = "u_";
+    for (int i = 0; i < 16; ++i) {
+        out += digits[device_id[0] >> 4];
+        out += digits[device_id[0] & 15];
+    }
+    return out;
+}
+
+// Konverzace contact dvou uctu (zde pojmenovanych podle zarizeni); vlastni zarizeni ji sdileji cela.
 chat::ConversationId pairId(const chat::DeviceId& a, const chat::DeviceId& b) {
-    ithaca::Result<chat::ConversationId> id = chat::deviceConversationId(a, b);
+    ithaca::Result<chat::ConversationId> id = chat::contactConversationId(userOf(a), userOf(b));
     REQUIRE(id.ok());
     return id.value();
 }
 
 chat::ConversationMeta pairMeta(const chat::DeviceId& a, const chat::DeviceId& b) {
-    std::vector<chat::DeviceId> members{a, b};
+    std::vector<std::string> members{userOf(a), userOf(b)};
     std::sort(members.begin(), members.end());
-    return {pairId(a, b), chat::ConversationKind::Device, members};
+    return {pairId(a, b), chat::ConversationKind::Contact, members};
 }
 
 chat::ConversationMeta selfMeta() {
@@ -401,10 +413,6 @@ TEST_CASE("chat peer refuses frames that break the rules") {
         feed(b, join({helloFrom(kA), wire(messageFrame(pairId(kB, kX), kB, stream, 1))}));
         CHECK(refusalOf(b) == chat::Refusal::NotMember);
     }
-    SUBCASE("author outside a device conversation") {
-        feed(b, join({helloFrom(kA), wire(messageFrame(cid, kX, stream, 1))}));
-        CHECK(refusalOf(b) == chat::Refusal::Origin);
-    }
     SUBCASE("time goes back in a stream") {
         feed(b, join({helloFrom(kA), wire(messageFrame(cid, kA, stream, 1, 2000)), wire(messageFrame(cid, kA, stream, 2, 1000))}));
         CHECK(refusalOf(b) == chat::Refusal::TimeOrder);
@@ -668,4 +676,40 @@ TEST_CASE("chat peer reports a transport end without bye once") {
     CHECK(std::get<chat::PeerClosed>(out[0]).network);
     CHECK(a.peer->transportClosed().empty());
     CHECK(a.peer->closed());
+}
+
+TEST_CASE("chat peer takes from a peer only authors of that peer's own account") {
+    // Kontakt X (ucet userOf(kX)) a ja (A, ucet userOf(kA)) sdilime konverzaci contact. X posle zpravu
+    // jako by ji psalo moje zarizeni A a zpravu sveho zarizeni: prvni se zahodi, druha ulozi.
+    const chat::ConversationMeta meta = pairMeta(kA, kX);
+    Side a, x;
+    a.id = kA;
+    x.id = kX;
+    const chat::StreamId forged = streamOf(0x5a);
+    const chat::StreamId honest = streamOf(0x5b);
+    addMessages(*x.store, meta, kA, forged, 1, 1);
+    addMessages(*x.store, meta, kX, honest, 1, 1);
+    a.connect(kX, {meta}, {kA});
+    {
+        chat::PeerContext context = a.peer->context();
+        context.self_user_id = userOf(kA);
+        context.contact_devices[userOf(kX)] = {kX};
+        a.peer = std::make_unique<chat::ChatPeer>(*a.store, context, chat::PeerLimits{}, chat::PeerTime{});
+    }
+    x.connect(kA, {meta}, {kX, kA});   // nepratelsky protejsek tvrdi, ze A je v jeho seznamu
+    pump(a, x);
+    CHECK(a.store->have(meta.conversation_id, kA, forged) == 0);
+    CHECK(a.store->have(meta.conversation_id, kX, honest) == 1);
+
+    SUBCASE("my own device does not forward a contact's messages") {
+        Side b;
+        b.id = kB;
+        addMessages(*b.store, meta, kX, honest, 1, 1);
+        Side a2;
+        a2.id = kA;
+        a2.connect(kB, {meta}, {kA, kB});
+        b.connect(kA, {meta}, {kA, kB});
+        pump(a2, b);
+        CHECK(a2.store->have(meta.conversation_id, kX, honest) == 0);
+    }
 }

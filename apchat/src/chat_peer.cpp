@@ -38,7 +38,7 @@ struct LocalTyping {
 
 template <typename Frame>
 std::vector<uint8_t> framed(const Frame& frame) {
-    Result<std::vector<uint8_t>> body = encodeFrame(chat::Frame(frame));
+    Result<std::vector<uint8_t>> body = encodeFrame(apchat::Frame(frame));
     if (!body.ok()) return {};
     return withLength(body.value());
 }
@@ -80,14 +80,18 @@ struct ChatPeer::Impl {
 
     Impl(ChatStore& s, PeerContext c, PeerLimits l) : store(s), context(std::move(c)), limits(l) {}
 
+    // Autor zprav, ktere smi tento protejsek predat: jen zarizeni JEHO uctu. Vlastni zarizeni predava
+    // zpravy meho uctu (a nic od kontaktu - mezi ucty se nepreposila); zarizeni kontaktu jen zpravy
+    // zarizeni kontaktu, ktera nejsou v mem seznamu, a jen v nasi konverzaci contact. Jinak by kontakt
+    // mohl psat za me nebo potlacit moje zpravy.
     bool authorAllowed(const ConvState& conv, const DeviceId& origin) const {
-        const auto in = [&origin](const std::vector<DeviceId>& list) { return std::find(list.begin(), list.end(), origin) != list.end(); };
-        if (in(context.account_devices)) return true;
-        if (conv.meta.kind != ConversationKind::Contact) return false;
+        const auto in = [](const std::vector<DeviceId>& list, const DeviceId& id) { return std::find(list.begin(), list.end(), id) != list.end(); };
+        if (in(context.account_devices, context.peer_device_id)) return in(context.account_devices, origin);
+        if (conv.meta.kind != ConversationKind::Contact || in(context.account_devices, origin)) return false;
         for (const std::string& member : conv.meta.members) {
             if (member == context.self_user_id) continue;
             const auto found = context.contact_devices.find(member);
-            if (found != context.contact_devices.end() && in(found->second)) return true;
+            if (found != context.contact_devices.end() && in(found->second, context.peer_device_id)) return in(found->second, origin);
         }
         return false;
     }

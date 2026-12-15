@@ -1,10 +1,10 @@
 // @component apchat-tests
 // @purpose   Sluzba chatu bez relay: otevreni bez slozky, zapnuti zalozi slozku, nastaveni pres nove otevreni, chyby odeslani, zavreni, zamek slozky, cekani destruktoru na volani, odmitnute connect a jmena udalosti.
-// @depends   apssh_chat
+// @depends   apchat
 // @thread    test
 #include <apchat/chat_service.h>
 
-#include "../../io/io_test_dir.h"
+#include "support/apchat_test_util.h"
 
 #include <doctest.h>
 
