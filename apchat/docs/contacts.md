@@ -203,7 +203,7 @@ trvalé stavy, jen výsledky, které B uvidí jednou; pak se záznam smaže. `bl
   **Nejvýš jedna živá pozvánka na účet** (nové QR starou zruší), takže na relay je na účet nejvýš
   jedna živá a nejvýš 20 výsledků za 15 minut; pozvánku nelze nikomu „napsat“ – žádost dojde jen
   tomu, kdo QR zobrazuje, a jen **jedna** na QR (druhá je `invite_invalid`), takže záplava žádostí
-  nevznikne. Žádná mez na počet hran na účet zatím není (Otevřené otázky 3).
+  nevznikne. Počet hran (kontaktů) na účet je omezen na **512** (nastavitelné správcem relay, `contacts.max_edges`); při dosažení `invite_accept` vrátí `contact_limit` a okno ukáže „Dosažen limit kontaktů“.
 - **Žádné výčty:** žádné hledání podle e-mailu ani `user_id`; úchyt 64 b náhody, rozdíl mezi
   neexistujícím / prošlým / zrušeným / spotřebovaným / cizím úchytem **není poznat ani v odpovědi,
   ani v době**. Rozlišení `peer_offline` vidí jen ten, kdo úchyt zná (QR).
@@ -292,8 +292,10 @@ Rámec `contact_state` (jen mezi zařízeními téhož účtu, protokol chat v2)
   druhá strana se to nedozví (žádné oznámení) a vidí kontakt jako nedostupný (`not_allowed`
   vypadá stejně jako offline). Blokaci šlo by obejít novým účtem (nový klíč = jiný `user_fp`), ale
   každé nové párování je osobní a A ho musí schválit.
-- **Po opětovném párování** má dvojice stejné id konverzace (kap. 1), takže se historie a zprávy
-  napsané za doby odpojení po prvním spojení synchronizují zpět (Otevřené otázky 2).
+- **Po opětovném párování** má dvojice stejné id konverzace (kap. 1), takže historie pokračuje.
+  **Zprávy, které jedna strana napsala za doby odpojení a které se nedoručily, se po novém párování
+  samy neposílají:** u autora zůstanou označené „nedoručeno – poslat znovu?“ a odešlou se jen jeho
+  výslovným rozhodnutím (chrání A před zahlcením starými zprávami od odblokovaného).
 
 ## 11. Přítomnost a kvóty
 
@@ -371,18 +373,14 @@ záplava nad kvótou účtu; jméno s řídicími znaky (jen text).
 **Vlastní kompromitované zařízení:** `contact_state` se změnou pinu nebo `verified` (ignorováno),
 budoucí čas (nehraje roli – čítače), telefon odebírá kontakt (odmítnuto).
 
-## 15. Otevřené otázky (rozhodnutí vlastníka)
+## 15. Rozhodnutí vlastníka (původně otevřené otázky)
 
-1. **Porovnání kódu = zaškrtnutí.** Zaškrtnutí „kódy se shodují“ jde kliknout bez porovnání a lidé
-   srovnávají jen začátek (útočník může prefix hrubou silou nabrousit, 32 b = minuty). Lepší: kód ve
-   skupinách s povinným přečtením celého, nebo A **opíše** jednu skupinu zvolenou zařízením
-   (např. třetí a sedmou) z obrazovky B. Rozhodnout, zda zavést (zhorší pohodlí).
-2. **Zprávy a historie po opětovném párování.** Po odebrání / blokaci a novém párování má dvojice stejné
-   id konverzace, takže zprávy, které B psal za doby odpojení, se A po novém spojení objeví. Alternativa:
-   nové id (`apchat-contact/2` + generace) a starý log jen archiv. Co chceme?
-3. **Strop na počet hran na účet** (úložiště relay, útok účtu se spoustou kontaktů). Navrhované
-   pořadí stovek, hodnotu nevolím.
-4. **Oznámit druhé straně odebrání?** Dnes se druhá strana nedozví nic (kap. 10), aby blokace nebyla
-   odlišitelná. Případné oznámení jen u prostého odebrání by blokaci prozradilo tím, že chybí.
-5. **Jméno u B:** B při potvrzení dostane také pole pro alias (jméno A je jen návrh), protože
-   kontakt potřebuje alias na obou stranách; uživatelské rozhodnutí řeší jen A. Souhlasit?
+Rozhodnuto 2026-12-15, bez otevřených otázek:
+1. **Porovnání kódu bezpečnosti: zaškrtnutí** „Kódy se na obou obrazovkách shodují“ (kap. 3.2 krok 4).
+   Vědomě bez opisu skupin; kód se ukazuje velkými znaky. Riziko, že lidé srovnávají jen začátek,
+   zůstává a je přijaté.
+2. **Zprávy po opětovném párování:** stejné id konverzace; nedoručené zprávy z doby odpojení se samy
+   neposílají, autor je pošle jen výslovně (kap. 10).
+3. **Strop hran na účet: 512**, nastavitelný správcem relay (kap. 4).
+4. **Odebrání ani blokace se druhé straně neoznamují** (kap. 10); blokace není odlišitelná od odebrání.
+5. **B také pojmenuje A**: pole `alias` je u obou stran, jméno protějšku je jen návrh (kap. 3.2).
