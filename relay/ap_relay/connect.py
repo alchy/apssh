@@ -8,8 +8,8 @@ Ze je cil v seznamu uctu a neni to volajici, overilo jadro. Relay tokeny nepodep
 nahodne hodnoty v Redisu (jen jejich SHA-256). Zarizeni prokaze az ap obal uvnitr nohy;
 volajici overi, ze protejsek = `target_device_id`.
 
-Na zarizeni s roli `client` smi mirit jen aplikace z konfigurace `connect.client_role_applications`
-(plus pomocna `direct`, kdyz seznam neni prazdny); jmena aplikaci relay v kodu nema.
+Na zarizeni s roli `client` smi mirit jen aplikace z konfigurace `realm.<jmeno>.client_role_applications`
+(jinak globalni `connect.client_role_applications`; plus pomocna `direct`, kdyz seznam neni prazdny); jmena aplikaci relay v kodu nema.
 """
 from __future__ import annotations
 
@@ -22,7 +22,8 @@ async def open_session(ctx: RelayContext, session, command) -> dict:
     user_id = command["user_id"]
     now = ctx.clock.now()
     target_record = await ctx.store.get_device(target_id)
-    if target_record.get("device_info", {}).get("role") == "client" and application not in ctx.config.client_role_applications:
+    allowed = ctx.config.client_role_applications_for(command["realm"])
+    if target_record.get("device_info", {}).get("role") == "client" and application not in allowed:
         return ctx.core.result("not_allowed")
     target = ctx.hub.get(target_id)
     if (target is None or target.closed or target.user_id != user_id

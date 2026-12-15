@@ -67,22 +67,30 @@ souboru, neznámý klíč nebo špatný typ = start selže. Ukázka:
 `minimum_client_version`, `redis.socket` / `redis.url`, `redis.username`,
 `smtp.*`, `log.level`, `log.stream_lines`, `audit.retention_days`,
 `admin.realm`, `admin.name`, `realm.<jméno>.slots_total`, `realm.<jméno>.locked`,
+`realm.<jméno>.client_role_applications`,
 `download.directory` (výchozí `/opt/ap/download` – složka programů ke stažení v obrazu),
 `connect.client_role_applications` (viz níže). Konfigurace je plochá; hodnota smí být
 seznam, ale jen z textů.
 
 **Aplikace pro zařízení s rolí `client`.** Na zařízení s rolí `client` (notebook, telefon) se
 relace otevírat nesmí – kromě aplikací ze seznamu `connect.client_role_applications`
-(výchozí `[]`, tedy žádná). Relay jména aplikací v kódu nemá; ukázka nasazení
-(`deploy/conf.d/10-relay.json`) uvádí `["chat"]` pro apchat. Když seznam není prázdný, relay
+(výchozí `[]`, tedy žádná). Seznam lze dát i na jeden realm:
+`realm.<jméno>.client_role_applications` platí jen v něm a přebíjí globální seznam, ten platí
+v realmech bez vlastního. Každá aplikace má vlastní realm (apssh `apssh`, apchat `apchat`),
+a proto ukázka nasazení (`deploy/conf.d/10-relay.json`) uvádí `["chat"]` jen u realmu `apchat`;
+realm `apssh` seznam nemá. Relay jména aplikací v kódu nemá. Když seznam není prázdný, relay
 sám přidá vyhrazenou pomocnou aplikaci protokolu `direct` (domluva přímé cesty) – stejné pravidlo
 jako fasáda zařízení v knihovně (`Device::Options::client_role_applications`); `direct` proto
 v seznamu být nesmí (start selže). Jména aplikací mají tvar `[a-z][a-z0-9]{0,31}`.
 
-**Realm správce musí být mezi realmy.** `admin.realm` (výchozí `ap`, v něm účet konzole
-`relay-admin`) musí mít vlastní `realm.<jméno>.*`, jinak start skončí hláškou
-„admin.realm … není mezi realmy“. Ukázka proto `admin.realm` uvádí výslovně vedle
-`realm.ap.*`; realm `ap` zároveň slouží uživatelům. Další uživatelský realm patří do
+**Realmy aplikací.** Každá aplikace má vlastní realm, podle něhož se zařízení registruje:
+apssh `apssh`, apchat `apchat`. Stejný e-mail v obou je dvojí účet; zařízení jednoho realmu
+druhý nevidí a nespojí se s ním. Ukázka má oba realmy se 256 sloty.
+
+**Realm správce musí být mezi realmy.** `admin.realm` (výchozí `ap`; v ukázce `apssh`) je realm
+účtu konzole `relay-admin` a výchozí realm pohledu na audit; konzole spravuje všechny realmy.
+Musí mít vlastní `realm.<jméno>.*`, jinak start skončí hláškou
+„admin.realm … není mezi realmy“. Další uživatelský realm patří do
 vlastního souboru (JSON nemá komentáře a klíč smí být jen v jednom souboru), např.
 `conf.d/20-realm-firma.json`:
 

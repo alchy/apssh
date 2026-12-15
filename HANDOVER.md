@@ -180,8 +180,10 @@ Potom se vrstva protokolu přejmenovala z apssh na **ap** bez zpětné kompatibi
 `from ithaca import ap`, drát `/ap/v1`, `ap/1`, `ap-*/1`, profil `ap.*`, realm `ap`, kanály `ap.*`); aplikace apssh jméno drží.
 Relay: balíček `relay/ap_relay` (`python -m ap_relay`), nasazení `ap-relay@.service`, `ap-redis.service`,
 `ap-relay-container`, `ap-redis-container`, obrazy `localhost/ap-relay` a `localhost/ap-redis`, proměnné `AP_RELAY_*`,
-hlavička `X-Ap-Proxy`; aplikace pro zařízení s rolí `client` z konfigurace `connect.client_role_applications`
-(výchozí `[]`, ukázka `["chat"]`, relay přidá pomocnou `direct`). Účet služby na serveru se zatím jmenuje `apssh-relay`.
+hlavička `X-Ap-Proxy`; aplikace pro zařízení s rolí `client` z konfigurace `realm.<jméno>.client_role_applications`
+(jinak `connect.client_role_applications`; výchozí `[]`, ukázka `["chat"]` jen v realmu `apchat`, relay přidá pomocnou `direct`).
+Každá aplikace má vlastní realm: apssh `apssh`, apchat `apchat` (výchozí realm předává aplikace knihovně, `--realm` ho přebíjí;
+stejný e-mail v obou realmech jsou dva účty; konfigurace: `realm.apssh.*`, `realm.apchat.*`, `admin.realm`). Účet služby na serveru se zatím jmenuje `apssh-relay`.
 Data relay a profily ze starých jmen neplatí: Redis smazat, zařízení registrovat a přidat znovu.
 
 Milníky: **M1a rozpracováno** (zbývá živá zkouška `apssh exec` s heslem a celý průběh programem `apssh` mezi dvěma stroji

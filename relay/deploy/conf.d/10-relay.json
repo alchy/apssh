@@ -9,8 +9,10 @@
   "smtp.port": 587,
   "smtp.username": "relay@example.org",
   "smtp.sender": "ap relay <relay@example.org>",
-  "admin.realm": "ap",
-  "connect.client_role_applications": ["chat"],
-  "realm.ap.slots_total": 256,
-  "realm.ap.locked": false
+  "admin.realm": "apssh",
+  "realm.apssh.slots_total": 256,
+  "realm.apssh.locked": false,
+  "realm.apchat.slots_total": 256,
+  "realm.apchat.locked": false,
+  "realm.apchat.client_role_applications": ["chat"]
 }

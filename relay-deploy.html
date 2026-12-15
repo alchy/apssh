@@ -230,10 +230,12 @@ $ tail -n 30 /srv/apssh-relay/logs/ap-relay-1.log        # log kontejneru (k8s-f
   "smtp.port": 587,
   "smtp.username": "relay@example.org",
   "smtp.sender": "ap relay &lt;relay@example.org&gt;",
-  "admin.realm": "ap",
-  "connect.client_role_applications": ["chat"],
-  "realm.ap.slots_total": 256,
-  "realm.ap.locked": false
+  "admin.realm": "apssh",
+  "realm.apssh.slots_total": 256,
+  "realm.apssh.locked": false,
+  "realm.apchat.slots_total": 256,
+  "realm.apchat.locked": false,
+  "realm.apchat.client_role_applications": ["chat"]
 }</pre>
 <p>Uvnitř kontejneru je <code>0.0.0.0</code> správně – ven vedou jen porty publikované wrapperem na <code>127.0.0.1</code>.</p>
 <div class="scroll"><table>
@@ -248,9 +250,9 @@ $ tail -n 30 /srv/apssh-relay/logs/ap-relay-1.log        # log kontejneru (k8s-f
 <tr><td><code>redis.socket</code> / <code>redis.url</code> / <code>redis.username</code></td><td><code>/ipc/redis.sock</code> / prázdné / <code>ap-relay</code></td><td>jak se relay připojí k Redisu; uživatel musí odpovídat ACL v <code>redis-entrypoint.sh</code></td></tr>
 <tr><td><code>smtp.host</code>, <code>smtp.port</code>, <code>smtp.starttls</code>, <code>smtp.username</code>, <code>smtp.sender</code>, <code>smtp.timeout_seconds</code></td><td>prázdné, <code>587</code>, <code>true</code>, prázdné, prázdné, <code>20</code></td><td>odesílání pošty (odkaz k registraci, upozornění na nové zařízení); heslo je jen v <code>AP_RELAY_SMTP_PASSWORD</code></td></tr>
 <tr><td><code>log.level</code>, <code>log.stream_lines</code>, <code>audit.retention_days</code></td><td><code>info</code>, <code>10000</code>, <code>30</code></td><td>provozní log (stdout; potíže stderr), délka logu v konzoli, doba uchování auditu v Redisu</td></tr>
-<tr><td><code>admin.realm</code>, <code>admin.name</code></td><td><code>ap</code>, <code>relay-admin</code></td><td>realm a jméno účtu správce konzole. <b><code>admin.realm</code> musí mít vlastní <code>realm.&lt;jméno&gt;.*</code>, jinak start skončí „admin.realm … není mezi realmy“.</b></td></tr>
-<tr><td><code>realm.&lt;jméno&gt;.slots_total</code>, <code>realm.&lt;jméno&gt;.locked</code></td><td><code>256</code>, <code>false</code></td><td>kolik účtů realm pojme (0 … 1 000 000) a zda je zamčený pro nové registrace. Dále je mění správce v konzoli (hodnoty v Redisu mají přednost, konfigurace dává jen výchozí stav). Realm = <code>[a-z][a-z0-9-]{0,31}</code>, nejvýš 64. Další realm patří do vlastního souboru, např. <code>20-realm-firma.json</code>.</td></tr>
-<tr><td><code>connect.client_role_applications</code></td><td><code>[]</code></td><td>jména aplikací, jejichž relace smí mířit na zařízení s rolí <code>client</code> (notebook, telefon); ostatní relace na ně relay odmítne. Ukázka: <code>["chat"]</code> (apchat). Jména <code>[a-z][a-z0-9]{0,31}</code>; neprázdný seznam relay doplní vyhrazenou pomocnou aplikací <code>direct</code> (domluva přímé cesty), která v seznamu <b>být nesmí</b> (start selže). Relay jména aplikací v kódu nezná.</td></tr>
+<tr><td><code>admin.realm</code>, <code>admin.name</code></td><td><code>ap</code>, <code>relay-admin</code></td><td>realm, ve kterém žije účet správce konzole <code>relay-admin</code>, a výchozí realm pro audit v konzoli (konzole jinak spravuje všechny realmy: audit i sloty se přepínají v rozhraní). V ukázce <code>apssh</code>; správce se nerozlišuje podle aplikace a nezabírá slot uživatelů. <b><code>admin.realm</code> musí mít vlastní <code>realm.&lt;jméno&gt;.*</code>, jinak start skončí „admin.realm … není mezi realmy“.</b></td></tr>
+<tr><td><code>realm.&lt;jméno&gt;.slots_total</code>, <code>realm.&lt;jméno&gt;.locked</code></td><td><code>256</code>, <code>false</code></td><td>kolik účtů realm pojme (0 … 1 000 000) a zda je zamčený pro nové registrace. Dále je mění správce v konzoli (hodnoty v Redisu mají přednost, konfigurace dává jen výchozí stav). Realm = <code>[a-z][a-z0-9-]{0,31}</code>, nejvýš 64. Realmy jsou oddělené účty: stejný e-mail v realmu <code>apssh</code> a v realmu <code>apchat</code> jsou dva účty a jejich zařízení se navzájem nevidí a nespojí. Další realm patří do vlastního souboru, např. <code>20-realm-firma.json</code>.</td></tr>
+<tr><td><code>realm.&lt;jméno&gt;.client_role_applications</code>, <code>connect.client_role_applications</code></td><td>nic (<code>[]</code>)</td><td>jména aplikací, jejichž relace smí mířit na zařízení s rolí <code>client</code> (notebook, telefon); ostatní relace na ně relay odmítne. Seznam realmu (<code>realm.apchat.client_role_applications</code> = <code>["chat"]</code>) platí jen v něm a přebíjí globální seznam <code>connect.client_role_applications</code>, který platí pro realmy bez vlastního seznamu. Každá aplikace má vlastní realm (<code>apssh</code>, <code>apchat</code>), proto má seznam <code>chat</code> jen realm <code>apchat</code>; realm <code>apssh</code> ho nemá. Jména <code>[a-z][a-z0-9]{0,31}</code>; neprázdný seznam relay doplní vyhrazenou pomocnou aplikací <code>direct</code> (domluva přímé cesty), která v seznamu <b>být nesmí</b> (start selže). Relay jména aplikací v kódu nezná.</td></tr>
 <tr><td><code>download.directory</code></td><td><code>/opt/ap/download</code></td><td>složka v obrazu s programy ke stažení a <code>manifest.json</code>; neměnit</td></tr>
 </table></div>
 <h3>Limity (v kódu, nastavit v conf.d nejdou)</h3>
@@ -428,7 +430,7 @@ curl -si http://127.0.0.1:23101/ap/v1/realms | head -1   # 403 – hlavička X-A
 <li><b>Přes nginx a TLS</b> (z jiného počítače; <code>/healthz</code> zvenku dává z úmyslu 404): <pre>curl -s 'https://relay.example.org/ap/v1/compat?client_version=0.1.0'
 # {"compatible": true, "relay_version": "…", "minimum_client_version": "…", "service_key": "…"}
 curl -si 'https://relay.example.org/ap/v1/compat' | head -1       # HTTP 400 {"error":"invalid"} – správně
-curl -s  'https://relay.example.org/ap/v1/realms'                 # [{"name":"ap","slots_total":256,"slots_free":…,"locked":false}]
+curl -s  'https://relay.example.org/ap/v1/realms'                 # [{"name":"apchat",…},{"name":"apssh","slots_total":256,"slots_free":…,"locked":false}]
 curl -si 'https://relay.example.org/healthz' | head -1            # 404 – správně (nginx ho ven nepouští)</pre>
 Hodnota <code>service_key</code> se při dalších kontrolách nesmí změnit (jinak se změnil <code>AP_RELAY_SERVICE_KEY</code>).</li>
 <li><b>STUN</b> (zvenku, z počítače s veřejnou adresou nebo za NATem; potřebuje <code>python3</code>): <pre>python3 - &lt;&lt;'PY'
@@ -504,7 +506,7 @@ Soubory v adresáři patří uživateli namapovanému na účet služby; <code>r
 # výpis jmen musí ukázat všech pět proměnných kap. 4 a v ap-redis.env jen AP_RELAY_REDIS_PASSWORD
 # je-li něco z APSSH_* v /etc/sysconfig/apssh-relay-1 nebo apssh-redis, přejmenovat na AP_RELAY_* / AP_REDIS_*
 # staré soubory apssh-*.env po ověření smazat (shred -u)</pre></li>
-<li><b><code>conf.d</code></b>: <code>admin.realm</code> a <code>realm.apssh.*</code> přejmenovat na <code>ap</code> (<code>"admin.realm": "ap"</code>, <code>"realm.ap.slots_total"</code>, <code>"realm.ap.locked"</code>); přidat <code>connect.client_role_applications</code>, mají-li zařízení s rolí <code>client</code> používat chat.</li>
+<li><b><code>conf.d</code></b>: převzít ukázku z kap. 7: dva realmy <code>apssh</code> a <code>apchat</code> (každá aplikace má vlastní realm a vlastní účty), <code>admin.realm</code> = <code>apssh</code>, seznam <code>realm.apchat.client_role_applications</code> = <code>["chat"]</code>; zařízení se registrují znovu.</li>
 <li><b>nginx</b>: v <code>/etc/nginx/…</code> nahradit <code>/apssh/v1/</code> → <code>/ap/v1/</code> a <code>X-Apssh-Proxy</code> → <code>X-Ap-Proxy</code>, ideálně vložením nového <code>nginx-ap-relay.conf</code> (kap. 8); zkontrolovat, že se v souboru neponechala stará <code>location</code>; <code>nginx -t</code>, pak <code>reload</code>.</li>
 <li><b>Nové obrazy</b> (kap. 5), <b>nové jednotky</b> instalačním skriptem (kap. 3 – nepřepíše existující <code>conf.d</code> ani tajemství), <code>systemctl enable --now ap-redis ap-relay@1</code>, znovu <code>admin-create</code> (kap. 10; Redis je prázdný) a ověření (kap. 11). Staré obrazy <code>localhost/apssh-*</code> smazat <code>podman rmi</code>.</li>
 <li><b>Zařízení:</b> nový program ze stránky, <code>register</code> a <code>device-add</code> znovu; starý profil <code>apssh.*</code> v profilové složce zařízení neplatí.</li>

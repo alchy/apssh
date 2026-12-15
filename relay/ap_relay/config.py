@@ -34,7 +34,7 @@ ALL_SECRETS = (ENV_SERVICE_KEY, ENV_SMTP_PASSWORD, ENV_PROXY_SECRET, ENV_REDIS_P
 # Heslo SMTP muze byt prazdne: bez smtp.username se k poste nikdo neprihlasuje (viz build_config).
 OPTIONAL_SECRETS = (ENV_SMTP_PASSWORD,)
 
-_REALM_KEY = re.compile(r"realm\.([a-z][a-z0-9-]{0,31})\.(slots_total|locked)")
+_REALM_KEY = re.compile(r"realm\.([a-z][a-z0-9-]{0,31})\.(slots_total|locked|client_role_applications)")
 _REALM_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 _NODE = re.compile(r"[a-z0-9]{1,16}")
 _VERSION = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
@@ -90,6 +90,8 @@ class RealmSettings:
     name: str
     slots_total: int = 256
     locked: bool = False
+    #: Aplikace pro roli `client` jen v tomto realmu; None = plati globalni `connect.client_role_applications`.
+    client_role_applications: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -129,6 +131,14 @@ class RelayConfig:
     def client_role_applications(self) -> frozenset[str]:
         """Aplikace, jejichz relace smi mirit na zarizeni s roli `client` (vcetne pomocne `direct`)."""
         applications = frozenset(self.values["connect.client_role_applications"])
+        return applications | {DIRECT_HELPER} if applications else applications
+
+    def client_role_applications_for(self, realm: str) -> frozenset[str]:
+        """Aplikace pro roli `client` v realmu: `realm.<jmeno>.client_role_applications`, jinak globalni seznam."""
+        settings = self.realm(realm)
+        if settings is None or settings.client_role_applications is None:
+            return self.client_role_applications
+        applications = frozenset(settings.client_role_applications)
         return applications | {DIRECT_HELPER} if applications else applications
 
     @property
@@ -225,7 +235,19 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
             raise ConfigError(f"realm.{name}.slots_total musi byt 0 ... 1 000 000")
         if not isinstance(locked, bool):
             raise ConfigError(f"realm.{name}.locked musi byt true/false")
-        settings.append(RealmSettings(name=name, slots_total=slots, locked=locked))
+        applications = entry.get("client_role_applications")
+        if applications is not None:
+            if not isinstance(applications, list) or not all(isinstance(item, str) for item in applications):
+                raise ConfigError(f"realm.{name}.client_role_applications musi byt seznam textu")
+            for application in applications:
+                if not _APPLICATION.fullmatch(application):
+                    raise ConfigError(f"realm.{name}.client_role_applications: neplatne jmeno aplikace {application!r}")
+                if application == DIRECT_HELPER:
+                    raise ConfigError(f"realm.{name}.client_role_applications: {DIRECT_HELPER!r} je vyhrazene jmeno "
+                                      "(relay ho pridava sam)")
+            applications = tuple(applications)
+        settings.append(RealmSettings(name=name, slots_total=slots, locked=locked,
+                                      client_role_applications=applications))
     if len(settings) > 64:
         raise ConfigError("nejvys 64 realmu (realms_response)")
     if values["admin.realm"] not in realms:

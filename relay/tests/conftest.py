@@ -179,9 +179,9 @@ class RelayEnvironment:
         return pc, laptop, user_id
 
     async def request_device_add(self, identity: Identity, secret: str, email: str = EMAIL,
-                                 address: str = "203.0.113.7") -> tuple[DeviceClient, bytes]:
+                                 address: str = "203.0.113.7", realm: str = "ap") -> tuple[DeviceClient, bytes]:
         """Nove zarizeni: zadost a kod z telefonu; vrat (spojeni, pairing_id)."""
-        device = await self.device(identity, address=address)
+        device = await self.device(identity, address=address, realm=realm)
         await device.do("start_device_add", email)
         created = await device.wait("device_add_created")
         await device.do("confirm_device_add", self.code(secret))
@@ -190,9 +190,9 @@ class RelayEnvironment:
         return device, created["pairing_id"]
 
     async def add_device(self, identity: Identity, secret: str, approver: DeviceClient,
-                         others: tuple = ()) -> DeviceClient:
+                         others: tuple = (), realm: str = "ap") -> DeviceClient:
         """Cely tok R2: zadost, schvaleni pocitacem `approver`, potvrzeni parovaciho kodu."""
-        device, pairing_id = await self.request_device_add(identity, secret)
+        device, pairing_id = await self.request_device_add(identity, secret, realm=realm)
         requested = await approver.wait("device_add_requested", pairing_id=pairing_id)
         assert requested["new_device_id"] == identity.device_id
         for other in others:
@@ -212,12 +212,18 @@ class RelayEnvironment:
 
 @pytest.fixture
 async def relay():
+    async for environment in _relay_environment({
+            "public_host": "relay.example.org", "realm.ap.slots_total": 256,
+            "realm.firma.slots_total": 1, "connect.client_role_applications": ["chat"]}):
+        yield environment
+
+
+async def _relay_environment(raw: dict):
+    """Relay v pameti s danou konfiguraci (stejne jako fixture `relay`, jen jina konfigurace)."""
     redis = fakeredis.FakeAsyncRedis()
     secrets_ = Secrets(service_key=bytes(32), smtp_password="", proxy_secret=PROXY_SECRET,
                        redis_password="", totp_key=TOTP_KEY)
-    config = build_config({"public_host": "relay.example.org", "realm.ap.slots_total": 256,
-                           "realm.firma.slots_total": 1,
-                           "connect.client_role_applications": ["chat"]}, secrets_)
+    config = build_config(raw, secrets_)
     clock = FakeClock(START)
     mailer = CapturingMailer()
     ctx = build_context(config, CORE, redis, mailer, clock=clock,
