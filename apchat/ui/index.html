@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="google" content="notranslate">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>apchat</title>
+<!--
+  Okno programu apchat (vlozene do programu, zadne soubory vedle). Rozlozeni podle schvaleneho navrhu:
+  jedno okno, vlevo lide, vpravo zalozky konverzaci; v uzkem okne jeden sloupec. Seznam ukazuje LIDI
+  (zatim jen "ja (Poznamky)"), zarizeni jsou v detailu cloveka. Data dava app.js (snimek z /api/events,
+  akce POST /api/<akce>). Text od jinych zarizeni jde do stranky jen jako text. Zadne vnejsi zdroje,
+  zadny inline skript ani styl (CSP programu je nepusti).
+-->
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="gate" id="gate" hidden><h2>apchat</h2><p id="gate_text"></p></div>
+
+<!-- Prvni spusteni: pridani tohoto zarizeni k uctu nebo zalozeni uctu -->
+<div class="setup" id="setup" hidden>
+  <div class="card">
+    <div class="steps" id="steps"><i></i><i></i><i></i></div>
+    <form id="setup_start" class="form" autocomplete="off" hidden>
+      <h2 data-t="setup.title">Add this device</h2>
+      <label><span data-t="setup.relay">Relay</span><input class="field" id="in_relay" maxlength="253" required></label>
+      <label><span data-t="setup.email">Account e-mail</span><input class="field" id="in_email" type="email" maxlength="254" required></label>
+      <label><span data-t="setup.name">Device name</span><input class="field" id="in_name" maxlength="64" required></label>
+      <button class="btn primary" type="submit" data-t="setup.continue">Continue</button>
+      <p class="hint"><span data-t="setup.no_account">No account yet?</span> <button class="link" type="button" id="btn_register" data-t="setup.create">Create a new one</button></p>
+    </form>
+    <div id="setup_email" class="form" hidden>
+      <h2 data-t="setup.email_title">Confirm the e-mail</h2>
+      <div class="code" id="registration_code"></div>
+      <p class="hint" data-t="setup.email_hint">Open the link in the e-mail. The page must show the same code.</p>
+      <button class="btn ghost" type="button" id="btn_register_cancel" data-t="common.cancel">Cancel</button>
+    </div>
+    <form id="setup_code" class="form" autocomplete="off" hidden>
+      <h2 data-t="setup.code_title">Code from the authenticator app</h2>
+      <input class="field code" id="in_code" inputmode="numeric" maxlength="8" required>
+      <p class="hint" id="code_hint"></p>
+      <button class="btn primary" type="submit" data-t="setup.verify">Verify</button>
+      <button class="btn ghost" type="button" id="btn_code_cancel" data-t="common.cancel">Cancel</button>
+    </form>
+    <div id="setup_pairing" class="form" hidden>
+      <h2 data-t="setup.pairing_title">Compare the pairing code</h2>
+      <div class="code" id="pairing_code"></div>
+      <p class="hint" data-t="setup.pairing_hint">The same code must show on the device that approves the request.</p>
+      <button class="btn primary" type="button" id="btn_pairing_ok" data-t="setup.codes_match">The codes match</button>
+      <button class="btn ghost" type="button" id="btn_pairing_no" data-t="setup.codes_differ">They differ – cancel</button>
+    </div>
+    <div id="setup_wait" class="form" hidden>
+      <h2 data-t="setup.wait_title">Waiting for approval</h2>
+      <p class="hint" data-t="setup.wait_hint">Approve the request in apchat on a computer of your account (or run apchat approve there).</p>
+    </div>
+    <p class="problem" id="setup_problem" role="alert"></p>
+    <p class="hint small" id="setup_link"></p>
+  </div>
+</div>
+
+<!-- Hlavni okno -->
+<div class="app" id="app" hidden>
+  <aside class="side">
+    <div class="me">
+      <div class="av" id="me_av"><span></span><i id="me_dot"></i></div>
+      <div class="me_text"><b id="me_name"></b><small id="me_link"></small></div>
+      <select id="presence" aria-label="Presence">
+        <option value="available" data-t="presence.available">Available</option>
+        <option value="away" data-t="presence.away">Away</option>
+        <option value="busy" data-t="presence.busy">Busy</option>
+      </select>
+    </div>
+    <input class="note" id="note" maxlength="140" data-tp="me.note">
+    <input class="search" id="search" type="search" maxlength="64" data-tp="list.search">
+    <div class="requests" id="requests"></div>
+    <div class="grp" data-t="list.people">People</div>
+    <div class="list" id="people" role="list"></div>
+    <p class="hint pad" data-t="list.contacts_later">Contacts with other accounts come later (invitation).</p>
+    <div class="foot">
+      <button class="link" type="button" id="btn_add" data-t="foot.add">+ Add device</button>
+      <button class="link" type="button" id="btn_settings" data-t="foot.settings">Settings</button>
+    </div>
+  </aside>
+  <section class="conv" id="conv">
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <div class="empty" id="empty"><p data-t="conv.empty">Choose a person on the left.</p></div>
+    <div class="head" id="head" hidden>
+      <button class="link back" type="button" id="btn_back" aria-label="Back">‹</button>
+      <i class="dot" id="head_dot"></i>
+      <div class="head_text"><b id="head_name"></b><small id="head_sub"></small></div>
+      <button class="link" type="button" id="btn_details" data-t="conv.devices">Devices</button>
+      <span class="e2e" data-t="conv.e2e">encrypted end to end</span>
+    </div>
+    <div class="msgs" id="msgs" hidden></div>
+    <div class="typing" id="typing"></div>
+    <form class="compose" id="compose" hidden>
+      <textarea id="text" rows="1" maxlength="8192" data-tp="conv.compose"></textarea>
+      <button class="btn primary" type="submit" data-t="conv.send">Send</button>
+    </form>
+  </section>
+</div>
+
+<!-- Panel: nastaveni, pridani zarizeni, detail cloveka -->
+<div class="overlay" id="overlay" hidden>
+  <div class="panel" role="dialog" aria-modal="true">
+    <h2 id="panel_title"></h2>
+    <div id="panel_body"></div>
+    <div class="btns"><button class="btn ghost" type="button" id="btn_panel_close" data-t="common.close">Close</button></div>
+  </div>
+</div>
+</body>
+</html>

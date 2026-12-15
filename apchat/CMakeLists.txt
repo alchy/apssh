@@ -72,8 +72,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp")
         COMMENT "apchat: vlozeni stranky okna"
         VERBATIM)
     ithaca_add_executable(apchat
-        SOURCES app/main.cpp app/console.cpp app/chat_backend.cpp "${_ui_assets}"
-        DEPS apchat_core ithaca::apssh_local_web ithaca::apssh_device ithaca::apssh_codec ithaca::crypto ithaca::net ithaca::json
+        SOURCES app/main.cpp app/chat_backend.cpp "${_ui_assets}"
+        DEPS apchat_core ithaca::apssh_local_web ithaca::apssh_device ithaca::apssh_codec ithaca::crypto ithaca::json
         OUTPUT_DIR "${PROJECT_BINARY_DIR}")
     target_include_directories(apchat PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
 endif()
@@ -102,6 +102,7 @@ if(APCHAT_BUILD_TESTS)
         add_test(NAME test_apchat_python
             COMMAND "${APCHAT_PYTHON}" -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -t "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -v)
         set_tests_properties(test_apchat_python PROPERTIES TIMEOUT 900
-            ENVIRONMENT "APCHAT_LIBRARY=$<TARGET_FILE:apchat_shared>;APSSH_LIBRARY=$<TARGET_FILE:apchat_shared>;APCHAT_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apchat/apchat_c.h;APSSH_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include/ithaca/apssh/apssh_c.h;ITHACA_LIB_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib;APCHAT_PROGRAM=$<TARGET_FILE:apchat>;PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/python$<SEMICOLON>${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/python$<SEMICOLON>${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/python/tests/apssh_api")
+            ENVIRONMENT "APCHAT_LIBRARY=$<TARGET_FILE:apchat_shared>;APSSH_LIBRARY=$<TARGET_FILE:apchat_shared>;APCHAT_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apchat/apchat_c.h;APSSH_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include/ithaca/apssh/apssh_c.h;ITHACA_LIB_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib;APCHAT_PROGRAM=$<TARGET_FILE:apchat>"
+            ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/python;PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/python;PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/python/tests/apssh_api")
     endif()
 endif()
