@@ -330,7 +330,7 @@ server {
         proxy_pass http://127.0.0.1:23101;
     }
 
-    location ~ ^/ap/v1/leg/(?&lt;ap_leg_node&gt;[a-z0-9]{1,16})$ {
+    location ~ "^/ap/v1/leg/(?&lt;ap_leg_node&gt;[a-z0-9]{1,16})$" {   # uvozovky: jinak nginx bere { } jako blok
         if ($ap_leg_upstream = "") { return 404; }
         proxy_set_header X-Ap-Proxy $ap_proxy_secret;
         proxy_set_header X-Real-IP $remote_addr;
@@ -531,6 +531,7 @@ Soubory v adresáři patří uživateli namapovanému na účet služby; <code>r
 <tr><td>Stránka ke stažení neukazuje Windows / Linux, <code>/download/…</code> dává 404</td><td>soubor v obrazu neprošel kontrolou proti <code>manifest.json</code> (velikost, SHA-256) nebo v obrazu není; nebo jméno není v manifestu</td><td>zkontrolovat výstup stavby; <code>podman run --rm --entrypoint cat … /opt/ap/download/manifest.json</code>; znovu postavit</td></tr>
 <tr><td>Přes nginx <code>403 {"error":"forbidden"}</code>; v logu relay <code>proxy_header_rejected</code></td><td>hlavička <code>X-Ap-Proxy</code> chybí v dané <code>location</code>, hodnota se liší od <code>AP_RELAY_PROXY_SECRET</code>, chybí <code>X-Real-IP</code>, nebo v souboru se secretem je jiná hodnota</td><td>porovnat hodnotu v <code>apssh-relay-secret.conf</code> a <code>ap-relay.env</code> (obě tvoří totéž), ověřit <code>proxy_set_header</code> v každé location, po změně restart relay a <code>nginx -t</code> + reload</td></tr>
 <tr><td>nginx <code>502 Bad Gateway</code></td><td>relay neběží nebo neposlouchá na <code>127.0.0.1:23101</code>; SELinux zakazuje spojení</td><td><code>curl http://127.0.0.1:23101/healthz</code>; <code>podman ps</code>; <code>getsebool httpd_can_network_connect</code>, <code>ausearch -m avc -ts recent</code></td></tr>
+<tr><td><code>nginx -t</code>: <code>pcre2_compile() failed: missing closing parenthesis</code> u <code>leg</code></td><td>regulární výraz s <code>{1,16}</code> bez uvozovek</td><td>celý výraz v uvozovkách, jako v ukázce</td></tr>
 <tr><td>nginx <code>404</code> na <code>/ap/v1/leg/…</code></td><td>uzel v cestě není v <code>map $ap_leg_node</code> (jiné <code>node</code> v <code>conf.d</code> než v nginx)</td><td>sjednotit <code>node</code>, <code>map</code> a číslo za <code>@</code></td></tr>
 <tr><td>nginx <code>503</code> po rychlých požadavcích</td><td>zasáhl <code>limit_req</code> (<code>ap_public</code>, <code>ap_registration</code>)</td><td>počkat; pro zkoušky z jedné adresy zvýšit <code>rate</code>/<code>burst</code> (po <code>nginx -t</code>)</td></tr>
 <tr><td>HTTP <code>429</code> s <code>Retry-After</code></td><td>limit relay (kap. 7)</td><td>počkat <code>Retry-After</code> sekund; opakovaná registrace z jedné adresy: 5/h</td></tr>
