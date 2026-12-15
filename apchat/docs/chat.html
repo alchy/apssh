@@ -139,10 +139,33 @@ td.hex code{font-size:11.5px;word-break:break-all}
     <a href="#cpp">11 C++ API</a><a href="#capi">12 C API</a><a href="#python">13 Python</a>
     <a href="#cli">14 Program a gui</a><a href="#vlakna">15 Vlákna</a><a href="#testy">16 Testy</a>
     <a href="#postup">17 Pořadí prací</a><a href="#otazky">18 Předpoklady</a>
+    <a href="#apchat">0 apchat</a><a href="#kontakty">19 Kontakty (návrh)</a>
   </nav>
 </header>
 
 <main>
+
+<!-- ===================================================================================== -->
+<section id="apchat">
+<h2><span class="n">0</span>Nová architektura: apchat je samostatná aplikace</h2>
+<div class="warn"><b>Platí před vším dalším na této plachtě.</b> „apssh je SSH nad naším protokolem ap, apchat je chat nad
+naším protokolem ap.“ Chat už není v knihovně ani v programu <code>apssh</code>. Kapitoly 10–14 popisují stav etapy 1
+(chat v knihovně) a slouží jako popis převzatého kódu; cíl je tento:</div>
+<ul>
+<li><b>apchat</b> = složka <code>apchat/</code> v repozitáři apssh: vlastní CMake nad <code>deps/ithaca-lib</code>, vlastní program
+<code>apchat</code>, vlastní profil (vedle běžícího apssh), vlastní registrace a přidání zařízení (role <code>client</code>), vlastní okno,
+vlastní sdílená knihovna <code>apchat</code> (C API <code>apchat_*</code> + celé <code>apssh_*</code>) a balíček Pythonu <code>apchat</code> s háčky.</li>
+<li><b>Jméno aplikace na drátě zůstává <code>chat</code>.</b> Jmenný prostor C++ <code>apchat</code>; úložiště <code>&lt;profil&gt;/apchat.store</code>.</li>
+<li><b>Konverzace patří lidem (účtům), ne zařízením:</b> <code>self</code> (Poznámky) a <code>contact</code> (dva účty). Druh <code>device</code>
+zmizel. Dokud nejsou kontakty (kap. 19), apchat umí Poznámky mezi vlastními zařízeními.</li>
+<li><b>Vrstvy oddělené:</b> protokol ap (ithaca-lib), SSH (<code>apssh_ssh</code>, <code>apssh_access</code>) a chat (apchat). apchat
+nelinkuje nic z SSH: webové rozhraní bere z komponenty <code>apssh_local_web</code> (server 127.0.0.1 a ochrana, bez protokolu a SSH),
+C API z <code>ithaca_apssh_c</code> + <code>ithaca_apssh_c_no_access</code>; staví se i s <code>ITHACA_LIB_WITH_APSSH_SSH=OFF</code>.</li>
+<li><b>Role client:</b> které aplikace zařízení s rolí client přijme, určuje aplikace (<code>Device::Options::client_role_applications</code>):
+apssh žádnou, apchat <code>chat</code> (fasáda přidá <code>direct</code>).</li>
+<li><b>Okno:</b> jedno okno – seznam lidí vlevo, záložky konverzací vpravo; úzké okno = jeden sloupec.</li>
+</ul>
+</section>
 
 <!-- ===================================================================================== -->
 <section id="rozhodnuti">
@@ -2141,6 +2164,29 @@ na PC1 vypsán. Pak <code>apssh gui</code> na PC1 místo <code>listen</code> →
 a pushuje, a kdo slučuje. Implementátor do <code>main</code> neslučuje a posun submodulu v repozitáři apssh dělá koordinátor. Repozitáře jsou
 <b>veřejné</b>: v kódu, testech ani dokumentaci nesmí být skutečná jména hostů, osob, e-maily ani IP. Používat jen <code>relay.example.org</code>,
 <code>example.org</code> a adresy z dokumentačních rozsahů (203.0.113.0/24).</div>
+</section>
+
+<!-- ===================================================================================== -->
+<section id="kontakty">
+<h2><span class="n">19</span>Kontakty mezi účty <span class="tag e2">návrh k revizi</span></h2>
+<div class="warn"><b>Návrh, neimplementováno.</b> Úplné znění: <code>apchat/docs/contacts.md</code>. Jde k nezávislé bezpečnostní revizi;
+staví se až po ní.</div>
+<ol>
+<li><b>Pozvánka kódem</b> <code>h ‖ k</code> (64 b úchyt na relay, 128 b tajemství, které relay nevidí). Předává se mimo relay; „e-mailem“
+= poštovní klient uživatele. Bundle obou stran (uživatelský klíč, podepsaný seznam, jméno) jde přes relay zašifrovaný klíčem z <code>k</code>
+(AES-256-GCM), takže relay klíč nepodvrhne.</li>
+<li><b>Schvaluje uživatel na obou stranách</b>; <b>kód bezpečnosti dvojice</b> <code>SHA-256("apchat-pair/1" ‖ 0 ‖ min(pk) ‖ max(pk))</code>
+k porovnání (povinně, šel-li kód nedůvěryhodnou cestou).</li>
+<li><b>Seznamy zařízení kontaktu</b> podle pravidel A6 proti připnutému klíči; relay je rozesílá, zařízení si je vymění i v apssh obalu.
+Nové zařízení = přijmout + upozornit; odvolané = jeho relace a zprávy konec; nový uživatelský klíč = <code>key_changed</code>, vše stojí.</li>
+<li><b>Handshake:</b> relaci od cizího účtu přijme jen zařízení, jehož aplikace to dovolí (<code>contact_applications</code>: apchat <code>chat</code>,
+apssh nic) a jen od zařízení aktivního kontaktu; apssh obal ověří klíč protějšku proti seznamu kontaktu. SSH a <code>exec</code> nikdy.</li>
+<li><b>Relay</b> pustí jen <code>chat</code>/<code>direct</code> mezi vzájemnými kontakty (ochrana proti obtěžování, ne bezpečnost), uloží hrany
+a zašifrované pozvánky, dozví se graf kontaktů; meze, žádné hledání podle e-mailu ani <code>user_id</code>, stejná odpověď pro neexistující.</li>
+<li><b>Odebrat / blokovat</b> platí pro všechna moje zařízení (rámec <code>contact_state</code> mezi vlastními zařízeními); přítomnost člověka
+= některé zařízení online; stav jen od konce ke konci.</li>
+<li><b>Migrace:</b> model konverzací je podle účtů už teď; předpoklad – nikde není nasazená historie chatu, kterou je třeba zachovat.</li>
+</ol>
 </section>
 
 <!-- ===================================================================================== -->
