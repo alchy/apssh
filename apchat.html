@@ -44,6 +44,7 @@ th{color:var(--mute);font-weight:600;white-space:nowrap}
 .scroll{overflow-x:auto}
 .say{border-left:4px solid var(--accent);background:var(--soft);padding:8px 14px;border-radius:0 8px 8px 0;margin:10px 0 14px}
 .warn{border-left:4px solid var(--warn);background:light-dark(#fff7e0,#221c08);padding:8px 14px;border-radius:0 8px 8px 0;margin:10px 0 14px}
+.done{border-left:4px solid var(--ok);background:light-dark(#eaf7e4,#0d2008);padding:8px 14px;border-radius:0 8px 8px 0;margin:10px 0 14px}
 .tag{display:inline-block;font-size:11.5px;font-weight:700;border-radius:999px;padding:1px 8px;vertical-align:1px;white-space:nowrap}
 .e1{background:var(--accent);color:var(--accent-ink)}
 .e2{background:light-dark(#dbe9ff,#13243d);color:light-dark(#173a6b,#a9c8f5)}
@@ -165,6 +166,13 @@ C API z <code>ithaca_apssh_c</code> + <code>ithaca_apssh_c_no_access</code>; sta
 apssh žádnou, apchat <code>chat</code> (fasáda přidá <code>direct</code>).</li>
 <li><b>Okno:</b> jedno okno – seznam lidí vlevo, záložky konverzací vpravo; úzké okno = jeden sloupec.</li>
 </ul>
+<div class="done"><b>Hotovo a ověřeno (větev apssh-m1):</b> <code>apchat/CMakeLists.txt</code> (knihovna jako podprojekt, SSH vypnuté),
+<code>apchat_core</code>, <code>apchat.dll</code> (<code>apssh_*</code> bez vzdáleného přístupu + <code>apchat_*</code>), balíček Pythonu
+<code>apchat</code>, program <code>apchat</code> (<code>window</code> výchozí, <code>status</code>, <code>register</code>, <code>device-add</code>,
+<code>approve</code>, <code>devices</code>, <code>chat</code>, <code>history</code>; čeština), okno podle schváleného návrhu (lidé, záložky,
+schválení zařízení v seznamu, první spuštění). Profil <code>&lt;konfigurace&gt;/apchat</code> vedle profilu apssh. Testy: ctest apchat 7/7
+(z toho Python 12 testů včetně dvou profilů programu proti testovacímu relay). Rozhraní: <code>apchat/docs/api.md</code>; protokol a
+úložiště: <code>apchat/docs/protocol.md</code>.</div>
 <h3 id="nazvoslovi">0.1 Názvosloví a rozdělení vrstev</h3>
 <pre>
   <b>apchat</b> (aplikace: chat)                 <b>apssh</b> (aplikace: exec, shell, gui)
