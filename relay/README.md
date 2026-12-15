@@ -137,14 +137,15 @@ python -m ap_relay admin-create --conf /etc/ap-relay/conf.d     # jednou, ukáž
 ```
 
 Provoz v kontejnerech: `deploy/container-install-ap-relay.sh` (pak kroky,
-které vypíše). Na testovacím serveru běží relay i Redis pod jedním účtem
-`apssh-relay` (jméno účtu i jeho domov zatím zůstávají), Redis jen na unixovém soketu v `~/ipc/`, relay na
+které vypíše; celý postup od holého serveru je v `relay-deploy.html`). Relay i Redis běží pod jedním
+zamčeným účtem (výchozí jméno ve skriptu `apssh-relay`, na dedikovaném serveru `containers` přes
+`--user containers --home /home/containers`), Redis jen na unixovém soketu v `~/ipc/`, relay na
 `127.0.0.1:23101`, konzole na `127.0.0.1:23100` (jen SSH tunel).
 
 ## Provoz
 
 Zkušenosti z prvního nasazení na zkušební server (Rocky Linux 10, rootless podman 6, účet
-služby `apssh-relay`, před relay nginx s TLS). Jméno serveru ani adresy sem nepatří –
+služby `apssh-relay` (výchozí jméno skriptu; dnes `containers`), před relay nginx s TLS). Jméno serveru ani adresy sem nepatří –
 v příkladech je `<relay>`.
 
 ### Obrazy
@@ -304,11 +305,13 @@ který na serveru neleží (TODO níže, `docs/spec/design.md`, „Distribuce pr
 2. Na Windows: `relay\deploy\build-windows-client.ps1` – uloží do `relay\dist\`
    `apssh-<verze>-<commit7>-windows-x86_64.zip` (apssh.exe + apchat.exe) a
    `apssh-windows-x86_64.json` (commity, SHA-256) a vypíše SHA-256.
-3. Přenést `relay/dist/` (oba soubory) na server do `relay/dist/` pracovní kopie účtu služby
+3. Přenést `relay/dist/` (oba soubory) do `relay/dist/` pracovní kopie na **stavebním stroji**
    (např. `scp`), spolu se změněným Containerfile (git pull).
-4. Na serveru pod účtem služby: `deploy/container-build-ap-relay.sh`, pak `podman image prune`.
+4. Na stavebním stroji (ne na malém cílovém serveru – jádro se překládá): `deploy/container-build-ap-relay.sh`, pak `podman image prune`;
+   obraz přenést na server `podman save` / `podman load` **každý zvlášť** (jeden archiv se dvěma obrazy dal stejné ID) a porovnat `podman images`.
    Výpis stavby ukáže soubory ke stažení a jejich SHA-256 – porovnat se SHA-256 z kroku 2.
-5. Restart: `sudo systemctl restart ap-relay@1` (nebo ručně `podman stop ap-relay-1` a
+5. Nový obraz jednou spustit ručně (`podman run --rm --userns keep-id:uid=1000,gid=1000 --entrypoint /bin/true localhost/ap-relay:latest`), jinak jednotka s `RestrictSUIDSGID` selže na kopii vrstvy.
+6. Restart: `sudo systemctl restart ap-relay@1` (nebo ručně `podman stop ap-relay-1` a
    `ap-relay-container --node 1`); kontrola `curl -s https://<relay>/ | grep sha256`
    a stažení souboru.
 

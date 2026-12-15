@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ap-relay – nasazení na Linuxu a nginx (plachta)</title>
+<title>Relay ap: od holého serveru po běžící kontejnery (plachta)</title>
 <style>
 /* Samostatná stránka bez vnějších zdrojů; vzhled jako ap.html. */
 :root{color-scheme:light dark;
@@ -52,173 +52,373 @@ th{color:var(--mute);font-weight:600}
 
 <header class="top">
   <div class="eyebrow">ap-relay · provoz · plachta</div>
-  <h1>Nasazení relay ap na Linuxu a nastavení nginx</h1>
-  <p>Postup pro správce, který projekt nezná: účet a adresáře, tajemství, obrazy, jednotky systemd, konfigurace, nginx s TLS, firewall, první účet, ověření, aktualizace a návrat, jednorázový přechod ze starých jmen (<code>apssh</code> → <code>ap</code>) a tabulka závad.
+  <h1>Relay ap od holého serveru po běžící kontejnery</h1>
+  <p>Jedna stránka pro správce, který projekt nezná: základ serveru a jeho zabezpečení, uzamčený účet pro rootless kontejnery, stavba obrazu na jiném stroji, přenos, první start, konfigurace, nginx s Let's Encrypt pod nepřivilegovaným uživatelem, jednotky systemd, ověření zvenku, aktualizace, účet správce a tabulka závad.
   Protokol popisuje <a href="ap.html">ap.html</a>; podrobnosti relay jsou v <code>relay/README.md</code>, soubory nasazení v <code>relay/deploy/</code>.</p>
-  <p><b>Zástupné hodnoty:</b> server <code>relay.example.org</code>, adresy <code>192.0.2.x</code>, pošta <code>example.org</code>. Skutečná jména, adresy a hesla do repozitáře nepatří.</p>
+  <p><b>Zástupné hodnoty:</b> relay <code>relay.example.org</code>, poštovní server domény <code>mail.example.org</code>, adresy <code>192.0.2.x</code> (server) a <code>203.0.113.x</code> (pracoviště správce), účty <code>tech</code> (správce) a <code>containers</code> (kontejnery). Skutečná jména, adresy a hesla do repozitáře nepatří.</p>
   <nav class="toc">
-    <a href="#obraz">1 Přehled</a><a href="#pozadavky">2 Požadavky</a><a href="#ucet">3 Účet</a><a href="#tajemstvi">4 Tajemství</a>
-    <a href="#obrazy">5 Obrazy</a><a href="#jednotky">6 Jednotky</a><a href="#conf">7 conf.d</a><a href="#nginx">8 nginx</a>
-    <a href="#firewall">9 Firewall</a><a href="#spravce">10 Správce</a><a href="#overeni">11 Ověření</a><a href="#update">12 Aktualizace</a>
-    <a href="#migrace">13 Migrace</a><a href="#zavady">14 Závady</a><a href="#neovereno">15 Neověřeno</a>
+    <a href="#predpoklady">0 Předpoklady</a><a href="#zaklad">1 Základ serveru</a><a href="#ucet">2 Účet containers</a><a href="#stavba">3 Stavba obrazu</a>
+    <a href="#prenos">4 Přenos</a><a href="#prvnistart">5 První start</a><a href="#conf">6 Konfigurace</a><a href="#nginx">7 nginx</a>
+    <a href="#jednotky">8 Jednotky</a><a href="#overeni">9 Ověření</a><a href="#update">10 Aktualizace</a><a href="#spravce">11 Správce</a>
+    <a href="#zavady">12 Závady</a><a href="#neovereno">13 Neověřeno</a><a href="#migrace">A Migrace</a>
   </nav>
 </header>
 
 <main>
 
-<section id="obraz">
-<h2><span class="n">1</span>Přehled: co kde běží</h2>
+<section id="predpoklady">
+<h2><span class="n">0</span>Předpoklady a co dostanete</h2>
 <pre>
- zařízení (apssh, apchat)                       správce
-        |  443/tcp, TLS                              |  SSH tunel
-        v                                            v
- +------------------ server (Linux, systemd) ----------------------------------+
- |  nginx (root, TLS, limity, tajná hlavička X-Ap-Proxy)                        |
- |     |  http://127.0.0.1:23101                                                |
- |     v                                                                        |
- |  kontejner ap-relay-1  (rootless podman, uid 1000, kořen jen pro čtení)      |
- |     |  :23101 relay (/ap/v1/*, /reg/*, /, /download/*, /healthz)             |
- |     |  :23100 konzole správce (jen 127.0.0.1, ven nevede)                    |
- |     |  :3478/udp STUN (publikováno na 0.0.0.0, mimo nginx)                  |
- |     |  unixový soket /ipc/redis.sock (adresář ipc/ sdílený oběma)            |
- |     v                                                                        |
- |  kontejner ap-redis  (bez sítě, AOF + RDB v redis-data/)                     |
- +------------------------------------------------------------------------------+
+ zařízení (apssh, apchat)                          správce
+        |  443/tcp, TLS                               |  SSH (22), tunel na konzoli
+        v                                             v
+ +----------------- cílový server (Linux, systemd, SELinux enforcing) -------------+
+ |  firewalld: 80 -> 8080, 443 -> 8443 (přesměrování), 22/tcp, 3478/udp           |
+ |     |                                                                           |
+ |  nginx (uživatel nginx, bez práv roota, porty 8080 a 8443)                      |
+ |     |  http://127.0.0.1:23101   (hlavička X-Ap-Proxy)                           |
+ |     v                                                                           |
+ |  účet containers (zamčený, linger) - rootless podman:                           |
+ |     kontejner ap-relay-1:  127.0.0.1:23101 relay,  127.0.0.1:23100 konzole,     |
+ |                            0.0.0.0:3478/udp STUN (mimo nginx)                   |
+ |     kontejner ap-redis:    bez sítě, jen unixový soket ~/ipc/redis.sock         |
+ |  Postfix na 127.0.0.1:25  --&gt;  poštovní server domény (relayhost, TLS povinné)  |
+ +---------------------------------------------------------------------------------+
         ^ UDP 3478 (STUN) přímo z internetu; přímá cesta zařízení si pak jde sama
-</pre>
-<div class="say"><b>Relay je nedůvěryhodný prostředník</b> (zákon 2): nic nepodepisuje a obsah relací nevidí. Kompromitace serveru znamená ztrátu dostupnosti a metadat, ne obsahu. Stránka ke stažení programů proto chrání SHA-256 jen proti poškození přenosu, ne proti podvrhu.</div>
-<div class="scroll"><table>
-<tr><th>Součást</th><th>Jméno</th><th>Poznámka</th></tr>
-<tr><td>Obraz relay</td><td><code>localhost/ap-relay:latest</code></td><td>staví se na serveru; Python 3.12, jádro <code>libap.so</code>, balík programů ke stažení v <code>/opt/ap/download</code></td></tr>
-<tr><td>Obraz Redisu</td><td><code>localhost/ap-redis:latest</code></td><td>Redis 7.4 Alpine, jen unixový soket, ACL se zapisuje při startu do tmpfs</td></tr>
-<tr><td>Kontejnery</td><td><code>ap-relay-1</code>, <code>ap-redis</code></td><td>spouští je wrappery <code>ap-relay-container</code> a <code>ap-redis-container</code> s <code>--rm</code></td></tr>
-<tr><td>Jednotky systemd</td><td><code>ap-relay@1.service</code>, <code>ap-redis.service</code></td><td>bez nich po restartu stroje nic nenaběhne</td></tr>
-<tr><td>Účet služby</td><td><code>apssh-relay</code>, domov <code>/srv/apssh-relay</code></td><td>jméno účtu zůstalo ze starých dob (viz kap. 13); měnit ho lze přepínačem <code>--user</code> instalačního skriptu, ale jednotky a cesty v tomto návodu pak čtěte s vaším jménem</td></tr>
-</table></div>
-</section>
 
-<section id="pozadavky">
-<h2><span class="n">2</span>Požadavky</h2>
+ stavební stroj (dost paměti, rootless podman)  --  podman save | scp  --&gt;  cílový server
+ stroj s Windows (jen balík apssh.exe + apchat.exe ke stažení)  --  scp  --&gt;  stavební stroj
+</pre>
+<div class="say"><b>Relay je nedůvěryhodný prostředník</b> (zákon 2): nic nepodepisuje a obsah relací nevidí. Kompromitace serveru znamená ztrátu dostupnosti a metadat, ne obsahu. SHA-256 na stránce ke stažení chrání jen proti poškození přenosu, ne proti podvrhu.</div>
+<h3>Co potřebujete</h3>
 <div class="scroll"><table>
 <tr><th>Co</th><th>Poznámka</th></tr>
-<tr><td>Linux x86_64 se systemd</td><td>ověřeno na Rocky Linux 10; obraz relay a lock-soubor Pythonu jsou jen pro x86_64 (<code>requirements.lock</code>: manylinux_2_28, CPython 3.12)</td></tr>
-<tr><td>rootless podman</td><td>s <code>newuidmap</code>/<code>newgidmap</code> (balík <code>shadow-utils</code> / <code>uidmap</code>), <code>git</code>; ověřeno na podmanu 6. Docker se nepoužívá.</td></tr>
-<tr><td>nginx</td><td>s modulem <code>ssl</code>; direktiva <code>http2 off;</code> v ukázce vyžaduje nginx 1.25.1 a novější (u starších ji vynechte – HTTP/2 je tam u <code>listen</code> jen volitelné)</td></tr>
-<tr><td>Certifikát TLS</td><td>pro <code>relay.example.org</code> od důvěryhodné CA (např. Let's Encrypt); cesty v ukázce jsou <code>/etc/letsencrypt/live/relay.example.org/…</code>. Zařízení certifikát ověřují systémovým úložištěm CA, certifikát podepsaný sebou nestačí.</td></tr>
-<tr><td>DNS</td><td>záznam <code>relay.example.org</code> na adresu serveru (zde <code>192.0.2.10</code>)</td></tr>
-<tr><td>SMTP</td><td>server, který přijme poštu od relay (STARTTLS na portu 587, přihlášení jménem a heslem). Bez pošty nejde registrace ani přidání zařízení – posílá se odkaz a upozornění.</td></tr>
-<tr><td>Firewall</td><td>otevřít <code>443/tcp</code> a <code>3478/udp</code>; porty <code>23101</code> a <code>23100</code> se ven neotevírají</td></tr>
-<tr><td>Stroj s Windows (volitelně)</td><td>jen pro balík <code>apssh.exe</code> + <code>apchat.exe</code> ke stažení (kap. 5); bez něj stránka nabídne jen Linux</td></tr>
-<tr><td>Síť serveru</td><td>při stavbě obrazu: GitHub (git), registr <code>docker.io</code> (základní obrazy), balíčkový zdroj Debianu (apt ve stage 1), PyPI (jen stažení kol podle lock-souboru). V provozu relay ven nic kromě SMTP nepotřebuje.</td></tr>
+<tr><td>Cílový server</td><td>Linux x86_64 se systemd; ověřeno na Rocky Linux 10 s podmanem 6 (1 CPU, 925 MB RAM + 2 GB swap). Obraz relay a lock-soubor Pythonu jsou jen pro x86_64 (<code>requirements.lock</code>: manylinux_2_28, CPython 3.12). Veřejná adresa IPv4.</td></tr>
+<tr><td>Stavební stroj</td><td>jiný stroj než cílový: <b>jádro protokolu je v C++ a s 1 CPU a ~1 GB RAM se nepřeloží</b>. Rootless podman, <code>git</code>, síť ke GitHubu, <code>docker.io</code>, balíčkům Debianu (apt ve stage 1) a PyPI. Kolik paměti přesně stačí, jsem neměřil (kap. 13).</td></tr>
+<tr><td>Stroj s Windows (volitelně)</td><td>jen pro balík <code>apssh.exe</code> + <code>apchat.exe</code> ke stažení (kap. 3); bez něj stránka nabídne jen Linux</td></tr>
+<tr><td>DNS</td><td>záznam A <code>relay.example.org</code> na adresu serveru (<code>192.0.2.10</code>); záznam AAAA nezakládat, vypínáte-li IPv6 (kap. 1.7)</td></tr>
+<tr><td>Poštovní server domény</td><td>přijme poštu z adresy serveru a předá ji dál (<code>mail.example.org</code>, port 25, STARTTLS). Bez pošty nejde registrace ani přidání zařízení – posílá se odkaz a upozornění.</td></tr>
+<tr><td>Certifikát</td><td>Let's Encrypt přes webroot na portu 80 (kap. 1.9). Zařízení certifikát ověřují systémovým úložištěm CA, certifikát podepsaný sebou nestačí.</td></tr>
+<tr><td>nginx</td><td>1.25.1 a novější kvůli <code>http2 off;</code> (u starších direktivu vynechte)</td></tr>
 </table></div>
 <h3>Konvence v příkazech</h3>
 <ul>
-<li><code>#</code> = příkaz jako root, <code>$</code> = jako účet služby. Účet nemá přihlašovací shell, proto pomocná funkce (vložte do shellu správce):</li>
+<li><code>#</code> = příkaz jako root (nebo <code>sudo</code> z účtu <code>tech</code>), <code>$</code> = jako účet <code>containers</code>, <code>build$</code> = na stavebním stroji. Účet <code>containers</code> nemá přihlašovací shell, proto pomocná funkce (vložte do shellu správce po kap. 2):</li>
 </ul>
-<pre>SVC=apssh-relay; SVC_HOME=/srv/$SVC; SVC_UID=$(id -u $SVC)      # po kap. 3
-as_svc() { ( cd / &amp;&amp; sudo -u "$SVC" -H env XDG_RUNTIME_DIR="/run/user/$SVC_UID" "$@" ); }
+<pre>SVC=containers; SVC_HOME=/home/containers; SVC_UID=$(id -u $SVC)
+as_svc() { ( cd / &amp;&amp; sudo -n -u "$SVC" env HOME="$SVC_HOME" XDG_RUNTIME_DIR="/run/user/$SVC_UID" "$@" ); }
 # použití: as_svc podman ps          as_svc sh -c 'umask 077; ...'</pre>
-<p>Příkazy <code>podman</code> pod účtem služby potřebují <code>XDG_RUNTIME_DIR</code> (<code>/run/user/&lt;uid&gt;</code>); ten existuje díky <code>loginctl enable-linger</code> z instalačního skriptu.</p>
+<p>Pořadí práce: <b>1</b> základ serveru → <b>2</b> účet → <b>3</b> stavba na stavebním stroji → <b>4</b> přenos → <b>5</b> první ruční spuštění obrazu → <b>6</b> konfigurace a tajemství → <b>7</b> nginx → <b>8</b> jednotky a start → <b>9</b> ověření. Tajemství a konfigurace (6) se připravují na serveru; obrazy (3, 4) lze připravit předem.</p>
+</section>
+
+<section id="zaklad">
+<h2><span class="n">1</span>Základ serveru</h2>
+<p>Postup ověřený na Rocky Linux 10; na jiné distribuci se liší názvy balíčků a cesty. Vše jako root (<code>sudo -i</code>). Před každou změnou, která může zamknout přístup (SSH, firewall), nechte otevřenou druhou relaci a teprve pak zavírejte.</p>
+
+<h3>1.1 Balíčky a swap</h3>
+<pre># dnf install -y epel-release
+# dnf install -y nginx certbot firewalld fail2ban-server podman postfix s-nail dnf-automatic policycoreutils-python-utils
+# # fail2ban je jen v EPEL (závislosti fail2ban-selinux a policycoreutils-python-utils se doinstalují)
+# # u malé paměti (~1 GB) swap 2 GB:
+# fallocate -l 2G /swapfile &amp;&amp; chmod 600 /swapfile &amp;&amp; mkswap /swapfile
+# cp -a /etc/fstab /etc/fstab.bak-$(date +%Y%m%d) &amp;&amp; echo '/swapfile none swap defaults 0 0' &gt;&gt; /etc/fstab
+# restorecon /swapfile &amp;&amp; swapon -a &amp;&amp; free -m        # typ swapfile_t, swap viditelný</pre>
+<p><code>systemd-container</code> (<code>machinectl</code>) není potřeba. Bluetooth a <code>kdump</code> lze vypnout (<code>systemctl disable --now bluetooth kdump</code>; kdump při startu selhával a na malé paměti se pro něj nevyhrazuje).</p>
+
+<h3>1.2 Účet správce a SSH jen klíčem</h3>
+<p>Správce je účet <code>tech</code> se <code>sudo</code>. <b>Nejdřív nainstalujte jeho veřejný klíč a ověřte přihlášení klíčem v druhé relaci</b>, teprve potom vypněte hesla:</p>
+<pre># useradd -m -G wheel tech            # nebo účet z poskytovatele; vlastní klíč do ~tech/.ssh/authorized_keys (0700 / 0600)
+# echo 'tech ALL=(ALL:ALL) NOPASSWD: ALL' &gt; /etc/sudoers.d/tech &amp;&amp; chmod 0440 /etc/sudoers.d/tech &amp;&amp; visudo -c
+# # soubor /etc/ssh/sshd_config.d/00-local.conf (načítá se jako první):
+PermitRootLogin no
+PasswordAuthentication no
+X11Forwarding no
+AllowAgentForwarding no
+MaxAuthTries 4
+LoginGraceTime 30
+# grep -n '^AllowUsers' /etc/ssh/sshd_config      # musí obsahovat tech; jiný účet (containers ne!) se nepřihlásí ani klíčem
+# sshd -t &amp;&amp; systemctl restart sshd
+# sshd -T -C user=tech,host=localhost,addr=127.0.0.1 | grep -E 'passwordauth|permitroot|allowusers'</pre>
+<div class="warn"><b>sshd bere první nalezenou hodnotu.</b> Řádky na konci <code>sshd_config</code> a soubory z <code>sshd_config.d/</code> (např. <code>50-cloud-init.conf</code> s <code>PasswordAuthentication</code>) se proto přebíjejí podle pořadí; vlastní nastavení patří do souboru, který se načte jako první (<code>00-local.conf</code>), a nové globální volby před případné bloky <code>Match</code>. Výsledek vždy zkontrolujte příkazem <code>sshd -T -C …</code>. <b>NOPASSWD sudo = kdo získá účet <code>tech</code>, ovládá celý server</b>; chcete-li, nastavte heslo pro <code>sudo</code> a odstraňte <code>NOPASSWD</code>.</div>
+
+<h3>1.3 firewalld</h3>
+<p>Nginx běží bez práv roota, proto poslouchá na 8080 a 8443; firewall přesměruje veřejné porty. Povolené je jen SSH, přesměrování 80 a 443 a UDP 3478 pro STUN:</p>
+<pre># systemctl enable --now firewalld
+# firewall-cmd --permanent --remove-service=cockpit                      # výchozí, nepotřebný
+# firewall-cmd --permanent --add-forward-port=port=80:proto=tcp:toport=8080
+# firewall-cmd --permanent --add-forward-port=port=443:proto=tcp:toport=8443
+# firewall-cmd --permanent --add-port=3478/udp
+# firewall-cmd --reload &amp;&amp; firewall-cmd --list-all
+#   services: dhcpv6-client ssh      ports: 3478/udp      forward: yes
+#   forward-ports: port=80:proto=tcp:toport=8080  port=443:proto=tcp:toport=8443</pre>
+<ul>
+<li>Služba <code>https</code> se <b>nepřidává</b> – provoz na 443 jde přesměrováním na 8443 a zvenku to na živém serveru funguje bez ní. Porty 23101 a 23100 se ven neotevírají, Redis žádný síťový port nemá.</li>
+<li><b>Přesměrování platí jen pro provoz zvenku.</b> Na samotném serveru testujte rovnou 8080 a 8443.</li>
+<li>Port 3478/udp: kontejner relay ho publikuje na všech adresách (wrapper <code>ap-relay-container</code>, odchylka od publikace jen na <code>127.0.0.1</code>); bez něj zařízení nezjistí svou adresu pro přímou cestu a spojení půjdou přes relay.</li>
+</ul>
+
+<h3>1.4 fail2ban</h3>
+<p>Blokuje přímo přes nftables, nezávisle na firewalld. Soubor <code>/etc/fail2ban/jail.d/00-local.local</code>:</p>
+<pre>[DEFAULT]
+banaction = nftables[type=multiport]
+banaction_allports = nftables[type=allports]
+ignoreip = 127.0.0.1/8 ::1 203.0.113.5          # adresa pracoviště správce; při její změně upravit
+findtime = 10m
+maxretry = 5
+bantime = 1h
+bantime.increment = true
+bantime.maxtime = 1w
+
+[sshd]
+enabled = true</pre>
+<pre># systemctl enable --now fail2ban
+# fail2ban-client status sshd              # stav a zablokované adresy
+# fail2ban-client set sshd unbanip &lt;IP&gt;    # odblokování
+# fail2ban-client -t                       # kontrola konfigurace</pre>
+<p>Význam: 5 chybných pokusů za 10 minut = ban na hodinu, při opakování delší, nejvýše týden. Chráněné je jen SSH; případný jail pro nginx musí mít <code>port = 8080,8443</code>, ne 80 a 443. Známé neškodné hlášení SELinuxu: <code>denied { execmem } comm="grep"</code> od <code>fail2ban_t</code>.</p>
+
+<h3>1.5 SELinux</h3>
+<pre># grep ^SELINUX= /etc/selinux/config          # SELINUX=enforcing
+# getenforce                                  # Enforcing
+# setsebool -P httpd_can_network_connect on   # bez toho nginx nesmí spojení na 127.0.0.1:23101 (zvenku 502)
+# ausearch -m avc -ts recent                  # co SELinux zablokoval
+# setenforce 0                                # jen dočasně při hledání chyby; potom zpět setenforce 1</pre>
+
+<h3>1.6 Automatické aktualizace s oknem pro restart</h3>
+<pre># cp -a /etc/dnf/automatic.conf /etc/dnf/automatic.conf.bak-$(date +%Y%m%d)
+# # v /etc/dnf/automatic.conf, oddíl [commands]:
+upgrade_type = default
+apply_updates = yes
+reboot = when-needed                 # restart po 5 minutách, jen když je potřeba (jádro, systemd)
+# # čas: /etc/systemd/system/dnf-automatic.timer.d/local.conf
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* 01:00
+# systemctl daemon-reload &amp;&amp; systemctl enable --now dnf-automatic.timer
+# systemctl list-timers dnf-automatic.timer; journalctl -u dnf-automatic.service; dnf history
+# shutdown -c                          # zrušit naplánovaný restart</pre>
+<p>Restart serveru znamená krátký výpadek relay; jednotky (kap. 8) a linger zajistí, že po něm naběhne sám. Okno nastavte na dobu s nejmenším provozem (zde 01:00 až 02:00 UTC, <code>RandomizedDelaySec</code> časovače přidává náhodné zpoždění).</p>
+
+<h3>1.7 Jádro a IPv6</h3>
+<p><code>/etc/sysctl.d/90-hardening.conf</code>: zákaz ICMP redirectů (<code>net.ipv4.conf.{all,default,eth0}.accept_redirects = 0</code>, totéž <code>secure_redirects</code> a <code>send_redirects</code>, <code>net.ipv6.conf.{all,default,eth0}.accept_redirects = 0</code>) a <code>kernel.yama.ptrace_scope = 1</code>; použít <code>sysctl --system</code>.</p>
+<p><b>IPv6 vypnout, jen pokud ho nepoužíváte</b> (zde proto, že se pošta k poštovnímu serveru připojovala z adresy IPv6, kterou server nedůvěřuje – kap. 1.10). Samotné <code>sysctl</code> nestačí, NetworkManager adresu vrací:</p>
+<pre># cat /etc/sysctl.d/91-no-ipv6.conf
+net.ipv6.conf.all.disable_ipv6 = 1
+net.ipv6.conf.default.disable_ipv6 = 1
+net.ipv6.conf.eth0.disable_ipv6 = 1
+# sysctl --system
+# nmcli -f NAME,UUID,DEVICE con show                        # spojení kolem eth0 (u cloud-init třeba „cloud-init eth0")
+# cp -a /etc/NetworkManager/system-connections/&lt;spojení&gt;.nmconnection /root/&lt;spojení&gt;.nmconnection.bak-$(date +%Y%m%d)
+# nmcli con modify &lt;uuid&gt; ipv6.method disabled ipv6.addresses "" ipv6.gateway "" ipv6.dns ""
+# nmcli device reapply eth0                                 # IPv4 se nepřeruší
+# ip -6 addr show eth0                                      # nesmí vypsat globální adresu</pre>
+<ul>
+<li>Cloud-init poskytovatele může soubor spojení po novém sestavení stroje přepsat – <b>po každém restartu serveru zkontrolovat <code>ip -6 addr</code></b>.</li>
+<li>Odstranit záznam AAAA z DNS (pokud existuje). nginx a sshd ve výpisu soketů dál ukazují <code>[::]</code> – bez adresy IPv6 jsou nedostupné, nevadí to.</li>
+<li>Postfix: <code>inet_protocols = ipv4</code> (kap. 1.10).</li>
+</ul>
+
+<h3>1.8 nginx pod nepřivilegovaným uživatelem</h3>
+<p>Celý nginx včetně hlavního procesu běží pod účtem <code>nginx</code>, bez capabilities, na portech nad 1024. Drop-in <code>/etc/systemd/system/nginx.service.d/override.conf</code>:</p>
+<pre>[Service]
+User=nginx
+Group=nginx
+Type=exec
+PIDFile=
+RuntimeDirectory=nginx
+RuntimeDirectoryMode=0755
+ExecStartPre=
+ExecStartPre=/usr/sbin/nginx -t -q
+ExecStart=
+ExecStart=/usr/sbin/nginx -g 'daemon off;'
+ExecReload=
+ExecReload=/usr/sbin/nginx -t -q
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/log/nginx /var/lib/nginx
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX</pre>
+<ul>
+<li><code>/etc/nginx/nginx.conf</code> (záloha <code>nginx.conf.bak-…</code>): <code>pid /run/nginx/nginx.pid;</code> (adresář vytváří <code>RuntimeDirectory</code>), v <code>http { }</code> <code>server_tokens off;</code>, <code>port_in_redirect off;</code> (jinak by přesměrování obsahovalo vnitřní port 8443) a <code>include /etc/nginx/conf.d/*.conf;</code>. V <code>/etc/logrotate.d/nginx</code> opravit cestu k PID.</li>
+<li><code>/etc/tmpfiles.d/nginx-local.conf</code>: <code>f /var/log/nginx/access.log 0640 nginx root -</code> a totéž <code>error.log</code> (adresář logů patří rootovi, soubory nginxu).</li>
+<li>Kontrola: <code>systemctl daemon-reload; nginx -t; systemctl enable --now nginx; ps -o user,comm -C nginx</code> – všechny procesy pod <code>nginx</code>.</li>
+</ul>
+
+<h3>1.9 Let's Encrypt</h3>
+<p>Zatím jen server na portu 8080 (výzva) – bez bloku 8443, protože certifikát ještě neexistuje. Soubor <code>/etc/nginx/conf.d/relay.example.org.conf</code>:</p>
+<pre># neznámá jména a přístup přes IP: zavřít spojení
+server { listen 8080 default_server; server_name _; return 444; }
+
+server {
+    listen 8080;
+    server_name relay.example.org;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/letsencrypt; default_type text/plain; }
+    location / { return 301 https://relay.example.org$request_uri; }
+}</pre>
+<pre># install -d -m 0755 /var/www/letsencrypt &amp;&amp; restorecon -R /var/www/letsencrypt
+# nginx -t &amp;&amp; systemctl reload nginx
+# certbot certonly --webroot -w /var/www/letsencrypt -d relay.example.org --register-unsafely-without-email --agree-tos
+#   (nebo s -m &lt;adresa&gt;; certifikát leží v /etc/letsencrypt/live/relay.example.org/, čte ho jen root)</pre>
+<p>Nginx běží pod účtem <code>nginx</code> a do <code>/etc/letsencrypt</code> nevidí, proto skript <code>/usr/local/sbin/nginx-cert-deploy</code> (0755, root) zkopíruje certifikát tam, kde ho přečte:</p>
+<pre>#!/bin/bash
+set -euo pipefail
+d=relay.example.org
+src=/etc/letsencrypt/live/$d
+dst=/etc/nginx/tls/$d
+install -d -o root -g nginx -m 0750 /etc/nginx/tls "$dst"
+changed=0
+for f in fullchain.pem privkey.pem; do
+    if ! cmp -s "$src/$f" "$dst/$f"; then
+        install -o root -g nginx -m 0640 "$src/$f" "$dst/$f.new"
+        mv -f "$dst/$f.new" "$dst/$f"
+        changed=1
+    fi
+done
+restorecon -R /etc/nginx/tls
+if [ "$changed" = 1 ] &amp;&amp; systemctl is-active -q nginx; then
+    systemctl reload nginx
+fi</pre>
+<pre># /etc/systemd/system/certbot-renew.service.d/local.conf:   [Service]  /  ExecStartPost=/usr/local/sbin/nginx-cert-deploy
+# systemctl daemon-reload &amp;&amp; /usr/local/sbin/nginx-cert-deploy &amp;&amp; systemctl enable --now certbot-renew.timer
+# certbot certificates; certbot renew --dry-run        # obnova zkoušená bez změny; port 80 musí zůstat dostupný
+# systemctl start certbot-renew.service                # obnova a nasazení ručně</pre>
+<p>Server s TLS (8443) a vložení relay patří do kap. 7. Obnova certifikátu se relay nedotkne; nginx se jen znovu načte.</p>
+
+<h3>1.10 Pošta: Postfix na localhostu a důvěra poštovního serveru</h3>
+<p>Relay posílá odkazy k registraci. Nemá vlastní přihlášení k SMTP: odesílá přes Postfix na <code>127.0.0.1:25</code>, ten vše bez doručování lokálně předá poštovnímu serveru domény. Z internetu je Postfix nedostupný (poslouchá jen na loopbacku) a poštovní server zůstává pro ostatní zavřený – žádný open relay.</p>
+<pre># postconf -e 'inet_interfaces = loopback-only' 'inet_protocols = ipv4' 'mynetworks = 127.0.0.0/8' \
+    'relayhost = example.org' 'smtp_tls_security_level = encrypt' \
+    'smtp_tls_CAfile = /etc/pki/tls/certs/ca-bundle.crt' 'smtp_tls_CApath = /etc/pki/tls/certs' \
+    'smtpd_relay_restrictions = permit_mynetworks, reject' 'canonical_maps = regexp:/etc/postfix/canonical.regexp'
+# cp -a /etc/postfix/main.cf /etc/postfix/main.cf.bak-$(date +%Y%m%d)     # před postconf -e
+# cat /etc/postfix/canonical.regexp           # adresy @relay.example.org nemají schránku: přepsat na hlavní doménu
+/^(.+)@relay\.example\.org$/  ${1}@example.org
+# postfix check &amp;&amp; systemctl enable --now postfix &amp;&amp; postconf -n | grep -E 'relayhost|inet_|mynetworks|canonical'</pre>
+<ul>
+<li><code>relayhost = example.org</code> bez hranatých závorek = hledá se MX domény (<code>mail.example.org</code>); šifrování je povinné (<code>encrypt</code>).</li>
+<li><b>Na poštovním serveru domény</b> přidat adresu serveru do <code>mynetworks</code> <b>jako jednotlivou adresu, ne síť</b>: <code>mynetworks = 127.0.0.1/32 [::1]/128 192.0.2.10/32</code>; <code>postfix check</code>, <code>systemctl reload postfix</code>. Má-li poštovní server fail2ban, přidat tutéž adresu do jeho <code>ignoreip</code> (jinak ji zablokuje po zkušebních dotazech) a případný ban zrušit (<code>fail2ban-client unban</code>). Změnu zálohujte (<code>main.cf.bak-…</code>).</li>
+<li><b>Zdrojová adresa musí být ta, kterou server důvěřuje.</b> Připojí-li se Postfix přes IPv6, poštovní server vidí jinou adresu a cizí příjemce odmítne (<code>454 Relay access denied</code>); proto IPv4 only (kap. 1.7). SPF domény adresu cílového serveru obsahovat nemusí: ven poštu odesílá poštovní server domény, cizí příjemce adresu relay serveru nevidí.</li>
+<li><b>Cesta z kontejnerů</b>: rootless podman s <code>pasta</code> nemá <code>host.containers.internal</code> namířené na loopback hostitele. Soubor <code>/etc/containers/containers.conf.d/10-host-loopback.conf</code>:
+<pre>[network]
+pasta_options = ["--map-host-loopback", "169.254.1.2"]</pre>
+Platí jen pro kontejnery běžného uživatele (rootless); kontejnery z <code>sudo podman</code> se na Postfix nedostanou. <b>Důsledek:</b> rootless kontejnery pak dosáhnou na všechny služby na <code>127.0.0.1</code> hostitele, nejen na Postfix (kontejner relay má <code>--cap-drop ALL</code> a čte jen své tajemství, ale s tím počítejte při přidání dalších služeb na loopback).</li>
+</ul>
+<p><b>Ověření</b>, než pošlete cokoli reálného (a nezkoušejte dotazy opakovaně – viz fail2ban výše):</p>
+<pre># echo test | mail -s test postmaster@example.org; sleep 5; mailq; tail -n 20 /var/log/maillog      # status=sent, fronta prázdná
+# openssl s_client -starttls smtp -connect mail.example.org:25 -crlf -quiet      # dále ručně:
+EHLO relay.example.org
+MAIL FROM:&lt;relay@example.org&gt;
+RCPT TO:&lt;nekdo@cizi-domena.example&gt;       # 250 = důvěra funguje; 454 Relay access denied = adresa není v mynetworks
+RSET
+QUIT</pre>
+<p>Zkouška z adresy, která v <code>mynetworks</code> není, musí cizího příjemce odmítnout (<code>454</code>) – tím ověříte, že poštovní server není otevřený.</p>
 </section>
 
 <section id="ucet">
-<h2><span class="n">3</span>Účet a adresáře</h2>
-<p>Instalační skript <code>relay/deploy/container-install-ap-relay.sh</code> je idempotentní, nic nespouští a nikam se nepřipojuje. Pustí se jako root z pracovní kopie repozitáře:</p>
-<pre># git clone https://github.com/alchy/apssh.git /usr/local/src/apssh     # kopie jen pro instalaci, vlastník root
+<h2><span class="n">2</span>Uzamčený účet <code>containers</code></h2>
+<p>Kontejnery nepatří pod <code>tech</code> (ten má práva roota). Běží pod účtem bez <code>sudo</code>, bez přihlašovacího shellu a mimo <code>AllowUsers</code> (přes SSH se nepřihlásí). Pod ním žije vše: konfigurace, tajemství, soket Redisu, data Redisu, logy a obrazy.</p>
+<pre># useradd -m -s /sbin/nologin -c 'Rootless kontejnery' containers
+# loginctl enable-linger containers            # uživatelská relace běží i bez přihlášení a po startu serveru
+# id containers; grep containers /etc/subuid /etc/subgid     # useradd přidělí rozsah subuid/subgid (zde 65536 čísel); bez nich rootless podman nejde
+# loginctl show-user containers -p Linger -p State          # Linger=yes
+# ls -ld /run/user/$(id -u containers)                      # existuje díky lingeru; je to XDG_RUNTIME_DIR (zde uid 1001)</pre>
+<h3>2.1 Adresáře, wrappery a jednotky (instalační skript)</h3>
+<p>Skript <code>relay/deploy/container-install-ap-relay.sh</code> je idempotentní, nic nespouští a nikam se nepřipojuje; existující soubory nepřepisuje. Na cílovém serveru stačí složka <code>relay/deploy/</code> z repozitáře (klon do <code>/usr/local/src/apssh</code> vlastněný rootem, nebo <code>scp</code> složky). Účet už existuje, proto mu předejte jméno a domov:</p>
+<pre># git clone https://github.com/alchy/apssh.git /usr/local/src/apssh
 # git -C /usr/local/src/apssh checkout &lt;nasazovaná větev nebo commit&gt;
-# /usr/local/src/apssh/relay/deploy/container-install-ap-relay.sh [--user JMENO] [--home CESTA]</pre>
-<p>Skript: vytvoří systémový účet <code>apssh-relay</code> (shell <code>nologin</code>, domov <code>/srv/apssh-relay</code>); v domovu založí <code>conf.d</code>, <code>secrets</code>, <code>ipc</code>, <code>redis-data</code>, <code>logs</code> (vše <code>0700</code>, vlastník účet služby); přidá rozsah subuid/subgid <code>300000-365535</code>, pokud tam účet není; zapne <code>loginctl enable-linger</code>; nainstaluje wrappery do <code>/usr/local/bin</code>; zapíše jednotky do <code>/etc/systemd/system</code> (UID <code>980</code> a domov z šablony nahradí skutečnými); zkopíruje ukázku <code>conf.d/10-relay.json</code> (<code>0600</code>) a <b>prázdné</b> soubory tajemství <code>secrets/ap-relay.env</code> a <code>secrets/ap-redis.env</code> (<code>0600</code>); nakonec <code>systemctl daemon-reload</code>. Existující soubory nepřepisuje.</p>
-<p>Druhá pracovní kopie patří účtu služby – staví se z ní obrazy a leží v ní <code>relay/dist/</code> s balíkem pro Windows:</p>
-<pre>$ as_svc git clone https://github.com/alchy/apssh.git $SVC_HOME/src/apssh
-$ as_svc git -C $SVC_HOME/src/apssh checkout &lt;stejná větev nebo commit jako výše&gt;</pre>
-<div class="warn">Obraz relay se staví z <b>pracovní kopie</b> <code>relay/</code> (kód relay se kopíruje z ní), kdežto programy ke stažení a knihovna se stahují z commitů připnutých v <code>Containerfile.ap-relay</code>. Pracovní kopie proto musí být na tom commitu, který chcete nasadit, a bez necommitnutých úprav.</div>
-</section>
+# /usr/local/src/apssh/relay/deploy/container-install-ap-relay.sh --user containers --home /home/containers</pre>
+<p>Skript: v domovu založí <code>conf.d</code>, <code>secrets</code>, <code>ipc</code>, <code>redis-data</code>, <code>logs</code> (vše <code>0700</code>, vlastník <code>containers</code>); přidá subuid/subgid <code>300000-365535</code> jen tehdy, když účet žádný rozsah nemá; zapne linger; nainstaluje wrappery <code>ap-relay-container</code> a <code>ap-redis-container</code> do <code>/usr/local/bin</code>; zapíše jednotky <code>ap-relay@.service</code> a <code>ap-redis.service</code> do <code>/etc/systemd/system</code> (UID <code>980</code>, jméno účtu a domov z šablony nahradí skutečnými – zde UID 1001, <code>User=containers</code>, <code>HOME=/home/containers</code>); zkopíruje ukázku <code>conf.d/10-relay.json</code> a <b>prázdné</b> soubory tajemství <code>secrets/ap-relay.env</code> a <code>secrets/ap-redis.env</code> (<code>0600</code>); nakonec <code>systemctl daemon-reload</code>. Kontrola: <code>grep -E '980|apssh-relay' /etc/systemd/system/ap-*.service</code> nesmí nic vypsat.</p>
+<div class="warn">Skript při neexistujícím účtu vytvoří <b>systémový</b> účet (<code>useradd --system</code>) – s odlišným UID a bez automaticky přiděleného rozsahu subuid. Na živém serveru byl účet založený ručně příkazem výše; že skript pak proběhl s <code>--user containers --home /home/containers</code>, vyplývá jen z toho, že živé jednotky a wrappery odpovídají jeho výstupu (kap. 13).</div>
 
-<section id="tajemstvi">
-<h2><span class="n">4</span>Tajemství a soubory prostředí</h2>
-<div class="scroll"><table>
-<tr><th>Proměnná</th><th>Soubor</th><th>Obsah, jak vzniká</th></tr>
-<tr><td><code>AP_RELAY_SERVICE_KEY</code></td><td><code>ap-relay.env</code></td><td>soukromý klíč služby X25519, base64 z 32 náhodných bajtů. <b>Po registraci prvních zařízení se nemění</b> (zařízení si ho pamatují).</td></tr>
-<tr><td><code>AP_RELAY_TOTP_KEY</code></td><td><code>ap-relay.env</code></td><td>klíč AES-256-GCM k tajemstvím TOTP v Redisu, base64 z 32 bajtů. <b>Nikdy se nemění</b> – bez něj nejdou tajemství přečíst.</td></tr>
-<tr><td><code>AP_RELAY_SMTP_PASSWORD</code></td><td><code>ap-relay.env</code></td><td>heslo k SMTP. <b>Smí zůstat prázdné</b>, dokud <code>smtp.username</code> není nastaveno (místní pošta bez přihlášení). S uživatelským jménem ho správce doplní editorem na serveru; prázdné by pak relay odmítl.</td></tr>
-<tr><td><code>AP_RELAY_PROXY_SECRET</code></td><td><code>ap-relay.env</code></td><td>hodnota hlavičky <code>X-Ap-Proxy</code>; stejnou musí poslat nginx (kap. 8). Base64 z 32 bajtů.</td></tr>
-<tr><td><code>AP_RELAY_REDIS_PASSWORD</code></td><td><code>ap-relay.env</code> <b>i</b> <code>ap-redis.env</code></td><td>heslo uživatele <code>ap-relay</code> v Redisu; <b>stejná hodnota ve dvou souborech</b>. Redis ji z prostředí zapíše do ACL v tmpfs; na disk ani do obrazu se nedostane.</td></tr>
-</table></div>
-<p>Generují se <b>přímo na serveru</b> (nikdy přes schránku, chat ani git), soubory mají právo <code>0600</code>, vlastník účet služby. Podle <code>relay/README.md</code>:</p>
-<pre>$ as_svc sh -c 'umask 077; cd "$HOME/secrets" &amp;&amp;
-  REDIS_PASSWORD=$(head -c 32 /dev/urandom | base64) &amp;&amp; {
-    echo "AP_RELAY_SERVICE_KEY=$(head -c 32 /dev/urandom | base64)"
-    echo "AP_RELAY_TOTP_KEY=$(head -c 32 /dev/urandom | base64)"
-    echo "AP_RELAY_SMTP_PASSWORD="
-    echo "AP_RELAY_PROXY_SECRET=$(head -c 32 /dev/urandom | base64)"
-    echo "AP_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD"
-  } &gt; ap-relay.env &amp;&amp;
-  echo "AP_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD" &gt; ap-redis.env &amp;&amp;
-  chmod 0600 ap-relay.env ap-redis.env'
-# heslo SMTP nechat prázdné bez smtp.username; jinak doplnit editorem, hodnotu nikam nekopírovat:
-# sudo -u apssh-relay -H vi /srv/apssh-relay/secrets/ap-relay.env</pre>
+<h3>2.2 Jak pracovat pod účtem <code>containers</code></h3>
 <ul>
-<li>Hodnoty jsou base64 (mohou obsahovat <code>+ / =</code>), v souboru <code>NAZEV=hodnota</code> bez uvozovek a mezer; <code>podman --env-file</code> dělí na prvním <code>=</code>.</li>
-<li>Do gitu patří jen <code>*.env.example</code> se jmény proměnných. Skutečné soubory leží jen v <code>$HOME/secrets/</code> (<code>0700</code>).</li>
-<li><b>Záloha tajemství</b> (klíč služby, klíč TOTP) mimo server, šifrovaně; bez klíče TOTP nejdou obnovit účty z Redisu.</li>
+<li><b>Funkce <code>as_svc</code> z kap. 0</b> = <code>sudo -n -u containers env HOME=/home/containers XDG_RUNTIME_DIR=/run/user/&lt;uid&gt; …</code>. Rootless podman potřebuje <code>HOME</code> (úložiště obrazů v <code>~/.local/share/containers</code>) a <code>XDG_RUNTIME_DIR</code> (runtime a soket relace); sám <code>sudo -u containers podman</code> je nenastaví, a proto selhává. Ověření: <code>as_svc podman info --format '{{.Host.Security.Rootless}}'</code> → <code>true</code>, <code>as_svc podman ps</code>.</li>
+<li><b>Nepoužívejte <code>machinectl shell containers@</code> pro skripty ani přenos obrazů.</b> Spojí vás s uživatelskou relací přes pseudoterminál a při příkazech spuštěných mimo interaktivní shell se výstup ztrácí nebo míchá (v praxi byl výstup spolknut). Příčinu jsem nerozebíral; spolehlivě funguje <code>sudo -u … env …</code> a proudy (<code>podman save</code>, <code>podman load</code>) jdou jen touto cestou.</li>
+<li>Interaktivní práce: <code>sudo -n -u containers env HOME=/home/containers XDG_RUNTIME_DIR=/run/user/1001 bash -l</code> (účet má <code>nologin</code>, ale shell zadaný v příkazu <code>sudo</code> spustí).</li>
+<li>Stav služeb účtu (uživatelských, ne systémových): <code>sudo systemctl --user -M containers@ status &lt;služba&gt;</code>. Naše jednotky jsou <b>systémové</b> (<code>User=containers</code>), ne uživatelské, a hlídá je <code>systemctl status ap-relay@1</code>.</li>
+<li>Smazání účtu včetně všech kontejnerů, obrazů a dat: <code>loginctl disable-linger containers</code>, <code>userdel -r containers</code>.</li>
 </ul>
-<h3>Soubor pro nginx s hlavičkou</h3>
-<pre># ( umask 077
-#   SECRET=$(sed -n 's/^AP_RELAY_PROXY_SECRET=//p' /srv/apssh-relay/secrets/ap-relay.env)
-#   printf 'set $ap_proxy_secret "%s";\n' "$SECRET" &gt; /etc/nginx/apssh-relay-secret.conf
-#   unset SECRET )
-# chown root:root /etc/nginx/apssh-relay-secret.conf; chmod 0600 /etc/nginx/apssh-relay-secret.conf</pre>
-<p>Soubor <code>/etc/nginx/apssh-relay-secret.conf</code> (jméno zůstalo ze starých dob, na něj odkazuje <code>nginx-ap-relay.conf</code>) smí číst jen root.</p>
 </section>
 
-<section id="obrazy">
-<h2><span class="n">5</span>Stavba obrazů</h2>
-<h3>5.1 Balík pro Windows (nejdřív, na Windows)</h3>
-<p>Obraz relay nabízí ke stažení program <code>apssh</code> a <code>apchat</code> pro Linux (přeloží ho sám) a pro Windows (převezme hotový balík z <code>relay/dist/</code>). Windows obraz přeložit neumí, proto se balík staví předem na stroji s Windows:</p>
+<section id="stavba">
+<h2><span class="n">3</span>Stavba obrazu (na stavebním stroji)</h2>
+<p>Stavba se dělá <b>mimo cílový server</b>: jádro protokolu (C++, mbedTLS, KCP, libssh) se v obrazu překládá z commitů připnutých v <code>deploy/Containerfile.ap-relay</code> a server s 1 CPU a ~1 GB RAM na to nestačí. Na stavebním stroji je rootless podman, <code>git</code>, a pracovní kopie repozitáře:</p>
+<pre>build$ git clone https://github.com/alchy/apssh.git ~/apssh &amp;&amp; cd ~/apssh
+build$ git checkout &lt;nasazovaná větev nebo commit&gt;      # kopie musí být na commitu k nasazení a bez necommitnutých úprav</pre>
+<div class="warn">Obraz se staví z <b>pracovní kopie</b> <code>relay/</code> (kód relay se kopíruje z ní), kdežto knihovna <code>ithaca-lib</code> a programy ke stažení se stahují z commitů připnutých v <code>Containerfile.ap-relay</code>. Pracovní kopie proto musí odpovídat tomu, co chcete nasadit.</div>
+
+<h3>3.1 Připnutí commitů</h3>
+<p>V <code>relay/deploy/Containerfile.ap-relay</code> jsou <code>ARG ITHACA_LIB_COMMIT=</code> a <code>ARG APPS_COMMIT=</code> (40 hex znaků, oba <b>pushnuté</b> do GitHubu). Commit s Containerfile nemůže obsahovat sám sebe, proto <code>APPS_COMMIT</code> ukazuje na dřívější commit; podmodul <code>deps/ithaca-lib</code> v <code>APPS_COMMIT</code> musí ukazovat právě na <code>ITHACA_LIB_COMMIT</code> (jinak stavba skončí chybou). Kontrola: <code>git ls-tree &lt;APPS_COMMIT&gt; deps/ithaca-lib</code>.</p>
+
+<h3>3.2 Balík pro Windows (na Windows) – ze stejných commitů</h3>
+<p>Obraz nabízí ke stažení programy <code>apssh</code> a <code>apchat</code> pro Linux (přeloží ho sám) a pro Windows (převezme hotový balík z <code>relay/dist/</code>; Windows obraz přeložit neumí). Balík se staví předem na stroji s Windows:</p>
 <ol>
-<li>Předpoklady: Windows PowerShell 5.1, Visual Studio s nástroji C++ (MSVC x64), a v <code>PATH</code> <code>git</code>, <code>cmake</code>, <code>ninja</code>, <code>tar</code>.</li>
-<li>V Containerfile (<code>relay\deploy\Containerfile.ap-relay</code>) musí být <code>ARG ITHACA_LIB_COMMIT=</code> a <code>ARG APPS_COMMIT=</code> nastaveny na <b>pushnuté</b> commity (40 hex znaků; commit s Containerfile nemůže obsahovat sám sebe, proto <code>APPS_COMMIT</code> ukazuje na dřívější commit). Podmodul <code>deps/ithaca-lib</code> v <code>APPS_COMMIT</code> musí ukazovat právě na <code>ITHACA_LIB_COMMIT</code>.</li>
+<li>Předpoklady: Windows PowerShell 5.1, Visual Studio s nástroji C++ (MSVC x64), v <code>PATH</code> <code>git</code>, <code>cmake</code>, <code>ninja</code>, <code>tar</code>.</li>
 <li>Spustit: <pre>powershell.exe -File relay\deploy\build-windows-client.ps1</pre>
-Skript zdroje stáhne z těch commitů do <code>%TEMP%\apssh-client-build\&lt;lib7&gt;-&lt;apps7&gt;</code> (ne z pracovní kopie), přeloží oba programy se statickým CRT, přes <code>dumpbin</code> ověří, že nezávisí na runtime VC++ ani na cizích DLL, pustí <code>status</code> s prázdným profilem a vypíše SHA-256 balíku.</li>
-<li>Výsledek v <code>relay\dist\</code>: <code>apssh-&lt;verze&gt;-&lt;lib7&gt;-windows-x86_64.zip</code> a <code>apssh-windows-x86_64.json</code> (commity, SHA-256, velikost). <b>SHA-256 si poznamenejte</b> (kap. 11). Složka <code>dist/</code> není v gitu.</li>
-<li>Obě položky přenést na server do <code>relay/dist/</code> pracovní kopie účtu služby, např. <pre>scp relay\dist\apssh-*-windows-x86_64.zip relay\dist\apssh-windows-x86_64.json &lt;uživatel&gt;@relay.example.org:/tmp/
-# as_svc sh -c 'mkdir -p "$HOME/src/apssh/relay/dist" &amp;&amp; cp /tmp/apssh-*-windows-x86_64.zip /tmp/apssh-windows-x86_64.json "$HOME/src/apssh/relay/dist/"'
-# rm /tmp/apssh-*-windows-x86_64.zip /tmp/apssh-windows-x86_64.json</pre></li>
+Skript zdroje stáhne z commitů připnutých v Containerfile (ne z pracovní kopie) do <code>%TEMP%\apssh-client-build\&lt;lib7&gt;-&lt;apps7&gt;</code>, přeloží oba programy se statickým CRT, přes <code>dumpbin</code> ověří, že nezávisí na runtime VC++ ani na cizích DLL, pustí <code>status</code> s prázdným profilem a vypíše SHA-256 balíku.</li>
+<li>Výsledek v <code>relay\dist\</code>: <code>apssh-&lt;verze&gt;-&lt;lib7&gt;-windows-x86_64.zip</code> a <code>apssh-windows-x86_64.json</code> (commity, SHA-256, velikost). <b>SHA-256 si poznamenejte</b> (kap. 9). Složka <code>dist/</code> není v gitu.</li>
+<li>Obě položky přenést na <b>stavební stroj</b> do <code>relay/dist/</code> pracovní kopie (<code>scp relay\dist\apssh-*-windows-x86_64.* build:~/apssh/relay/dist/</code>).</li>
 </ol>
-<div class="warn"><b>Proč se připnutí musí shodovat.</b> Balík pro Windows a programy pro Linux musí vzniknout z týchž zdrojů, jinak by stránka nabízela dvě různé verze pod jednou. Stavba obrazu proto přečte <code>library_commit</code> a <code>apps_commit</code> z JSON v <code>dist/</code> a při <b>jakékoli neshodě s <code>ITHACA_LIB_COMMIT</code> / <code>APPS_COMMIT</code>, neshodě SHA-256 nebo chybějícím souboru stavbu ukončí chybou</b> (<code>dist/apssh-windows-x86_64.json: sestaveno z commitu knihovny …</code>). Při změně připnutí je tedy nutné balík pro Windows postavit znovu. Staré soubory z dřívějšího připnutí (např. bez pole <code>apps_commit</code>) stavbu zastaví; nahraďte je nebo odstraňte. Chybí-li <code>dist/</code> úplně, stavba prosté upozorní a stránka nabídne jen Linux.</div>
-<h3>5.2 Obrazy na serveru (pod účtem služby)</h3>
-<pre>$ as_svc $SVC_HOME/src/apssh/relay/deploy/container-build-ap-redis.sh
-$ as_svc $SVC_HOME/src/apssh/relay/deploy/container-build-ap-relay.sh     # první stavba trvá několik minut (překládá se jádro)
-$ as_svc podman image prune -f         # po KAŽDÉ stavbě relay: mezistupeň (~650 MB) už není potřeba
-$ as_svc podman images                 # očekáváno: localhost/ap-relay:latest (~177 MB), localhost/ap-redis:latest</pre>
+<div class="warn"><b>Proč se připnutí musí shodovat.</b> Balík pro Windows a programy pro Linux musí vzniknout z týchž zdrojů, jinak by stránka nabízela dvě různé verze pod jednou. Stavba přečte <code>library_commit</code> a <code>apps_commit</code> z JSON v <code>dist/</code> a při <b>jakékoli neshodě s <code>ITHACA_LIB_COMMIT</code> / <code>APPS_COMMIT</code>, neshodě SHA-256 nebo chybějícím souboru ji ukončí chybou</b> (<code>dist/apssh-windows-x86_64.json: sestaveno z commitu knihovny …</code>). Při změně připnutí je nutné balík pro Windows postavit znovu; staré soubory (např. bez pole <code>apps_commit</code>) stavbu zastaví – nahraďte je nebo odstraňte. Chybí-li <code>dist/</code> úplně, stavba jen upozorní a stránka nabídne jen Linux.</div>
+
+<h3>3.3 Stavba</h3>
+<pre>build$ relay/deploy/container-build-ap-redis.sh
+build$ relay/deploy/container-build-ap-relay.sh      # první stavba trvá několik minut (překládá se jádro)
+build$ podman image prune -f                           # po KAŽDÉ stavbě relay: mezistupeň (~650 MB) už není potřeba
+build$ podman images --format '{{.ID}} {{.Repository}}:{{.Tag}}'    # poznamenat ID: ap-relay (~177 MB), ap-redis</pre>
 <ul>
-<li>Skripty stavějí z kořene <code>relay/</code> s <code>--format docker</code> (v OCI formátu by podman zahodil <code>HEALTHCHECK</code>). Volitelný argument je tag obrazu.</li>
+<li>Skripty stavějí z kořene <code>relay/</code> s <code>--format docker</code> (v OCI formátu by podman zahodil <code>HEALTHCHECK</code>); volitelný argument je tag obrazu.</li>
 <li>Základní obrazy jsou připnuté digestem, knihovna a aplikace commitem, závislosti Pythonu ze zamčeného seznamu s kontrolními součty. Balíčky apt ve stage 1 připnuté nejsou (do obrazu nejdou, ale ovlivňují, co se přeloží).</li>
-<li>Stavba sama vypíše soubory ke stažení a jejich SHA-256 (příkaz <code>python downloads.py package</code>) a ověří, že program <code>apssh</code> potřebuje ze systému jen glibc a <code>libpam.so.0</code> a že umí <code>exec</code>; porovnejte SHA-256 balíku pro Windows s hodnotou z kap. 5.1.</li>
-<li>Obraz se nestahuje z registru – žádný registr nepoužíváme, obraz není podepsaný.</li>
+<li>Stavba vypíše soubory ke stažení a jejich SHA-256 a ověří, že <code>apssh</code> potřebuje ze systému jen glibc a <code>libpam.so.0</code> a umí <code>exec</code>; <b>porovnejte SHA-256 balíku pro Windows s hodnotou z 3.2</b>.</li>
+<li>Žádný registr se nepoužívá, obraz není podepsaný.</li>
 </ul>
 </section>
 
-<section id="jednotky">
-<h2><span class="n">6</span>Jednotky systemd a start</h2>
-<p>Wrappery spouštějí kontejnery s <code>--rm</code> a jednotky je drží při životě; <b>bez jednotek po restartu stroje nic nenaběhne.</b> Instalační skript jednotky už zapsal (kap. 3). Po úpravě <code>conf.d</code> a tajemství (kap. 4, 7):</p>
-<pre># systemctl daemon-reload
-# systemctl enable --now ap-redis ap-relay@1
-# systemctl status ap-redis ap-relay@1 --no-pager
-$ as_svc podman ps                      # oba kontejnery do ~30 s „healthy“; start relay s novým obrazem trvá až ~40 s
-# journalctl -u ap-relay@1 -u ap-redis -n 50 --no-pager
-$ tail -n 30 /srv/apssh-relay/logs/ap-relay-1.log        # log kontejneru (k8s-file, rotace 10 MB)</pre>
+<section id="prenos">
+<h2><span class="n">4</span>Přenos obrazu na server</h2>
+<p><b>Každý obraz zvlášť.</b> Archiv <code>podman save</code> se dvěma obrazy se po načtení choval tak, že oba názvy dostaly stejné ID (jeden obraz pod dvěma jmény). Proto dva archivy:</p>
+<pre>build$ podman save localhost/ap-redis:latest | gzip &gt; ap-redis.tar.gz
+build$ podman save localhost/ap-relay:latest | gzip &gt; ap-relay.tar.gz
+build$ scp ap-redis.tar.gz ap-relay.tar.gz tech@relay.example.org:/tmp/
+# na serveru, každý archiv zvlášť, jako účet containers:
+tech$ zcat /tmp/ap-redis.tar.gz | sudo -n -u containers env HOME=/home/containers XDG_RUNTIME_DIR=/run/user/1001 podman load
+tech$ zcat /tmp/ap-relay.tar.gz | sudo -n -u containers env HOME=/home/containers XDG_RUNTIME_DIR=/run/user/1001 podman load
+tech$ as_svc podman images --format '{{.ID}} {{.Repository}}:{{.Tag}}'      # ID se musí shodovat se stavebním strojem
+tech$ rm /tmp/ap-redis.tar.gz /tmp/ap-relay.tar.gz</pre>
 <ul>
-<li><code>ap-relay@.service</code>: <code>Requires=ap-redis.service</code>, <code>Requires=user@&lt;uid&gt;.service</code>, <code>Restart=on-failure</code> po 5 s, <code>ExecStopPost=podman rm -f ap-relay-%i</code>. <code>NoNewPrivileges</code> v jednotce <b>být nesmí</b> (rootless podman potřebuje <code>newuidmap</code>); ochrana je uvnitř kontejneru: <code>--cap-drop ALL</code>, <code>no-new-privileges</code>, <code>--read-only</code>, uživatel uid 1000.</li>
-<li>Číslo za <code>@</code> je uzel a musí odpovídat klíči <code>node</code> v <code>conf.d</code> (dnes jediný uzel <code>1</code>; nginx ho mapuje v <code>map $ap_leg_node</code>).</li>
-<li>Přepsání parametrů wrapperu (nikdy tajemství): soubory <code>/etc/sysconfig/apssh-relay-1</code> a <code>/etc/sysconfig/apssh-redis</code> (jména zůstala ze starých dob; <code>EnvironmentFile=-</code>, tj. chybějící soubor nevadí), např. <code>AP_RELAY_IMAGE=localhost/ap-relay:prev</code>, <code>AP_RELAY_BIND</code>, <code>AP_RELAY_PORT</code>, <code>AP_RELAY_CONSOLE_PORT</code>, <code>AP_RELAY_STUN_PUBLISH</code> (prázdné = STUN nezveřejnit). Platí pořadí výchozí hodnota → proměnná → přepínač.</li>
-<li>Ruční spuštění bez systemd (jen dočasně, do restartu stroje): <code>as_svc ap-redis-container</code> a <code>as_svc ap-relay-container --node 1</code>; zastavení <code>podman stop ap-relay-1 ap-redis</code>.</li>
+<li><b>Porovnejte ID obrazů na obou stranách</b> (<code>podman images</code>): relay a Redis mají mít <b>různá</b> ID, shodná s hodnotami ze stavebního stroje. Shodné ID u obou jmen = špatně načtený archiv, načtěte znovu po jednom.</li>
+<li><b>Do proudu nic nemíchat.</b> Do <code>podman save | gzip</code> ani do <code>zcat | podman load</code> nevkládejte diagnostický výstup (<code>echo</code>, <code>-v</code>, <code>tee</code> na terminál): na standardním výstupu smí být jen archiv, jinak se poškodí. Diagnostiku pouštějte zvlášť.</li>
+<li>V archivech jsou jen veřejné vrstvy bez tajemství (konfigurace a tajemství se do obrazu nikdy nedostanou), po načtení je lze smazat.</li>
+<li>Proud jde i bez mezisouboru: <code>podman save … | gzip | ssh tech@relay.example.org 'zcat | sudo -n -u containers env HOME=… XDG_RUNTIME_DIR=… podman load'</code> – ale s mezisouborem lze ověřit velikost i <code>sha256sum</code> na obou stranách.</li>
 </ul>
+</section>
+
+<section id="prvnistart">
+<h2><span class="n">5</span>První start: jednou ruční spuštění každého obrazu</h2>
+<div class="warn"><b>První spuštění nového obrazu pod jednotkou s <code>RestrictSUIDSGID=yes</code> selže</b>: <code>creating an ID-mapped copy of layer … chmod home/ap: operation not permitted</code>. Rootless podman při prvním použití obrazu s mapováním <code>--userns keep-id</code> vytváří kopii vrstev s jinými UID a to bez práva měnit SUID/SGID bity v omezené jednotce nejde. Kopie se vytvoří jen jednou na obraz. (Vysvětlení je můj výklad chybové hlášky; ověřené je chování: po ručním spuštění jednotka nastartuje.)</div>
+<p><b>Řešení:</b> obraz jednou spustit ručně jako <code>containers</code> (mimo jednotku) – vznikne kopie vrstvy; potom jednotka nastartuje. <b>Platí pro každý nový obraz</b> (relay i Redis, po každém <code>podman load</code> nového ID):</p>
+<pre>$ as_svc podman run --rm --userns keep-id:uid=1000,gid=1000 --entrypoint /bin/true localhost/ap-relay:latest
+$ as_svc podman run --rm --userns keep-id:uid=1000,gid=1000 --entrypoint /bin/true localhost/ap-redis:latest
+# oba příkazy skončí bez výstupu a s kódem 0 (echo $?); trvají déle než obvykle</pre>
+<p>Parametr <code>--userns keep-id:uid=1000,gid=1000</code> je stejný jako ve wrapperech; s jiným mapováním by se vytvořila kopie jiná a jednotka by znovu selhala. Pořadí: nejdřív tento krok, pak start jednotek (kap. 8).</p>
 </section>
 
 <section id="conf">
-<h2><span class="n">7</span>Konfigurace <code>conf.d</code></h2>
-<p>Složka <code>/srv/apssh-relay/conf.d/*.json</code> (v kontejneru <code>/etc/ap-relay/conf.d</code>, jen pro čtení). Soubory se čtou podle jména a slučují; <b>konfigurace je plochá</b> (klíče s tečkou, žádné vnořené objekty; seznam jen z textů), <b>klíč smí být jen v jednom souboru</b> (stejný klíč s jinou hodnotou = konflikt), <b>neznámý klíč nebo špatný typ zastaví start</b>. JSON nemá komentáře. Výchozí soubor je ukázka <code>relay/deploy/conf.d/10-relay.json</code>:</p>
+<h2><span class="n">6</span>Konfigurace relay: <code>conf.d</code>, tajemství, pošta</h2>
+<p>Vše pod účtem <code>containers</code> v <code>/home/containers</code> (kap. 2.1). Soubory se tvoří <b>na serveru</b>; do repozitáře ani do tohoto listu nepatří žádná skutečná hodnota.</p>
+
+<h3>6.1 <code>conf.d/10-relay.json</code></h3>
+<p>Složka <code>/home/containers/conf.d/*.json</code> (v kontejneru <code>/etc/ap-relay/conf.d</code>, jen pro čtení). Soubory se čtou podle jména a slučují; <b>konfigurace je plochá</b> (klíče s tečkou, žádné vnořené objekty; seznam jen z textů), <b>klíč smí být jen v jednom souboru</b> (stejný klíč s jinou hodnotou = konflikt), <b>neznámý klíč nebo špatný typ zastaví start</b>. JSON nemá komentáře. Soubor <code>0600</code>, vlastník <code>containers</code>. Skutečné nasazení se dvěma realmy a místním Postfixem:</p>
 <pre>{
   "node": "1",
   "public_host": "relay.example.org",
@@ -226,10 +426,11 @@ $ tail -n 30 /srv/apssh-relay/logs/ap-relay-1.log        # log kontejneru (k8s-f
   "console.listen": "0.0.0.0:23100",
   "console.secure_cookie": false,
   "redis.socket": "/ipc/redis.sock",
-  "smtp.host": "smtp.example.org",
-  "smtp.port": 587,
-  "smtp.username": "relay@example.org",
-  "smtp.sender": "ap relay &lt;relay@example.org&gt;",
+  "smtp.host": "host.containers.internal",
+  "smtp.port": 25,
+  "smtp.username": "",
+  "smtp.starttls": false,
+  "smtp.sender": "ap relay &lt;ap@example.org&gt;",
   "admin.realm": "apssh",
   "realm.apssh.slots_total": 256,
   "realm.apssh.locked": false,
@@ -237,7 +438,16 @@ $ tail -n 30 /srv/apssh-relay/logs/ap-relay-1.log        # log kontejneru (k8s-f
   "realm.apchat.locked": false,
   "realm.apchat.client_role_applications": ["chat"]
 }</pre>
-<p>Uvnitř kontejneru je <code>0.0.0.0</code> správně – ven vedou jen porty publikované wrapperem na <code>127.0.0.1</code>.</p>
+<ul>
+<li><b>Dva realmy</b>: každá aplikace má vlastní realm a vlastní účty – <code>apssh</code> pro program <code>apssh</code>, <code>apchat</code> pro <code>apchat</code> (256 míst každý). Realmy jsou oddělené: stejný e-mail v obou je dvojice různých účtů a jejich zařízení se navzájem nevidí. Výchozí realm předává aplikace sama, <code>--realm</code> ho přebíjí.</li>
+<li><code>admin.realm</code> <b>musí být jeden z realmů</b> (musí mít <code>realm.&lt;jméno&gt;.*</code>), jinak start skončí „admin.realm … není mezi realmy“.</li>
+<li><code>realm.apchat.client_role_applications: ["chat"]</code> jen v realmu <code>apchat</code>: aplikace, jejichž relace smí mířit na zařízení s rolí <code>client</code>. V <code>apssh</code> seznam není. Globální klíč <code>connect.client_role_applications</code> (platí jen pro realmy bez vlastního seznamu) ukázka nepoužívá.</li>
+<li><b><code>public_host</code></b> musí souhlasit s <code>server_name</code> v nginx a s certifikátem; dosazuje se do příkazů na stránce ke stažení i do odkazů v e-mailech.</li>
+<li><b>SMTP bez uživatele a hesla</b>: <code>smtp.host = host.containers.internal</code> (kap. 1.10, místní Postfix), port 25, <code>smtp.username</code> prázdné, <code>smtp.starttls = false</code> (spojení nevychází z kontejneru ven, jen na loopback hostitele; šifrování k poštovnímu serveru řeší Postfix). Odesílatel <code>smtp.sender</code> musí být adresa, kterou poštovní server domény přijme (Postfix přepíše <code>@relay.example.org</code> na <code>@example.org</code>). S vnějším SMTP (<code>smtp.example.org:587</code>) místo toho <code>smtp.username</code> a heslo v <code>AP_RELAY_SMTP_PASSWORD</code>.</li>
+<li>Uvnitř kontejneru je <code>0.0.0.0</code> správně – ven vedou jen porty publikované wrapperem na <code>127.0.0.1</code>.</li>
+<li><b>Po změně <code>conf.d</code> restart</b> <code>systemctl restart ap-relay@1</code>; po změně počtu realmů se zařízení v nově vzniklých nebo přejmenovaných realmech musí <b>registrovat znovu</b> (účty a profily ze starého realmu neplatí).</li>
+</ul>
+<h3>Přehled klíčů</h3>
 <div class="scroll"><table>
 <tr><th>Klíč</th><th>Výchozí</th><th>Význam</th></tr>
 <tr><td><code>node</code></td><td><code>1</code></td><td>jméno uzlu <code>[a-z0-9]{1,16}</code>; shoduje se s číslem za <code>@</code> a s <code>map</code> v nginx</td></tr>
@@ -245,7 +455,7 @@ $ tail -n 30 /srv/apssh-relay/logs/ap-relay-1.log        # log kontejneru (k8s-f
 <tr><td><code>listen</code>, <code>console.listen</code></td><td><code>0.0.0.0:23101</code>, <code>0.0.0.0:23100</code></td><td>porty uvnitř kontejneru (relay; konzole správce). Neměnit bez změny wrapperu (<code>--publish …:23101</code>, <code>…:23100</code>).</td></tr>
 <tr><td><code>console.secure_cookie</code></td><td><code>false</code></td><td>konzole jde jen přes SSH tunel na <code>http://127.0.0.1:23100</code>, bez TLS; <code>true</code> by cookie přes <code>http</code> neposlalo a přihlášení by nefungovalo</td></tr>
 <tr><td><code>console.session_minutes</code></td><td><code>60</code></td><td>platnost přihlášení do konzole</td></tr>
-<tr><td><code>stun.listen</code></td><td><code>0.0.0.0:3478</code></td><td>adresa UDP, na které relay odpovídá na dotaz STUN (RFC 8489, jen Binding); <code>""</code> = vypnuto. Ven vede jen tehdy, když ho wrapper zveřejní (kap. 9).</td></tr>
+<tr><td><code>stun.listen</code></td><td><code>0.0.0.0:3478</code></td><td>adresa UDP, na které relay odpovídá na dotaz STUN (RFC 8489, jen Binding); <code>""</code> = vypnuto. Ven vede jen tehdy, když ho wrapper zveřejní (kap. 1.3).</td></tr>
 <tr><td><code>minimum_client_version</code></td><td>(hlavní.vedlejší.0 relay)</td><td>nejnižší verze klienta, kterou <code>/ap/v1/compat</code> prohlásí za slučitelnou; tvar <code>1.2.3</code></td></tr>
 <tr><td><code>redis.socket</code> / <code>redis.url</code> / <code>redis.username</code></td><td><code>/ipc/redis.sock</code> / prázdné / <code>ap-relay</code></td><td>jak se relay připojí k Redisu; uživatel musí odpovídat ACL v <code>redis-entrypoint.sh</code></td></tr>
 <tr><td><code>smtp.host</code>, <code>smtp.port</code>, <code>smtp.starttls</code>, <code>smtp.username</code>, <code>smtp.sender</code>, <code>smtp.timeout_seconds</code></td><td>prázdné, <code>587</code>, <code>true</code>, prázdné, prázdné, <code>20</code></td><td>odesílání pošty (odkaz k registraci, upozornění na nové zařízení); heslo je jen v <code>AP_RELAY_SMTP_PASSWORD</code></td></tr>
@@ -266,163 +476,206 @@ $ tail -n 30 /srv/apssh-relay/logs/ap-relay-1.log        # log kontejneru (k8s-f
 <tr><td>STUN</td><td>30 odpovědí za 10 s na adresu</td><td>mlčí</td></tr>
 <tr><td>spárování datové nohy</td><td>do 30 s, do té doby nejvýš 4 KiB</td><td>spojení se zavře</td></tr>
 </table></div>
-<p>Adresa je z <code>X-Real-IP</code>, u IPv6 po síti /64. K tomu přistupují limity nginx (kap. 8).</p>
+<p>Adresa je z <code>X-Real-IP</code>, u IPv6 po síti /64. K tomu přistupují limity nginx (kap. 7).</p>
+
+
+<h3>6.2 Tajemství</h3>
+<div class="scroll"><table>
+<tr><th>Proměnná</th><th>Soubor</th><th>Obsah, jak vzniká</th></tr>
+<tr><td><code>AP_RELAY_SERVICE_KEY</code></td><td><code>ap-relay.env</code></td><td>soukromý klíč služby X25519, base64 z 32 náhodných bajtů. <b>Po registraci prvních zařízení se nemění</b> (zařízení si ho pamatují).</td></tr>
+<tr><td><code>AP_RELAY_TOTP_KEY</code></td><td><code>ap-relay.env</code></td><td>klíč AES-256-GCM k tajemstvím TOTP v Redisu, base64 z 32 bajtů. <b>Nikdy se nemění</b> – bez něj nejdou tajemství přečíst.</td></tr>
+<tr><td><code>AP_RELAY_SMTP_PASSWORD</code></td><td><code>ap-relay.env</code></td><td>heslo k SMTP. <b>Prázdné</b>, dokud <code>smtp.username</code> není nastaveno (místní Postfix bez přihlášení); s uživatelským jménem ho správce doplní editorem na serveru.</td></tr>
+<tr><td><code>AP_RELAY_PROXY_SECRET</code></td><td><code>ap-relay.env</code></td><td>hodnota hlavičky <code>X-Ap-Proxy</code>; stejnou musí poslat nginx (kap. 7). Base64 z 32 bajtů.</td></tr>
+<tr><td><code>AP_RELAY_REDIS_PASSWORD</code></td><td><code>ap-relay.env</code> <b>i</b> <code>ap-redis.env</code></td><td>heslo uživatele <code>ap-relay</code> v Redisu; <b>stejná hodnota ve dvou souborech</b>. Redis ji z prostředí zapíše do ACL v tmpfs; na disk ani do obrazu se nedostane.</td></tr>
+</table></div>
+<p>Generují se <b>přímo na serveru</b> (nikdy přes schránku, chat ani git), soubory mají právo <code>0600</code>, vlastník <code>containers</code>. Hodnoty se nevypisují – ani do terminálu, ani do logu:</p>
+<pre>$ as_svc sh -c 'umask 077; cd "$HOME/secrets" &amp;&amp;
+  REDIS_PASSWORD=$(head -c 32 /dev/urandom | base64) &amp;&amp; {
+    echo "AP_RELAY_SERVICE_KEY=$(head -c 32 /dev/urandom | base64)"
+    echo "AP_RELAY_TOTP_KEY=$(head -c 32 /dev/urandom | base64)"
+    echo "AP_RELAY_SMTP_PASSWORD="
+    echo "AP_RELAY_PROXY_SECRET=$(head -c 32 /dev/urandom | base64)"
+    echo "AP_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD"
+  } &gt; ap-relay.env &amp;&amp;
+  echo "AP_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD" &gt; ap-redis.env &amp;&amp;
+  chmod 0600 ap-relay.env ap-redis.env'
+# kontrola bez výpisu hodnot (jména proměnných a práva):
+$ as_svc sh -c 'cd "$HOME/secrets" &amp;&amp; ls -l . &amp;&amp; grep -o "^[A-Z_]*=" ap-relay.env ap-redis.env'</pre>
+<ul>
+<li>Hodnoty jsou base64 (mohou obsahovat <code>+ / =</code>), v souboru <code>NAZEV=hodnota</code> bez uvozovek a mezer; <code>podman --env-file</code> dělí na prvním <code>=</code>. Prázdná hodnota se bere jako chybějící (kromě SMTP hesla).</li>
+<li>Do gitu patří jen <code>*.env.example</code> se jmény proměnných. Skutečné soubory leží jen v <code>/home/containers/secrets/</code> (<code>0700</code>).</li>
+<li><b>Záloha tajemství</b> (klíč služby, klíč TOTP) mimo server, šifrovaně; bez klíče TOTP nejdou obnovit účty z Redisu.</li>
+</ul>
 </section>
 
 <section id="nginx">
-<h2><span class="n">8</span>nginx</h2>
-<p>Kompletní ukázka je <code>relay/deploy/nginx-ap-relay.conf</code>. Na serveru ji uložte jako <code>/etc/nginx/conf.d/ap-relay.conf</code> (soubory z <code>conf.d/*.conf</code> se vkládají do <code>http { }</code>, kam patří <code>limit_req_zone</code> a <code>map</code>; <code>server { }</code> je ukázka pro jeden uzel). Upravte jen <code>server_name</code> a cesty k certifikátu. Přesná kopie souboru z repozitáře:</p>
-<pre># @component relay_deploy
-# @purpose Ukazka nginx pred relay: TLS, tajna hlavicka X-Ap-Proxy v kazde location, X-Real-IP, WebSocket, limity.
-# @depends -
-#
-# Do http { } patri limit_req_zone a map nize; server { } je ukazka pro jeden uzel.
-# Hodnotu X-Ap-Proxy (AP_RELAY_PROXY_SECRET) drzte mimo tento soubor:
-#     include /etc/nginx/apssh-relay-secret.conf;   # obsahuje: set $ap_proxy_secret "...";
-# a soubor ma prava 0600 (root). Relay bez platne hlavicky odpovi 403.
-
+<h2><span class="n">7</span>nginx: zóny, umístění a tajná hlavička</h2>
+<p>Základ (nepřivilegovaný nginx, certifikát, port 8080) je v kap. 1.8 a 1.9. Konfigurace relay jsou <b>tři soubory</b> místo jednoho celku z repozitáře (<code>relay/deploy/nginx-ap-relay.conf</code> je úplná ukázka pro nginx s rootem na 443 a cesty k certifikátu z <code>/etc/letsencrypt</code>; zde se dělí podle toho, co patří do <code>http { }</code>, co do serveru a co je tajné):</p>
+<div class="scroll"><table>
+<tr><th>Soubor</th><th>Práva</th><th>Obsah</th></tr>
+<tr><td><code>/etc/nginx/conf.d/ap-relay-zones.conf</code></td><td>0644 root</td><td><code>limit_req_zone</code> a <code>map $ap_leg_node</code> – patří do <code>http { }</code> (přes <code>include conf.d/*.conf</code>)</td></tr>
+<tr><td><code>/etc/nginx/ap-relay-locations.conf</code></td><td>0644 root</td><td>vložení tajemství, limity těla, všechny <code>location</code> relay – vkládá se do serveru 8443</td></tr>
+<tr><td><code>/etc/nginx/ap-relay-secret.conf</code></td><td><b>0640 root:nginx</b></td><td><code>set $ap_proxy_secret "…";</code> – hodnota <code>AP_RELAY_PROXY_SECRET</code></td></tr>
+</table></div>
+<div class="warn"><b>Soubor s tajemstvím musí číst uživatel <code>nginx</code></b>, protože pod ním běží i hlavní proces (kap. 1.8). Právo <code>0600 root</code> by vedlo k chybě při <code>nginx -t</code> („Permission denied“). Proto <code>0640 root:nginx</code>: čte root a skupina <code>nginx</code>, nikdo jiný. Starý návod (a komentář v <code>nginx-ap-relay.conf</code>) uvádí <code>0600</code> a jméno <code>apssh-relay-secret.conf</code> – to platí jen pro nginx s rootovským hlavním procesem.</div>
+<h3>7.1 Soubor s tajemstvím</h3>
+<pre># ( umask 027
+#   SECRET=$(sed -n 's/^AP_RELAY_PROXY_SECRET=//p' /home/containers/secrets/ap-relay.env)
+#   printf 'set $ap_proxy_secret "%s";\n' "$SECRET" &gt; /etc/nginx/ap-relay-secret.conf
+#   unset SECRET )
+# chown root:nginx /etc/nginx/ap-relay-secret.conf; chmod 0640 /etc/nginx/ap-relay-secret.conf; restorecon /etc/nginx/ap-relay-secret.conf
+# ls -l /etc/nginx/ap-relay-secret.conf        # -rw-r----- root nginx</pre>
+<p>Hodnotu nikam nevypisujte a nekopírujte; po každé změně <code>AP_RELAY_PROXY_SECRET</code> soubor znovu vytvořte a restartujte relay i nginx.</p>
+<h3>7.2 Zóny a mapa uzlů</h3>
+<pre># /etc/nginx/conf.d/ap-relay-zones.conf
 limit_req_zone $binary_remote_addr zone=ap_public:10m rate=2r/s;
 limit_req_zone $binary_remote_addr zone=ap_registration:10m rate=10r/m;
 
-# Datova noha: uzel z cesty -&gt; upstream (MVP: jediny uzel 1).
+# Datová noha: uzel z cesty -&gt; upstream (jediný uzel 1).
 map $ap_leg_node $ap_leg_upstream {
     default "";
     1       127.0.0.1:23101;
+}</pre>
+<div class="warn"><b>Prázdný soubor se zónami</b> (zapomenutý <code>include</code>, soubor bez obsahu po neúspěšném kopírování) znamená, že <code>nginx -t</code> nezná zóny <code>limit_req</code> ani proměnnou <code>$ap_leg_upstream</code> (přesné znění hlášky neověřeno). Po vytvoření zkontrolujte <code>wc -c</code>.</div>
+<h3>7.3 Server 8443 s vložením relay</h3>
+<p>Do <code>/etc/nginx/conf.d/relay.example.org.conf</code> (vedle bloku 8080 z kap. 1.9) přidat:</p>
+<pre>server {
+    listen 8443 ssl default_server;
+    server_name _;
+    ssl_reject_handshake on;          # neznámá jména a přístup přes IP: bez certifikátu
 }
 
 server {
-    listen 443 ssl;
-    http2 off;                       # WebSocket pres HTTP/1.1
+    listen 8443 ssl;
+    http2 off;                        # WebSocket přes HTTP/1.1
     server_name relay.example.org;
 
-    ssl_certificate     /etc/letsencrypt/live/relay.example.org/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/relay.example.org/privkey.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_certificate     /etc/nginx/tls/relay.example.org/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/relay.example.org/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_session_cache   shared:SSL:1m;
+    ssl_session_timeout 10m;
 
-    include /etc/nginx/apssh-relay-secret.conf;
-
-    client_max_body_size 64k;
-    proxy_http_version 1.1;
-
-    # Hlavicky se nastavuji v KAZDE location: proxy_set_header z vyssi urovne
-    # se nededi, jakmile location nastavi vlastni.
-
-    location = /ap/v1/compat {
-        limit_req zone=ap_public burst=20 nodelay;
-        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_pass http://127.0.0.1:23101;
-    }
-
-    location = /ap/v1/realms {
-        limit_req zone=ap_public burst=20 nodelay;
-        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_pass http://127.0.0.1:23101;
-    }
-
-    location = /ap/v1/control {
-        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_read_timeout 1h;
-        proxy_send_timeout 1h;
-        proxy_buffering off;
-        proxy_pass http://127.0.0.1:23101;
-    }
-
-    location ~ "^/ap/v1/leg/(?&lt;ap_leg_node&gt;[a-z0-9]{1,16})$" {   # uvozovky: jinak nginx bere { } jako blok
-        if ($ap_leg_upstream = "") { return 404; }
-        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_read_timeout 1h;
-        proxy_send_timeout 1h;
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_pass http://$ap_leg_upstream;
-    }
-
-    # Registracni stranka: token je v ceste - do access logu NE.
-    location ^~ /reg/ {
-        access_log off;
-        limit_req zone=ap_registration burst=10 nodelay;
-        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_pass http://127.0.0.1:23101;
-    }
-
-    # Uvodni stranka: stazeni programu apssh a zakladni navod (jmeno relay z public_host).
-    location = / {
-        limit_except GET { deny all; }
-        limit_req zone=ap_public burst=20 nodelay;
-        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_pass http://127.0.0.1:23101;
-    }
-
-    # Stazeni programu (jen soubory z manifestu v obrazu; relay ma i vlastni limit).
-    location ^~ /download/ {
-        limit_except GET { deny all; }
-        limit_req zone=ap_public burst=20 nodelay;
-        proxy_set_header X-Ap-Proxy $ap_proxy_secret;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_max_temp_file_size 0;
-        proxy_pass http://127.0.0.1:23101;
-    }
-
-    # Konzole spravce ven NEVEDE (jen SSH tunel na 127.0.0.1:23100); /healthz taky ne.
-    location / {
-        return 404;
-    }
+    include /etc/nginx/ap-relay-locations.conf;
 }</pre>
+<h3>7.4 Umístění (<code>/etc/nginx/ap-relay-locations.conf</code>)</h3>
+<pre># Relay ap: umístění do serveru 8443. Zdroj: relay/deploy/nginx-ap-relay.conf
+include /etc/nginx/ap-relay-secret.conf;     # set $ap_proxy_secret "…";  (0640 root:nginx)
+client_max_body_size 64k;
+proxy_http_version 1.1;
+
+location = /ap/v1/compat {
+    limit_req zone=ap_public burst=20 nodelay;
+    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_pass http://127.0.0.1:23101;
+}
+
+location = /ap/v1/realms {
+    limit_req zone=ap_public burst=20 nodelay;
+    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_pass http://127.0.0.1:23101;
+}
+
+location = /ap/v1/control {
+    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+    proxy_buffering off;
+    proxy_pass http://127.0.0.1:23101;
+}
+
+location ~ "^/ap/v1/leg/(?&lt;ap_leg_node&gt;[a-z0-9]{1,16})$" {   # uvozovky: jinak nginx bere { } jako blok
+    if ($ap_leg_upstream = "") { return 404; }
+    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_pass http://$ap_leg_upstream;
+}
+
+# Registracni stranka: token je v ceste - do access logu NE.
+location ^~ /reg/ {
+    access_log off;
+    limit_req zone=ap_registration burst=10 nodelay;
+    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_pass http://127.0.0.1:23101;
+}
+
+# Uvodni stranka: stazeni programu apssh a zakladni navod (jmeno relay z public_host).
+location = / {
+    limit_except GET { deny all; }
+    limit_req zone=ap_public burst=20 nodelay;
+    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_pass http://127.0.0.1:23101;
+}
+
+# Stazeni programu (jen soubory z manifestu v obrazu; relay ma i vlastni limit).
+location ^~ /download/ {
+    limit_except GET { deny all; }
+    limit_req zone=ap_public burst=20 nodelay;
+    proxy_set_header X-Ap-Proxy $ap_proxy_secret;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_max_temp_file_size 0;
+    proxy_pass http://127.0.0.1:23101;
+}
+
+# Konzole spravce ven NEVEDE (jen SSH tunel na 127.0.0.1:23100); /healthz taky ne.
+location / {
+    return 404;
+}
+</pre>
 <h3>Co je v ukázce podstatné</h3>
 <ul>
 <li><b>Hlavička <code>X-Ap-Proxy</code></b> s tajemstvím je nastavená v <b>každé</b> <code>location</code> (<code>proxy_set_header</code> se z vyšší úrovně nedědí, jakmile location nastaví vlastní). Relay bez platné hlavičky <b>i bez platné <code>X-Real-IP</code></b> odpoví <code>403 {"error":"forbidden"}</code> (výjimka: <code>/healthz</code>). Podle adresy spojení se nginx poznat nedá – v kontejneru vypadá každý místní klient jako adresa hostitele.</li>
-<li>Hodnota je v souboru <code>/etc/nginx/apssh-relay-secret.conf</code> (kap. 4), ne v ukázce; právo <code>0600</code>, root.</li>
-<li><b>WebSocket:</b> <code>/ap/v1/control</code> (řídicí spojení) a <code>/ap/v1/leg/&lt;uzel&gt;</code> (datová noha) mají <code>Upgrade</code>/<code>Connection "upgrade"</code>, <code>proxy_http_version 1.1</code> (<code>http2 off</code> – WebSocket přes HTTP/1.1), <code>proxy_buffering off</code> a čtení/zápis po 1 hodině. Noha má navíc <code>proxy_request_buffering off</code>. <code>$ap_leg_node</code> se bere z cesty (<code>[a-z0-9]{1,16}</code>) a <code>map</code> ho převede na upstream; neznámý uzel = 404. Přibude-li uzel, doplní se řádek v <code>map</code>.</li>
+<li>Hodnota je v souboru <code>/etc/nginx/ap-relay-secret.conf</code> (kap. 7.1), ne v ukázce; <b><code>0640 root:nginx</code></b>.</li>
+<li><b>Regulární výraz s <code>{1,16}</code> musí být v uvozovkách</b> (<code>location ~ "^/ap/v1/leg/(?&lt;ap_leg_node&gt;[a-z0-9]{1,16})$"</code>); bez nich bere nginx složené závorky jako blok a <code>nginx -t</code> hlásí <code>pcre2_compile() failed</code>.</li>
+<li><b>WebSocket:</b> <code>/ap/v1/control</code> (řídicí spojení) a <code>/ap/v1/leg/&lt;uzel&gt;</code> (datová noha) mají <code>Upgrade</code>/<code>Connection "upgrade"</code>, <code>proxy_http_version 1.1</code>, <code>proxy_buffering off</code> a čtení/zápis po 1 hodině. Noha má navíc <code>proxy_request_buffering off</code>. <code>$ap_leg_node</code> se bere z cesty (<code>[a-z0-9]{1,16}</code>) a <code>map</code> ho převede na upstream; neznámý uzel = 404. Přibude-li uzel, doplní se řádek v <code>map</code>.</li>
 <li><b>Zóny limitů:</b> <code>ap_public</code> (2 požadavky/s na adresu, burst 20) pro <code>compat</code>, <code>realms</code>, <code>/</code> a <code>/download/</code>; <code>ap_registration</code> (10/min, burst 10) pro <code>/reg/</code>. Po vyčerpání dává nginx výchozí <b>503</b> (relay má vlastní limity s 429).</li>
-<li><b>Registrační stránka <code>/reg/&lt;token&gt;</code></b>: token je v cestě, proto <code>access_log off</code>.</li>
+<li><b>Registrační stránka <code>/reg/&lt;token&gt;</code></b>: token je v cestě, proto <code>access_log off</code> (token se nesmí dostat do access logu).</li>
 <li><b>Stažení:</b> <code>location = /</code> (úvodní stránka) a <code>location ^~ /download/</code> jen pro <code>GET</code> (<code>limit_except GET { deny all; }</code>); relay vydá jen soubory z manifestu, cokoli jiného je 404. <code>proxy_max_temp_file_size 0</code> – velký soubor se neukládá do dočasných souborů nginx.</li>
 <li><b>Ven nevede</b> konzole správce (<code>23100</code>) ani <code>/healthz</code>: <code>location / { return 404; }</code>. Konzole jen přes SSH tunel.</li>
-<li>V ukázce není přesměrování z portu 80, IPv6 (<code>listen [::]:443 ssl;</code>) ani obnova certifikátu – doplní správce podle svých zvyklostí (<code>certbot</code> apod.).</li>
-<li>SELinux (Rocky/RHEL): aby nginx směl spojení na <code>127.0.0.1:23101</code>, bývá potřeba <code>setsebool -P httpd_can_network_connect 1</code> (<b>neověřeno</b> – na zkušebním serveru byl nginx nastaven dříve, nepamatuje se přesný postup).</li>
+<li><b><code>http2 off</code></b> je v serveru, ne jen v <code>location</code>: WebSocket přes HTTP/1.1; na <code>listen</code> nesmí být <code>http2</code>.</li>
+<li><b>SELinux:</b> <code>setsebool -P httpd_can_network_connect on</code> (kap. 1.5); jinak zvenku 502 a v <code>ausearch -m avc</code> odepřené spojení nginx na <code>127.0.0.1:23101</code>. Přesměrování 80/443 a obnova certifikátu jsou v kap. 1.3 a 1.9.</li>
 </ul>
-<div class="warn"><b>Před každým načtením konfigurace povinně <code>nginx -t</code>.</b> Chybná konfigurace při <code>reload</code> sice obvykle zůstane nenačtená, ale <code>restart</code> by shodil všechny weby na stroji. Postup: záloha stávajícího souboru, úprava, <code>nginx -t</code>, teprve při „syntax is ok / test is successful“ <code>reload</code>.
-<pre># cp -a /etc/nginx/conf.d/ap-relay.conf /root/ap-relay.conf.$(date +%F)       # pokud už existuje
+
+<div class="warn"><b>Před každým načtením konfigurace povinně <code>nginx -t</code>.</b> Chybná konfigurace při <code>reload</code> obvykle zůstane nenačtená, ale <code>restart</code> by shodil všechny weby na stroji (jednotka z kap. 1.8 navíc spouští <code>nginx -t</code> i před startem a reloadem). Postup: záloha stávajících souborů, úprava, <code>nginx -t</code>, teprve při „syntax is ok / test is successful“ <code>reload</code>.
+<pre># cp -a /etc/nginx/conf.d/relay.example.org.conf /etc/nginx/conf.d/relay.example.org.conf.bak-$(date +%Y%m%d)
 # nginx -t &amp;&amp; systemctl reload nginx          # reload jen když test prošel; nikdy restart na živém stroji</pre></div>
 </section>
 
-<section id="firewall">
-<h2><span class="n">9</span>Firewall a UDP v kontejneru</h2>
-<pre># firewalld:  firewall-cmd --permanent --add-port=443/tcp --add-port=3478/udp &amp;&amp; firewall-cmd --reload
-# ufw:        ufw allow 443/tcp &amp;&amp; ufw allow 3478/udp
-# (nic dalšího: 23101 a 23100 jsou jen na 127.0.0.1, Redis žádný síťový port nemá)</pre>
+<section id="jednotky">
+<h2><span class="n">8</span>Jednotky systemd, pořadí startu</h2>
+<p>Wrappery spouštějí kontejnery s <code>--rm</code> a jednotky je drží při životě; <b>bez jednotek po restartu stroje nic nenaběhne.</b> Instalační skript jednotky už zapsal (kap. 2.1). Předpoklady: obrazy načtené a jednou ručně spuštěné (kap. 4, 5), <code>conf.d</code> a tajemství hotové (kap. 6).</p>
+<pre># systemctl daemon-reload
+# systemctl enable --now ap-redis                  # nejdřív Redis (relay ho Requires=)
+# systemctl enable --now ap-relay@1
+# systemctl status ap-redis ap-relay@1 --no-pager
+$ as_svc podman ps                                 # oba kontejnery do ~30 s „healthy“; start relay s novým obrazem trvá až ~40 s
+# journalctl -u ap-relay@1 -u ap-redis -n 50 --no-pager
+# tail -n 30 /home/containers/logs/ap-relay-1.log          # log kontejneru (k8s-file, rotace 10 MB)</pre>
 <ul>
-<li><b>443/tcp</b> – nginx s TLS: řídicí spojení, datové nohy, registrace, stránka ke stažení.</li>
-<li><b>3478/udp</b> – STUN. Wrapper <code>ap-relay-container</code> přidá <code>--publish 0.0.0.0:3478:3478/udp</code> (<b>odchylka</b> od publikace jen na <code>127.0.0.1</code>); uvnitř kontejneru naslouchá relay na <code>stun.listen</code> (<code>0.0.0.0:3478</code>). Proměnná <code>AP_RELAY_STUN_PUBLISH</code> prázdná = nezveřejnit (zařízení pak nezjistí svou adresu pro přímou cestu a spojení půjdou přes relay). Port je nad 1024, rootless podman na něj nepotřebuje zvláštní právo.</li>
-<li>STUN neprochází nginx a neleží za ním; přímá cesta zařízení mezi sebou (UDP + KCP) relay nepřeposílá.</li>
-<li>Co STUN vrací, je adresa odesílatele <b>tak, jak ji vidí proces v kontejneru</b>. U rootless síťování, které zdrojovou adresu přepisuje, by se vrátila špatná – proto kontrola zvenku v kap. 11.</li>
+<li><code>ap-relay@.service</code>: <code>User=containers</code>, <code>Requires=ap-redis.service</code> a <code>Requires=user@&lt;uid&gt;.service</code>, <code>Restart=on-failure</code> po 5 s, <code>ExecStopPost=podman rm -f ap-relay-%i</code>, <code>RestrictSUIDSGID=yes</code>, <code>Delegate=yes</code>. <code>NoNewPrivileges</code> v jednotce <b>být nesmí</b> (rootless podman potřebuje <code>newuidmap</code>); ochrana je uvnitř kontejneru: <code>--cap-drop ALL</code>, <code>no-new-privileges</code>, <code>--read-only</code>, uživatel uid 1000.</li>
+<li><code>ap-redis.service</code>: kontejner bez sítě (<code>--network none</code>), jen soket <code>/home/containers/ipc/redis.sock</code>; data <code>redis-data/</code> (AOF + RDB).</li>
+<li>Číslo za <code>@</code> je uzel a musí odpovídat klíči <code>node</code> v <code>conf.d</code> i řádku v <code>map</code> v nginx (dnes jediný uzel <code>1</code>).</li>
+<li>Přepsání parametrů wrapperu (nikdy tajemství): <code>/etc/sysconfig/apssh-relay-1</code> a <code>/etc/sysconfig/apssh-redis</code> (jména zůstala ze starých dob; <code>EnvironmentFile=-</code>, chybějící soubor nevadí; na živém serveru neexistují), např. <code>AP_RELAY_IMAGE=localhost/ap-relay:prev</code>, <code>AP_RELAY_BIND</code>, <code>AP_RELAY_PORT</code>, <code>AP_RELAY_CONSOLE_PORT</code>, <code>AP_RELAY_STUN_PUBLISH</code> (prázdné = STUN nezveřejnit).</li>
+<li>Ruční spuštění bez systemd (jen dočasně): <code>as_svc ap-redis-container</code> a <code>as_svc ap-relay-container --node 1</code>; zastavení <code>as_svc podman stop ap-relay-1 ap-redis</code>.</li>
+<li>Po restartu serveru: <code>systemctl is-enabled ap-redis ap-relay@1</code>, <code>loginctl show-user containers -p Linger</code>, <code>ip -6 addr</code> (kap. 1.7).</li>
 </ul>
 </section>
 
-<section id="spravce">
-<h2><span class="n">10</span>První účet: správce konzole</h2>
-<p>Běžné uživatelské účty vznikají registrací z programu <code>apssh register</code> (kap. 11), ne správcem. Správce zakládá jen <b>účet konzole</b> (<code>relay-admin</code> v realmu <code>admin.realm</code>), který se přihlašuje <b>dvěma po sobě jdoucími kódy</b> z autentikátoru. Příkaz <code>admin-create</code> potřebuje běžící Redis (<code>ap-redis</code> musí být nastartovaný, kap. 6) a běží v krátkodobém kontejneru z téhož obrazu:</p>
-<pre>$ as_svc podman --cgroup-manager cgroupfs run --rm -it --userns keep-id:uid=1000,gid=1000 \
-      --cap-drop ALL --security-opt no-new-privileges \
-      --env-file $SVC_HOME/secrets/ap-relay.env \
-      -v $SVC_HOME/conf.d:/etc/ap-relay/conf.d:ro,Z -v $SVC_HOME/ipc:/ipc:z \
-      localhost/ap-relay:latest admin-create</pre>
-<p>Vypíše QR kód do terminálu, jméno správce a tajemství pro ruční opsání; <b>ukáže se jen jednou</b>. Existuje-li správce, příkaz skončí s „správce … už existuje (nový jen s --replace)“; <code>admin-create --replace</code> ho nahradí novým tajemstvím. Přihlášení do konzole z pracovní stanice:</p>
-<pre>ssh -N -L 23100:127.0.0.1:23100 &lt;správce&gt;@relay.example.org      # a v prohlížeči http://127.0.0.1:23100/login</pre>
-<p>Konzole ukazuje audit, provozní log, realmy a sloty (<code>/realms</code>, změna počtu slotů a zámku). Poznámka: instalační skript vypisuje krok se správcem <i>před</i> startem služeb; Redis ale musí běžet už teď (viz kap. 14).</p>
-</section>
-
 <section id="overeni">
-<h2><span class="n">11</span>Ověření</h2>
+<h2><span class="n">9</span>Ověření (zvenku i zevnitř)</h2>
 <ol>
 <li><b>Kontejnery:</b> <code>as_svc podman ps</code> – <code>ap-relay-1</code> a <code>ap-redis</code> ve stavu <code>healthy</code> (do ~30 s).</li>
 <li><b>Zdraví na serveru</b> (mimo nginx; <code>/healthz</code> hlavičku nechce): <pre>curl -s http://127.0.0.1:23101/healthz               # {"status": "ok"}; 503 {"status": "unavailable"} = Redis neodpovídá
@@ -430,9 +683,10 @@ curl -si http://127.0.0.1:23101/ap/v1/realms | head -1   # 403 – hlavička X-A
 <li><b>Přes nginx a TLS</b> (z jiného počítače; <code>/healthz</code> zvenku dává z úmyslu 404): <pre>curl -s 'https://relay.example.org/ap/v1/compat?client_version=0.1.0'
 # {"compatible": true, "relay_version": "…", "minimum_client_version": "…", "service_key": "…"}
 curl -si 'https://relay.example.org/ap/v1/compat' | head -1       # HTTP 400 {"error":"invalid"} – správně
-curl -s  'https://relay.example.org/ap/v1/realms'                 # [{"name":"apchat",…},{"name":"apssh","slots_total":256,"slots_free":…,"locked":false}]
+curl -s  'https://relay.example.org/ap/v1/realms'                 # oba realmy: apssh i apchat, slots_total 256
+curl -si 'https://relay.example.org/' | head -1                   # HTTP 200, úvodní stránka se stažením
 curl -si 'https://relay.example.org/healthz' | head -1            # 404 – správně (nginx ho ven nepouští)</pre>
-Hodnota <code>service_key</code> se při dalších kontrolách nesmí změnit (jinak se změnil <code>AP_RELAY_SERVICE_KEY</code>).</li>
+Hodnota <code>service_key</code> se při dalších kontrolách nesmí změnit (jinak se změnil <code>AP_RELAY_SERVICE_KEY</code>). <code>/ap/v1/realms</code> musí vypsat <b>oba</b> realmy; chybí-li některý, je špatně <code>conf.d</code> (kap. 6.1).</li>
 <li><b>STUN</b> (zvenku, z počítače s veřejnou adresou nebo za NATem; potřebuje <code>python3</code>): <pre>python3 - &lt;&lt;'PY'
 import os, socket, struct
 tx = os.urandom(12)
@@ -442,44 +696,136 @@ d, _ = s.recvfrom(600)
 assert d[:2] == b'\x01\x01' and d[8:20] == tx, d
 print(socket.inet_ntoa(bytes(a ^ b for a, b in zip(d[28:32], d[4:8]))), struct.unpack('!H', d[26:28])[0] ^ 0x2112)
 PY</pre>
-Vytiskne <b>veřejnou adresu a port tohoto počítače</b> (např. <code>192.0.2.77 51234</code>); musí odpovídat tomu, co ukazuje služba „moje IP“, ne adrese hostitele ani kontejneru. Timeout = firewall nebo nezveřejněný port. (Skript jsem proti modulu <code>ap_relay.stun</code> zkusil lokálně; proti živému relay ne.)</li>
-<li><b>Stránka ke stažení:</b> <code>curl -s https://relay.example.org/ | grep -i -E 'sha256|windows|linux'</code> nebo otevřít v prohlížeči. Je tam jedna položka na systém s SHA-256. Porovnat: <pre>as_svc podman run --rm --entrypoint cat localhost/ap-relay:latest /opt/ap/download/manifest.json
+Vytiskne <b>veřejnou adresu a port tohoto počítače</b> (např. <code>203.0.113.77 51234</code>); musí odpovídat tomu, co ukazuje služba „moje IP“, ne adrese hostitele ani kontejneru. Timeout = firewall (<code>3478/udp</code>, kap. 1.3) nebo nezveřejněný port. Na živém serveru STUN podle správce odpovídá; zda vrací správnou zdrojovou adresu (a ne adresu hostitele), ověřte porovnáním s vaší veřejnou adresou.</li>
+<li><b>Stránka ke stažení a SHA-256:</b> otevřít <code>https://relay.example.org/</code> – jedna položka na systém s SHA-256. Porovnat s manifestem v obrazu a s hodnotou z kap. 3.2: <pre>$ as_svc podman run --rm --entrypoint cat localhost/ap-relay:latest /opt/ap/download/manifest.json
 curl -sO 'https://relay.example.org/download/&lt;soubor z manifestu&gt;'; sha256sum &lt;soubor&gt;           # Windows: Get-FileHash -Algorithm SHA256 &lt;soubor&gt;</pre>
-SHA-256 balíku pro Windows musí souhlasit s hodnotou z kap. 5.1. Chybí-li soubor na stránce, relay ho při startu neprošel proti manifestu (velikost, SHA-256) a nenabízí ho. <b>SHA-256 z téže stránky chrání jen proti poškození přenosu, ne proti podvrhu.</b></li>
-<li><b>Registrace zařízení</b> (z počítače s programem ze stránky; potřebuje funkční poštu a autentikátor v telefonu): <pre>./apssh --relay relay.example.org --name pracovna register &lt;e-mail&gt;       # Windows: .\apssh.exe …
+<b>SHA-256 staženého souboru se musí rovnat SHA-256 balíku z manifestu</b> (a z výpisu <code>build-windows-client.ps1</code>). Chybí-li soubor na stránce, relay ho při startu neprošel proti manifestu (velikost, SHA-256) a nenabízí ho. SHA-256 z téže stránky chrání jen proti poškození přenosu, ne proti podvrhu.</li>
+<li><b>Co zvenku NENÍ dostupné</b> (z počítače mimo server):
+<pre>nc -zv -w3 relay.example.org 23101      # selže (relay jen na 127.0.0.1)
+nc -zv -w3 relay.example.org 23100      # selže (konzole správce)
+nc -zv -w3 relay.example.org 6379       # selže (Redis nemá síťový port)
+nc -zv -w3 relay.example.org 8443       # selže (porty 8080 a 8443 jsou jen za přesměrováním; na serveru samém dostupné)
+# na serveru:  ss -lntup | grep -E '23100|23101|3478|8080|8443'
+#   23100 a 23101 jen na 127.0.0.1 (proces pasta), 3478/udp na 0.0.0.0, 8080 a 8443 nginx; Redis jen soket /home/containers/ipc/redis.sock</pre>
+Poznámka k 8443: firewalld přesměrování 443 → 8443 se uplatní jen pro spojení na 443; přímý přístup na 8443 zvenku blokuje zóna (port není povolený). Zkoušku proveďte, nepředpokládejte.</li>
+<li><b>Registrace skutečného zařízení</b> (z počítače s programem ze stránky; potřebuje funkční poštu a autentikátor v telefonu): <pre>./apssh --relay relay.example.org --name pracovna register &lt;e-mail&gt;       # Windows: .\apssh.exe …
 ./apssh status</pre>
-Přijde e-mail s odkazem <code>https://relay.example.org/reg/&lt;token&gt;</code>; na stránce se potvrdí a naskenuje QR kód pro autentikátor, v programu se zadá kód. Pak <code>apssh status</code> ukáže zařízení připojené. Druhé zařízení: <code>device-add</code> na novém a <code>approve</code> na prvním, porovnat párovací kód. Spojení dvou zařízení: <code>./apssh listen</code> a <code>./apssh connect pracovna --size 1048576</code>. Skriptovaná varianta: <code>tools/live/ap_live.py</code> a <code>tools/live/hello_probe.py &lt;relay&gt;</code> (<code>tools/live/README.md</code>).</li>
+Přijde e-mail s odkazem <code>https://relay.example.org/reg/&lt;token&gt;</code>; na stránce se potvrdí a naskenuje QR kód pro autentikátor, v programu se zadá kód. Pak <code>apssh status</code> ukáže zařízení připojené. Druhé zařízení: <code>device-add</code> na novém a <code>approve</code> na prvním. Pro chat stejně s programem <code>apchat</code> (realm <code>apchat</code>). Skriptovaná varianta: <code>tools/live/ap_live.py</code> a <code>tools/live/hello_probe.py &lt;relay&gt;</code>.</li>
 <li><b>Log:</b> v provozním logu je řádek události <code>relay_started</code>; nečekané <code>proxy_header_rejected</code> (ERROR) znamená rozjetou hlavičku mezi nginx a relay.</li>
 </ol>
 </section>
 
 <section id="update">
-<h2><span class="n">12</span>Aktualizace a návrat</h2>
-<p>Zásada: <b>předchozí obraz i jednotku nechte, dokud nové nepotvrdíte.</b> Redis se mění jen v případě, že to ohlásí poznámky k vydání; data (účty, TOTP) zálohujte při větších změnách (<code>README.md</code> uvádí zálohy Redisu jako dosud neřešené).</p>
+<h2><span class="n">10</span>Aktualizace a návrat</h2>
+<p>Zásada: <b>předchozí obraz i konfiguraci nechte, dokud nové nepotvrdíte.</b> Redis se mění jen v případě, že to ohlásí poznámky k vydání; data (účty, TOTP) zálohujte při větších změnách.</p>
 <ol>
-<li><b>Záloha stávajícího stavu:</b>
-<pre>$ as_svc podman tag localhost/ap-relay:latest localhost/ap-relay:prev
-$ as_svc podman tag localhost/ap-redis:latest localhost/ap-redis:prev
-# mkdir -p /root/ap-backup &amp;&amp; cp -a /etc/systemd/system/ap-relay@.service /etc/systemd/system/ap-redis.service \
-        /usr/local/bin/ap-relay-container /usr/local/bin/ap-redis-container /etc/nginx/conf.d/ap-relay.conf /root/ap-backup/
-# (jen při změně formátu dat) systemctl stop ap-relay@1 ap-redis; cp -a /srv/apssh-relay/redis-data /root/ap-backup/redis-data; …start</pre></li>
-<li><b>Nový zdroj:</b> na Windows nový balík, je-li změna v programech nebo připnutí (kap. 5.1) a přenos do <code>relay/dist/</code>; na serveru <code>as_svc git -C $SVC_HOME/src/apssh pull</code> (nebo <code>fetch</code> + <code>checkout &lt;commit&gt;</code>), případně <code>git -C /usr/local/src/apssh …</code> stejně.</li>
-<li><b>Jednotky a wrappery</b> se mění jen když se změnily soubory v <code>deploy/</code>: znovu <code># /usr/local/src/apssh/relay/deploy/container-install-ap-relay.sh</code> (přepíše wrappery a jednotky; <code>conf.d</code> a tajemství nechá) a <code># systemctl daemon-reload</code>; nový <code>conf.d</code> porovnejte ručně.</li>
-<li><b>Stavba:</b> <code>container-build-ap-relay.sh</code> (a případně Redis), <code>podman image prune -f</code>. Stavba se vzdá, nesouhlasí-li připnutí s balíkem v <code>dist/</code> (kap. 5.1) – staré <code>:latest</code> zůstává nedotčené.</li>
+<li><b>Nové připnutí a stavba</b> (stavební stroj): nové <code>ITHACA_LIB_COMMIT</code> / <code>APPS_COMMIT</code> v Containerfile, nový balík pro Windows ze stejných commitů a jeho přenos do <code>relay/dist/</code> (kap. 3.1, 3.2), <code>container-build-ap-relay.sh</code>, <code>podman image prune -f</code>, poznamenat ID a SHA-256 balíku.</li>
+<li><b>Záloha na serveru</b> – <b>zachovat předchozí obraz</b> a zálohovat konfiguraci:
+<pre>$ as_svc podman images --format '{{.ID}} {{.Repository}}:{{.Tag}}'      # poznamenat dosavadní ID ap-relay
+$ as_svc podman tag localhost/ap-relay:latest localhost/ap-relay:prev     # obraz zůstane i po načtení nového :latest
+$ as_svc cp -a /home/containers/conf.d/10-relay.json /home/containers/conf.d/10-relay.json.bak-$(date +%Y%m%d)
+# cp -a /etc/nginx/conf.d/relay.example.org.conf /etc/nginx/ap-relay-locations.conf /root/   # když se mění nginx; zálohy *.bak-… vedle originálů
+# (jen při změně formátu dat) systemctl stop ap-relay@1 ap-redis; cp -a /home/containers/redis-data /root/redis-data.bak; start</pre>
+Záložní soubory v <code>conf.d/</code> by relay načetl jako konfiguraci jen s příponou <code>.json</code>; přípona <code>.bak-…</code> je bezpečná.</li>
+<li><b>Přenos a načtení</b> (kap. 4): <code>podman save</code> jen <code>ap-relay</code> (Redis jen když se změnil), <code>scp</code>, <code>podman load</code> jako <code>containers</code>, <b>porovnat ID</b> se stavebním strojem.</li>
+<li><b>Jednou ruční spuštění nového obrazu</b> (kap. 5): <code>podman run --rm --userns keep-id:uid=1000,gid=1000 --entrypoint /bin/true localhost/ap-relay:latest</code>. Bez něj restart jednotky selže na ID-mapped copy.</li>
+<li><b>Jednotky a wrappery</b> se mění jen když se změnily soubory v <code>deploy/</code>: znovu <code># /usr/local/src/apssh/relay/deploy/container-install-ap-relay.sh --user containers --home /home/containers</code> (přepíše wrappery a jednotky; <code>conf.d</code> a tajemství nechá), <code>systemctl daemon-reload</code>; nový <code>conf.d</code> porovnejte ručně.</li>
 <li><b>Restart:</b> <code># systemctl restart ap-relay@1</code> (Redis jen změnil-li se jeho obraz: <code>systemctl restart ap-redis ap-relay@1</code>). Start trvá ~40 s.</li>
-<li><b>Ověření</b> podle kap. 11 (healthz, <code>compat</code> se stejným <code>service_key</code>, stránka ke stažení a SHA-256, stav zařízení <code>apssh status</code>). Teprve pak jde starý obraz smazat: <code>podman rmi localhost/ap-relay:prev</code>.</li>
+<li><b>Ověření</b> podle kap. 9 (zdraví, <code>compat</code> se stejným <code>service_key</code>, oba realmy, stránka ke stažení a SHA-256, registrace). Teprve pak lze starý obraz smazat: <code>as_svc podman rmi localhost/ap-relay:prev</code>.</li>
 </ol>
 <h3>Návrat</h3>
 <pre># systemctl stop ap-relay@1
 $ as_svc podman tag localhost/ap-relay:prev localhost/ap-relay:latest
-# systemctl start ap-relay@1          # a ověřit jako v kap. 11
-# vrácení nginx:  cp -a /root/ap-backup/ap-relay.conf /etc/nginx/conf.d/ap-relay.conf &amp;&amp; nginx -t &amp;&amp; systemctl reload nginx
-# vrácení jednotek: zkopírovat zálohy z /root/ap-backup/ na původní místo, systemctl daemon-reload</pre>
+$ as_svc cp -a /home/containers/conf.d/10-relay.json.bak-&lt;datum&gt; /home/containers/conf.d/10-relay.json     # jen když se měnila konfigurace
+# systemctl start ap-relay@1          # a ověřit jako v kap. 9
+# vrácení nginx:  cp -a &lt;záloha&gt; &lt;původní místo&gt; &amp;&amp; nginx -t &amp;&amp; systemctl reload nginx</pre>
 <p>Vrátit se lze jen tehdy, nezměnil-li nový relay formát dat v Redisu; jinak je nutné vrátit i zálohu <code>redis-data</code> (po zastavení obou kontejnerů).</p>
 </section>
 
+<section id="spravce">
+<h2><span class="n">11</span>Účet správce konzole</h2>
+<p>Běžné uživatelské účty vznikají registrací z programu (kap. 9), ne správcem. Správce zakládá jen <b>účet konzole</b> (<code>relay-admin</code> v realmu <code>admin.realm</code>), který se přihlašuje <b>dvěma po sobě jdoucími kódy</b> z autentikátoru. Příkaz <code>admin-create</code> potřebuje běžící Redis (<code>ap-redis</code> musí být nastartovaný, kap. 8) a běží v krátkodobém kontejneru z téhož obrazu:</p>
+<div class="warn"><b>Spouští ho správce sám na vlastním terminálu a výstup nikam nezapisuje</b> (ne do logu, souboru, chatu ani sezení nástroje): příkaz vypíše QR kód a tajemství TOTP, které se ukáže <b>jen jednou</b>.</div>
+<pre>$ as_svc podman --cgroup-manager cgroupfs run --rm -it --userns keep-id:uid=1000,gid=1000 \
+      --cap-drop ALL --security-opt no-new-privileges \
+      --env-file /home/containers/secrets/ap-relay.env \
+      -v /home/containers/conf.d:/etc/ap-relay/conf.d:ro,Z -v /home/containers/ipc:/ipc:z \
+      localhost/ap-relay:latest admin-create</pre>
+<p>Správce je v realmu <code>admin.realm</code> (zde <code>apssh</code>); <b>po změně <code>admin.realm</code> se zakládá znovu</b>. Existuje-li správce, příkaz skončí „správce … už existuje (nový jen s --replace)“; <code>admin-create --replace</code> ho nahradí novým tajemstvím. Přihlášení do konzole z pracovní stanice (konzole ven nevede):</p>
+<pre>ssh -N -L 23100:127.0.0.1:23100 tech@relay.example.org      # a v prohlížeči http://127.0.0.1:23100/login</pre>
+<p>Konzole ukazuje audit, provozní log, realmy a sloty (<code>/realms</code>, změna počtu slotů a zámku).</p>
+</section>
+
+<section id="zavady">
+<h2><span class="n">12</span>Závady: příznak → příčina → postup</h2>
+<div class="scroll"><table>
+<tr><th>Příznak</th><th>Příčina</th><th>Postup</th></tr>
+<tr><td>Jednotka <code>ap-relay@1</code> (nebo <code>ap-redis</code>) při prvním startu nového obrazu skončí: <code>creating an ID-mapped copy of layer … chmod …: operation not permitted</code></td><td>kopie vrstvy obrazu s <code>--userns keep-id</code> se vytváří při prvním spuštění; v jednotce s <code>RestrictSUIDSGID=yes</code> nejde</td><td>obraz jednou spustit ručně jako <code>containers</code>: <code>podman run --rm --userns keep-id:uid=1000,gid=1000 --entrypoint /bin/true localhost/ap-relay:latest</code>, potom <code>systemctl restart</code>; <b>po každém novém obrazu</b> (kap. 5)</td></tr>
+<tr><td>Po <code>podman load</code> mají <code>localhost/ap-relay</code> a <code>localhost/ap-redis</code> <b>stejné ID</b> (a startuje se špatný obraz)</td><td>oba obrazy byly v jednom archivu <code>podman save</code></td><td>uložit, přenést a načíst <b>každý obraz zvlášť</b> (kap. 4); porovnat <code>podman images</code> se stavebním strojem; špatně načtená jména <code>podman rmi</code> a načíst znovu</td></tr>
+<tr><td><code>podman load</code> nebo <code>zcat</code> hlásí poškozený archiv, ID obrazu se liší od stavebního stroje</td><td>do proudu se dostal jiný výstup než archiv (diagnostika, <code>echo</code>, výpis <code>machinectl</code>), nebo přenos nebyl celý</td><td>nic nemíchat do <code>save | gzip</code> ani do <code>zcat | load</code>; porovnat <code>sha256sum</code> archivu na obou stranách; znovu přenést</td></tr>
+<tr><td><code>sudo -u containers podman …</code>: <code>XDG_RUNTIME_DIR</code>, <code>dbus</code>, „cannot find newuidmap“ nebo prázdné úložiště obrazů</td><td>prostředí uživatelské relace chybí; podman hledá <code>HOME</code> a <code>/run/user/&lt;uid&gt;</code></td><td>vždy <code>sudo -n -u containers env HOME=/home/containers XDG_RUNTIME_DIR=/run/user/&lt;uid&gt; podman …</code> (funkce <code>as_svc</code>, kap. 0); <code>machinectl shell</code> výstup spolkne a pro skripty se nehodí (kap. 2.2)</td></tr>
+<tr><td>Registrační e-maily se nedoručí; v <code>mailq</code> / <code>/var/log/maillog</code> <code>454 4.7.1 … Relay access denied</code> pro cizí adresy (vlastní schránky projdou)</td><td>poštovní server domény nemá adresu serveru v <code>mynetworks</code>, nebo se Postfix připojuje z jiné adresy (typicky z <b>IPv6</b>, kterou server nezná)</td><td>přidat na poštovním serveru jednotlivou adresu serveru do <code>mynetworks</code> (a <code>ignoreip</code> ve fail2ban) a na serveru <code>inet_protocols = ipv4</code>, IPv6 vypnout (kap. 1.7, 1.10); <code>postqueue -f</code></td></tr>
+<tr><td>Spojení na port 25 poštovního serveru odmítnuto až po několika zkouškách</td><td>jeho fail2ban zablokoval adresu serveru po zkušebních dotazech</td><td>přidat adresu do <code>ignoreip</code> a <code>fail2ban-client unban</code> na poštovním serveru; příště zkoušet jednou (RSET)</td></tr>
+<tr><td>Relay nedosáhne na SMTP: spojení s <code>host.containers.internal:25</code> odmítnuto</td><td>chybí <code>/etc/containers/containers.conf.d/10-host-loopback.conf</code> (<code>pasta --map-host-loopback</code>) nebo kontejner běží přes <code>sudo podman</code> (ne rootless); Postfix neposlouchá na <code>127.0.0.1:25</code></td><td>kap. 1.10; po vytvoření souboru kontejner znovu spustit (<code>systemctl restart ap-relay@1</code>); <code>ss -lnt | grep :25</code></td></tr>
+<tr><td><code>nginx -t</code>: neznámá proměnná <code>$ap_leg_upstream</code> / chybějící zóna <code>ap_public</code>, <code>ap_registration</code> (přesné znění neověřeno)</td><td><b>soubor se zónami je prázdný</b> nebo chybí (<code>ap-relay-zones.conf</code> nevznikl, <code>include conf.d/*.conf</code> v <code>nginx.conf</code> chybí)</td><td><code>wc -c /etc/nginx/conf.d/ap-relay-zones.conf</code>, doplnit obsah z kap. 7.2; <code>nginx -t</code>, pak reload</td></tr>
+<tr><td><code>nginx -t</code>: <code>open() "/etc/nginx/ap-relay-secret.conf" failed (13: Permission denied)</code> nebo nginx po startu nenaběhne</td><td>soubor je <code>0600 root</code>, kdežto celý nginx běží pod účtem <code>nginx</code></td><td><code>chown root:nginx</code>, <code>chmod 0640</code>, <code>restorecon</code> (kap. 7.1)</td></tr>
+<tr><td>Zvenku <code>/ap/v1/realms</code> vypíše jen jeden realm, nebo zařízení hlásí chybu účtu po změně konfigurace</td><td>změna <code>realm.*</code> v <code>conf.d</code> (přejmenování, nový realm) – staré účty a profily v původním realmu neplatí; <code>admin.realm</code> ukazuje na neexistující realm</td><td>zařízení se po změně realmu <b>musí registrovat znovu</b> (<code>register</code>, <code>device-add</code>), správce konzole se zakládá znovu (<code>admin-create</code>); <code>admin.realm</code> musí být jeden z <code>realm.&lt;jméno&gt;.*</code> (kap. 6.1)</td></tr>
+<tr><td>Přihlášení heslem přes SSH dál funguje (nebo naopak <code>tech</code> se nepřihlásí vůbec)</td><td>sshd bere první nalezenou hodnotu; hodnoty z <code>sshd_config.d/50-cloud-init.conf</code> a konce <code>sshd_config</code> přebíjejí vaše; <code>AllowUsers</code> neobsahuje účet</td><td>nastavení do <code>sshd_config.d/00-local.conf</code>; <code>sshd -T -C user=tech,host=localhost,addr=127.0.0.1</code>; <code>AllowUsers</code> zkontrolovat (kap. 1.2)</td></tr>
+<tr><td>Po restartu serveru je zpět adresa IPv6 a pošta odmítá cizí příjemce</td><td>cloud-init / NetworkManager obnovil spojení s <code>ipv6.method=manual</code></td><td>znovu <code>nmcli con modify … ipv6.method disabled …</code> a <code>nmcli device reapply eth0</code>; zkontrolovat <code>ip -6 addr</code> po každém restartu (kap. 1.7)</td></tr>
+<tr><td><code>certbot renew</code> selže (výzva neprojde), nebo po obnově nginx dál drží starý certifikát</td><td>port 80 není dostupný zvenku (chybí přesměrování 80 → 8080, nginx neběží, výzva pod <code>/.well-known/acme-challenge/</code> se nedostane do <code>root /var/www/letsencrypt</code>); chybí <code>ExecStartPost</code> s <code>nginx-cert-deploy</code></td><td><code>certbot renew --dry-run</code>, <code>firewall-cmd --list-all</code>, <code>curl -I http://relay.example.org/.well-known/acme-challenge/x</code> (404, ne zavřené spojení); <code>systemctl start certbot-renew.service</code> (kap. 1.9)</td></tr>
+
+<tr><td>Relay skončí hned po startu: <code>ap-relay: chybi promenna prostredi: AP_RELAY_…</code></td><td>proměnná v <code>ap-relay.env</code> chybí <b>nebo je prázdná</b> (prázdná = chybějící; výjimka je jen <code>AP_RELAY_SMTP_PASSWORD</code>, který smí být prázdný bez <code>smtp.username</code>)</td><td>doplnit hodnotu; klíče musí být base64 z přesně 32 bajtů (<code>… musi mit 32 bajtu</code>, <code>… neni base64</code>)</td></tr>
+<tr><td><code>neznamy klic konfigurace</code> / <code>konflikt konfigurace u …</code> / <code>neplatny JSON v …</code> / <code>plochy tvar</code></td><td>překlep v <code>conf.d</code>, stejný klíč ve dvou souborech s různou hodnotou, vnořený objekt, komentář</td><td>opravit soubor; <code>as_svc cat …/conf.d/*.json | python3 -m json.tool</code> najde chybu syntaxe</td></tr>
+<tr><td><code>admin.realm 'x' neni mezi realmy</code></td><td>chybí <code>realm.x.slots_total</code> / <code>realm.x.locked</code></td><td>doplnit <code>realm.&lt;admin.realm&gt;.*</code> (kap. 6.1)</td></tr>
+<tr><td><code>connect.client_role_applications: 'direct' je vyhrazene jmeno</code> / neplatné jméno</td><td>v seznamu je <code>direct</code> nebo jméno mimo <code>[a-z][a-z0-9]{0,31}</code></td><td>odstranit <code>direct</code> (přidá ho relay)</td></tr>
+<tr><td><code>jadro protokolu chybi …</code></td><td>obraz bez knihovny nebo balíčku <code>ithaca.ap.server</code> (poškozená nebo neúplná stavba)</td><td>znovu postavit obraz na stavebním stroji (kap. 3.3), zkontrolovat výstup stavby</td></tr>
+<tr><td>Wrapper: <code>conf.d neexistuje</code>, <code>soubor tajemstvi neexistuje</code>, <code>adresar soketu … neexistuje</code>, <code>datovy adresar neexistuje</code></td><td>instalační skript neběžel nebo se liší <code>HOME</code> / <code>--user</code> (kap. 2.1)</td><td>spustit instalační skript (kap. 2.1), zkontrolovat <code>/home/containers/{conf.d,secrets,ipc,redis-data}</code></td></tr>
+<tr><td>Redis kontejner skončí: <code>chybi promenna AP_RELAY_REDIS_PASSWORD</code></td><td><code>secrets/ap-redis.env</code> je prázdný</td><td>doplnit stejné heslo jako v <code>ap-relay.env</code></td></tr>
+<tr><td><code>ap-relay-1</code> je <code>unhealthy</code>; <code>/healthz</code> vrací 503 <code>unavailable</code>; v logu chyby Redisu (<code>WRONGPASS</code>, <code>NOAUTH</code>, socket nenalezen)</td><td>hesla Redisu v obou souborech se liší; Redis neběží; chybí soket v <code>ipc/</code> (jiný adresář, práva)</td><td>porovnat obě hesla (bez výpisu hodnot: <code>sha256sum</code> samotného řádku), <code>systemctl status ap-redis</code>, <code>ls -l /home/containers/ipc</code>; po změně hesla restart obou</td></tr>
+<tr><td>Jednotka: <code>user@&lt;uid&gt;.service</code> selhává, <code>podman</code> hlásí <code>XDG_RUNTIME_DIR</code> / <code>newuidmap</code> / <code>cgroup</code></td><td>chybí linger, subuid/subgid, <code>newuidmap</code>, špatné UID v jednotce</td><td><code>loginctl enable-linger containers</code>, <code>grep containers /etc/subuid /etc/subgid</code>, <code>grep -E "980|apssh-relay" /etc/systemd/system/ap-*.service</code> (po instalaci nesmí zůstat 980, pokud účet nemá UID 980)</td></tr>
+<tr><td>Po restartu stroje nic neběží</td><td>jednotky nejsou <code>enable</code>; kontejnery jsou <code>--rm</code></td><td><code>systemctl enable --now ap-redis ap-relay@1</code></td></tr>
+<tr><td>Stavba obrazu: <code>CHYBA: aplikace na … stavi na ithaca-lib …, obraz na …</code></td><td>podmodul <code>deps/ithaca-lib</code> v <code>APPS_COMMIT</code> neukazuje na <code>ITHACA_LIB_COMMIT</code></td><td>zvolit <code>APPS_COMMIT</code> se správným podmodulem (<code>git ls-tree &lt;commit&gt; deps/ithaca-lib</code>)</td></tr>
+<tr><td>Stavba: <code>git fetch … </code> selže u <code>APPS_COMMIT</code> / <code>ITHACA_LIB_COMMIT</code></td><td>commit není pushnutý, nebo server nedosáhne na GitHub</td><td>pushnout commit, ověřit síť serveru</td></tr>
+<tr><td>Stavba: <code>dist/apssh-windows-x86_64.json: sestaveno z commitu knihovny …</code>, <code>programy z commitu aplikaci …</code>, <code>SHA-256 nesouhlasi</code>, <code>dist/… chybi</code></td><td>balík pro Windows je z jiného připnutí nebo poškozený</td><td>znovu <code>build-windows-client.ps1</code> a přenést obě položky (kap. 3.2), nebo <code>dist/apssh-*-windows-x86_64.*</code> smazat (jen Linux)</td></tr>
+<tr><td>Stránka ke stažení neukazuje Windows / Linux, <code>/download/…</code> dává 404</td><td>soubor v obrazu neprošel kontrolou proti <code>manifest.json</code> (velikost, SHA-256) nebo v obrazu není; nebo jméno není v manifestu</td><td>zkontrolovat výstup stavby; <code>podman run --rm --entrypoint cat … /opt/ap/download/manifest.json</code>; znovu postavit</td></tr>
+<tr><td>Přes nginx <code>403 {"error":"forbidden"}</code>; v logu relay <code>proxy_header_rejected</code></td><td>hlavička <code>X-Ap-Proxy</code> chybí v dané <code>location</code>, hodnota se liší od <code>AP_RELAY_PROXY_SECRET</code>, chybí <code>X-Real-IP</code>, nebo v souboru se secretem je jiná hodnota</td><td>porovnat hodnotu v <code>ap-relay-secret.conf</code> a <code>ap-relay.env</code> (obě tvoří totéž), ověřit <code>proxy_set_header</code> v každé location, po změně restart relay a <code>nginx -t</code> + reload</td></tr>
+<tr><td>nginx <code>502 Bad Gateway</code></td><td>relay neběží nebo neposlouchá na <code>127.0.0.1:23101</code>; SELinux zakazuje spojení</td><td><code>curl http://127.0.0.1:23101/healthz</code>; <code>podman ps</code>; <code>getsebool httpd_can_network_connect</code>, <code>ausearch -m avc -ts recent</code></td></tr>
+<tr><td><code>nginx -t</code>: <code>pcre2_compile() failed: missing closing parenthesis</code> (u <code>location</code> pro <code>leg</code>)</td><td>regulární výraz s <code>{1,16}</code> bez uvozovek – nginx bere <code>{ }</code> jako blok</td><td>celý výraz v uvozovkách: <code>location ~ "^/ap/v1/leg/(?&lt;ap_leg_node&gt;[a-z0-9]{1,16})$"</code> (kap. 7.4)</td></tr>
+<tr><td>nginx <code>404</code> na <code>/ap/v1/leg/…</code></td><td>uzel v cestě není v <code>map $ap_leg_node</code> (jiné <code>node</code> v <code>conf.d</code> než v nginx)</td><td>sjednotit <code>node</code>, <code>map</code> a číslo za <code>@</code></td></tr>
+<tr><td>nginx <code>503</code> po rychlých požadavcích</td><td>zasáhl <code>limit_req</code> (<code>ap_public</code>, <code>ap_registration</code>)</td><td>počkat; pro zkoušky z jedné adresy zvýšit <code>rate</code>/<code>burst</code> (po <code>nginx -t</code>)</td></tr>
+<tr><td>HTTP <code>429</code> s <code>Retry-After</code></td><td>limit relay (kap. 6.1)</td><td>počkat <code>Retry-After</code> sekund; opakovaná registrace z jedné adresy: 5/h</td></tr>
+<tr><td>Řídicí spojení se nenaváže nebo se po čase rozpadne (kód 101 nepřijde)</td><td>v <code>/ap/v1/control</code> chybí <code>Upgrade</code>/<code>Connection</code>, <code>http2</code> na <code>listen</code> (WebSocket tam nejde), krátký <code>proxy_read_timeout</code>, firemní proxy klienta</td><td>použít <code>location</code> z ukázky; <code>http2 off</code>; u klienta za proxy nastavit <code>proxy</code> (kap. v <a href="ap.html">ap.html</a>)</td></tr>
+<tr><td>Zařízení hlásí neslučitelnou verzi (<code>"compatible": false</code>)</td><td>klient je starší než <code>minimum_client_version</code></td><td>nový program ze stránky, nebo <code>minimum_client_version</code> snížit</td></tr>
+<tr><td>E-mail s odkazem k registraci nepřijde; registrace skončí chybou pošty</td><td>špatné <code>smtp.*</code>, heslo, server odmítá odesílatele <code>smtp.sender</code>, relay nedosáhne na SMTP (místní Postfix neběží, chybí <code>10-host-loopback.conf</code>, kap. 1.10)</td><td>zkontrolovat <code>smtp.*</code> a <code>AP_RELAY_SMTP_PASSWORD</code>; zkontrolovat <code>mailq</code> a <code>/var/log/maillog</code> na hostiteli, dosah poštovního serveru z hostitele (kap. 1.10); chybu hledat v logu relay</td></tr>
+<tr><td>STUN neodpovídá (timeout)</td><td>firewall nepouští <code>3478/udp</code>; port nezveřejněn (<code>AP_RELAY_STUN_PUBLISH</code> prázdné, nebo <code>stun.listen</code> = <code>""</code>); kontejner neběží; limit 30 odpovědí / 10 s</td><td><code>ss -lunp | grep 3478</code> na hostiteli; firewall; zkoušet z jedné adresy ne častěji než 3× za sekundu</td></tr>
+<tr><td>STUN vrací adresu hostitele nebo kontejneru místo vaší</td><td>rootless síťování přepisuje zdrojovou adresu UDP</td><td>zjistit režim <code>podman info --format '{{.Host.RootlessNetworkCmd}}'</code> (<code>pasta</code> zdrojovou adresu zachovává; <code>slirp4netns</code> / <code>rootlessport</code> ji u UDP může skrýt); přejít na <code>pasta</code>, případně STUN nezveřejňovat – spojení půjdou přes relay</td></tr>
+<tr><td><code>admin-create</code>: <code>spravce … uz existuje</code></td><td>správce už je</td><td><code>admin-create --replace</code> (nové tajemství, staré přestane platit)</td></tr>
+<tr><td><code>admin-create</code> neprojde: chyba spojení s Redisem</td><td>Redis neběží</td><td>nejdřív <code>systemctl enable --now ap-redis</code>, pak <code>admin-create</code></td></tr>
+<tr><td>Do konzole se nelze přihlásit</td><td>kódy nejsou dva po sobě jdoucí; 3 špatné kódy = blok 15 min; <code>console.secure_cookie</code> je <code>true</code> přes <code>http</code></td><td>počkat; vyčkat na nový kód; ponechat <code>false</code> (kap. 6.1)</td></tr>
+<tr><td>Po výměně <code>AP_RELAY_SERVICE_KEY</code> se zařízení nepřipojí; TOTP se nedá přečíst po výměně <code>AP_RELAY_TOTP_KEY</code></td><td>klíče se nemění (zařízení si klíč služby pamatují, tajemství TOTP v Redisu jsou jím šifrovaná)</td><td>vrátit původní hodnoty ze zálohy tajemství</td></tr>
+
+</table></div>
+</section>
+
+<section id="neovereno">
+<h2><span class="n">13</span>Co tento list neověřuje</h2>
+<div class="warn">List vznikl z poznámek správce skutečného serveru (Rocky Linux 10.3, podman 6.1), z živé konfigurace čtené bez změn (jednotky, wrappery – shodné s repozitářem, nginx, firewall, Postfix, soubory v <code>/etc</code>) a ze souborů <code>relay/deploy/</code>, <code>relay/README.md</code> a <code>HANDOVER.md</code>. <b>Nic z tohoto listu jsem na žádném serveru nespouštěl ani neměnil.</b> Jména a adresy jsou zástupné; skutečné hodnoty se nezkoumaly.</div>
+<ul>
+<li><b>Neověřeno na čistém stroji</b>: celý postup od holého serveru jedním během. Skutečný server vznikal postupně a části (účet, SSH, fail2ban) se dělaly ručně; pořadí v tomto listu je upravené do logického a nebylo takto zopakováno.</li>
+<li><b>Přihlášení klíčem místo hesla.</b> Poznámky správce vedou jako nedokončené „přihlašovat <code>tech</code> SSH klíčem a potom vypnout heslo“; <code>PasswordAuthentication no</code> v kap. 1.2 je cílový stav, ne ověřený.</li>
+<li><b>Restart serveru po hardeningu</b> (podle poznámek zatím neproběhl): chování <code>linger</code>, jednotek a <code>ip -6 addr</code> po restartu je ověřené jen restartem služeb, ne celého stroje. Rovněž zálohy nebo snapshoty u poskytovatele a jail pro nginx ve fail2ban jsou nezavedené.</li>
+<li><b>Stavební stroj</b>: potřebná paměť a čas stavby, výsledek na jiné architektuře než x86_64 – neměřeno. Platnost připnutí (<code>ITHACA_LIB_COMMIT</code>, <code>APPS_COMMIT</code>) a dostupnost commitů na GitHubu; hash digestů základních obrazů; síťová dostupnost zdrojů při stavbě.</li>
+<li><b>Příčiny</b>, které jsem vyložil z hlášek (ID-mapped copy a <code>RestrictSUIDSGID</code>, ztráta výstupu u <code>machinectl shell</code>), jsou výklad; ověřené je jen chování a protilék.</li>
+<li><b>Instalační skript pod <code>containers</code></b> (kap. 2.1) na živém serveru nepoznamenán; shoda jednotek a wrapperů s jeho výstupem byla ověřena porovnáním, ne spuštěním.</li>
+<li><b>Obnova certifikátu</b>: první certifikát platí do března 2027, skutečná obnova přes <code>certbot-renew.timer</code> a <code>nginx-cert-deploy</code> zatím neproběhla (jen <code>--dry-run</code> podle poznámek).</li>
+<li><b>Kontrola z vnějšku</b> v kap. 9 (nedostupnost 8443, 23100, 23101 a Redisu zvenku) je psaná podle konfigurace firewallu a výpisu <code>ss</code> na serveru; zkoušky z veřejného internetu stejným způsobem nebyly vypsané v poznámkách.</li>
+<li>Žádný bod tohoto listu nenahrazuje externí bezpečnostní posouzení (<code>HANDOVER.md</code>, O7). Zálohy dat Redisu zůstávají nevyřešené.</li>
+<li>Znění chyb v tabulce kap. 12 je z kódu (<code>config.py</code>, <code>downloads.py</code>, wrappery, <code>Containerfile.ap-relay</code>, <code>build-windows-client.ps1</code>) a z poznámek správce; podmanu, nginx a systemd patří jejich vlastní hlášky.</li>
+</ul>
+</section>
+
 <section id="migrace">
-<h2><span class="n">13</span>Jednorázová migrace ze starých jmen</h2>
+<h2><span class="n">A</span>Příloha: jednorázová migrace ze starých jmen</h2>
 <div class="warn"><b>Destruktivní a nevratné.</b> Přejmenování protokolu (<code>apssh</code> → <code>ap</code>) proběhlo bez zpětné kompatibility. Data relay v Redisu ze starých jmen (realm <code>apssh</code>, kanály <code>apssh.*</code>, účty a seznamy zařízení) <b>nejsou s novým relay slučitelná</b> a musí se smazat; všechna zařízení se pak registrují a přidávají znovu a profily na zařízeních (<code>apssh.*</code>) neplatí. Provést jen na pokyn a po oznámení uživatelům.</div>
 <div class="scroll"><table>
 <tr><th>Co</th><th>Dříve</th><th>Dnes</th></tr>
@@ -489,75 +835,28 @@ $ as_svc podman tag localhost/ap-relay:prev localhost/ap-relay:latest
 <tr><td>Soubory tajemství</td><td><code>secrets/apssh-relay.env</code>, <code>secrets/apssh-redis.env</code></td><td><code>secrets/ap-relay.env</code>, <code>secrets/ap-redis.env</code></td></tr>
 <tr><td>Proměnné</td><td><code>APSSH_RELAY_*</code> (i <code>APSSH_REDIS_*</code>)</td><td><code>AP_RELAY_*</code> (<code>AP_REDIS_*</code>)</td></tr>
 <tr><td>Hlavička, cesty</td><td><code>X-Apssh-Proxy</code>, <code>/apssh/v1/…</code></td><td><code>X-Ap-Proxy</code>, <code>/ap/v1/…</code></td></tr>
-<tr><td>Realm, uživatel Redisu</td><td><code>apssh</code>, <code>apssh-relay</code></td><td><code>ap</code>, <code>ap-relay</code></td></tr>
-<tr><td>Beze změny</td><td colspan="2">účet <code>apssh-relay</code> a jeho domov <code>/srv/apssh-relay</code>, <code>/etc/sysconfig/apssh-relay-1</code>, <code>/etc/sysconfig/apssh-redis</code>, <code>/etc/nginx/apssh-relay-secret.conf</code></td></tr>
+<tr><td>Realm, uživatel Redisu</td><td><code>apssh</code>, <code>apssh-relay</code></td><td>realm podle aplikace: <code>apssh</code> a <code>apchat</code> (kap. 6.1; krátce platný realm <code>ap</code> už se nepoužívá); uživatel Redisu <code>ap-relay</code></td></tr>
+<tr><td>Beze změny</td><td colspan="2"><code>/etc/sysconfig/apssh-relay-1</code> a <code>/etc/sysconfig/apssh-redis</code> (volitelné soubory s přepsáním wrapperů); starší instalace měly účet <code>apssh-relay</code> s domovem <code>/srv/apssh-relay</code> a soubor <code>/etc/nginx/apssh-relay-secret.conf</code>. V tomto listu je účet <code>containers</code>; pokud máte starý účet, čtěte cesty ve zbytku přílohy s jeho jménem.</td></tr>
 </table></div>
 <ol>
 <li><b>Zastavit staré služby</b> (nejdřív relay, pak Redis) a vypnout je: <pre># systemctl disable --now apssh-relay@1 apssh-redis
 $ as_svc podman ps -a         # zbylé staré kontejnery: as_svc podman rm -f apssh-relay-1 apssh-redis</pre></li>
-<li><b>Smazat data Redisu</b> (nevratné; pro opatrnost napřed odložit stranou a smazat až po ověření nového provozu): <pre># mv /srv/apssh-relay/redis-data /srv/apssh-relay/redis-data.old-apssh &amp;&amp; install -d -o apssh-relay -g apssh-relay -m 0700 /srv/apssh-relay/redis-data
-# ... po úspěšném ověření (kap. 11):  rm -rf /srv/apssh-relay/redis-data.old-apssh</pre>
+<li><b>Smazat data Redisu</b> (nevratné; pro opatrnost napřed odložit stranou a smazat až po ověření nového provozu): <pre># mv /home/containers/redis-data /home/containers/redis-data.old-apssh &amp;&amp; install -d -o containers -g containers -m 0700 /home/containers/redis-data
+# ... po úspěšném ověření (kap. 9):  rm -rf /home/containers/redis-data.old-apssh</pre>
 Soubory v adresáři patří uživateli namapovanému na účet služby; <code>rm -rf</code> jako root je nezávadný.</li>
 <li><b>Staré jednotky a wrappery odstranit</b>: <pre># rm /etc/systemd/system/apssh-relay@.service /etc/systemd/system/apssh-redis.service /usr/local/bin/apssh-relay-container /usr/local/bin/apssh-redis-container
 # systemctl daemon-reload</pre></li>
 <li><b>Tajemství převést</b> (hodnoty zůstanou, mění se jen jména proměnných a souborů; klíč služby a klíč TOTP lze ponechat – obnovují se jen data, která jsou stejně smazaná): <pre>$ as_svc sh -c 'umask 077; cd "$HOME/secrets" &amp;&amp;
     sed "s/^APSSH_RELAY_/AP_RELAY_/" apssh-relay.env &gt; ap-relay.env &amp;&amp;
     sed "s/^APSSH_RELAY_/AP_RELAY_/" apssh-redis.env &gt; ap-redis.env &amp;&amp; chmod 0600 ap-relay.env ap-redis.env &amp;&amp; grep -o "^[A-Z_]*=" ap-relay.env ap-redis.env'
-# výpis jmen musí ukázat všech pět proměnných kap. 4 a v ap-redis.env jen AP_RELAY_REDIS_PASSWORD
+# výpis jmen musí ukázat všech pět proměnných kap. 6.2 a v ap-redis.env jen AP_RELAY_REDIS_PASSWORD
 # je-li něco z APSSH_* v /etc/sysconfig/apssh-relay-1 nebo apssh-redis, přejmenovat na AP_RELAY_* / AP_REDIS_*
 # staré soubory apssh-*.env po ověření smazat (shred -u)</pre></li>
-<li><b><code>conf.d</code></b>: převzít ukázku z kap. 7: dva realmy <code>apssh</code> a <code>apchat</code> (každá aplikace má vlastní realm a vlastní účty), <code>admin.realm</code> = <code>apssh</code>, seznam <code>realm.apchat.client_role_applications</code> = <code>["chat"]</code>; zařízení se registrují znovu.</li>
-<li><b>nginx</b>: v <code>/etc/nginx/…</code> nahradit <code>/apssh/v1/</code> → <code>/ap/v1/</code> a <code>X-Apssh-Proxy</code> → <code>X-Ap-Proxy</code>, ideálně vložením nového <code>nginx-ap-relay.conf</code> (kap. 8); zkontrolovat, že se v souboru neponechala stará <code>location</code>; <code>nginx -t</code>, pak <code>reload</code>.</li>
-<li><b>Nové obrazy</b> (kap. 5), <b>nové jednotky</b> instalačním skriptem (kap. 3 – nepřepíše existující <code>conf.d</code> ani tajemství), <code>systemctl enable --now ap-redis ap-relay@1</code>, znovu <code>admin-create</code> (kap. 10; Redis je prázdný) a ověření (kap. 11). Staré obrazy <code>localhost/apssh-*</code> smazat <code>podman rmi</code>.</li>
+<li><b><code>conf.d</code></b>: převzít ukázku z kap. 6.1: dva realmy <code>apssh</code> a <code>apchat</code> (každá aplikace má vlastní realm a vlastní účty), <code>admin.realm</code> = <code>apssh</code>, seznam <code>realm.apchat.client_role_applications</code> = <code>["chat"]</code>; zařízení se registrují znovu.</li>
+<li><b>nginx</b>: v <code>/etc/nginx/…</code> nahradit <code>/apssh/v1/</code> → <code>/ap/v1/</code> a <code>X-Apssh-Proxy</code> → <code>X-Ap-Proxy</code>, ideálně nahrazením souborů podle kap. 7; zkontrolovat, že se v souboru neponechala stará <code>location</code>; <code>nginx -t</code>, pak <code>reload</code>.</li>
+<li><b>Nové obrazy</b> (postavit na stavebním stroji, přenést a jednou ručně spustit) (kap. 3, 4 a 5), <b>nové jednotky</b> instalačním skriptem (kap. 2.1 – nepřepíše existující <code>conf.d</code> ani tajemství), <code>systemctl enable --now ap-redis ap-relay@1</code>, znovu <code>admin-create</code> (kap. 11; Redis je prázdný) a ověření (kap. 9). Staré obrazy <code>localhost/apssh-*</code> smazat <code>podman rmi</code>.</li>
 <li><b>Zařízení:</b> nový program ze stránky, <code>register</code> a <code>device-add</code> znovu; starý profil <code>apssh.*</code> v profilové složce zařízení neplatí.</li>
 </ol>
-</section>
-
-<section id="zavady">
-<h2><span class="n">14</span>Závady: příznak → příčina → postup</h2>
-<div class="scroll"><table>
-<tr><th>Příznak</th><th>Příčina</th><th>Postup</th></tr>
-<tr><td>Relay skončí hned po startu: <code>ap-relay: chybi promenna prostredi: AP_RELAY_…</code></td><td>proměnná v <code>ap-relay.env</code> chybí <b>nebo je prázdná</b> (prázdná = chybějící; výjimka je jen <code>AP_RELAY_SMTP_PASSWORD</code>, který smí být prázdný bez <code>smtp.username</code>)</td><td>doplnit hodnotu; klíče musí být base64 z přesně 32 bajtů (<code>… musi mit 32 bajtu</code>, <code>… neni base64</code>)</td></tr>
-<tr><td><code>neznamy klic konfigurace</code> / <code>konflikt konfigurace u …</code> / <code>neplatny JSON v …</code> / <code>plochy tvar</code></td><td>překlep v <code>conf.d</code>, stejný klíč ve dvou souborech s různou hodnotou, vnořený objekt, komentář</td><td>opravit soubor; <code>as_svc cat …/conf.d/*.json | python3 -m json.tool</code> najde chybu syntaxe</td></tr>
-<tr><td><code>admin.realm 'x' neni mezi realmy</code></td><td>chybí <code>realm.x.slots_total</code> / <code>realm.x.locked</code></td><td>doplnit <code>realm.&lt;admin.realm&gt;.*</code> (kap. 7)</td></tr>
-<tr><td><code>connect.client_role_applications: 'direct' je vyhrazene jmeno</code> / neplatné jméno</td><td>v seznamu je <code>direct</code> nebo jméno mimo <code>[a-z][a-z0-9]{0,31}</code></td><td>odstranit <code>direct</code> (přidá ho relay)</td></tr>
-<tr><td><code>jadro protokolu chybi …</code></td><td>obraz bez knihovny nebo balíčku <code>ithaca.ap.server</code> (poškozená nebo neúplná stavba)</td><td>znovu postavit obraz (kap. 5.2), zkontrolovat výstup stavby</td></tr>
-<tr><td>Wrapper: <code>conf.d neexistuje</code>, <code>soubor tajemstvi neexistuje</code>, <code>adresar soketu … neexistuje</code>, <code>datovy adresar neexistuje</code></td><td>instalační skript neběžel nebo se liší <code>HOME</code> / <code>--user</code></td><td>spustit instalační skript (kap. 3), zkontrolovat <code>/srv/apssh-relay/{conf.d,secrets,ipc,redis-data}</code></td></tr>
-<tr><td>Redis kontejner skončí: <code>chybi promenna AP_RELAY_REDIS_PASSWORD</code></td><td><code>secrets/ap-redis.env</code> je prázdný</td><td>doplnit stejné heslo jako v <code>ap-relay.env</code></td></tr>
-<tr><td><code>ap-relay-1</code> je <code>unhealthy</code>; <code>/healthz</code> vrací 503 <code>unavailable</code>; v logu chyby Redisu (<code>WRONGPASS</code>, <code>NOAUTH</code>, socket nenalezen)</td><td>hesla Redisu v obou souborech se liší; Redis neběží; chybí soket v <code>ipc/</code> (jiný adresář, práva)</td><td>porovnat obě hesla (bez výpisu hodnot: <code>sha256sum</code> samotného řádku), <code>systemctl status ap-redis</code>, <code>ls -l /srv/apssh-relay/ipc</code>; po změně hesla restart obou</td></tr>
-<tr><td>Jednotka: <code>user@&lt;uid&gt;.service</code> selhává, <code>podman</code> hlásí <code>XDG_RUNTIME_DIR</code> / <code>newuidmap</code> / <code>cgroup</code></td><td>chybí linger, subuid/subgid, <code>newuidmap</code>, špatné UID v jednotce</td><td><code>loginctl enable-linger apssh-relay</code>, <code>grep apssh-relay /etc/subuid /etc/subgid</code>, <code>grep 980 /etc/systemd/system/ap-*.service</code> (po instalaci nesmí zůstat 980, pokud účet nemá UID 980)</td></tr>
-<tr><td>Po restartu stroje nic neběží</td><td>jednotky nejsou <code>enable</code>; kontejnery jsou <code>--rm</code></td><td><code>systemctl enable --now ap-redis ap-relay@1</code></td></tr>
-<tr><td>Stavba obrazu: <code>CHYBA: aplikace na … stavi na ithaca-lib …, obraz na …</code></td><td>podmodul <code>deps/ithaca-lib</code> v <code>APPS_COMMIT</code> neukazuje na <code>ITHACA_LIB_COMMIT</code></td><td>zvolit <code>APPS_COMMIT</code> se správným podmodulem (<code>git ls-tree &lt;commit&gt; deps/ithaca-lib</code>)</td></tr>
-<tr><td>Stavba: <code>git fetch … </code> selže u <code>APPS_COMMIT</code> / <code>ITHACA_LIB_COMMIT</code></td><td>commit není pushnutý, nebo server nedosáhne na GitHub</td><td>pushnout commit, ověřit síť serveru</td></tr>
-<tr><td>Stavba: <code>dist/apssh-windows-x86_64.json: sestaveno z commitu knihovny …</code>, <code>programy z commitu aplikaci …</code>, <code>SHA-256 nesouhlasi</code>, <code>dist/… chybi</code></td><td>balík pro Windows je z jiného připnutí nebo poškozený</td><td>znovu <code>build-windows-client.ps1</code> a přenést obě položky (kap. 5.1), nebo <code>dist/apssh-*-windows-x86_64.*</code> smazat (jen Linux)</td></tr>
-<tr><td>Stránka ke stažení neukazuje Windows / Linux, <code>/download/…</code> dává 404</td><td>soubor v obrazu neprošel kontrolou proti <code>manifest.json</code> (velikost, SHA-256) nebo v obrazu není; nebo jméno není v manifestu</td><td>zkontrolovat výstup stavby; <code>podman run --rm --entrypoint cat … /opt/ap/download/manifest.json</code>; znovu postavit</td></tr>
-<tr><td>Přes nginx <code>403 {"error":"forbidden"}</code>; v logu relay <code>proxy_header_rejected</code></td><td>hlavička <code>X-Ap-Proxy</code> chybí v dané <code>location</code>, hodnota se liší od <code>AP_RELAY_PROXY_SECRET</code>, chybí <code>X-Real-IP</code>, nebo v souboru se secretem je jiná hodnota</td><td>porovnat hodnotu v <code>apssh-relay-secret.conf</code> a <code>ap-relay.env</code> (obě tvoří totéž), ověřit <code>proxy_set_header</code> v každé location, po změně restart relay a <code>nginx -t</code> + reload</td></tr>
-<tr><td>nginx <code>502 Bad Gateway</code></td><td>relay neběží nebo neposlouchá na <code>127.0.0.1:23101</code>; SELinux zakazuje spojení</td><td><code>curl http://127.0.0.1:23101/healthz</code>; <code>podman ps</code>; <code>getsebool httpd_can_network_connect</code>, <code>ausearch -m avc -ts recent</code></td></tr>
-<tr><td><code>nginx -t</code>: <code>pcre2_compile() failed: missing closing parenthesis</code> u <code>leg</code></td><td>regulární výraz s <code>{1,16}</code> bez uvozovek</td><td>celý výraz v uvozovkách, jako v ukázce</td></tr>
-<tr><td>nginx <code>404</code> na <code>/ap/v1/leg/…</code></td><td>uzel v cestě není v <code>map $ap_leg_node</code> (jiné <code>node</code> v <code>conf.d</code> než v nginx)</td><td>sjednotit <code>node</code>, <code>map</code> a číslo za <code>@</code></td></tr>
-<tr><td>nginx <code>503</code> po rychlých požadavcích</td><td>zasáhl <code>limit_req</code> (<code>ap_public</code>, <code>ap_registration</code>)</td><td>počkat; pro zkoušky z jedné adresy zvýšit <code>rate</code>/<code>burst</code> (po <code>nginx -t</code>)</td></tr>
-<tr><td>HTTP <code>429</code> s <code>Retry-After</code></td><td>limit relay (kap. 7)</td><td>počkat <code>Retry-After</code> sekund; opakovaná registrace z jedné adresy: 5/h</td></tr>
-<tr><td>Řídicí spojení se nenaváže nebo se po čase rozpadne (kód 101 nepřijde)</td><td>v <code>/ap/v1/control</code> chybí <code>Upgrade</code>/<code>Connection</code>, <code>http2</code> na <code>listen</code> (WebSocket tam nejde), krátký <code>proxy_read_timeout</code>, firemní proxy klienta</td><td>použít <code>location</code> z ukázky; <code>http2 off</code>; u klienta za proxy nastavit <code>proxy</code> (kap. v <a href="ap.html">ap.html</a>)</td></tr>
-<tr><td>Zařízení hlásí neslučitelnou verzi (<code>"compatible": false</code>)</td><td>klient je starší než <code>minimum_client_version</code></td><td>nový program ze stránky, nebo <code>minimum_client_version</code> snížit</td></tr>
-<tr><td>E-mail s odkazem k registraci nepřijde; registrace skončí chybou pošty</td><td>špatné <code>smtp.*</code>, heslo, STARTTLS na portu, server odmítá odesílatele <code>smtp.sender</code>, relay nedosáhne na SMTP (firewall)</td><td>zkontrolovat <code>smtp.*</code> a <code>AP_RELAY_SMTP_PASSWORD</code>; dosah SMTP ověřit z hostitele (<code>openssl s_client -starttls smtp -connect smtp.example.org:587</code>); chybu hledat v logu relay</td></tr>
-<tr><td>STUN neodpovídá (timeout)</td><td>firewall nepouští <code>3478/udp</code>; port nezveřejněn (<code>AP_RELAY_STUN_PUBLISH</code> prázdné, nebo <code>stun.listen</code> = <code>""</code>); kontejner neběží; limit 30 odpovědí / 10 s</td><td><code>ss -lunp | grep 3478</code> na hostiteli; firewall; zkoušet z jedné adresy ne častěji než 3× za sekundu</td></tr>
-<tr><td>STUN vrací adresu hostitele nebo kontejneru místo vaší</td><td>rootless síťování přepisuje zdrojovou adresu UDP</td><td>zjistit režim <code>podman info --format '{{.Host.RootlessNetworkCmd}}'</code> (<code>pasta</code> zdrojovou adresu zachovává; <code>slirp4netns</code> / <code>rootlessport</code> ji u UDP může skrýt); přejít na <code>pasta</code>, případně STUN nezveřejňovat – spojení půjdou přes relay</td></tr>
-<tr><td><code>admin-create</code>: <code>spravce … uz existuje</code></td><td>správce už je</td><td><code>admin-create --replace</code> (nové tajemství, staré přestane platit)</td></tr>
-<tr><td><code>admin-create</code> neprojde: chyba spojení s Redisem</td><td>Redis neběží (instalační skript vypisuje tento krok před startem služeb)</td><td>nejdřív <code>systemctl enable --now ap-redis</code>, pak <code>admin-create</code></td></tr>
-<tr><td>Do konzole se nelze přihlásit</td><td>kódy nejsou dva po sobě jdoucí; 3 špatné kódy = blok 15 min; <code>console.secure_cookie</code> je <code>true</code> přes <code>http</code></td><td>počkat; vyčkat na nový kód; ponechat <code>false</code> (kap. 7)</td></tr>
-<tr><td>Po výměně <code>AP_RELAY_SERVICE_KEY</code> se zařízení nepřipojí; TOTP se nedá přečíst po výměně <code>AP_RELAY_TOTP_KEY</code></td><td>klíče se nemění (zařízení si klíč služby pamatují, tajemství TOTP v Redisu jsou jím šifrovaná)</td><td>vrátit původní hodnoty ze zálohy tajemství</td></tr>
-</table></div>
-</section>
-
-<section id="neovereno">
-<h2><span class="n">15</span>Co tento postup neověřuje</h2>
-<div class="warn">Postup vznikl <b>čtením</b> souborů <code>relay/deploy/</code>, <code>relay/README.md</code>, kódu <code>relay/ap_relay</code> (<code>config.py</code>, <code>public_api.py</code>, <code>addresses.py</code>, <code>app.py</code>, <code>stun.py</code>, <code>downloads.py</code>, <code>home_page.py</code>, <code>__main__.py</code>), <code>HANDOVER.md</code> a <a href="ap.html">ap.html</a>. <b>Nic z něj nebylo spuštěno na serveru</b> ani pod podmanem. Ověřeno bylo jen lokálně: skript STUN z kap. 11 proti <code>ap_relay.stun.reply</code>.</div>
-<ul>
-<li>Neověřeno na živém stroji: příkazy s <code>as_svc</code> (<code>sudo -u</code> pro účet s <code>nologin</code>), umístění logu kontejneru a obsah <code>journalctl</code>, přesná znění chyb u podmanu a nginx, chování rootless UDP a zdrojové adresy STUN, SELinux (<code>httpd_can_network_connect</code>), <code>nginx -t</code> s doplněnými cestami k certifikátu, postup <code>rm</code> / <code>mv</code> dat Redisu, příkazy firewallu pro konkrétní distribuci.</li>
-<li>Platnost připnutí (<code>ITHACA_LIB_COMMIT</code>, <code>APPS_COMMIT</code>) a dostupnost commitů na GitHubu; hash digestů základních obrazů; síťová dostupnost zdrojů při stavbě.</li>
-<li>Znění chyb v tabulce kap. 14 je z kódu (<code>config.py</code>, <code>downloads.py</code>, wrappery, <code>Containerfile.ap-relay</code>, <code>build-windows-client.ps1</code>); podmanu, nginx a systemd patří jejich vlastní hlášky.</li>
-<li>Migrace (kap. 13) vychází z historie repozitáře (commity 484f6cf a 759a46a); skutečná jména souborů na konkrétním serveru se mohou lišit – před mazáním je potřeba <code>ls</code> a <code>systemctl list-unit-files 'ap*'</code>.</li>
-</ul>
 </section>
 
 </main>

@@ -183,7 +183,7 @@ Relay: balíček `relay/ap_relay` (`python -m ap_relay`), nasazení `ap-relay@.s
 hlavička `X-Ap-Proxy`; aplikace pro zařízení s rolí `client` z konfigurace `realm.<jméno>.client_role_applications`
 (jinak `connect.client_role_applications`; výchozí `[]`, ukázka `["chat"]` jen v realmu `apchat`, relay přidá pomocnou `direct`).
 Každá aplikace má vlastní realm: apssh `apssh`, apchat `apchat` (výchozí realm předává aplikace knihovně, `--realm` ho přebíjí;
-stejný e-mail v obou realmech jsou dva účty; konfigurace: `realm.apssh.*`, `realm.apchat.*`, `admin.realm`). Účet služby na serveru se zatím jmenuje `apssh-relay`.
+stejný e-mail v obou realmech jsou dva účty; konfigurace: `realm.apssh.*`, `realm.apchat.*`, `admin.realm`). Na dedikovaném serveru běží kontejnery pod zamčeným účtem `containers` (domov `/home/containers`; ukázka a instalační skript mají výchozí jméno `apssh-relay`, volitelně `--user`/`--home`); realm `ap` z přejmenování se nepoužívá.
 Data relay a profily ze starých jmen neplatí: Redis smazat, zařízení registrovat a přidat znovu.
 
 Milníky: **M1a rozpracováno** (zbývá živá zkouška `apssh exec` s heslem a celý průběh programem `apssh` mezi dvěma stroji
@@ -269,6 +269,7 @@ Postup živé zkoušky po krocích: `tools/live/README.md`; měření NAT: `tool
   převzít jako princip, ne kód) – před M1c.
 - **Port UDP na relay a firewall serveru** jen se svolením uživatele.
 - **O7** externí bezpečnostní posouzení a fuzzing – před vydáním.
+- **Nasazení relay:** celý postup od holého serveru po běžící kontejnery (základ a zabezpečení serveru, účet `containers`, stavba obrazu na jiném stroji, přenos po jednom obrazu, ruční první spuštění, nginx pod nepřivilegovaným uživatelem, ověření, aktualizace) je v `relay-deploy.html`; obraz se nestaví na cílovém serveru (1 CPU, ~1 GB RAM).
 - **První nasazení na dedikovaný server (2026-12-15) – poznatky pro klienta a plachtu:**
   - GUI apssh: kroky zprovoznění (relay → připojit → vytvořit účet / přidat do účtu → schválit) jsou
     rozházené po kartách (Devices, Service); logický první krok má být na prvním místě, nebo průvodce
