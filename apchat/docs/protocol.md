@@ -260,3 +260,56 @@ objektů. Příklad: `{"type":"bye","reason":"idle"}` ↔ rámec `0016a264747970
 - Do logu jdou jen události apchat (`apchat/include/apchat/chat_log.h`, kanál `apchat`, `chat_*`): id zařízení, počty, výčty – nikdy text zprávy, poznámka ani `conversation_id`.
 - apchat nikdy nespouští text zprávy ani neotvírá odkaz; vzdálený přístup (SSH) v apchat vůbec není.
 - Odvolané zařízení obal neověří; jeho zprávy se dál nešíří. Svou kopii historie si nechá.
+
+## 12. Verze 2 – návrh: odvolání zprávy a řetěz (neimplementováno)
+
+Cíl: zprávu lze vzít zpět, dokud není u příjemce uložená; od uložení a potvrzení je **nezměnitelná
+a podepsaná** (autentická, v řetězu). Mění tvar rámců, proto jde o **verzi protokolu 2** vyjednanou
+v `hello` (verze 1 zůstane, kap. 2 a 3 se nemění).
+
+**Stavy zprávy u autora:** `queued` (nikdo ji nemá) → `sent` (odeslaná, žádné zařízení příjemce
+nepotvrdilo zápis) → `sealed` (kumulativní `ack` příjemce pokrývá její `seq`, tedy aspoň jedno zařízení
+příjemce ji **zapsalo na disk**). Hranicí je tedy už dnešní pravidlo „`ack` až po zápisu“ (kap. 4).
+
+**Odvolání** (jen před `sealed`):
+- `queued`: smazat lokálně, nikomu se neposlala. Číslo `seq` se přidělí až při prvním odeslání.
+- `sent`: rámec `retract {conversation_id, origin_device_id, stream, seq}`. **Rozhoduje příjemce**:
+  nezapsal-li zprávu, zahodí ji a potvrdí `ack` s příznakem `retracted`; zapsal-li ji, odpoví `ack`
+  s `have ≥ seq` a odvolání **odmítne** (zpráva je `sealed`). Závod „`ack` letí proti `retract`“ tak
+  končí vždy konzistentně: kdo zprávu zapsal, ten ji drží, a autor se to dozví.
+- Díra v `seq` nesmí vzniknout (kap. 1), proto odvolaná zpráva zanechá **náhrobek**: stejný `seq`,
+  bez textu, s příznakem `retracted`; ostatním zařízením se předává náhrobek, text nikdy.
+
+**Řetěz (jen `sealed`):** autor při `sealed` vytvoří záznam
+`entry = {seq, prev = hash předchozího záznamu téhož proudu, msg = SHA-256(kanonické CBOR zprávy
+nebo náhrobku), sig = podpis podpisovým klíčem zařízení autora přes (conversation_id, origin,
+stream, seq, prev, msg)}` a pošle ho v rámci `seal`. Příjemci ho ověří proti podepsanému seznamu zařízení
+(podpisový klíč je v něm) a uloží vedle zprávy. Pořadí podepsání je vždy podle `seq`, protože `ack`
+je kumulativní.
+- **Proč podpis až při `sealed`:** podepsaná zpráva je dokazatelná třetí osobě. Podpis při odeslání
+  by z odvolání udělal jen zdvořilou žádost, protože důkaz, že zpráva existovala, by zůstal.
+  Odvolatelná zpráva proto před `sealed` podpis nemá a je autentická jen uvnitř relace.
+- **Co řetěz zaručí:** zprávu autenticky napsalo dané zařízení i když ji doručilo jiné zařízení;
+  vynechání, přeházení nebo přepsání uložené zprávy se pozná; rozdvojení proudu se pozná porovnáním
+  koncového `prev` při `sync` (pole `head` v `have`).
+- **Co nezaručí:** čas (`sent_at_ms` píše autor), odříznutí konce (pozná se jen z toho, že protějšek
+  má víc), pořadí napříč autory. Volitelně zpráva nese i hashe posledních viděných zpráv ostatních
+  autorů (`seen`), což dokáže „napsal jsem to po té zprávě“.
+- **Zprávy `queued` a `sent` a zprávy bez `seal`** UI označí jako nepotvrzené; příjemce, který zprávu
+  dostal, ale `seal` ještě ne, ji zobrazí normálně a řetěz doplní později.
+- **Mazání a kvóty:** řetěz proudu po smazání konverzace začíná znovu (nový vlastní proud, kap. 10);
+  `head` předchozího proudu se tím neporuší, protože proud je jiný.
+- **Odvolané zařízení:** ověření podpisu starého zařízení potřebuje historii seznamů zařízení
+  (verze seznamu v `entry`).
+- **Cena:** ~100 B na zprávu (hash 32 + podpis 64) a jeden `seal` rámec na dávku. Nové pole znamená novou
+  verzi rámců a nové zlaté vektory.
+
+**Otevřené otázky pro majitele:**
+1. **Popiratelnost.** Podpis zprávy ji dokazuje třetí osobě. Pro Poznámky (jen vlastní zařízení)
+   je to bez významu, mezi kontakty jde o povahu produktu. Varianta: řetěz podepsaný jen v rámci účtu,
+   mezi kontakty autentizace sdíleným klíčem (zpráva je pro druhou stranu autentická, ale nedokazatelná).
+2. **Kdy je `sealed` u více zařízení příjemce:** po prvním zapsání na kterémkoli zařízení (navrženo,
+   jednoduché), nebo až po všech. Při prvním je odvolání zamítnuto všem, protože zprávu už někdo drží.
+3. **Odvolání nesmí smazat text, který příjemce už viděl** (zápis na disk je hranice, ne zobrazení).
+   Je potřeba rozhodnout, zda UI příjemce ukáže „odvolaná“ i u zprávy, kterou jeho zařízení ještě
+   nezapsalo, ale okno už ukázalo.
