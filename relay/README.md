@@ -67,7 +67,8 @@ souboru, neznámý klíč nebo špatný typ = start selže. Ukázka:
 `minimum_client_version`, `redis.socket` / `redis.url`, `redis.username`,
 `smtp.*`, `log.level`, `log.stream_lines`, `audit.retention_days`,
 `admin.realm`, `admin.name`, `realm.<jméno>.slots_total`, `realm.<jméno>.locked`,
-`realm.<jméno>.client_role_applications`,
+`realm.<jméno>.client_role_applications`, `realm.<jméno>.contacts`, `realm.<jméno>.max_devices`,
+`contacts.max_edges`,
 `download.directory` (výchozí `/opt/ap/download` – složka programů ke stažení v obrazu),
 `connect.client_role_applications` (viz níže). Konfigurace je plochá; hodnota smí být
 seznam, ale jen z textů.
@@ -82,6 +83,14 @@ realm `apssh` seznam nemá. Relay jména aplikací v kódu nemá. Když seznam n
 sám přidá vyhrazenou pomocnou aplikaci protokolu `direct` (domluva přímé cesty) – stejné pravidlo
 jako fasáda zařízení v knihovně (`Device::Options::client_role_applications`); `direct` proto
 v seznamu být nesmí (start selže). Jména aplikací mají tvar `[a-z][a-z0-9]{0,31}`.
+
+**Úvod do kontaktu a počet zařízení.** `realm.<jméno>.contacts` (výchozí `false`) zapíná v realmu
+pozvánky mezi účty a spojení po hraně (zprávy `invite_*`, `contact_*`, `ap-messages.md` kap. 7.3
+v knihovně); ukázka ho zapíná jen u `apchat`. Relay vidí jen úchyt a boxy pozvánky, tajemství nezná.
+`contacts.max_edges` (1 … 512, výchozí 512) je nejvyšší počet kontaktů účtu (`contact_limit`).
+`realm.<jméno>.max_devices` (0 … 64, 0 = bez meze; ukázka `apchat` 1, `apssh` 0) je nejvyšší počet
+zařízení účtu: relay jej hlídá při žádosti o přidání (po kódu z telefonu) a znovu při schválení
+(chyba `device_limit`); první zařízení nového účtu se nepočítá. Kód: `ap_relay/contacts.py`.
 
 **Realmy aplikací.** Každá aplikace má vlastní realm, podle něhož se zařízení registruje:
 apssh `apssh`, apchat `apchat`. Stejný e-mail v obou je dvojí účet; zařízení jednoho realmu

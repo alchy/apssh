@@ -186,6 +186,13 @@ Každá aplikace má vlastní realm: apssh `apssh`, apchat `apchat` (výchozí r
 stejný e-mail v obou realmech jsou dva účty; konfigurace: `realm.apssh.*`, `realm.apchat.*`, `admin.realm`). Na dedikovaném serveru běží kontejnery pod zamčeným účtem `containers` (domov `/home/containers`; ukázka a instalační skript mají výchozí jméno `apssh-relay`, volitelně `--user`/`--home`); realm `ap` z přejmenování se nepoužívá.
 Data relay a profily ze starých jmen neplatí: Redis smazat, zařízení registrovat a přidat znovu.
 
+**Stav 2026-12-15 (větev `ap-contacts`, dávka 1 úvodu do kontaktu):** relay a knihovna umí pozvánky mezi účty
+(`invite_create` … `contact_list`, oznámení `invite_request` / `invite_cancelled` / `invite_result`, spojení po hraně
+`ControlClient::connectContact`), konfiguraci `realm.<jméno>.contacts`, `realm.<jméno>.max_devices`, `contacts.max_edges`
+(kód `ap_relay/contacts.py`, zprávy `ap-messages.md` kap. 7.3) a pomocníky `contact_invite.h` (kód, boxy, kód bezpečnosti; jméno
+aplikace jde jako `label`). Chybí aplikační vrstva apchatu, okno a protokol v2 (prichozí relace od cizího účtu klient zatím
+odmítá, `contact_list_update` a stav zařízení kontaktů nejsou) – viz `apchat/docs/contacts.md`, poznámky o odchylkách.
+
 Milníky: **M1a rozpracováno** (zbývá živá zkouška `apssh exec` s heslem a celý průběh programem `apssh` mezi dvěma stroji
 naživo); **M1b nezačato**; **M1c nezačato** v knihovně – zadání doplněné (značený první paket,
 ručně zadaná adresa, samoměřený keepalive, zkoušky oběma směry), první měření NAT skripty

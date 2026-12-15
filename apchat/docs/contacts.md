@@ -392,3 +392,33 @@ Rozhodnuto 2026-12-15, bez otevřených otázek:
 7. **Wipe konverzace:** v první etapě jen pro **Poznámky** (limit jednoho zařízení = bez potvrzení
    druhé strany, žádné obnovení z jiného zařízení); wipe kontaktu (dohodnutá epocha s potvrzením druhé
    strany, `protocol.md` kap. 12) je součást verze 2. U kontaktů zůstává do té doby jen místní smazání.
+
+## 16. Implementace dávky 1 (relay a knihovna, 2026-12-15) – odchylky od návrhu
+
+Hotovo: zprávy `invite_create/cancel/fetch/accept/reject/done/status`, `contact_remove`, `contact_list`,
+oznámení `invite_request/cancelled/result`, hrany a pozvánky na relay (`relay/ap_relay/contacts.py`),
+spojení po hraně (`ControlClient::connectContact`, brána v `connect.py`), `realm.<jméno>.contacts`,
+`realm.<jméno>.max_devices`, `contacts.max_edges`, pomocníci kódu a boxů (`contact_invite.h` v knihovně),
+C API, Python. Zprávy: `deps/ithaca-lib/docs/protocols/ap-messages.md`, kap. 7.3. Odchylky:
+
+1. **`label` místo pevného „apchat“.** Knihovna nesmí obsahovat jméno aplikace (test `test_ap_no_app_names`),
+   proto je předpona v `info` HKDF (`apchat-invite-a/1`, `apchat-invite-b/1`) parametr `label`, který dodá apchat.
+   S `label = "apchat"` jsou bajty shodné s kap. 3.1; zlaté vektory používají `label = "demo"`.
+2. **Kontrolní součet kódu** (kap. 3.1 vzorec neuváděla): prvních 10 bitů SHA-256("invite-code/1" ‖ 0x00 ‖ h ‖ k),
+   kód = 41 znaků Crockford base32 po čtveřicích (`parseInviteCode` ignoruje velikost písmen, mezery a pomlčky).
+3. **`realm_mismatch` není na drátě.** Cizí realm dává `invite_invalid` (úchyt) nebo `not_allowed` (spojení), aby se
+   neprozradila existence; kód z kap. 12 zůstává pro aplikaci.
+4. **Nové kódy:** `invite_invalid`, `invite_expired`, `contact_limit`, `device_limit`. `invite_cancel`, `invite_reject`,
+   `invite_done` a `contact_remove` vracejí prázdný výsledek; `invite_cancel` cizího úchytu vrací také `ok`.
+5. **Zrušení QR a živá pozvánka.** Nové QR ruší jen dosud nepřijaté (`waiting`) QR účtu; pozvánka už přijatá a čekající na
+   schválení zůstává platná do konce své lhůty.
+6. **`contact_limit`.** Při `invite_accept` se kontroluje jen přijímající účet; při `invite_done` oba (zakladatel se tak dozví,
+   že je plný jeden z nich). Existující hrana se nepočítá znovu.
+7. **`max_devices`.** Kontrola v `device_add_confirm` (po ověřeném kódu: počet zařízení účtu ≥ mez → `device_limit`) a znovu
+   při schválení (nový seznam > mez); první zařízení nového účtu se nepočítá. Při mezi 1 tedy nové zařízení nepřibude, dokud
+   uživatel nezačne od začátku (reset účtu); nahrazení zařízení v rámci meze (odvolat a přidat) žádost o přidání zatím
+   odmítne dřív – to patří do rozhodnutí dávky 2.
+8. **`contact_list`** vrací jen hrany `{user_id, since}`; stav zařízení kontaktů a `contact_list_update` nejsou.
+9. **Reset účtu** smaže jeho hrany a živé QR; už přijaté pozvánky vyprší samy (nejvýš 5 + 15 minut).
+10. **Chybí (dávka 2):** příchozí relace od cizího účtu klient zatím odmítá (`unknown_device`), vazba aplikace v prologu,
+    `Session::peerAccount`, `ContactDirectory`, `contact_applications`, aplikační logika apchatu, okno a QR, protokol v2.
