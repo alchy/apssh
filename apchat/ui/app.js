@@ -37,7 +37,7 @@ const TEXTS = {
     "link.open": "connected to the relay", "link.connecting": "connecting…", "link.waiting": "waiting for the next attempt",
     "link.stopped": "offline",
     "conv.empty": "Choose a person on the left.", "conv.devices": "Devices", "conv.e2e": "encrypted end to end",
-    "conv.compose": "Write a message… (Enter sends, Shift+Enter new line)", "conv.send": "Send",
+    "conv.compose": "Write a message…", "conv.send": "Send",
     "conv.notes_sub": "all my devices · {n} online", "conv.typing": "{name} is typing…",
     "msg.me": "me", "msg.saved": "saved", "msg.delivered": "delivered", "msg.delivered_part": "delivered to {n} of {m}",
     "msg.waiting": "waiting for delivery", "msg.today": "Today", "msg.chat_off": "Chat is off – turn it on in Settings.",
@@ -48,7 +48,7 @@ const TEXTS = {
     "settings.title": "Settings", "settings.chat": "Chat on", "settings.hidden": "Hide my presence from my other devices",
     "settings.language": "Language", "settings.account": "Account", "settings.fingerprint": "Account fingerprint",
     "settings.device": "This device", "settings.profile_note": "apchat uses its own profile, separate from apssh.",
-    "details.title": "Devices of {name}", "details.this": "this device", "details.online": "online", "details.offline": "offline",
+    "details.title": "Devices of {name}", "details.mine": "My devices", "class.computer": "computer", "class.phone": "phone", "details.this": "this device", "details.online": "online", "details.offline": "offline",
     "details.app_chat": "apchat", "details.app_other": "other application (no chat)", "details.pending": "{n} waiting for delivery",
     "error.generic": "The action failed: {text}",
   },
@@ -76,7 +76,7 @@ const TEXTS = {
     "foot.add": "+ Přidat zařízení", "foot.settings": "Nastavení",
     "link.open": "připojeno k relay", "link.connecting": "připojuji…", "link.waiting": "čekám na další pokus", "link.stopped": "offline",
     "conv.empty": "Vyberte vlevo člověka.", "conv.devices": "Zařízení", "conv.e2e": "šifrováno mezi zařízeními",
-    "conv.compose": "Napište zprávu… (Enter odešle, Shift+Enter nový řádek)", "conv.send": "Odeslat",
+    "conv.compose": "Napište zprávu…", "conv.send": "Odeslat",
     "conv.notes_sub": "všechna má zařízení · online {n}", "conv.typing": "{name} píše…",
     "msg.me": "já", "msg.saved": "uloženo", "msg.delivered": "doručeno", "msg.delivered_part": "doručeno {n} z {m}",
     "msg.waiting": "čeká na doručení", "msg.today": "Dnes", "msg.chat_off": "Chat je vypnutý – zapněte ho v Nastavení.",
@@ -87,7 +87,7 @@ const TEXTS = {
     "settings.title": "Nastavení", "settings.chat": "Chat zapnutý", "settings.hidden": "Skrýt můj stav před ostatními zařízeními",
     "settings.language": "Jazyk", "settings.account": "Účet", "settings.fingerprint": "Otisk účtu",
     "settings.device": "Toto zařízení", "settings.profile_note": "apchat má vlastní profil, oddělený od apssh.",
-    "details.title": "Zařízení: {name}", "details.this": "toto zařízení", "details.online": "online", "details.offline": "offline",
+    "details.title": "Zařízení: {name}", "details.mine": "Moje zařízení", "class.computer": "počítač", "class.phone": "telefon", "details.this": "toto zařízení", "details.online": "online", "details.offline": "offline",
     "details.app_chat": "apchat", "details.app_other": "jiná aplikace (bez chatu)", "details.pending": "čeká na doručení: {n}",
     "error.generic": "Akce selhala: {text}",
   },
@@ -327,7 +327,7 @@ function renderRequests(state) {
   for (const request of state.requests) {
     const card = el("div", "request");
     const title = el("b");
-    title.append(document.createTextNode(t("request.title", { name: "⁨" + request.device_name + "⁩", class: request.class })));
+    title.append(document.createTextNode(t("request.title", { name: "\u2068" + request.device_name + "\u2069", class: t("class." + request.class) })));
     card.append(title, el("small", "hint", request.client_address));
     if (request.replaces) card.append(el("small", "problem", t("request.replaces")));
     card.append(el("small", "hint", t("request.code")), el("div", "code", request.pairing_code));
@@ -504,7 +504,8 @@ $("btn_details").addEventListener("click", () => openPanel(() => {
   const state = api.state;
   const person = peopleOf(state).find((item) => item.id === current);
   if (!person) return;
-  $("panel_title").replaceChildren(document.createTextNode(t("details.title", { name: "" })), bdi(person.name));
+  if (person.me) $("panel_title").textContent = t("details.mine");
+  else $("panel_title").replaceChildren(document.createTextNode(t("details.title", { name: "" })), bdi(person.name));
   const rows = el("div", "rows");
   for (const device of person.devices) {
     const row = el("div", "row");
@@ -513,7 +514,7 @@ $("btn_details").addEventListener("click", () => openPanel(() => {
     const name = el("b");
     name.append(bdi(device.name));
     text.append(name);
-    const parts = [device.class, device.this_device ? t("details.this") : t(device.online ? "details.online" : "details.offline"),
+    const parts = [t("class." + device.class), device.this_device ? t("details.this") : t(device.online ? "details.online" : "details.offline"),
       device.chat ? t("details.app_chat") : t("details.app_other")];
     if (device.pending) parts.push(t("details.pending", { n: device.pending }));
     text.append(el("small", "", parts.join(" · ")));
