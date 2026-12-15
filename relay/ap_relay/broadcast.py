@@ -52,7 +52,9 @@ async def devices_status_payload(ctx: RelayContext, user_id: str) -> list[dict]:
     account = await ctx.store.get_account_list(user_id)
     if account is None:
         return []
+    from . import replacement   # az tady: replacement sam importuje broadcast
     now = ctx.clock.now()
+    pending = await replacement.get(ctx, user_id)
     devices = []
     for entry in sorted(account.devices, key=lambda item: item["device_id"]):
         record = await ctx.store.get_device(entry["device_id"])
@@ -67,6 +69,10 @@ async def devices_status_payload(ctx: RelayContext, user_id: str) -> list[dict]:
             "recent_addresses": [{"address": item["address"], "seen_at": item["seen_at"]}
                                  for item in addresses],
         })
+        if pending is not None and pending["device_id"] == entry["device_id"]:
+            # Nahrazujici zarizeni (limit + 1): zbyva tolik sekund, 0 = relay ho uz vyradil (viz replacement.py).
+            devices[-1]["replacement_expires_in"] = (
+                0 if pending["state"] == replacement.EXPIRED else max(1, pending["expires_at"] - now))
     return devices[:MAXIMUM_STATUS_DEVICES]
 
 

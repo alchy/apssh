@@ -34,7 +34,7 @@ ALL_SECRETS = (ENV_SERVICE_KEY, ENV_SMTP_PASSWORD, ENV_PROXY_SECRET, ENV_REDIS_P
 # Heslo SMTP muze byt prazdne: bez smtp.username se k poste nikdo neprihlasuje (viz build_config).
 OPTIONAL_SECRETS = (ENV_SMTP_PASSWORD,)
 
-_REALM_KEY = re.compile(r"realm\.([a-z][a-z0-9-]{0,31})\.(slots_total|locked|client_role_applications|contacts|max_devices)")
+_REALM_KEY = re.compile(r"realm\.([a-z][a-z0-9-]{0,31})\.(slots_total|locked|client_role_applications|contacts|max_devices|max_devices_replacement_hours)")
 _REALM_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 _NODE = re.compile(r"[a-z0-9]{1,16}")
 _VERSION = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
@@ -98,6 +98,9 @@ class RealmSettings:
     contacts: bool = False
     #: Nejvyssi pocet zarizeni uctu v realmu; 0 = bez meze (kod `device_limit`).
     max_devices: int = 0
+    #: Nahrazeni zarizeni na limitu: kolik hodin smi ucet drzet druhe (nahrazujici) zarizeni nad `max_devices`,
+    #: nez ho relay vyradi; 0 = nahrazeni vypnuto (zarizeni nad limit se odmitne jako `device_limit`).
+    max_devices_replacement_hours: int = 0
 
 
 @dataclass(frozen=True)
@@ -269,9 +272,13 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
         max_devices = entry.get("max_devices", 0)
         if isinstance(max_devices, bool) or not isinstance(max_devices, int) or not 0 <= max_devices <= 64:
             raise ConfigError(f"realm.{name}.max_devices musi byt 0 ... 64 (0 = bez meze)")
+        replacement_hours = entry.get("max_devices_replacement_hours", 0)
+        if (isinstance(replacement_hours, bool) or not isinstance(replacement_hours, int)
+                or not 0 <= replacement_hours <= 720):
+            raise ConfigError(f"realm.{name}.max_devices_replacement_hours musi byt 0 ... 720 (0 = nahrazeni vypnuto)")
         settings.append(RealmSettings(name=name, slots_total=slots, locked=locked,
                                       client_role_applications=applications, contacts=contacts,
-                                      max_devices=max_devices))
+                                      max_devices=max_devices, max_devices_replacement_hours=replacement_hours))
     if len(settings) > 64:
         raise ConfigError("nejvys 64 realmu (realms_response)")
     if values["admin.realm"] not in realms:

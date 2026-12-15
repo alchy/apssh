@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 
-from . import broadcast, contacts, keys
+from . import broadcast, contacts, keys, replacement
 from .context import RelayContext
 
 REGISTRATION_OPEN = ("waiting_email", "waiting_code", "waiting_account_init")
@@ -100,6 +100,9 @@ async def sweep(ctx: RelayContext) -> None:
     now = ctx.clock.now()
     for member in await ctx.store.due(now):
         kind, hex_id = member.split(":", 1)
+        if kind == "replacement":
+            await replacement.sweep_replacement(ctx, hex_id)   # hex_id = user_id
+            continue
         operation_id = bytes.fromhex(hex_id)
         if kind == "registration":
             await discard_registration(ctx, operation_id, notify=True)

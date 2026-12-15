@@ -68,6 +68,7 @@ souboru, neznámý klíč nebo špatný typ = start selže. Ukázka:
 `smtp.*`, `log.level`, `log.stream_lines`, `audit.retention_days`,
 `admin.realm`, `admin.name`, `realm.<jméno>.slots_total`, `realm.<jméno>.locked`,
 `realm.<jméno>.client_role_applications`, `realm.<jméno>.contacts`, `realm.<jméno>.max_devices`,
+`realm.<jméno>.max_devices_replacement_hours`,
 `contacts.max_edges`,
 `download.directory` (výchozí `/opt/ap/download` – složka programů ke stažení v obrazu),
 `connect.client_role_applications` (viz níže). Konfigurace je plochá; hodnota smí být
@@ -90,7 +91,20 @@ v knihovně); ukázka ho zapíná jen u `apchat`. Relay vidí jen úchyt a boxy 
 `contacts.max_edges` (1 … 512, výchozí 512) je nejvyšší počet kontaktů účtu (`contact_limit`).
 `realm.<jméno>.max_devices` (0 … 64, 0 = bez meze; ukázka `apchat` 1, `apssh` 0) je nejvyšší počet
 zařízení účtu: relay jej hlídá při žádosti o přidání (po kódu z telefonu) a znovu při schválení
-(chyba `device_limit`); první zařízení nového účtu se nepočítá. Kód: `ap_relay/contacts.py`.
+(chyba `device_limit`); první zařízení nového účtu se nepočítá. Kód: `ap_relay/device_add.py`.
+
+**Nahrazení zařízení na limitu.** `realm.<jméno>.max_devices_replacement_hours` (0 … 720, výchozí
+0 = vypnuto; ukázka `apchat` 24) dovolí účtu na limitu držet **jedno** druhé zařízení (limit + 1)
+jen jako nahrazení; třetí zařízení se odmítne vždy (`device_limit`), druhé bez zapnutí také.
+Nahrazení se dokončí odvoláním původního zařízení (`revoke`, na kterémkoli ze dvou), po kterém je účet
+zase na limitu; odvolá-li se naopak to nové, nahrazení se zruší. Nedokončí-li se do lhůty, relay
+**novější** zařízení vyřadí: zavře mu spojení (`bye revoked`), při dalším `hello` ho nevede jako
+zařízení účtu a v `devices_status` mu dá `replacement_expires_in = 0` (do lhůty tam je zbývající čas).
+Relay nemá uživatelský klíč, takže z podepsaného seznamu ho neodstraní: to udělá `revoke` počítače
+účtu (apchat po `devices_status`). Do dokončení nahrazující zařízení **nesmí** žádné `invite_*`,
+`contact_remove`, `contact_list`, `connect` na zařízení kontaktu, kontakt se na ně také nedostane
+(vše `not_allowed`) a nedostává oznámení o pozvánkách; uvnitř účtu (apssh, spojení mezi zařízeními
+účtu) smí vše. Kód: `ap_relay/replacement.py`, rozhodnutí vlastníka: `apchat/docs/contacts.md`, kap. 15, bod 8.
 
 **Realmy aplikací.** Každá aplikace má vlastní realm, podle něhož se zařízení registruje:
 apssh `apssh`, apchat `apchat`. Stejný e-mail v obou je dvojí účet; zařízení jednoho realmu

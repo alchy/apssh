@@ -10,7 +10,7 @@ prijalo.
 """
 from __future__ import annotations
 
-from . import broadcast
+from . import broadcast, replacement
 from .context import RelayContext
 from .store import NewList
 
@@ -63,6 +63,8 @@ async def lookup_device(ctx: RelayContext, session, command) -> dict:
     fields = {}
     record = await ctx.store.get_device(device_id)
     user_id = record.get("user_id", "") if record.get("realm") == command["realm"] else ""
+    if user_id and await replacement.is_excluded(ctx, user_id, device_id):
+        user_id = ""    # nahrazujici zarizeni po uplynuti lhuty: relay ho vyradil (viz replacement.py)
     if user_id:
         user = await ctx.store.get_user(user_id)
         account = await ctx.store.get_account_list(user_id)
@@ -82,6 +84,7 @@ async def store_device_list(ctx: RelayContext, session, command) -> dict:
     if removed is None:
         return ctx.core.result("stale_list")
     broadcast.revoke(ctx, removed)
+    await replacement.reconcile(ctx, command["user_id"])   # odvolani dokoncuje (nebo ruzi) nahrazeni zarizeni
     return ctx.core.result("ok")
 
 

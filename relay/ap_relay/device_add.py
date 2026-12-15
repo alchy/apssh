@@ -17,7 +17,7 @@ import json
 import secrets
 import unicodedata
 
-from . import broadcast, expiry, hello, keys, limits, mailer, totp
+from . import broadcast, expiry, hello, keys, limits, mailer, replacement, totp
 from .addresses import limit_subject
 from .context import RelayContext
 from .registration import send_notice
@@ -99,7 +99,11 @@ async def verify_device_add_code(ctx: RelayContext, session, command) -> dict:
     account_now = await ctx.store.get_account_list(user_id)
     maximum = _max_devices(ctx, record["realm"])
     if maximum and account_now is not None and len(account_now.devices) >= maximum:
-        return ctx.core.result("device_limit", email=email, user_id=user_id)
+        # Na limitu smi prijit jedno nahrazujici zarizeni (limit + 1), je-li nahrazeni zapnute a zadne nebezi.
+        replacing = (replacement.enabled(ctx, record["realm"]) and len(account_now.devices) == maximum
+                     and await replacement.get(ctx, user_id) is None)
+        if not replacing:
+            return ctx.core.result("device_limit", email=email, user_id=user_id)
 
     computers = await _online_computers(ctx, user_id)
     if not computers:
@@ -156,15 +160,26 @@ async def approve_device_add(ctx: RelayContext, session, command) -> dict:
     wrapped = command.get("wrapped_user_key") or b""
     new_list = hello.new_list(ctx, command["signed_device_list"], command["version"], command["list_hash"])
     maximum = _max_devices(ctx, command["realm"])
+    claimed = False
     if maximum and len(new_list.devices) > maximum:
-        return ctx.core.result("device_limit", email=email, user_id=user_id)   # rozhoduje novy seznam
+        # Rozhoduje novy seznam: jen limit + 1 a jen jako (jedine) nahrazeni zarizeni uctu na limitu.
+        held = await ctx.store.get_account_list(user_id)
+        allowed = (replacement.enabled(ctx, command["realm"]) and len(new_list.devices) == maximum + 1
+                   and held is not None and len(held.devices) == maximum)
+        if not allowed or not await replacement.claim(ctx, user_id, command["realm"], record["device_id"],
+                                                      ctx.clock.now()):
+            return ctx.core.result("device_limit", email=email, user_id=user_id)
+        claimed = True
     outcome, removed = await ctx.store.resolve_pairing(
         pairing_id, user_id,
         {"state": "approved", "signed_device_list": command["signed_device_list"], "wrapped_user_key": wrapped,
          "resolved_by_device_id": session.device_id},
         list_change=(command["realm"], new_list, command["held_list_hash"]))
     if outcome != "ok":
+        if claimed:
+            await replacement.release(ctx, user_id)
         return ctx.core.result(outcome, email=email)
+    await replacement.reconcile(ctx, user_id)   # nahrazujici zarizeni v seznamu je, ucet je nad limitem: zaznam zustane
 
     async def afterwards() -> None:
         await _decided(ctx, record, "approved", session.device_id,

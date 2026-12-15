@@ -31,6 +31,16 @@ def deadline_invite(handle: bytes) -> str:
     return f"invite:{handle.hex()}"
 
 
+def deadline_replacement(user_id: str) -> str:
+    """Clen ZSET `deadlines` pro lhutu nahrazeni zarizeni uctu (nahrazujici zarizeni se po ni vyradi)."""
+    return f"replacement:{user_id}"
+
+
+def replacement(user_id: str) -> str:
+    """HASH rozpracovaneho nahrazeni zarizeni uctu: `device_id` (nahrazujici = novejsi), `realm`, `started_at`, `expires_at`, `state` (`pending` | `expired`)."""
+    return f"replacement:{user_id}"
+
+
 def token_digest(token: bytes) -> str:
     """SHA-256 tokenu jako hex - jen tak smi token do klice."""
     return hashlib.sha256(token).hexdigest()

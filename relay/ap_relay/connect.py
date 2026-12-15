@@ -15,10 +15,10 @@ from __future__ import annotations
 
 import secrets
 
-from . import keys
+from . import keys, replacement
 from .context import RelayContext
 
-async def _contact_target(ctx: RelayContext, command, now: int):
+async def _contact_target(ctx: RelayContext, command, now: int, caller_device_id: bytes):
     """Spojeni na zarizeni jineho uctu: jen po hrane, v realmu s funkci a na online zarizeni.
 
     Vsechny dotazy se provedou vzdy (i kdyz uz je jasno, ze to nepujde) a kazda zamitnuti davaji
@@ -29,12 +29,16 @@ async def _contact_target(ctx: RelayContext, command, now: int):
     record = await ctx.store.get_device(target_id)
     owner, owner_realm = record.get("user_id", ""), record.get("realm", "")
     edge = await ctx.redis.zscore(keys.contacts(user_id), owner or "-") is not None
+    # Nahrazujici zarizeni (limit + 1) nema hrany: ani jako volajici, ani jako cil (stejna odpoved jako jinde).
+    caller_pending = await replacement.is_pending(ctx, user_id, caller_device_id)
+    target_pending = await replacement.is_pending(ctx, owner, target_id)
     online = await ctx.store.is_online(target_id, now)
     target = ctx.hub.get(target_id)
     allowed = ctx.config.client_role_applications_for(realm)
     role_ok = (record.get("device_info", {}).get("role") != "client"
                or command["application"] in allowed)
-    reachable = (target is not None and not target.closed and target.user_id == owner and online)
+    reachable = (target is not None and not target.closed and target.user_id == owner and online
+                 and not caller_pending and not target_pending)
     if (ctx.config.contacts_enabled(realm) and owner and owner != user_id and owner_realm == realm
             and edge and role_ok and reachable):
         return target
@@ -46,7 +50,7 @@ async def open_session(ctx: RelayContext, session, command) -> dict:
     user_id = command["user_id"]
     now = ctx.clock.now()
     if not command.get("in_account", True):
-        target = await _contact_target(ctx, command, now)
+        target = await _contact_target(ctx, command, now, session.device_id)
         if target is None:
             return ctx.core.result("not_allowed")
         return await _start(ctx, session, command, target, now)

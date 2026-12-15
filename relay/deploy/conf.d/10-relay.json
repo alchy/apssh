@@ -18,5 +18,6 @@
   "realm.apchat.client_role_applications": ["chat"],
   "realm.apchat.contacts": true,
   "realm.apchat.max_devices": 1,
+  "realm.apchat.max_devices_replacement_hours": 24,
   "contacts.max_edges": 512
 }

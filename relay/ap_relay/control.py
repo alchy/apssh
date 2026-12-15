@@ -26,7 +26,7 @@ from collections import deque
 from aiohttp import WSMsgType, web
 from redis.exceptions import RedisError
 
-from . import broadcast, connect, contacts, device_add, hello, registration
+from . import broadcast, connect, contacts, device_add, hello, registration, replacement
 from .context import CLIENT_ADDRESS, RELAY, RelayContext
 
 #: Kdyz Redis nebo jiny zdroj selze, zarizeni dostane `unavailable` s touto prodlevou.
@@ -38,6 +38,15 @@ TIMER_MAX_SLEEP_SECONDS = 60.0     # tick je idempotentni; delsi spanek nema smy
 async def _close_transport(ctx: RelayContext, session, command) -> None:
     """Automat spojeni skoncil; WebSocket zavre a rejstrik uklidi `_flush` / `_cleanup`."""
     return None
+
+
+def _without_replacement(handler):
+    """Nahrazujici zarizeni (nedokonceny limit + 1) nesmi k pozvankam a kontaktum: `not_allowed`."""
+    async def gated(ctx: RelayContext, session, command):
+        if await replacement.is_pending(ctx, command["user_id"], session.device_id):
+            return ctx.core.result("not_allowed")
+        return await handler(ctx, session, command)
+    return gated
 
 
 #: Prikaz jadra -> vyrizovac `async (ctx, session, command) -> vysledek | None`.
@@ -55,15 +64,15 @@ HANDLERS = {
     "approve_device_add": device_add.approve_device_add,
     "reject_device_add": device_add.reject_device_add,
     "open_session": connect.open_session,
-    "invite_create": contacts.invite_create,
-    "invite_cancel": contacts.invite_cancel,
-    "invite_fetch": contacts.invite_fetch,
-    "invite_accept": contacts.invite_accept,
-    "invite_reject": contacts.invite_reject,
-    "invite_done": contacts.invite_done,
-    "invite_status": contacts.invite_status,
-    "contact_remove": contacts.contact_remove,
-    "contact_list": contacts.contact_list,
+    "invite_create": _without_replacement(contacts.invite_create),
+    "invite_cancel": _without_replacement(contacts.invite_cancel),
+    "invite_fetch": _without_replacement(contacts.invite_fetch),
+    "invite_accept": _without_replacement(contacts.invite_accept),
+    "invite_reject": _without_replacement(contacts.invite_reject),
+    "invite_done": _without_replacement(contacts.invite_done),
+    "invite_status": _without_replacement(contacts.invite_status),
+    "contact_remove": _without_replacement(contacts.contact_remove),
+    "contact_list": _without_replacement(contacts.contact_list),
     "close_transport": _close_transport,
 }
 

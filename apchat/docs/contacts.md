@@ -392,6 +392,20 @@ Rozhodnuto 2026-12-15, bez otevřených otázek:
 7. **Wipe konverzace:** v první etapě jen pro **Poznámky** (limit jednoho zařízení = bez potvrzení
    druhé strany, žádné obnovení z jiného zařízení); wipe kontaktu (dohodnutá epocha s potvrzením druhé
    strany, `protocol.md` kap. 12) je součást verze 2. U kontaktů zůstává do té doby jen místní smazání.
+8. **Výměna zařízení na limitu (varianta C, rozhodnuto 2026-12-15).** Při `max_devices = 1` smí účet **dočasně**
+   držet druhé zařízení (limit + 1) jen jako **nahrazení**: nejvýš jedno rozpracované najednou, třetí zařízení se
+   odmítne vždy a druhé se bez zapnutí (`realm.<jméno>.max_devices_replacement_hours`, výchozí 0, v ukázce `apchat`
+   24) také odmítne (`device_limit`). Nahrazení se **dokončí odvoláním původního zařízení** (`revoke`; uživatel ho
+   provede na kterémkoli ze dvou) – účet je pak zase na limitu. Neodvolá-li se do **24 hodin**, relay **novější**
+   (nahrazující) zařízení automaticky **vyřadí**. Kvůli zákonu 2 (relay nic nepodepisuje) to znamená: relay mu zavře
+   spojení (`bye revoked`), při dalším `hello` ho nevede jako zařízení účtu a v `devices_status` mu dá
+   `replacement_expires_in = 0`; z podepsaného seznamu zařízení ho odstraní až `revoke` počítače účtu, který to apchat
+   udělá sám po `devices_status` (dávka 2b). Do dokončení nahrazující zařízení **nemá práva ke kontaktům**: relay mu
+   odmítne `invite_*`, `contact_remove`, `contact_list` i `connect` na zařízení kontaktu (`not_allowed`), kontakt se
+   na ně nedostane a pozvánky mu nechodí; smí jen to, co uvnitř účtu (Poznámky se synchronizují, apssh). Hrany patří
+   účtu, ne zařízení, takže po dokončení nové zařízení kontakty bez dalšího párování používá. Aplikační pravidlo na
+   straně apchat: dokud `devices_status` hlásí nahrazující zařízení, UI na něm kontakty vůbec neukazuje a na původním
+   nabízí „Dokončit výměnu: odvolat staré zařízení“. Kód: `relay/ap_relay/replacement.py`, `device_add.py`.
 
 ## 16. Implementace dávky 1 (relay a knihovna, 2026-12-15) – odchylky od návrhu
 
@@ -415,10 +429,14 @@ C API, Python. Zprávy: `deps/ithaca-lib/docs/protocols/ap-messages.md`, kap. 7.
 6. **`contact_limit`.** Při `invite_accept` se kontroluje jen přijímající účet; při `invite_done` oba (zakladatel se tak dozví,
    že je plný jeden z nich). Existující hrana se nepočítá znovu.
 7. **`max_devices`.** Kontrola v `device_add_confirm` (po ověřeném kódu: počet zařízení účtu ≥ mez → `device_limit`) a znovu
-   při schválení (nový seznam > mez); první zařízení nového účtu se nepočítá. Při mezi 1 tedy nové zařízení nepřibude, dokud
-   uživatel nezačne od začátku (reset účtu); nahrazení zařízení v rámci meze (odvolat a přidat) žádost o přidání zatím
-   odmítne dřív – to patří do rozhodnutí dávky 2.
+   při schválení (nový seznam > mez); první zařízení nového účtu se nepočítá. ~~Při mezi 1 nové zařízení nepřibude.~~
+   **Opraveno v dávce 2a (kap. 15, bod 8):** výjimkou je jediné nahrazující zařízení (limit + 1, lhůta
+   `max_devices_replacement_hours`); bez zapnutí lhůty (výchozí 0) platí původní chování.
 8. **`contact_list`** vrací jen hrany `{user_id, since}`; stav zařízení kontaktů a `contact_list_update` nejsou.
 9. **Reset účtu** smaže jeho hrany a živé QR; už přijaté pozvánky vyprší samy (nejvýš 5 + 15 minut).
-10. **Chybí (dávka 2):** příchozí relace od cizího účtu klient zatím odmítá (`unknown_device`), vazba aplikace v prologu,
-    `Session::peerAccount`, `ContactDirectory`, `contact_applications`, aplikační logika apchatu, okno a QR, protokol v2.
+10. **Dávka 2a (knihovna a relay) – hotovo:** relace mezi účty (`ContactDirectory`, `Device::connectContact`,
+    `Device::Options::contact_applications`, `Session::peerAccount`, vazba aplikace v prologu ap obalu, příchozí relace od
+    zařízení kontaktu; odmítnutí cizince nese důvod `not_contact` místo `unknown_device`), nahrazení zařízení na limitu
+    (kap. 15, bod 8; pole `replacement_expires_in` v `devices_status`). **Chybí (dávka 2b):** aplikační logika apchatu
+    (záznam a stavy kontaktu, kód bezpečnosti v UI, obsluha `invite_*` s monotónními časovači, QR, okno), protokol chatu v2,
+    zavření otevřených relací po změně seznamu kontaktu či odebrání, úklid vyřazeného nahrazujícího zařízení ze seznamu.

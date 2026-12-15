@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from redis.exceptions import WatchError
 
-from . import broadcast, keys, limits
+from . import broadcast, keys, limits, replacement
 from .addresses import limit_subject
 from .context import RelayContext
 from .store import decode_hash
@@ -52,7 +52,8 @@ async def _online_session(ctx: RelayContext, device_id: bytes, user_id: str):
     """Pripojene a online zarizeni uctu, nebo None."""
     session = ctx.hub.get(device_id)
     if (session is not None and not session.closed and session.user_id == user_id
-            and await ctx.store.is_online(device_id, ctx.clock.now())):
+            and await ctx.store.is_online(device_id, ctx.clock.now())
+            and not await replacement.is_pending(ctx, user_id, device_id)):
         return session
     return None
 
@@ -63,7 +64,8 @@ async def _creator_session(ctx: RelayContext, record: dict):
     if session is not None:
         return session
     for candidate in broadcast.account_sessions(ctx, record["creator_user"]):
-        if await ctx.store.is_online(candidate.device_id, ctx.clock.now()):
+        if (await ctx.store.is_online(candidate.device_id, ctx.clock.now())
+                and not await replacement.is_pending(ctx, record["creator_user"], candidate.device_id)):
             return candidate
     return None
 
@@ -73,7 +75,8 @@ async def _accepter_session(ctx: RelayContext, record: dict):
     if session is not None:
         return session
     for candidate in broadcast.account_sessions(ctx, record["accepter_user"]):
-        if await ctx.store.is_online(candidate.device_id, ctx.clock.now()):
+        if (await ctx.store.is_online(candidate.device_id, ctx.clock.now())
+                and not await replacement.is_pending(ctx, record["accepter_user"], candidate.device_id)):
             return candidate
     return None
 
