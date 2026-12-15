@@ -48,7 +48,9 @@ které poslal jen relay (jméno, `user_id` bez podpisu), se nikdy neukazují jak
 naskenuje. Žádné pozvání e-mailem, odkazem ani zprávou: neexistuje `mailto:` ani odkaz na pozvánku,
 relay e-mail neposílá a adresu přítele se nedozví. Kód je **jednorázový** (po prvním `invite_accept`
 nebo po vypršení je neplatný). Protože A a B jsou u sebe, obě obrazovky při schvalování ukazují
-**kód bezpečnosti** (kap. 5) a kontakt se smí označit jako ověřený, až oba potvrdí, že se kódy shodují.
+**kód bezpečnosti** (kap. 5) velkými znaky a A **nemůže schválit, dokud nepotvrdí, že se kódy shodují**
+(neshoda = odmítnout). Kontakt je tím rovnou ověřený. Software „jen osobně“ nevynutí (QR jde vložit
+z obrázku, kód opsat): skutečnou ochranou je právě toto povinné porovnání a krátká platnost.
 
 **Klíče (R5):** jeden na směr.
 `K_a = HKDF-SHA256(salt = 32×0, ikm = k, info = "apchat-invite-a/1" ‖ h)`,
@@ -59,7 +61,8 @@ včetně 16 B značky; nic dalšího. `bundle` je deterministické CBOR, dekódo
 `user_id` a `realm` se berou **z podepsaného seznamu**, ne z bundle (R6, R14).
 
 1. **A vytvoří pozvánku:** `invite_create {handle: h, box: box_a, expires_at}`. Platnost
-   **24 hodin** (R12; otevřené: u jen osobní pozvánky ji lze zkrátit), jednorázová. Zařízení A si drží `k` jen do přijetí, vypršení nebo zrušení, pak
+   **5 minut** (osobní pozvánka, zkráceno z 24 h v R12) a zneplatní se i dřív, když A zavře dialog s QR;
+   jednorázová. **Živé je nejvýš jedno QR najednou** (zbytek mezí v kap. 4 platí). Zařízení A si drží `k` jen do přijetí, vypršení nebo zrušení, pak
    ho smaže (R11). Nevyřízené pozvánky se mezi mými zařízeními **nesynchronizují** – přijetí vyřídí
    zařízení, které pozvánku vytvořilo (R11).
 2. **B zadá kód:** ověří kontrolní součet; `invite_fetch {handle}` → `box_a`; rozšifruje `K_a`; ověří
@@ -70,8 +73,13 @@ včetně 16 B značky; nic dalšího. `bundle` je deterministické CBOR, dekódo
    zařízení A, **jen když je online** (relay nemá schránku, R11; jinak `peer_offline` a B to zkusí
    později – úchyt do té doby zůstane platný). Od `invite_accept` běží **5 minut na schválení**
    stejně jako u přidání zařízení do účtu: A musí během nich žádost potvrdit, jinak žádost zanikne
-   a úchyt zůstane zneplatněný (B potřebuje novou pozvánku, A vytvoří nové QR).
-4. **A schválí do 5 minut:** zařízení A samo hlídá jednorázovost a platnost (R11) – druhý `box_b` na stejný úchyt
+   a úchyt zůstane zneplatněný (B potřebuje novou pozvánku, A vytvoří nové QR). B při uplynutí lhůty
+   uvidí **zvláštní hlášku**: „Potvrzení párování je z bezpečnostních důvodů platné jen pět minut.
+   Párování je nutné udělat znovu.“ (ne obecné „pozvánka neplatí“; A nic neodmítl).
+4. **A pojmenuje kontakt a schválí do 5 minut:** po připojení B se u A objeví dialog „Pojmenujte
+   kontakt“ (jméno, které si B zvolil, je označeno jako **zadané jím samým** a slouží jen jako návrh;
+   A zadá vlastní jméno = `alias`), spolu s kódem bezpečnosti a souhlasem.
+   Zařízení A samo hlídá jednorázovost a platnost (R11) – druhý `box_b` na stejný úchyt
    zahodí. Rozšifruje `K_b`, ověří seznam B a pravidla kap. 2, ukáže jméno a kód bezpečnosti →
    uživatel schválí (`active`) nebo odmítne (`invite_reject`; B pak dostane „pozvánka odmítnuta“ a
    záznam smaže). Po schválení A pošle `invite_done {handle}` a B přejde z `pending_in` na `active`,
@@ -92,7 +100,7 @@ včetně 16 B značky; nic dalšího. `bundle` je deterministické CBOR, dekódo
   a podle adresy; `invite_accept` 10 / h / zařízení; `connect` mezi účty jako uvnitř účtu.
 - **Žádné výčty:** žádné hledání podle e-mailu ani `user_id`; úchyt 64 b náhody.
 - Realm: kontakt jen v rámci jednoho realmu (cross-realm není, R14); relay odmítne `realm_mismatch`.
-- Blokaci na relay **nedělá** (zjednodušení): blokace je místní (kap. 10).
+- Blokaci jako takovou relay **nedělá**: dozví se jen `contact_remove` (kap. 10); značka blokace je místní.
 
 ## 5. Kód bezpečnosti (R7) – jediný
 
@@ -164,8 +172,11 @@ Rámec `contact_state` (jen mezi zařízeními téhož účtu, protokol chat v2)
 
 - **Odebrat:** smazat pin a seznam, `contact_remove` na relay (smaže hranu), otevřené relace se
   zavřou hned; historie zůstane archivovaná.
-- **Blokovat:** odebrat + místní značka pro `user_fp` (a `user_id`); další pozvánky od něj zařízení
-  tiše zahodí. Relay o blokaci neví.
+- **Blokovat:** odebrat (včetně `contact_remove` – **hrana na relay zanikne, blokace tedy spojení
+  rozpojí**: blokovaný nemůže volat ani vidět `online` zařízení) + místní značka pro `user_fp`
+  (a `user_id`); další pozvánky od něj zařízení tiše zahodí (B pak vidí jen hlášku o pětiminutové
+  lhůtě). Vrátit se může jen **novou osobní pozvánkou**, kterou A po odblokování sám vytvoří.
+  Relay o důvodu hrany neví, jen že zanikla.
 
 ## 11. Přítomnost a kvóty
 
