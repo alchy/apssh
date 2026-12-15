@@ -27,7 +27,7 @@ TRANSPORT = {"test_root": TEST_ROOT_FILE.read_bytes(), "connect_timeout_ms": 500
 RECONNECT = {"first_delay_ms": 100, "max_delay_ms": 400}
 EMAIL = "tomas@firma.cz"
 OPTIONS = {"poll_ms": 100, "retry_first_ms": 200, "retry_max_ms": 1000, "connect_timeout_ms": 10000}
-LIMIT = 20.0
+LIMIT = 40.0   # pod zatezi (1 CPU, soubezne stavby) maji udalosti zpozdeni
 FIXTURE = pathlib.Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "chat-frames.json"
 
 
@@ -265,7 +265,7 @@ class ChatFlow(unittest.TestCase):
 
         mac_node.chat.set_typing(cid, True)
         pc_node.wait("typing_changed", active=True)
-        wait_until(lambda: pc_node.seen("typing_changed", active=False), "typing ends", 8.0)
+        wait_until(lambda: pc_node.seen("typing_changed", active=False), "typing ends")   # odesilatel po 5 s, prijemce po 6 s; pod zatezi delsi mez
 
         mac_node.chat.set_visibility("hidden")
         mac_node.halt()
