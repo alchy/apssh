@@ -1,6 +1,6 @@
 """STUN relay: spravny dotaz dostane adresu odesilatele, vse ostatni nic; pocet odpovedi je omezeny.
 
-@component relay-tests
+@component relay_tests
 @purpose Test odpovedi STUN a jejiho omezeni.
 @depends relay
 """

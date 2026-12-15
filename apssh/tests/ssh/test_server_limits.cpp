@@ -127,7 +127,7 @@ TEST_CASE("ssh: otevreny kanal bez prikazu skonci po mezi necinnosti; odmitnute 
     ssh::ByteStream&     stream = link.callerStream();
     ssh::detail::ensureLibssh();
 
-    // Uvodni vymena (docs/protocols/apssh-protocol.md) a klic hostitele.
+    // Uvodni vymena (docs/protocols/ap-protocol.md) a klic hostitele.
     std::vector<uint8_t> hello(ssh::detail::kPreambleMagic, ssh::detail::kPreambleMagic + ssh::detail::kPreambleMagicSize);
     hello.push_back(ssh::detail::kPreambleVersion);
     hello.push_back(0);
