@@ -110,6 +110,22 @@ TEST_CASE("local_ui: stranka je vlozena v programu a ma hlavicky bezpecnosti") {
     CHECK(html.find("http://") == std::string::npos);
     CHECK(html.find("https://") == std::string::npos);
     CHECK(html.find(" onclick=") == std::string::npos);
+    // Poradi podle pouziti (docs/gui-flow.md): Pripojeni, Zarizeni, akce, Nastaveni; pruvodce a hlaseni bez dalsich zdroju.
+    const std::string script(reinterpret_cast<const char*>(findAsset("/app.js")->data), findAsset("/app.js")->size);
+    std::size_t at = script.find("const views = [");
+    REQUIRE(at != std::string::npos);
+    for (const char* id : {"\"service\"", "\"devices\"", "\"files\"", "\"tunnels\"", "\"sessions\"", "\"incoming\"", "\"map\"", "\"settings\""}) {
+        CAPTURE(id);
+        const std::size_t next = script.find(std::string("id: ") + id, at);
+        REQUIRE(next != std::string::npos);
+        at = next;
+    }
+    for (const char* needle : {"id=\"wizard\"", "id=\"wiz_create\"", "id=\"wiz_reset\"", "id=\"setup_done\"", "id=\"account_reason\"", "apssh shell &lt;device&gt;"}) {
+        CAPTURE(needle);
+        CHECK(html.find(needle) != std::string::npos);
+    }
+    CHECK(script.find("account.recreate_warning") != std::string::npos);
+    CHECK(script.find("function fix_lost_account()") != std::string::npos);
 }
 
 TEST_CASE("local_ui: Host, Origin, Sec-Fetch-Site, token, metody a typ obsahu") {
