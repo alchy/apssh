@@ -8,7 +8,7 @@ import asyncio
 import socket
 import struct
 
-from apssh_relay import stun
+from ap_relay import stun
 
 COOKIE = b"\x21\x12\xa4\x42"
 REQUEST = struct.pack("!HH", 1, 0) + COOKIE + bytes(range(12))

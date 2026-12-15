@@ -9,7 +9,7 @@ from __future__ import annotations
 from conftest import EMAIL
 from fake_device import Identity
 
-from apssh_relay import device_add, expiry, limits
+from ap_relay import device_add, expiry, limits
 
 
 def _pc() -> Identity:

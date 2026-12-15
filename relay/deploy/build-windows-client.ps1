@@ -6,7 +6,7 @@
 #     relay\deploy\build-windows-client.ps1
 #
 # Co dela:
-#   1. z deploy\Containerfile.apssh-relay vezme ITHACA_LIB_REPOSITORY, ITHACA_LIB_COMMIT,
+#   1. z deploy\Containerfile.ap-relay vezme ITHACA_LIB_REPOSITORY, ITHACA_LIB_COMMIT,
 #      APCHAT_REPOSITORY a APCHAT_COMMIT (pushnuty commit repozitare apssh se slozkami apssh\
 #      a apchat\; jmeno ARG zustalo z doby, kdy z nej byl jen apchat),
 #   2. zdroje stahne z repozitaru (git fetch --depth 1 <commit>) do docasne slozky MIMO pracovni
@@ -41,7 +41,7 @@ $ErrorActionPreference = 'Stop'
 $Deploy = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RelayRoot = Split-Path -Parent $Deploy
 $Dist = Join-Path $RelayRoot 'dist'
-$Containerfile = Join-Path $Deploy 'Containerfile.apssh-relay'
+$Containerfile = Join-Path $Deploy 'Containerfile.ap-relay'
 $Readme = Join-Path $Deploy 'client-readme.txt'
 $System = 'windows-x86_64'
 
@@ -222,7 +222,7 @@ if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force $Stage | Out-Null
 Copy-Item $Exe (Join-Path $Stage 'apssh.exe')
 Copy-Item $ChatExe (Join-Path $Stage 'apchat.exe')
-# Licence zakompilovanych knihoven - stejny seznam jako LICENSE_FILES v apssh_relay/downloads.py.
+# Licence zakompilovanych knihoven - stejny seznam jako LICENSE_FILES v ap_relay/downloads.py.
 # libssh je v aplikaci apssh (apssh\3rd-party repozitare apssh), ostatni v knihovne.
 $AppSource = Join-Path $ChatRoot 'apssh'
 $licenses = @(
@@ -240,11 +240,11 @@ foreach ($entry in $licenses) {
     New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
     Copy-Item $from $to
 }
-# Pozadavky v README.txt (u Linuxu je doplnuje apssh_relay/downloads.py).
+# Pozadavky v README.txt (u Linuxu je doplnuje ap_relay/downloads.py).
 # (Soubor je UTF-8 s BOM, aby Windows PowerShell 5.1 cetl text s diakritikou spravne.)
 $requirements = "Windows 10 or 11, x64. Nothing else is needed: the C++ runtime (and libssh in`n" +
                 "apssh.exe) are compiled into the two programs. The apchat window opens in your browser."
-# Hodnoty podle systemu - stejne klice jako LINUX_README v apssh_relay/downloads.py.
+# Hodnoty podle systemu - stejne klice jako LINUX_README v ap_relay/downloads.py.
 $values = [ordered]@{
     'program'         = '.\apssh.exe'
     'apchat'          = '.\apchat.exe'

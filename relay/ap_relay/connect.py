@@ -5,7 +5,7 @@
 @depends -
 
 Ze je cil v seznamu uctu a neni to volajici, overilo jadro. Relay tokeny nepodepisuje - jsou to
-nahodne hodnoty v Redisu (jen jejich SHA-256). Zarizeni prokaze az apssh obal uvnitr nohy;
+nahodne hodnoty v Redisu (jen jejich SHA-256). Zarizeni prokaze az ap obal uvnitr nohy;
 volajici overi, ze protejsek = `target_device_id`.
 """
 from __future__ import annotations

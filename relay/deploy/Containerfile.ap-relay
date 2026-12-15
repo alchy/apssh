@@ -3,7 +3,7 @@
 # @depends -
 #
 # Stavi se z adresare relay/:
-#     deploy/container-build-apssh-relay.sh [tag]
+#     deploy/container-build-ap-relay.sh [tag]
 # Commit knihovny (build argument; vychozi = commit ithaca-lib, se kterym relay prosla testy - drzet
 # stejny jako podmodul deps/ithaca-lib):
 #     podman build --build-arg ITHACA_LIB_COMMIT=<commit> ...
@@ -62,12 +62,12 @@ RUN cmake -S ithaca-lib -B build -G Ninja \
         -DITHACA_LIB_WITH_VIEW3D=OFF \
         -DITHACA_LIB_BUILD_TESTS=OFF \
  && cmake --build build --target ithaca_ap_shared \
- && cmake --install build --component ap --prefix /opt/apssh \
- && install -d /opt/apssh/python/ithaca \
- && cp ithaca-lib/python/ithaca/__init__.py /opt/apssh/python/ithaca/ \
- && cp -r ithaca-lib/python/ithaca/ap /opt/apssh/python/ithaca/ap \
- && rm -rf /opt/apssh/python/ithaca/ap/__pycache__ \
- && if readelf -d /opt/apssh/lib/libap.so | grep -E 'NEEDED.*(libpam|libssh)'; then \
+ && cmake --install build --component ap --prefix /opt/ap \
+ && install -d /opt/ap/python/ithaca \
+ && cp ithaca-lib/python/ithaca/__init__.py /opt/ap/python/ithaca/ \
+ && cp -r ithaca-lib/python/ithaca/ap /opt/ap/python/ithaca/ap \
+ && rm -rf /opt/ap/python/ithaca/ap/__pycache__ \
+ && if readelf -d /opt/ap/lib/libap.so | grep -E 'NEEDED.*(libpam|libssh)'; then \
         echo "CHYBA: jadro relay nema zaviset na PAM ani libssh" >&2; exit 1; fi
 
 # Repozitar apssh na APCHAT_COMMIT (programy apssh a apchat); knihovna = uz stazena ithaca-lib
@@ -99,14 +99,14 @@ RUN cmake -S apssh/apchat -B build-apchat -G Ninja \
         -DAPCHAT_BUILD_TESTS=OFF \
  && cmake --build build-apchat --target apchat
 
-# Programy ke stazeni (/opt/apssh/download + manifest.json). dist/ se kopiruje az tady, aby zmena
+# Programy ke stazeni (/opt/ap/download + manifest.json). dist/ se kopiruje az tady, aby zmena
 # v nem neprekladala knihovnu znovu; wrapper sestaveni dist/ zalozi, kdyz chybi.
 # downloads.py cte verzi a licencni texty z jedne slozky zdroju (--library-source): od rozdeleni
 # knihovny a aplikace lezi libssh v repozitari apssh, ostatni v ithaca-lib - slozka package-source
 # je sklada odkazy (include/ a 3rd-party/* z ithaca-lib, 3rd-party/libssh z apssh/apssh).
 # Kontroly: jediny soubor (zadna sdilena libssh vedle), ze systemu jen glibc a libpam, program jde
 # spustit a umi exec (neni "sestaven bez SSH").
-COPY apssh_relay/downloads.py deploy/client-readme.txt /src/package/
+COPY ap_relay/downloads.py deploy/client-readme.txt /src/package/
 COPY dist/ /src/dist/
 RUN set -eu; \
     program=build-client/apssh; \
@@ -145,7 +145,7 @@ RUN set -eu; \
     ln -s /src/ithaca-lib/include /src/package-source/include; \
     for name in mbedtls nlohmann_json kcp; do ln -s "/src/ithaca-lib/3rd-party/$name" "/src/package-source/3rd-party/$name"; done; \
     ln -s /src/apssh/apssh/3rd-party/libssh /src/package-source/3rd-party/libssh; \
-    python /src/package/downloads.py package --out /opt/apssh/download --program "$program" \
+    python /src/package/downloads.py package --out /opt/ap/download --program "$program" \
         --readme /src/package/client-readme.txt --library-source /src/package-source \
         --library-commit "$ITHACA_LIB_COMMIT" --glibc "$glibc" --dist /src/dist \
         --apchat-program "$chat" --apchat-source apssh/apchat --apchat-commit "$APCHAT_COMMIT"
@@ -155,37 +155,37 @@ FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03
 
 # UID napevno: rootless podman mapuje ucet sluzby na 1000 (--userns keep-id),
 # na tom stoji prava soketu Redisu ve sdilenem adresari ipc/.
-RUN useradd --create-home --uid 1000 apssh
+RUN useradd --create-home --uid 1000 ap
 
 # Jadro: jen sdilena knihovna, hlavicka C API (cffi z ni cte deklarace) a balicek ithaca.ap.
-COPY --from=core /opt/apssh/lib/libap.so /opt/apssh/lib/libap.so
-COPY --from=core /opt/apssh/include/ithaca/ap/ap_c.h /opt/apssh/include/ap_c.h
-COPY --from=core /opt/apssh/python/ithaca /opt/apssh/python/ithaca
+COPY --from=core /opt/ap/lib/libap.so /opt/ap/lib/libap.so
+COPY --from=core /opt/ap/include/ithaca/ap/ap_c.h /opt/ap/include/ap_c.h
+COPY --from=core /opt/ap/python/ithaca /opt/ap/python/ithaca
 # Programy apssh a apchat ke stazeni (jeden balik na system) a manifest (stranka / a /download/<soubor>).
-COPY --from=core /opt/apssh/download /opt/apssh/download
-ENV AP_LIBRARY=/opt/apssh/lib/libap.so \
-    AP_HEADER=/opt/apssh/include/ap_c.h \
-    PYTHONPATH=/opt/apssh/python:/app
+COPY --from=core /opt/ap/download /opt/ap/download
+ENV AP_LIBRARY=/opt/ap/lib/libap.so \
+    AP_HEADER=/opt/ap/include/ap_c.h \
+    PYTHONPATH=/opt/ap/python:/app
 
 WORKDIR /app
 # Zavislosti jen ze zamceneho seznamu s kontrolnimi soucty a jen jako hotova kola (zadne sestaveni
 # ze zdroju). Relay sam se neinstaluje (zadny build backend ze site) - bezi z /app pres PYTHONPATH.
 COPY requirements.lock ./
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.lock
-COPY apssh_relay ./apssh_relay
-RUN python -c "import ithaca.ap.server, ithaca.ap.core, apssh_relay.app; ithaca.ap.core.event_catalog()" \
- && python -c "import json; print(json.load(open('/opt/apssh/download/manifest.json'))['files'])"
+COPY ap_relay ./ap_relay
+RUN python -c "import ithaca.ap.server, ithaca.ap.core, ap_relay.app; ithaca.ap.core.event_catalog()" \
+ && python -c "import json; print(json.load(open('/opt/ap/download/manifest.json'))['files'])"
 
 # Zadne suid/sgid nastroje v obrazu (druha vrstva za no-new-privileges).
 RUN find / -xdev -perm /6000 -type f -exec chmod -s {} + 2>/dev/null || true \
- && install -d -o apssh -g apssh -m 0755 /etc/apssh-relay/conf.d \
- && install -d -o apssh -g apssh -m 0770 /ipc
+ && install -d -o ap -g ap -m 0755 /etc/ap-relay/conf.d \
+ && install -d -o ap -g ap -m 0770 /ipc
 
-USER apssh
+USER ap
 EXPOSE 23101 23100 3478/udp
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:23101/healthz')"
 
-ENTRYPOINT ["python", "-m", "apssh_relay"]
-CMD ["serve", "--conf", "/etc/apssh-relay/conf.d"]
+ENTRYPOINT ["python", "-m", "ap_relay"]
+CMD ["serve", "--conf", "/etc/ap-relay/conf.d"]

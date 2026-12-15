@@ -1,4 +1,4 @@
-# apssh-relay
+# ap-relay
 
 Nedůvěryhodný prostředník apssh: drží řídicí spojení zařízení, vede registraci
 (R1, R3) a přidání zařízení (R2), páruje datové nohy a přelévá jejich bajty.
@@ -27,32 +27,32 @@ start hláškou „jádro protokolu není k dispozici“.
 
 | Soubor | Co dělá |
 |---|---|
-| `apssh_relay/core.py` | Jediné místo, které importuje `apssh`: načtení jádra (`create_relay_core`), `result`, kodér událostí, `describe_device_list`; bez balíčku jasná chyba. |
-| `apssh_relay/config.py` | Konfigurace `conf.d/*.json` (plochá, A2) a tajemství **jen** z proměnných prostředí. |
-| `apssh_relay/keys.py` | Všechny klíče Redisu (popis v `docs/redis-keys.md`). |
-| `apssh_relay/store.py` | Operace nad Redisem: realmy a sloty, účty, seznamy, záznamy registrace a párování, relace, přítomnost. |
-| `apssh_relay/secret_box.py` | AES-256-GCM pro tajemství TOTP (AAD = vlastník). |
-| `apssh_relay/totp.py` | TOTP (okno ±1, anti-replay po krocích), QR jako SVG/text. |
-| `apssh_relay/limits.py` | Limity (pevné okno), blok po 3 chybných kódech (15 min). |
-| `apssh_relay/addresses.py` | Hlavička proxy, normalizace adres, IPv6 po /64. |
-| `apssh_relay/events.py` | Provozní log a audit: řádky z `take_log()` jádra i vlastní události relay (kodér jádra, katalog `apssh-log-events.md`). |
-| `apssh_relay/mailer.py` | SMTP (STARTTLS, přihlášení) a texty e-mailů CS+EN. |
-| `apssh_relay/context.py` | Společné závislosti, meze protokolu, místní rejstřík spojení. |
-| `apssh_relay/control.py` | Řídicí WebSocket nad `ControlServer`: bajty, časovač (`next_wake_ms` / `tick`), tabulka vyřizovačů příkazů, fronta doručení od jiných spojení, úklid po konci. |
-| `apssh_relay/hello.py` | Příkazy `lookup_device`, `store_device_list`, `session_ready`, `refresh_presence`. |
-| `apssh_relay/registration.py` | R1/R3: `start_registration`, `verify_registration_code`, `create_account`, `cancel_registration`; e-mailová upozornění. |
-| `apssh_relay/registration_page.py` | Stránka `/reg/<token>`: GET jen ukáže, POST potvrdí; QR nebo „stávající autentikátor“. |
-| `apssh_relay/device_add.py` | R2: `start_device_add`, `verify_device_add_code`, `approve_device_add`, `reject_device_add`; rozeslání počítačům, e-mail „nové zařízení“. |
-| `apssh_relay/connect.py` | `open_session` → `incoming_session`, dva jednorázové tokeny nohy. |
-| `apssh_relay/leg.py` | Datová noha: token, spárování do 30 s (do té doby drží nejvýš 4 KiB, víc = kód 1009), přelévání se zpětným tlakem, 4001/4002, bajty a důvod konce (`peer` / `network` / `protocol_error` / `pair_timeout`) v auditu `session_close`. |
-| `apssh_relay/expiry.py` | Vypršení registrací a párování (sweeper) – oznámí zařízení i počítačům, které žádost dostaly. |
-| `apssh_relay/broadcast.py` | `device_list_update` a `devices_status` zařízením účtu. |
-| `apssh_relay/home_page.py`, `downloads.py` | Úvodní stránka `/` (stažení programu `apssh`, návod s příkazy pro tento relay, upozornění k důvěře, TODO) a `GET /download/<soubor>` jen ze souborů manifestu; `downloads.py` čte a ověřuje manifest a při stavbě obrazu balí program (sám spustitelný skript). |
-| `apssh_relay/public_api.py` | `GET /ap/v1/compat`, `/ap/v1/realms`, `/healthz`; strážce `X-Apssh-Proxy`. |
-| `apssh_relay/admin_accounts.py`, `admin_console.py` | Správce `relay-admin` (dva po sobě jdoucí kódy) a konzole: audit, provozní log, sloty a zámek. |
-| `apssh_relay/pages.py`, `templates/`, `translations/` | Stránky (Jinja2, autoescape), CS/EN. |
-| `apssh_relay/app.py`, `__main__.py` | Složení aplikací a CLI `serve` / `admin-create`. |
-| `tests/` | pytest proti skutečnému jádru: zařízení = `ithaca.ap.core.ControlClient` přes skutečný WebSocket, relace = dvě `ithaca.ap.core.DeviceSession` přes datovou nohu relay; fakeredis, falešné hodiny, zachytávaný e-mail. `test_live_tool.py` pustí relay na `127.0.0.1` se skutečnými hodinami a projde nástroj živé zkoušky `tools/live/apssh_live.py`. |
+| `ap_relay/core.py` | Jediné místo, které importuje `apssh`: načtení jádra (`create_relay_core`), `result`, kodér událostí, `describe_device_list`; bez balíčku jasná chyba. |
+| `ap_relay/config.py` | Konfigurace `conf.d/*.json` (plochá, A2) a tajemství **jen** z proměnných prostředí. |
+| `ap_relay/keys.py` | Všechny klíče Redisu (popis v `docs/redis-keys.md`). |
+| `ap_relay/store.py` | Operace nad Redisem: realmy a sloty, účty, seznamy, záznamy registrace a párování, relace, přítomnost. |
+| `ap_relay/secret_box.py` | AES-256-GCM pro tajemství TOTP (AAD = vlastník). |
+| `ap_relay/totp.py` | TOTP (okno ±1, anti-replay po krocích), QR jako SVG/text. |
+| `ap_relay/limits.py` | Limity (pevné okno), blok po 3 chybných kódech (15 min). |
+| `ap_relay/addresses.py` | Hlavička proxy, normalizace adres, IPv6 po /64. |
+| `ap_relay/events.py` | Provozní log a audit: řádky z `take_log()` jádra i vlastní události relay (kodér jádra, katalog `ap-log-events.md`). |
+| `ap_relay/mailer.py` | SMTP (STARTTLS, přihlášení) a texty e-mailů CS+EN. |
+| `ap_relay/context.py` | Společné závislosti, meze protokolu, místní rejstřík spojení. |
+| `ap_relay/control.py` | Řídicí WebSocket nad `ControlServer`: bajty, časovač (`next_wake_ms` / `tick`), tabulka vyřizovačů příkazů, fronta doručení od jiných spojení, úklid po konci. |
+| `ap_relay/hello.py` | Příkazy `lookup_device`, `store_device_list`, `session_ready`, `refresh_presence`. |
+| `ap_relay/registration.py` | R1/R3: `start_registration`, `verify_registration_code`, `create_account`, `cancel_registration`; e-mailová upozornění. |
+| `ap_relay/registration_page.py` | Stránka `/reg/<token>`: GET jen ukáže, POST potvrdí; QR nebo „stávající autentikátor“. |
+| `ap_relay/device_add.py` | R2: `start_device_add`, `verify_device_add_code`, `approve_device_add`, `reject_device_add`; rozeslání počítačům, e-mail „nové zařízení“. |
+| `ap_relay/connect.py` | `open_session` → `incoming_session`, dva jednorázové tokeny nohy. |
+| `ap_relay/leg.py` | Datová noha: token, spárování do 30 s (do té doby drží nejvýš 4 KiB, víc = kód 1009), přelévání se zpětným tlakem, 4001/4002, bajty a důvod konce (`peer` / `network` / `protocol_error` / `pair_timeout`) v auditu `session_close`. |
+| `ap_relay/expiry.py` | Vypršení registrací a párování (sweeper) – oznámí zařízení i počítačům, které žádost dostaly. |
+| `ap_relay/broadcast.py` | `device_list_update` a `devices_status` zařízením účtu. |
+| `ap_relay/home_page.py`, `downloads.py` | Úvodní stránka `/` (stažení programu `apssh`, návod s příkazy pro tento relay, upozornění k důvěře, TODO) a `GET /download/<soubor>` jen ze souborů manifestu; `downloads.py` čte a ověřuje manifest a při stavbě obrazu balí program (sám spustitelný skript). |
+| `ap_relay/public_api.py` | `GET /ap/v1/compat`, `/ap/v1/realms`, `/healthz`; strážce `X-Ap-Proxy`. |
+| `ap_relay/admin_accounts.py`, `admin_console.py` | Správce `relay-admin` (dva po sobě jdoucí kódy) a konzole: audit, provozní log, sloty a zámek. |
+| `ap_relay/pages.py`, `templates/`, `translations/` | Stránky (Jinja2, autoescape), CS/EN. |
+| `ap_relay/app.py`, `__main__.py` | Složení aplikací a CLI `serve` / `admin-create`. |
+| `tests/` | pytest proti skutečnému jádru: zařízení = `ithaca.ap.core.ControlClient` přes skutečný WebSocket, relace = dvě `ithaca.ap.core.DeviceSession` přes datovou nohu relay; fakeredis, falešné hodiny, zachytávaný e-mail. `test_live_tool.py` pustí relay na `127.0.0.1` se skutečnými hodinami a projde nástroj živé zkoušky `tools/live/ap_live.py`. |
 | `deploy/` | Obrazy, wrappery, systemd, nginx, instalace; `build-windows-client.ps1` (balík apssh + apchat pro Windows do `dist/`), `client-readme.txt` (README.txt v balíčcích ke stažení, pro oba programy). |
 | `requirements.lock` | Zamčené závislosti obrazu s kontrolními součty (Linux x86_64, CPython 3.12). |
 | `dist/` | Sestavení programu pro Windows pro příští obraz (není v gitu). |
@@ -67,7 +67,7 @@ souboru, neznámý klíč nebo špatný typ = start selže. Ukázka:
 `minimum_client_version`, `redis.socket` / `redis.url`, `redis.username`,
 `smtp.*`, `log.level`, `log.stream_lines`, `audit.retention_days`,
 `admin.realm`, `admin.name`, `realm.<jméno>.slots_total`, `realm.<jméno>.locked`,
-`download.directory` (výchozí `/opt/apssh/download` – složka programů ke stažení v obrazu).
+`download.directory` (výchozí `/opt/ap/download` – složka programů ke stažení v obrazu).
 
 **Realm správce musí být mezi realmy.** `admin.realm` (výchozí `ap`, v něm účet konzole
 `relay-admin`) musí mít vlastní `realm.<jméno>.*`, jinak start skončí hláškou
@@ -87,11 +87,11 @@ Tajemství jen z prostředí (chybějící = start selže a chybu pojmenuje):
 
 | Proměnná | Obsah |
 |---|---|
-| `APSSH_RELAY_SERVICE_KEY` | soukromý klíč služby X25519, base64 32 B |
-| `APSSH_RELAY_TOTP_KEY` | klíč AES-256-GCM pro tajemství TOTP, base64 32 B |
-| `APSSH_RELAY_SMTP_PASSWORD` | heslo SMTP |
-| `APSSH_RELAY_PROXY_SECRET` | hodnota hlavičky `X-Apssh-Proxy`, kterou nastavuje nginx |
-| `APSSH_RELAY_REDIS_PASSWORD` | heslo uživatele `apssh-relay` v Redisu |
+| `AP_RELAY_SERVICE_KEY` | soukromý klíč služby X25519, base64 32 B |
+| `AP_RELAY_TOTP_KEY` | klíč AES-256-GCM pro tajemství TOTP, base64 32 B |
+| `AP_RELAY_SMTP_PASSWORD` | heslo SMTP |
+| `AP_RELAY_PROXY_SECRET` | hodnota hlavičky `X-Ap-Proxy`, kterou nastavuje nginx |
+| `AP_RELAY_REDIS_PASSWORD` | heslo uživatele `ap-relay` v Redisu |
 
 ## Testy
 
@@ -114,19 +114,19 @@ Redisu ani SMTP. Časové meze spojení testy posouvají samy (`Timing(timers=Fa
 ## Spuštění
 
 ```
-python -m apssh_relay serve --conf /etc/apssh-relay/conf.d
-python -m apssh_relay admin-create --conf /etc/apssh-relay/conf.d     # jednou, ukáže QR
+python -m ap_relay serve --conf /etc/ap-relay/conf.d
+python -m ap_relay admin-create --conf /etc/ap-relay/conf.d     # jednou, ukáže QR
 ```
 
-Provoz v kontejnerech: `deploy/container-install-apssh-relay.sh` (pak kroky,
+Provoz v kontejnerech: `deploy/container-install-ap-relay.sh` (pak kroky,
 které vypíše). Na testovacím serveru běží relay i Redis pod jedním účtem
-`apssh-relay`, Redis jen na unixovém soketu v `~/ipc/`, relay na
+`ap-relay`, Redis jen na unixovém soketu v `~/ipc/`, relay na
 `127.0.0.1:23101`, konzole na `127.0.0.1:23100` (jen SSH tunel).
 
 ## Provoz
 
 Zkušenosti z prvního nasazení na zkušební server (Rocky Linux 10, rootless podman 6, účet
-služby `apssh-relay`, před relay nginx s TLS). Jméno serveru ani adresy sem nepatří –
+služby `ap-relay`, před relay nginx s TLS). Jméno serveru ani adresy sem nepatří –
 v příkladech je `<relay>`.
 
 ### Obrazy
@@ -135,8 +135,8 @@ Staví se napoprvé pod účtem služby z kořene `relay/` (obraz relay v první
 `libap.so` z `ithaca-lib`, proto trvá déle):
 
 ```
-deploy/container-build-apssh-redis.sh
-deploy/container-build-apssh-relay.sh
+deploy/container-build-ap-redis.sh
+deploy/container-build-ap-relay.sh
 podman image prune          # mezistupeň sestavení relay (~650 MB) už není potřeba
 ```
 
@@ -146,36 +146,36 @@ mezistupeň – `podman image prune` patří za každé sestavení.
 ### Tajemství
 
 Generují se **přímo na serveru** do souborů `0600` (nikdy přes schránku, chat ani git).
-Heslo Redisu je ve **dvou souborech se stejnou hodnotou**: `apssh-relay.env` pro relay,
-`apssh-redis.env` pro vstupní skript Redisu, který z něj zapíše ACL do tmpfs. Pod účtem služby:
+Heslo Redisu je ve **dvou souborech se stejnou hodnotou**: `ap-relay.env` pro relay,
+`ap-redis.env` pro vstupní skript Redisu, který z něj zapíše ACL do tmpfs. Pod účtem služby:
 
 ```sh
 umask 077
 cd ~/secrets
 REDIS_PASSWORD=$(head -c 32 /dev/urandom | base64)
 {
-  echo "APSSH_RELAY_SERVICE_KEY=$(head -c 32 /dev/urandom | base64)"
-  echo "APSSH_RELAY_TOTP_KEY=$(head -c 32 /dev/urandom | base64)"
-  echo "APSSH_RELAY_SMTP_PASSWORD="
-  echo "APSSH_RELAY_PROXY_SECRET=$(head -c 32 /dev/urandom | base64)"
-  echo "APSSH_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD"
-} > apssh-relay.env
-echo "APSSH_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD" > apssh-redis.env
+  echo "AP_RELAY_SERVICE_KEY=$(head -c 32 /dev/urandom | base64)"
+  echo "AP_RELAY_TOTP_KEY=$(head -c 32 /dev/urandom | base64)"
+  echo "AP_RELAY_SMTP_PASSWORD="
+  echo "AP_RELAY_PROXY_SECRET=$(head -c 32 /dev/urandom | base64)"
+  echo "AP_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD"
+} > ap-relay.env
+echo "AP_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD" > ap-redis.env
 unset REDIS_PASSWORD
-chmod 0600 apssh-relay.env apssh-redis.env
+chmod 0600 ap-relay.env ap-redis.env
 ```
 
-Heslo SMTP doplní správce ručně editorem na serveru. Hodnotu `APSSH_RELAY_PROXY_SECRET`
-musí znát i nginx (hlavička `X-Apssh-Proxy` v `deploy/nginx-apssh-relay.conf`); soubor nginx
+Heslo SMTP doplní správce ručně editorem na serveru. Hodnotu `AP_RELAY_PROXY_SECRET`
+musí znát i nginx (hlavička `X-Ap-Proxy` v `deploy/nginx-ap-relay.conf`); soubor nginx
 s ní má být čitelný jen pro root. Klíč služby se po registraci prvních zařízení nemění
 (zařízení si ho pamatují); klíč TOTP se nemění vůbec (bez něj nejdou přečíst tajemství TOTP
 v Redisu).
 
 ### Redis a tmpfs
 
-Rootless podman u `--tmpfs` nezná volby `uid=` / `gid=`; tmpfs `/run/apssh-redis` (ACL
+Rootless podman u `--tmpfs` nezná volby `uid=` / `gid=`; tmpfs `/run/ap-redis` (ACL
 soubor s heslem) má proto `mode=1777` a vstupní skript zakládá soubor s `umask 077`
-(`deploy/apssh-redis-container`, `deploy/redis-entrypoint.sh`).
+(`deploy/ap-redis-container`, `deploy/redis-entrypoint.sh`).
 
 ### Start: systemd, nebo ručně
 
@@ -183,21 +183,21 @@ Wrappery spouštějí kontejnery s `--rm` (vždy čistý kontejner z obrazu). **
 proto bez systemd nic nenaběhne.** Dvě cesty:
 
 1. **Jednotky systemd** – trvalý provoz, instalace vyžaduje správce:
-   `sudo deploy/container-install-apssh-relay.sh` zapíše jednotky `apssh-redis.service`
-   a `apssh-relay@.service` (UID a domov účtu dosadí), pak
-   `sudo systemctl enable --now apssh-redis apssh-relay@1`. Start při bootu, restart při
+   `sudo deploy/container-install-ap-relay.sh` zapíše jednotky `ap-redis.service`
+   a `ap-relay@.service` (UID a domov účtu dosadí), pak
+   `sudo systemctl enable --now ap-redis ap-relay@1`. Start při bootu, restart při
    chybě po 5 s, `podman rm -f` po zastavení.
 2. **Ručně pod účtem služby** – bez práv správce (např. než správce jednotky nainstaluje).
    Účet má linger, takže kontejnery běží i po odhlášení, ale jen do restartu stroje:
 
    ```sh
    export XDG_RUNTIME_DIR=/run/user/$(id -u)
-   apssh-redis-container            # bez --foreground běží na pozadí
-   apssh-relay-container --node 1
+   ap-redis-container            # bez --foreground běží na pozadí
+   ap-relay-container --node 1
    podman ps                        # oba kontejnery „healthy“ do ~30 s
    ```
 
-   Zastavení: `podman stop apssh-relay-1 apssh-redis`. Po restartu stroje znovu ručně.
+   Zastavení: `podman stop ap-relay-1 ap-redis`. Po restartu stroje znovu ručně.
 
 ### Kontrola zvenku
 
@@ -211,7 +211,7 @@ curl -s 'https://<relay>/ap/v1/realms'
 ```
 
 Řídicí spojení a `hello` nového zařízení: `tools/live/hello_probe.py <relay>`. Celý průběh
-(registrace, přidání zařízení, spojení s přenosem dat, stav): `tools/live/apssh_live.py`,
+(registrace, přidání zařízení, spojení s přenosem dat, stav): `tools/live/ap_live.py`,
 postup v `tools/live/README.md` (potřebuje funkční poštu relay).
 
 ## Programy ke stažení (stránka `/`)
@@ -232,7 +232,7 @@ s Containerfile nemůže obsahovat sám sebe, proto `APCHAT_COMMIT` ukazuje na d
 
 Relay na adrese bez cesty ukáže stránku se stažením programů a základním návodem
 (`register`, `device-add` + `approve`, `listen` + `connect`, `listen --allow-exec` + `exec`) s příkazy pro tento relay
-(`public_host`), PowerShell i shell. Soubory leží v obrazu v `/opt/apssh/download` s manifestem
+(`public_host`), PowerShell i shell. Soubory leží v obrazu v `/opt/ap/download` s manifestem
 (`manifest.json`: soubor, systém, velikost, SHA-256, commit knihovny, verze, datum, u Linuxu
 nejvyšší potřebná verze glibc). Relay při startu každý soubor ověří proti manifestu; co neprojde,
 nenabízí. `GET /download/<soubor>` vydá jen soubor z manifestu (`Content-Disposition: attachment`),
@@ -244,7 +244,7 @@ a balík nese **jediný spustitelný soubor** – libssh (LGPL-2.1) je v program
 obsahuje `README.txt` (požadavky, návod včetně `exec` s upozorněním, poznámka o licenci a postup,
 jak si program sestavit s vlastní verzí libssh ze zdrojů na přesném commitu) a `licenses/`
 (libssh `COPYING`, `BSD`, `AUTHORS`; Mbed TLS `LICENSE`; nlohmann/json `LICENSE.MIT` – seznam
-KCP `LICENSE` – seznam `LICENSE_FILES` v `apssh_relay/downloads.py` a stejný v
+KCP `LICENSE` – seznam `LICENSE_FILES` v `ap_relay/downloads.py` a stejný v
 `build-windows-client.ps1`; chybějící soubor = chyba stavby). `apchat` je bez SSH: libssh v něm
 není a na Linuxu potřebuje ze systému jen glibc (stavba to ověří a pustí `apchat status`
 s prázdným profilem); ve Windows je to samostatný `apchat.exe` (statický CRT, žádná `apchat.dll`
@@ -274,7 +274,7 @@ který na serveru neleží (TODO níže, `docs/spec/design.md`, „Distribuce pr
 
 ### Vydání nové verze
 
-1. V `deploy/Containerfile.apssh-relay` změnit `ARG ITHACA_LIB_COMMIT=` na nový commit
+1. V `deploy/Containerfile.ap-relay` změnit `ARG ITHACA_LIB_COMMIT=` na nový commit
    `ithaca-lib` (pushnutý; stejný jako podmodul `deps/ithaca-lib`) a `ARG APCHAT_COMMIT=` na
    pushnutý commit repozitáře `apssh`, jehož podmodul ukazuje na ten commit knihovny; projít testy relay.
 2. Na Windows: `relay\deploy\build-windows-client.ps1` – uloží do `relay\dist\`
@@ -282,10 +282,10 @@ který na serveru neleží (TODO níže, `docs/spec/design.md`, „Distribuce pr
    `apssh-windows-x86_64.json` (commity, SHA-256) a vypíše SHA-256.
 3. Přenést `relay/dist/` (oba soubory) na server do `relay/dist/` pracovní kopie účtu služby
    (např. `scp`), spolu se změněným Containerfile (git pull).
-4. Na serveru pod účtem služby: `deploy/container-build-apssh-relay.sh`, pak `podman image prune`.
+4. Na serveru pod účtem služby: `deploy/container-build-ap-relay.sh`, pak `podman image prune`.
    Výpis stavby ukáže soubory ke stažení a jejich SHA-256 – porovnat se SHA-256 z kroku 2.
-5. Restart: `sudo systemctl restart apssh-relay@1` (nebo ručně `podman stop apssh-relay-1` a
-   `apssh-relay-container --node 1`); kontrola `curl -s https://<relay>/ | grep sha256`
+5. Restart: `sudo systemctl restart ap-relay@1` (nebo ručně `podman stop ap-relay-1` a
+   `ap-relay-container --node 1`); kontrola `curl -s https://<relay>/ | grep sha256`
    a stažení souboru.
 
 ### CI (jen návrh, nic není zavedené)
@@ -360,12 +360,12 @@ manylinux_2_28_x86_64 --python-version 3.12 -r requirements.lock -d <dočasná s
 
 **Nový digest základního obrazu:** `podman pull docker.io/library/python:3.12-slim` a
 `podman image inspect --format '{{.Digest}}' docker.io/library/python:3.12-slim`; digest zapsat do
-obou `FROM` v `Containerfile.apssh-relay` (Redis obdobně).
+obou `FROM` v `Containerfile.ap-relay` (Redis obdobně).
 
 ## Co chybí do provozu
 
 * Celý průběh proti živému relay (registrace s e-mailem, přidání zařízení, datová noha přes
-  nginx) – nástroj je připravený (`tools/live/apssh_live.py`), ověřený jen proti relay
+  nginx) – nástroj je připravený (`tools/live/ap_live.py`), ověřený jen proti relay
   puštěnému místně. Na zkušebním serveru je zatím ověřené `compat` a `hello`.
 * Ověření proti skutečnému Redisu pod zátěží (ACL, WATCH/MULTI, streamy) a SMTP – testy
   běží proti fakeredis a zachytávanému e-mailu.
@@ -376,6 +376,6 @@ obou `FROM` v `Containerfile.apssh-relay` (Redis obdobně).
 
 ## STUN pro prostup NATem
 
-Relay odpovídá na UDP 3478 na dotaz STUN (RFC 8489, jen Binding) adresou odesílatele (`apssh_relay/stun.py`,
-`stun.listen`, `""` = vypnuto). Spouštěcí skript port zveřejňuje na `0.0.0.0` (`APSSH_RELAY_STUN_PUBLISH`,
+Relay odpovídá na UDP 3478 na dotaz STUN (RFC 8489, jen Binding) adresou odesílatele (`ap_relay/stun.py`,
+`stun.listen`, `""` = vypnuto). Spouštěcí skript port zveřejňuje na `0.0.0.0` (`AP_RELAY_STUN_PUBLISH`,
 prázdné = nezveřejnit) – to je odchylka od publikace jen na `127.0.0.1`; hostitel musí port povolit ve firewallu.

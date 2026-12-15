@@ -1,9 +1,9 @@
 #!/bin/sh
 # @component relay_deploy
-# @purpose Pripravi stroj pro relay a Redis v kontejnerech pod jednim uctem apssh-relay (vyjimka testovaciho serveru).
+# @purpose Pripravi stroj pro relay a Redis v kontejnerech pod jednim uctem ap-relay (vyjimka testovaciho serveru).
 # @depends -
 #
-#     sudo deploy/container-install-apssh-relay.sh [--user JMENO] [--home CESTA]
+#     sudo deploy/container-install-ap-relay.sh [--user JMENO] [--home CESTA]
 #
 # Co udela (idempotentne):
 #   1. systemovy ucet (nologin), adresare conf.d, secrets (0700), ipc, redis-data, logs
@@ -45,9 +45,9 @@ if ! grep -q "^$ACCOUNT:" /etc/subuid 2>/dev/null; then
 fi
 loginctl enable-linger "$ACCOUNT"
 
-install -m 0755 "$ROOT/deploy/apssh-relay-container" /usr/local/bin/apssh-relay-container
-install -m 0755 "$ROOT/deploy/apssh-redis-container" /usr/local/bin/apssh-redis-container
-for UNIT in apssh-relay@.service apssh-redis.service; do
+install -m 0755 "$ROOT/deploy/ap-relay-container" /usr/local/bin/ap-relay-container
+install -m 0755 "$ROOT/deploy/ap-redis-container" /usr/local/bin/ap-redis-container
+for UNIT in ap-relay@.service ap-redis.service; do
     sed -e "s#/run/user/980#/run/user/$ACCOUNT_UID#g" \
         -e "s#user@980.service#user@$ACCOUNT_UID.service#g" \
         -e "s#^User=apssh-relay\$#User=$ACCOUNT#" \
@@ -60,7 +60,7 @@ done
 if ! ls "$HOME_DIR/conf.d/"*.json >/dev/null 2>&1; then
     install -o "$ACCOUNT" -g "$ACCOUNT" -m 0600 "$ROOT/deploy/conf.d/10-relay.json" "$HOME_DIR/conf.d/10-relay.json"
 fi
-for FILE in apssh-relay.env apssh-redis.env; do
+for FILE in ap-relay.env ap-redis.env; do
     if [ ! -f "$HOME_DIR/secrets/$FILE" ]; then
         install -o "$ACCOUNT" -g "$ACCOUNT" -m 0600 "$ROOT/deploy/$FILE.example" "$HOME_DIR/secrets/$FILE"
     fi
@@ -73,11 +73,11 @@ hotovo. Dal (podrobne relay/README.md, oddil Provoz):
      musi byt mezi realm.<jmeno>.* - jinak start skonci "admin.realm ... neni mezi realmy")
   2) tajemstvi vygenerovat primo na serveru do $HOME_DIR/secrets/*.env (0600), heslo Redisu
      v obou souborech stejne; heslo SMTP a tajnou hlavicku proxy (stejna jako v nginx) doplnit
-  3) obrazy (jako $ACCOUNT):  deploy/container-build-apssh-redis.sh && deploy/container-build-apssh-relay.sh
+  3) obrazy (jako $ACCOUNT):  deploy/container-build-ap-redis.sh && deploy/container-build-ap-relay.sh
      (obraz relay preklada jadro protokolu z ithaca-lib; mezistupen sestaveni pak: podman image prune)
-  4) spravce konzole:  podman run --rm -it --userns keep-id:uid=1000,gid=1000 --env-file .../apssh-relay.env \\
-        -v $HOME_DIR/conf.d:/etc/apssh-relay/conf.d:ro,Z -v $HOME_DIR/ipc:/ipc:z localhost/apssh-relay:latest admin-create
-  5) start:  systemctl enable --now apssh-redis apssh-relay@1
+  4) spravce konzole:  podman run --rm -it --userns keep-id:uid=1000,gid=1000 --env-file .../ap-relay.env \\
+        -v $HOME_DIR/conf.d:/etc/ap-relay/conf.d:ro,Z -v $HOME_DIR/ipc:/ipc:z localhost/ap-relay:latest admin-create
+  5) start:  systemctl enable --now ap-redis ap-relay@1
      (kontejnery jsou --rm: bez jednotek systemd po restartu stroje nenabehnou)
-  6) nginx podle deploy/nginx-apssh-relay.conf; konzole jen pres SSH tunel na 127.0.0.1:23100
+  6) nginx podle deploy/nginx-ap-relay.conf; konzole jen pres SSH tunel na 127.0.0.1:23100
 NEXT

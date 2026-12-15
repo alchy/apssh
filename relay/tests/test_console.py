@@ -11,7 +11,7 @@ import re
 import pyotp
 from fake_device import proxy_headers
 
-from apssh_relay import admin_accounts
+from ap_relay import admin_accounts
 
 
 async def _admin(relay):

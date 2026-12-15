@@ -1,7 +1,7 @@
-"""apssh-relay: nedoveryhodny prostrednik protokolu apssh (brana a postak).
+"""ap-relay: nedoveryhodny prostrednik protokolu ap (brana a postak).
 
 @component relay
-@purpose Balicek serveru apssh-relay; verze relay.
+@purpose Balicek serveru ap-relay; verze relay.
 @depends -
 
 Relay nic nepodepisuje, nevidi obsah a na adrese zarizeni nic nerozhoduje.

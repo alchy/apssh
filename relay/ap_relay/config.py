@@ -24,11 +24,11 @@ from pathlib import Path
 from . import __version__
 
 #: Jmena promennych prostredi s tajemstvim (CFG, cast S).
-ENV_SERVICE_KEY = "APSSH_RELAY_SERVICE_KEY"        # X25519 soukromy klic sluzby, base64 32 B
-ENV_SMTP_PASSWORD = "APSSH_RELAY_SMTP_PASSWORD"
-ENV_PROXY_SECRET = "APSSH_RELAY_PROXY_SECRET"      # hodnota hlavicky X-Apssh-Proxy
-ENV_REDIS_PASSWORD = "APSSH_RELAY_REDIS_PASSWORD"
-ENV_TOTP_KEY = "APSSH_RELAY_TOTP_KEY"              # AES-256-GCM pro tajemstvi TOTP, base64 32 B
+ENV_SERVICE_KEY = "AP_RELAY_SERVICE_KEY"        # X25519 soukromy klic sluzby, base64 32 B
+ENV_SMTP_PASSWORD = "AP_RELAY_SMTP_PASSWORD"
+ENV_PROXY_SECRET = "AP_RELAY_PROXY_SECRET"      # hodnota hlavicky X-Ap-Proxy
+ENV_REDIS_PASSWORD = "AP_RELAY_REDIS_PASSWORD"
+ENV_TOTP_KEY = "AP_RELAY_TOTP_KEY"              # AES-256-GCM pro tajemstvi TOTP, base64 32 B
 
 ALL_SECRETS = (ENV_SERVICE_KEY, ENV_SMTP_PASSWORD, ENV_PROXY_SECRET, ENV_REDIS_PASSWORD, ENV_TOTP_KEY)
 
@@ -51,7 +51,7 @@ DEFAULTS: dict[str, object] = {
     "minimum_client_version": "",
     "redis.socket": "/ipc/redis.sock",
     "redis.url": "",
-    "redis.username": "apssh-relay",
+    "redis.username": "ap-relay",
     "smtp.host": "",
     "smtp.port": 587,
     "smtp.starttls": True,
@@ -64,7 +64,7 @@ DEFAULTS: dict[str, object] = {
     "admin.realm": "ap",
     "admin.name": "relay-admin",
     # Programy ke stazeni pribalene v obrazu (manifest.json); chybejici slozka = nic ke stazeni.
-    "download.directory": "/opt/apssh/download",
+    "download.directory": "/opt/ap/download",
 }
 
 

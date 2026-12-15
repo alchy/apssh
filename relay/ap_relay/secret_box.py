@@ -22,7 +22,7 @@ class SecretBoxError(ValueError):
 
 
 class SecretBox:
-    """AES-256-GCM s klicem z `APSSH_RELAY_TOTP_KEY`."""
+    """AES-256-GCM s klicem z `AP_RELAY_TOTP_KEY`."""
 
     def __init__(self, key: bytes) -> None:
         if len(key) != 32:

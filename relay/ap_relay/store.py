@@ -22,7 +22,7 @@ from .config import RealmSettings
 
 #: Rezerva TTL za `expires_at` (s) - uklid, ne rozhodnuti.
 TTL_SLACK = 3600
-#: Mez umisteni ridiciho spojeni (apssh-messages.md: 90 s, obnovuje ping).
+#: Mez umisteni ridiciho spojeni (ap-messages.md: 90 s, obnovuje ping).
 PRESENCE_SECONDS = 90
 #: Kolik poslednich adres zarizeni drzime (devices_status: nejvys 5).
 RECENT_ADDRESSES = 5

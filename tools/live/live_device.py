@@ -147,7 +147,7 @@ class Relay:
     def __init__(self, address: str, proxy_secret: str = "") -> None:
         self.base = address.rstrip("/") if "://" in address else f"https://{address}"
         # Bez nginx (jen mistni zkouska) musi hlavicku proxy poslat klient sam.
-        self.headers = {"X-Apssh-Proxy": proxy_secret, "X-Real-IP": "127.0.0.1"} if proxy_secret else {}
+        self.headers = {"X-Ap-Proxy": proxy_secret, "X-Real-IP": "127.0.0.1"} if proxy_secret else {}
 
     def url(self, path: str) -> str:
         return self.base + path

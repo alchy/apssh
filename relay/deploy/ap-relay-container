@@ -3,54 +3,54 @@
 # @purpose Spusti kontejner relay (rootless podman): parametry vychozi -> promenne -> prepinace, tajemstvi z --env-file.
 # @depends -
 #
-#     apssh-relay-container --help
+#     ap-relay-container --help
 #
-# systemd unit apssh-relay@.service vola tenhle skript s --foreground, takze
+# systemd unit ap-relay@.service vola tenhle skript s --foreground, takze
 # rucni spusteni a provoz se nemuzou rozejit.
 set -eu
 
 HOME_DIR="${HOME:-/srv/apssh-relay}"
-NODE="${APSSH_RELAY_NODE:-1}"
-IMAGE="${APSSH_RELAY_IMAGE:-localhost/apssh-relay:latest}"
-NAME="${APSSH_RELAY_NAME:-apssh-relay-$NODE}"
-CONF="${APSSH_RELAY_CONF:-$HOME_DIR/conf.d}"
-SECRETS="${APSSH_RELAY_SECRETS:-$HOME_DIR/secrets/apssh-relay.env}"
-IPC="${APSSH_RELAY_IPC:-$HOME_DIR/ipc}"
-LOG_DIR="${APSSH_RELAY_LOG:-$HOME_DIR/logs}"
-BIND="${APSSH_RELAY_BIND:-127.0.0.1}"
-RELAY_PORT="${APSSH_RELAY_PORT:-23101}"
+NODE="${AP_RELAY_NODE:-1}"
+IMAGE="${AP_RELAY_IMAGE:-localhost/ap-relay:latest}"
+NAME="${AP_RELAY_NAME:-ap-relay-$NODE}"
+CONF="${AP_RELAY_CONF:-$HOME_DIR/conf.d}"
+SECRETS="${AP_RELAY_SECRETS:-$HOME_DIR/secrets/ap-relay.env}"
+IPC="${AP_RELAY_IPC:-$HOME_DIR/ipc}"
+LOG_DIR="${AP_RELAY_LOG:-$HOME_DIR/logs}"
+BIND="${AP_RELAY_BIND:-127.0.0.1}"
+RELAY_PORT="${AP_RELAY_PORT:-23101}"
 # STUN (UDP) pro prostup NATem musi byt dostupny zvenku (odchylka od publikace na 127.0.0.1); "" = nezverejnit.
-STUN_PUBLISH="${APSSH_RELAY_STUN_PUBLISH-0.0.0.0:3478}"
-CONSOLE_PORT="${APSSH_RELAY_CONSOLE_PORT:-23100}"
-CGROUP_MANAGER="${APSSH_RELAY_CGROUP_MANAGER:-cgroupfs}"
+STUN_PUBLISH="${AP_RELAY_STUN_PUBLISH-0.0.0.0:3478}"
+CONSOLE_PORT="${AP_RELAY_CONSOLE_PORT:-23100}"
+CGROUP_MANAGER="${AP_RELAY_CGROUP_MANAGER:-cgroupfs}"
 FOREGROUND=0
 
 usage() {
     cat <<'USAGE'
-Pouziti: apssh-relay-container [prepinace]
+Pouziti: ap-relay-container [prepinace]
 
-  --node UZEL            uzel relay (APSSH_RELAY_NODE)                 [1]
-  --image TAG            obraz (APSSH_RELAY_IMAGE)          [localhost/apssh-relay:latest]
-  --name JMENO           jmeno kontejneru (APSSH_RELAY_NAME)          [apssh-relay-<uzel>]
-  --conf CESTA           conf.d (APSSH_RELAY_CONF)                    [$HOME/conf.d]
-  --secrets SOUBOR       promenne s tajemstvimi (APSSH_RELAY_SECRETS) [$HOME/secrets/apssh-relay.env]
-  --ipc CESTA            adresar se soketem Redisu (APSSH_RELAY_IPC)  [$HOME/ipc]
-  --log CESTA            adresar logu kontejneru (APSSH_RELAY_LOG)    [$HOME/logs]
-  --bind ADRESA          kam publikovat porty (APSSH_RELAY_BIND)      [127.0.0.1]
-  --port PORT            port relay na hostiteli (APSSH_RELAY_PORT)   [23101]
-  --console-port PORT    port konzole (APSSH_RELAY_CONSOLE_PORT)      [23100]
+  --node UZEL            uzel relay (AP_RELAY_NODE)                 [1]
+  --image TAG            obraz (AP_RELAY_IMAGE)          [localhost/ap-relay:latest]
+  --name JMENO           jmeno kontejneru (AP_RELAY_NAME)          [ap-relay-<uzel>]
+  --conf CESTA           conf.d (AP_RELAY_CONF)                    [$HOME/conf.d]
+  --secrets SOUBOR       promenne s tajemstvimi (AP_RELAY_SECRETS) [$HOME/secrets/ap-relay.env]
+  --ipc CESTA            adresar se soketem Redisu (AP_RELAY_IPC)  [$HOME/ipc]
+  --log CESTA            adresar logu kontejneru (AP_RELAY_LOG)    [$HOME/logs]
+  --bind ADRESA          kam publikovat porty (AP_RELAY_BIND)      [127.0.0.1]
+  --port PORT            port relay na hostiteli (AP_RELAY_PORT)   [23101]
+  --console-port PORT    port konzole (AP_RELAY_CONSOLE_PORT)      [23100]
   --foreground           nedemonizovat (pro systemd)
   --help
 
 Uzel je jen jmeno kontejneru - musi odpovidat klici `node` v conf.d.
-Relay je jen na 127.0.0.1: ven vede nginx s TLS (deploy/nginx-apssh-relay.conf),
+Relay je jen na 127.0.0.1: ven vede nginx s TLS (deploy/nginx-ap-relay.conf),
 ke konzoli spravce SSH tunel. Soubor tajemstvi musi mit prava 0600.
 USAGE
 }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --node) NODE="$2"; NAME="apssh-relay-$2"; shift 2 ;;
+        --node) NODE="$2"; NAME="ap-relay-$2"; shift 2 ;;
         --image) IMAGE="$2"; shift 2 ;;
         --name) NAME="$2"; shift 2 ;;
         --conf) CONF="$2"; shift 2 ;;
@@ -82,7 +82,7 @@ set -- \
     --publish "$BIND:$CONSOLE_PORT:23100" \
     --userns "keep-id:uid=1000,gid=1000" \
     --env-file "$SECRETS" \
-    --volume "$CONF:/etc/apssh-relay/conf.d:ro,Z,nosuid,nodev,noexec" \
+    --volume "$CONF:/etc/ap-relay/conf.d:ro,Z,nosuid,nodev,noexec" \
     --volume "$IPC:/ipc:z,nosuid,nodev,noexec" \
     --log-driver k8s-file \
     --log-opt "path=$LOG_DIR/$NAME.log" \

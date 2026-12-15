@@ -1,7 +1,7 @@
 """Prikazova radka relay: `serve` (beh uzlu) a `admin-create` (zalozeni spravce pri instalaci).
 
 @component relay
-@purpose Vstupni bod `python -m apssh_relay serve|admin-create -c conf.d`.
+@purpose Vstupni bod `python -m ap_relay serve|admin-create -c conf.d`.
 @depends -
 """
 from __future__ import annotations
@@ -45,9 +45,9 @@ async def _admin_create(conf_dir: Path, replace: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="apssh_relay", description="apssh-relay")
+    parser = argparse.ArgumentParser(prog="ap_relay", description="ap-relay")
     parser.add_argument("command", choices=("serve", "admin-create"))
-    parser.add_argument("-c", "--conf", default="/etc/apssh-relay/conf.d", help="slozka conf.d")
+    parser.add_argument("-c", "--conf", default="/etc/ap-relay/conf.d", help="slozka conf.d")
     parser.add_argument("--replace", action="store_true", help="admin-create: nahradit existujiciho")
     arguments = parser.parse_args(argv)
     try:
@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         return asyncio.run(_admin_create(Path(arguments.conf), arguments.replace))
     except (ConfigError, CoreUnavailable) as error:
-        print(f"apssh-relay: {error}", file=sys.stderr)
+        print(f"ap-relay: {error}", file=sys.stderr)
         return 2
 
 

@@ -4,14 +4,14 @@
 # @depends -
 set -eu
 
-: "${APSSH_RELAY_REDIS_PASSWORD:?chybi promenna APSSH_RELAY_REDIS_PASSWORD}"
+: "${AP_RELAY_REDIS_PASSWORD:?chybi promenna AP_RELAY_REDIS_PASSWORD}"
 umask 077
-mkdir -p /run/apssh-redis
+mkdir -p /run/ap-redis
 # default vypnuty; relay smi data, ne spravu serveru; healthcheck smi jen ping.
-cat > /run/apssh-redis/users.acl <<ACL
+cat > /run/ap-redis/users.acl <<ACL
 user default off
-user apssh-relay on >${APSSH_RELAY_REDIS_PASSWORD} ~* resetchannels +@all -@admin -@dangerous
+user ap-relay on >${AP_RELAY_REDIS_PASSWORD} ~* resetchannels +@all -@admin -@dangerous
 user healthcheck on >healthcheck nocommands +ping
 ACL
-unset APSSH_RELAY_REDIS_PASSWORD
-exec redis-server /etc/apssh-redis/redis.conf
+unset AP_RELAY_REDIS_PASSWORD
+exec redis-server /etc/ap-redis/redis.conf

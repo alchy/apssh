@@ -1,4 +1,4 @@
-"""Nastroj zive zkousky (`tools/live/apssh_live.py`) proti relay pustenemu mistne.
+"""Nastroj zive zkousky (`tools/live/ap_live.py`) proti relay pustenemu mistne.
 
 @component relay_tests
 @purpose Kroky register, device-add, connect a status nastroje zive zkousky proti relay na 127.0.0.1 (fakeredis, zachytavany e-mail, skutecne hodiny); kody TOTP z tajemstvi ze stranky registrace.
@@ -26,13 +26,13 @@ from aiohttp.test_utils import TestServer
 from conftest import CORE, TOTP_KEY, CapturingMailer, describe
 from fake_device import PROXY_SECRET, proxy_headers
 
-from apssh_relay.app import build_context, create_relay_app, prepare
-from apssh_relay.config import Secrets, build_config
-from apssh_relay.context import Timing
+from ap_relay.app import build_context, create_relay_app, prepare
+from ap_relay.config import Secrets, build_config
+from ap_relay.context import Timing
 
 LIVE_TOOLS = Path(__file__).resolve().parents[2] / "tools" / "live"
 sys.path.insert(0, str(LIVE_TOOLS))
-import apssh_live  # noqa: E402
+import ap_live  # noqa: E402
 
 EMAIL = "zkouska@example.org"
 
@@ -99,7 +99,7 @@ async def test_live_tool_walks_all_four_steps(local_relay, tmp_path):
 
     # 1. registrace A: clovek mezitim otevre odkaz z e-mailu
     link = asyncio.create_task(human.open_link())
-    await apssh_live.run([*common, "register", "--profile", str(profile_a), "--email", EMAIL], lines.append, human.ask)
+    await ap_live.run([*common, "register", "--profile", str(profile_a), "--email", EMAIL], lines.append, human.ask)
     await link
     stored = json.loads((profile_a / "device.json").read_text(encoding="utf-8"))
     assert stored["account"]["user_id"].startswith("u_")
@@ -108,7 +108,7 @@ async def test_live_tool_walks_all_four_steps(local_relay, tmp_path):
 
     # 2. pridani B, schvali A; parovaci kod se ukaze na obou
     lines.clear()
-    await apssh_live.run([*common, "device-add", "--profile", str(profile_b), "--approver", str(profile_a),
+    await ap_live.run([*common, "device-add", "--profile", str(profile_b), "--approver", str(profile_a),
                           "--email", EMAIL], lines.append, human.ask)
     rows = [line for line in lines if line.startswith(">>>     ")]
     assert len(rows) == 8 and rows[:4] == rows[4:]                # 4 radky po 4 skupinach, na obou stejne
@@ -118,7 +118,7 @@ async def test_live_tool_walks_all_four_steps(local_relay, tmp_path):
 
     # 3. spojeni A -> B a prenos 1 MiB kazdym smerem
     lines.clear()
-    await apssh_live.run([*common, "connect", "--caller", str(profile_a), "--target", str(profile_b),
+    await ap_live.run([*common, "connect", "--caller", str(profile_a), "--target", str(profile_b),
                           "--size", "1M"], lines.append, human.ask)
     assert sum("obsah sedi" in line for line in lines) == 2
     assert any("session_token: <skryto>" in line for line in lines)
@@ -127,11 +127,11 @@ async def test_live_tool_walks_all_four_steps(local_relay, tmp_path):
 
     # 4. stav obou zarizeni
     lines.clear()
-    await apssh_live.run([*common, "status", str(profile_a), str(profile_b)], lines.append, human.ask)
+    await ap_live.run([*common, "status", str(profile_a), str(profile_b)], lines.append, human.ask)
     assert sum("stav registered" in line for line in lines) == 2
     assert any("[B] seznam zarizeni:" in line for line in lines)
 
 
 async def test_profile_inside_the_repository_is_refused():
     with pytest.raises(SystemExit, match="uvnitr repozitare"):
-        await apssh_live.run(["--relay", "relay.invalid", "status", str(LIVE_TOOLS)])
+        await ap_live.run(["--relay", "relay.invalid", "status", str(LIVE_TOOLS)])

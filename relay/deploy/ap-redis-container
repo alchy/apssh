@@ -3,29 +3,29 @@
 # @purpose Spusti kontejner Redisu relay (rootless podman, bez site, jen soket v ipc/).
 # @depends -
 #
-#     apssh-redis-container --help
+#     ap-redis-container --help
 set -eu
 
 HOME_DIR="${HOME:-/srv/apssh-relay}"
-IMAGE="${APSSH_REDIS_IMAGE:-localhost/apssh-redis:latest}"
-NAME="${APSSH_REDIS_NAME:-apssh-redis}"
-DATA="${APSSH_REDIS_DATA:-$HOME_DIR/redis-data}"
-SECRETS="${APSSH_REDIS_SECRETS:-$HOME_DIR/secrets/apssh-redis.env}"
-IPC="${APSSH_REDIS_IPC:-$HOME_DIR/ipc}"
-LOG_DIR="${APSSH_REDIS_LOG:-$HOME_DIR/logs}"
-CGROUP_MANAGER="${APSSH_REDIS_CGROUP_MANAGER:-cgroupfs}"
+IMAGE="${AP_REDIS_IMAGE:-localhost/ap-redis:latest}"
+NAME="${AP_REDIS_NAME:-ap-redis}"
+DATA="${AP_REDIS_DATA:-$HOME_DIR/redis-data}"
+SECRETS="${AP_REDIS_SECRETS:-$HOME_DIR/secrets/ap-redis.env}"
+IPC="${AP_REDIS_IPC:-$HOME_DIR/ipc}"
+LOG_DIR="${AP_REDIS_LOG:-$HOME_DIR/logs}"
+CGROUP_MANAGER="${AP_REDIS_CGROUP_MANAGER:-cgroupfs}"
 FOREGROUND=0
 
 usage() {
     cat <<'USAGE'
-Pouziti: apssh-redis-container [prepinace]
+Pouziti: ap-redis-container [prepinace]
 
-  --image TAG        obraz (APSSH_REDIS_IMAGE)         [localhost/apssh-redis:latest]
-  --name JMENO       jmeno kontejneru (APSSH_REDIS_NAME)          [apssh-redis]
-  --data CESTA       data Redisu (APSSH_REDIS_DATA)               [$HOME/redis-data]
-  --secrets SOUBOR   APSSH_RELAY_REDIS_PASSWORD (APSSH_REDIS_SECRETS) [$HOME/secrets/apssh-redis.env]
-  --ipc CESTA        adresar soketu (APSSH_REDIS_IPC)             [$HOME/ipc]
-  --log CESTA        adresar logu (APSSH_REDIS_LOG)               [$HOME/logs]
+  --image TAG        obraz (AP_REDIS_IMAGE)         [localhost/ap-redis:latest]
+  --name JMENO       jmeno kontejneru (AP_REDIS_NAME)          [ap-redis]
+  --data CESTA       data Redisu (AP_REDIS_DATA)               [$HOME/redis-data]
+  --secrets SOUBOR   AP_RELAY_REDIS_PASSWORD (AP_REDIS_SECRETS) [$HOME/secrets/ap-redis.env]
+  --ipc CESTA        adresar soketu (AP_REDIS_IPC)             [$HOME/ipc]
+  --log CESTA        adresar logu (AP_REDIS_LOG)               [$HOME/logs]
   --foreground       nedemonizovat (pro systemd)
   --help
 
@@ -70,7 +70,7 @@ set -- \
     --cap-drop ALL \
     --security-opt no-new-privileges \
     --read-only \
-    --tmpfs /run/apssh-redis:rw,noexec,nosuid,size=1m,mode=1777 \
+    --tmpfs /run/ap-redis:rw,noexec,nosuid,size=1m,mode=1777 \
     --tmpfs /tmp:rw,noexec,nosuid,size=16m
 
 [ "$FOREGROUND" -eq 1 ] || set -- "$@" --detach

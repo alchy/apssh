@@ -5,7 +5,7 @@
 @depends -
 
 Modul je zamerne jen nad standardni knihovnou a bez relativnich importu: stage 1 obrazu
-(`Containerfile.apssh-relay`) ho spousti jako samostatny skript (`python downloads.py package ...`),
+(`Containerfile.ap-relay`) ho spousti jako samostatny skript (`python downloads.py package ...`),
 relay ho importuje.
 
 Manifest `manifest.json` ve slozce stazeni:

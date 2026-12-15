@@ -1,11 +1,11 @@
 # @component relay_deploy
-# @purpose systemd: Redis relay v kontejneru (rootless podman pod uctem apssh-relay), start pri bootu.
+# @purpose systemd: Redis relay v kontejneru (rootless podman pod uctem ap-relay), start pri bootu.
 # @depends -
 #
 # Pozn.: UID 980 a domov /srv/apssh-relay nahradi instalacni skript skutecnymi.
 
 [Unit]
-Description=Redis pro apssh-relay (podman, rootless; jen unixovy soket)
+Description=Redis pro ap-relay (podman, rootless; jen unixovy soket)
 Requires=user@980.service
 After=user@980.service
 
@@ -18,8 +18,8 @@ Environment=XDG_RUNTIME_DIR=/run/user/980
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/980/bus
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=-/etc/sysconfig/apssh-redis
-ExecStart=/usr/local/bin/apssh-redis-container --foreground
-ExecStopPost=-/usr/bin/podman rm -f apssh-redis
+ExecStart=/usr/local/bin/ap-redis-container --foreground
+ExecStopPost=-/usr/bin/podman rm -f ap-redis
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=45

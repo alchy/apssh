@@ -17,11 +17,11 @@ import ithaca.ap.core
 import ithaca.ap.server
 import pytest
 
-from apssh_relay import config, totp
-from apssh_relay.core import CoreUnavailable, load_core
-from apssh_relay.secret_box import SecretBox, SecretBoxError
+from ap_relay import config, totp
+from ap_relay.core import CoreUnavailable, load_core
+from ap_relay.secret_box import SecretBox, SecretBoxError
 
-PACKAGE = Path(__file__).resolve().parents[1] / "apssh_relay"
+PACKAGE = Path(__file__).resolve().parents[1] / "ap_relay"
 KEY = base64.b64encode(bytes(32)).decode()
 ENVIRONMENT = {config.ENV_SERVICE_KEY: KEY, config.ENV_SMTP_PASSWORD: "x", config.ENV_PROXY_SECRET: "y",
                config.ENV_REDIS_PASSWORD: "z", config.ENV_TOTP_KEY: KEY}
@@ -48,7 +48,7 @@ def test_production_has_no_codec_and_no_test_code():
 
 
 def test_handlers_cover_core_commands():
-    from apssh_relay.control import HANDLERS
+    from ap_relay.control import HANDLERS
     assert set(HANDLERS) == set(ap.server.COMMANDS)
 
 
@@ -123,8 +123,8 @@ def test_deploy_example_config_loads():
     example = PACKAGE.parent / "deploy" / "conf.d"
     relay_config = config.load_config(example, ENVIRONMENT)
     assert relay_config.node == "1" and relay_config.realm("ap").slots_total == 256
-    names = [line.split("=")[0] for line in (PACKAGE.parent / "deploy" / "apssh-relay.env.example")
+    names = [line.split("=")[0] for line in (PACKAGE.parent / "deploy" / "ap-relay.env.example")
              .read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
     assert sorted(names) == sorted(config.ALL_SECRETS)
-    assert all(line.endswith("=") for line in (PACKAGE.parent / "deploy" / "apssh-relay.env.example")
+    assert all(line.endswith("=") for line in (PACKAGE.parent / "deploy" / "ap-relay.env.example")
                .read_text(encoding="utf-8").splitlines() if line and not line.startswith("#"))

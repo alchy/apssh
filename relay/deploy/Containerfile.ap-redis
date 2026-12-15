@@ -3,7 +3,7 @@
 # @depends -
 #
 # Stavi se z adresare relay/:
-#     deploy/container-build-apssh-redis.sh
+#     deploy/container-build-ap-redis.sh
 #
 # Zakladni obraz je pripnuty digestem (tag jen pro citelnost; plati digest). Novy digest:
 #     podman pull docker.io/library/redis:7.4-alpine
@@ -13,18 +13,18 @@ FROM docker.io/library/redis:7.4-alpine@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e5
 
 RUN find / -xdev -perm /6000 -type f -exec chmod -s {} + 2>/dev/null || true \
  && deluser redis 2>/dev/null || true \
- && adduser -D -u 1000 apssh \
- && install -d -o apssh -g apssh -m 0700 /data \
- && install -d -o apssh -g apssh -m 0770 /ipc
+ && adduser -D -u 1000 ap \
+ && install -d -o ap -g ap -m 0700 /data \
+ && install -d -o ap -g ap -m 0770 /ipc
 
-COPY deploy/redis.conf /etc/apssh-redis/redis.conf
-COPY deploy/redis-entrypoint.sh /usr/local/bin/apssh-redis-entrypoint
-RUN chmod 0755 /usr/local/bin/apssh-redis-entrypoint
+COPY deploy/redis.conf /etc/ap-redis/redis.conf
+COPY deploy/redis-entrypoint.sh /usr/local/bin/ap-redis-entrypoint
+RUN chmod 0755 /usr/local/bin/ap-redis-entrypoint
 
-USER apssh
+USER ap
 VOLUME /data
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD redis-cli -s /ipc/redis.sock --user healthcheck --pass healthcheck ping | grep -q PONG
 
-ENTRYPOINT ["/usr/local/bin/apssh-redis-entrypoint"]
+ENTRYPOINT ["/usr/local/bin/ap-redis-entrypoint"]

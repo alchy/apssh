@@ -6,11 +6,11 @@ s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.bind(("0.0.0.0", port)); s.settimeout(0.5)
 end = time.time() + seconds; seen = {}; n = 0
 while time.time() < end:
-    s.sendto(("apssh-probe %s %d" % (name, n)).encode(), (peer, peer_port)); n += 1
+    s.sendto(("ap-probe %s %d" % (name, n)).encode(), (peer, peer_port)); n += 1
     try:
         while True:
             data, addr = s.recvfrom(200)
-            if data.startswith(b"apssh-probe"):
+            if data.startswith(b"ap-probe"):
                 seen[addr] = seen.get(addr, 0) + 1
     except socket.timeout:
         pass

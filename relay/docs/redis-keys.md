@@ -1,6 +1,6 @@
 # Klíče Redisu relay
 
-Jediné místo, kde se klíče skládají, je `apssh_relay/keys.py`. Identifikátory
+Jediné místo, kde se klíče skládají, je `ap_relay/keys.py`. Identifikátory
 (zařízení, registrace, párování, relace) jsou v klíčích jako hex malými písmeny.
 Tokeny (odkaz registrační stránky, token datové nohy) se do klíče dávají jen
 jako SHA-256 – výpis Redisu nedá platný odkaz ani token.
@@ -41,5 +41,5 @@ jen úklid (mez + 1 h rezerva), nikdy jediná kontrola platnosti.
 `deploy/redis-entrypoint.sh` zapíše při startu do tmpfs:
 
 * `default` vypnutý,
-* `apssh-relay` – heslo z `APSSH_RELAY_REDIS_PASSWORD`, všechny klíče, `+@all -@admin -@dangerous`,
+* `ap-relay` – heslo z `AP_RELAY_REDIS_PASSWORD`, všechny klíče, `+@all -@admin -@dangerous`,
 * `healthcheck` – jen `PING` (kontrola zdraví kontejneru).

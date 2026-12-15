@@ -4,7 +4,7 @@
 @purpose Po connect / incoming_session dve DeviceSession pres WebSocket nohy relay: overeny protejsek, 1 MiB obema smery, radne zavreni a utnuti, 4001, 4002, zarizeni mimo seznam, 4 KiB pred sparovanim.
 @depends -
 
-Relay tu nic nerozhoduje o duvere: apssh obal (handshake, overeni protejsku podle seznamu,
+Relay tu nic nerozhoduje o duvere: ap obal (handshake, overeni protejsku podle seznamu,
 zaviraci ramec) dela relace knihovny na obou koncich, relay jen preleva sifru a pise audit
 `session_close` s tim, co o konci vidi (zavreni WebSocketu, ne zaviraci ramec).
 """

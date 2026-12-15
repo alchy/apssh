@@ -22,7 +22,7 @@ PROXY_SECRET = "proxy-secret-pro-testy"
 
 
 def proxy_headers(address: str = "203.0.113.7") -> dict[str, str]:
-    return {"X-Apssh-Proxy": PROXY_SECRET, "X-Real-IP": address}
+    return {"X-Ap-Proxy": PROXY_SECRET, "X-Real-IP": address}
 
 
 @dataclass

@@ -20,10 +20,10 @@ from yarl import URL
 from conftest import CORE, START, TOTP_KEY, CapturingMailer, FakeClock
 from fake_device import PROXY_SECRET, proxy_headers
 
-from apssh_relay import downloads, limits
-from apssh_relay.app import build_context, create_relay_app, prepare
-from apssh_relay.config import Secrets, build_config
-from apssh_relay.context import Timing
+from ap_relay import downloads, limits
+from ap_relay.app import build_context, create_relay_app, prepare
+from ap_relay.config import Secrets, build_config
+from ap_relay.context import Timing
 
 RELAY_ROOT = Path(__file__).resolve().parents[1]
 COMMIT = "f6004a6c8fa175b3c908e98aaab242f14bcd6d41"

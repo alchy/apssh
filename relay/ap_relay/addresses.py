@@ -1,11 +1,11 @@
 """Adresa klienta: duvera jen s platnou tajnou hlavickou proxy.
 
 @component relay
-@purpose Overi hlavicku X-Apssh-Proxy, precte X-Real-IP a odvodi klic pro limity podle adresy.
+@purpose Overi hlavicku X-Ap-Proxy, precte X-Real-IP a odvodi klic pro limity podle adresy.
 @depends -
 
 nginx adresu klienta prepisuje do `X-Real-IP` ($remote_addr, jeden skok)
-spolu s tajnou hlavickou `X-Apssh-Proxy`. Podle adresy spojeni se nginx
+spolu s tajnou hlavickou `X-Ap-Proxy`. Podle adresy spojeni se nginx
 poznat neda (v kontejneru s `pasta` vypada kazdy mistni klient jako adresa
 hostu), proto relay bez platne hlavicky pozadavek odmitne (cast S).
 Adresa je jen udaj do auditu a klic limitu - zadne rozhodnuti o duvere na
@@ -16,7 +16,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 
-PROXY_HEADER = "X-Apssh-Proxy"
+PROXY_HEADER = "X-Ap-Proxy"
 ADDRESS_HEADER = "X-Real-IP"
 
 

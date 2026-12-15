@@ -63,16 +63,16 @@ def _utc(timestamp: int) -> str:
 
 def registration_email(link: str, registration_code: str, expires_at: int) -> tuple[str, str]:
     """Predmet a text e-mailu s jednorazovym odkazem (platnost 30 minut)."""
-    subject = "apssh: potvrzení registrace / registration confirmation"
+    subject = "ap: potvrzení registrace / registration confirmation"
     body = (
         "Dobrý den,\n\n"
-        "někdo požádal o registraci zařízení k apssh s touto adresou.\n"
+        "někdo požádal o registraci zařízení k účtu ap s touto adresou.\n"
         f"Otevřete odkaz a porovnejte kód registrace se zařízením: {registration_code}\n\n"
         f"{link}\n\n"
         f"Odkaz platí do {_utc(expires_at)}. Pokud jste o registraci nežádali, zprávu ignorujte.\n\n"
         "---\n\n"
         "Hello,\n\n"
-        "someone asked to register a device with apssh using this address.\n"
+        "someone asked to register a device with an ap account using this address.\n"
         f"Open the link and compare the registration code with the device: {registration_code}\n\n"
         f"{link}\n\n"
         f"The link is valid until {_utc(expires_at)}. If you did not ask for it, ignore this message.\n"
@@ -83,14 +83,14 @@ def registration_email(link: str, registration_code: str, expires_at: int) -> tu
 def device_added_email(device_name: str, device_class: str, added_at: int,
                        client_address: str) -> tuple[str, str]:
     """Upozorneni „bylo pridano nove zarizeni“ (R2): jmeno, trida, kdy, odkud."""
-    subject = "apssh: bylo přidáno nové zařízení / a new device was added"
+    subject = "ap: bylo přidáno nové zařízení / a new device was added"
     body = (
-        "K vašemu účtu apssh bylo přidáno nové zařízení.\n"
+        "K vašemu účtu ap bylo přidáno nové zařízení.\n"
         f"Jméno: {device_name}\nTřída: {device_class}\nKdy: {_utc(added_at)}\n"
         f"Odkud (adresa podle relay, neověřeno): {client_address}\n\n"
         "Pokud jste zařízení nepřidávali vy, zkontrolujte svá zařízení.\n\n"
         "---\n\n"
-        "A new device was added to your apssh account.\n"
+        "A new device was added to your ap account.\n"
         f"Name: {device_name}\nClass: {device_class}\nWhen: {_utc(added_at)}\n"
         f"From (address as seen by the relay, unverified): {client_address}\n\n"
         "If you did not add it, check your devices.\n"
@@ -100,13 +100,13 @@ def device_added_email(device_name: str, device_class: str, added_at: int,
 
 def account_reset_email(reset_at: int, client_address: str) -> tuple[str, str]:
     """Upozorneni na reset uctu (R3)."""
-    subject = "apssh: účet byl založen znovu / your account was re-created"
+    subject = "ap: účet byl založen znovu / your account was re-created"
     body = (
-        "Váš účet apssh byl založen znovu pod stejnou e-mailovou adresou.\n"
+        "Váš účet ap byl založen znovu pod stejnou e-mailovou adresou.\n"
         "Dosavadní zařízení k účtu už nepatří a mají nový kód bezpečnosti až po přidání.\n"
         f"Kdy: {_utc(reset_at)}\nOdkud (adresa podle relay, neověřeno): {client_address}\n\n"
         "---\n\n"
-        "Your apssh account was re-created under the same e-mail address.\n"
+        "Your ap account was re-created under the same e-mail address.\n"
         "Previous devices no longer belong to the account.\n"
         f"When: {_utc(reset_at)}\nFrom (address as seen by the relay, unverified): {client_address}\n"
     )

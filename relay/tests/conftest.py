@@ -21,7 +21,7 @@ import pyotp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from apssh_relay.core import CoreUnavailable, load_core
+from ap_relay.core import CoreUnavailable, load_core
 
 try:
     from ithaca import ap
@@ -33,10 +33,10 @@ except (ImportError, CoreUnavailable) as missing:   # pragma: no cover - zalezi 
 
 from fake_device import PROXY_SECRET, DeviceClient, Identity, proxy_headers  # noqa: E402
 
-from apssh_relay.admin_console import create_console_app  # noqa: E402
-from apssh_relay.app import build_context, create_relay_app, prepare  # noqa: E402
-from apssh_relay.config import Secrets, build_config  # noqa: E402
-from apssh_relay.context import Timing  # noqa: E402
+from ap_relay.admin_console import create_console_app  # noqa: E402
+from ap_relay.app import build_context, create_relay_app, prepare  # noqa: E402
+from ap_relay.config import Secrets, build_config  # noqa: E402
+from ap_relay.context import Timing  # noqa: E402
 
 START = 1797120000          # 2026-12-13 (stejny cas jako zlate vektory)
 TOTP_KEY = bytes(range(32))

@@ -6,7 +6,7 @@
 
 Prevzato z access-manageru (`log.py`, `audit.py`) a zmeneno podle zadani:
   * zpravu udalosti sklada koder z knihovny (`ap.core.encode_event`) - stejny jako
-    klient; radek dela `ap.core.relay_line` (apssh-log-events.md kap. 4);
+    klient; radek dela `ap.core.relay_line` (ap-log-events.md kap. 4);
   * udalosti ridiciho spojeni (connect, register, device_add ...) zakoduje uz jadro
     (`ControlServer.take_log`); relay je jen zapise (`write_core`) - sam pise jen to, co
     nevznika na spojeni (stranka z e-mailu, vyprseni, datova noha, sprava, verejne API);

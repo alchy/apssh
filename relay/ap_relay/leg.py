@@ -4,14 +4,14 @@
 @purpose Sparuje dve nohy relace podle jednorazovych tokenu a preleva bajty oboustranne se zpetnym tlakem.
 @depends -
 
-Relay v noze nic necte ani nepridava (apssh-protocol.md kap. 7). Volajici posle handshake
-apssh obalu hned za tokenem a na druhou nohu neceka: relay ty bajty do sparovani podrzi,
+Relay v noze nic necte ani nepridava (ap-protocol.md kap. 7). Volajici posle handshake
+ap obalu hned za tokenem a na druhou nohu neceka: relay ty bajty do sparovani podrzi,
 nejvys `HOLD_LIMIT_BYTES` (4 KiB); vic = poruseni protokolu, noha konci kodem 1009.
 Po sparovani nejdriv odejde podrzene, pak se preleva; `send_bytes` ceka na vyprazdneni
 vystupu, takze rychly odesilatel nepreplni pamet relay (zpetny tlak dela TCP).
 
 Duvod v auditu `session_close` je to, co relay o konci vidi (obsah nevidi, zaviraci ramec
-apssh obalu nepozna): `peer` = noha poslala zavreni WebSocketu, `network` = spojeni zmizelo
+ap obalu nepozna): `peer` = noha poslala zavreni WebSocketu, `network` = spojeni zmizelo
 bez nej, `protocol_error` = textova zprava nebo prekrocena mez pred sparovanim,
 `pair_timeout` = druha noha neprisla. Radny konec od utnuti rozlisi az zarizeni.
 """

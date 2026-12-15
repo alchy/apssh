@@ -23,7 +23,7 @@ from .addresses import normalize_address
 from .context import RELAY, RelayContext
 from .events import utc_day
 
-COOKIE = "apssh_console"
+COOKIE = "ap_console"
 #: Pohledy auditu: jmeno -> udalosti (None = vse).
 VIEWS = {
     "connections": ("connect", "disconnect", "session_open", "session_close"),
@@ -70,7 +70,7 @@ CONSOLE_SESSIONS = web.AppKey("console_sessions", ConsoleSessions)
 
 
 def _language(request: web.Request, session: dict | None) -> str:
-    chosen = request.cookies.get("apssh_console_lang")
+    chosen = request.cookies.get("ap_console_lang")
     if chosen in pages.LANGUAGES:
         return chosen
     if session:
@@ -136,7 +136,7 @@ def create_console_app(ctx: RelayContext) -> web.Application:
         return dict(form)
 
     async def audit_admin(event: str, request: web.Request, admin: str, outcome: str = "ok", **fields) -> None:
-        """Udalost spravce: realm konzole, ucet spravce, bez zarizeni (apssh-log-events.md)."""
+        """Udalost spravce: realm konzole, ucet spravce, bez zarizeni (ap-log-events.md)."""
         await ctx.events.audit(event, realm=admin_realm, user_id=admin,
                                client_address=_address(request), outcome=outcome, **fields)
 
@@ -180,7 +180,7 @@ def create_console_app(ctx: RelayContext) -> web.Application:
         target = request.query.get("next", "/")
         response = web.HTTPFound(target if _LOCAL_PATH.fullmatch(target) else "/")
         if request.query.get("to") in pages.LANGUAGES:
-            response.set_cookie("apssh_console_lang", request.query["to"], httponly=True,
+            response.set_cookie("ap_console_lang", request.query["to"], httponly=True,
                                 samesite="Strict", secure=secure_cookie, path="/")
         raise response
 

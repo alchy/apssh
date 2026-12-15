@@ -14,7 +14,7 @@ from . import broadcast
 from .context import RelayContext
 from .store import NewList
 
-#: Stavy zaznamu, ktere se v `pending` hlasi (apssh-messages.md kap. 3).
+#: Stavy zaznamu, ktere se v `pending` hlasi (ap-messages.md kap. 3).
 REGISTRATION_PENDING = ("waiting_email", "waiting_code", "waiting_account_init")
 PAIRING_PENDING = ("waiting_code", "waiting_approval", "approved", "rejected")
 

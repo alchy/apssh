@@ -1,4 +1,4 @@
-"""Ziva zkouska celeho prubehu apssh proti bezicimu relay: dve zarizeni na jednom stroji.
+"""Ziva zkouska celeho prubehu protokolu ap proti bezicimu relay: dve zarizeni na jednom stroji.
 
 Kroky (kazdy samostatne spusteny, stav mezi nimi v profilech na disku):
   register    zarizeni A: e-mail, odkaz z e-mailu a QR, kod z autentikatoru -> ucet
@@ -7,7 +7,7 @@ Kroky (kazdy samostatne spusteny, stav mezi nimi v profilech na disku):
   status      hello zarizeni a vypis stavu
 
 Pouziti viz README.md v teze slozce. Jmeno relay a e-mail se zadavaji na prikazove radce
-(nebo `APSSH_LIVE_RELAY` / `APSSH_LIVE_EMAIL`), do repozitare nepatri. Profily musi lezet mimo
+(nebo `AP_LIVE_RELAY` / `AP_LIVE_EMAIL`), do repozitare nepatri. Profily musi lezet mimo
 repozitar. Skript jen vola `ap.core` a nosi bajty; logika protokolu je v knihovne.
 """
 from __future__ import annotations
@@ -251,17 +251,17 @@ async def status(step: Step) -> None:
 
 
 def parser() -> argparse.ArgumentParser:
-    main = argparse.ArgumentParser(description="Ziva zkouska apssh proti bezicimu relay (viz README.md).")
-    main.add_argument("--relay", default=os.environ.get("APSSH_LIVE_RELAY"),
-                      help="jmeno relay (https) nebo cela adresa; jinak APSSH_LIVE_RELAY")
-    main.add_argument("--proxy-secret", default=os.environ.get("APSSH_LIVE_PROXY_SECRET", ""),
-                      help="jen relay bez nginx (mistni zkouska): hodnota X-Apssh-Proxy")
+    main = argparse.ArgumentParser(description="Ziva zkouska protokolu ap proti bezicimu relay (viz README.md).")
+    main.add_argument("--relay", default=os.environ.get("AP_LIVE_RELAY"),
+                      help="jmeno relay (https) nebo cela adresa; jinak AP_LIVE_RELAY")
+    main.add_argument("--proxy-secret", default=os.environ.get("AP_LIVE_PROXY_SECRET", ""),
+                      help="jen relay bez nginx (mistni zkouska): hodnota X-Ap-Proxy")
     commands = main.add_subparsers(dest="command", required=True)
 
     def device_options(command, default_name: str) -> None:
         command.add_argument("--profile", required=True, help="slozka profilu noveho zarizeni (mimo repozitar)")
-        command.add_argument("--email", default=os.environ.get("APSSH_LIVE_EMAIL"),
-                             help="e-mail uctu; jinak APSSH_LIVE_EMAIL")
+        command.add_argument("--email", default=os.environ.get("AP_LIVE_EMAIL"),
+                             help="e-mail uctu; jinak AP_LIVE_EMAIL")
         command.add_argument("--name", default=default_name, help="jmeno zarizeni")
         command.add_argument("--device-class", default="computer", choices=("computer", "phone", "tablet"))
         command.add_argument("--role", default="both", choices=("both", "client", "server"))
@@ -288,9 +288,9 @@ STEPS = {"register": register, "device-add": device_add, "connect": connect, "st
 async def run(argv: list[str], out=print, ask: Ask = ask_keyboard) -> None:
     arguments = parser().parse_args(argv)
     if not arguments.relay:
-        raise SystemExit("chybi --relay (nebo APSSH_LIVE_RELAY)")
+        raise SystemExit("chybi --relay (nebo AP_LIVE_RELAY)")
     if arguments.command in ("register", "device-add") and not arguments.email:
-        raise SystemExit("chybi --email (nebo APSSH_LIVE_EMAIL)")
+        raise SystemExit("chybi --email (nebo AP_LIVE_EMAIL)")
     started = time.perf_counter()
     await STEPS[arguments.command](Step(arguments, out, ask))
     out(f"krok {arguments.command} hotov za {time.perf_counter() - started:.1f} s")

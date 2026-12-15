@@ -1,17 +1,17 @@
 # @component relay_deploy
-# @purpose Sablona systemd: uzel relay %i v kontejneru (rootless podman pod uctem apssh-relay), start pri bootu.
+# @purpose Sablona systemd: uzel relay %i v kontejneru (rootless podman pod uctem ap-relay), start pri bootu.
 # @depends -
 #
-# Instalace: sudo deploy/container-install-apssh-relay.sh
-#            systemctl enable --now apssh-redis apssh-relay@1
+# Instalace: sudo deploy/container-install-ap-relay.sh
+#            systemctl enable --now ap-redis ap-relay@1
 #
 # Pozn.: UID 980 a domov /srv/apssh-relay nahradi instalacni skript skutecnymi.
 
 [Unit]
-Description=apssh-relay uzel %i (podman, rootless; relay 127.0.0.1:23101, konzole 127.0.0.1:23100)
+Description=ap-relay uzel %i (podman, rootless; relay 127.0.0.1:23101, konzole 127.0.0.1:23100)
 Wants=network-online.target
-After=network-online.target apssh-redis.service
-Requires=apssh-redis.service
+After=network-online.target ap-redis.service
+Requires=ap-redis.service
 Requires=user@980.service
 After=user@980.service
 
@@ -23,11 +23,11 @@ Environment=HOME=/srv/apssh-relay
 Environment=XDG_RUNTIME_DIR=/run/user/980
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/980/bus
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-# Prebiti parametru wrapperu (APSSH_RELAY_CONF, APSSH_RELAY_PORT, ...); tajemstvi
-# sem NE - ta jsou v $HOME/secrets/apssh-relay.env (0600) a jdou primo do kontejneru.
+# Prebiti parametru wrapperu (AP_RELAY_CONF, AP_RELAY_PORT, ...); tajemstvi
+# sem NE - ta jsou v $HOME/secrets/ap-relay.env (0600) a jdou primo do kontejneru.
 EnvironmentFile=-/etc/sysconfig/apssh-relay-%i
-ExecStart=/usr/local/bin/apssh-relay-container --foreground --node %i
-ExecStopPost=-/usr/bin/podman rm -f apssh-relay-%i
+ExecStart=/usr/local/bin/ap-relay-container --foreground --node %i
+ExecStopPost=-/usr/bin/podman rm -f ap-relay-%i
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30

@@ -1,4 +1,4 @@
-"""Ucet spravce relay (`relay-admin` v realmu `apssh`): zalozeni z CLI a prihlaseni dvema kody.
+"""Ucet spravce relay (`relay-admin` v realmu `ap`): zalozeni z CLI a prihlaseni dvema kody.
 
 @component relay
 @purpose Zalozeni spravce (tajemstvi TOTP sifrovane v Redisu) a overeni dvou kodu z po sobe jdoucich oken.

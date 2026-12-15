@@ -15,8 +15,8 @@ import pytest
 from aiohttp import WSMsgType
 from fake_device import Identity, proxy_headers
 
-from apssh_relay import keys
-from apssh_relay.events import utc_day
+from ap_relay import keys
+from ap_relay.events import utc_day
 
 
 async def _connect(caller, target):

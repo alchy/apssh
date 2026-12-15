@@ -1,7 +1,7 @@
 """Testy verejneho API, hlavicky proxy, limitu a obecneho chovani ridiciho spojeni.
 
 @component relay_tests
-@purpose compat, realms, healthz, 403 bez X-Apssh-Proxy, 429 s Retry-After, limity registrace, handshake, ping, ticho, 35 min, konec spojeni.
+@purpose compat, realms, healthz, 403 bez X-Ap-Proxy, 429 s Retry-After, limity registrace, handshake, ping, ticho, 35 min, konec spojeni.
 @depends relay
 """
 from __future__ import annotations
@@ -15,8 +15,8 @@ from aiohttp import WSMsgType
 from conftest import EMAIL
 from fake_device import Identity, proxy_headers
 
-from apssh_relay import limits
-from apssh_relay.clock import Clock
+from ap_relay import limits
+from ap_relay.clock import Clock
 
 
 async def test_compat(relay):
@@ -48,7 +48,7 @@ async def test_proxy_header_required(relay):
     mark = relay.mark()
     response = await relay.client.get("/ap/v1/realms", headers={"X-Real-IP": "203.0.113.7"})
     assert response.status == 403
-    response = await relay.client.get("/ap/v1/realms", headers={"X-Apssh-Proxy": "spatne",
+    response = await relay.client.get("/ap/v1/realms", headers={"X-Ap-Proxy": "spatne",
                                                                    "X-Real-IP": "203.0.113.7"})
     assert response.status == 403
     assert relay.events(mark) == ["proxy_header_rejected", "proxy_header_rejected"]
