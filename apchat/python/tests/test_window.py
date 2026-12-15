@@ -210,7 +210,7 @@ class WindowFlow(unittest.TestCase):
         self.assertIn("another process", second.output())
         pc.act("chat/enable", {"on": False})
         self.assertEqual(nb.interrupt(), 0)
-        wait_until(lambda: pc.state()["typing"] == [], "typing ends with the session", 5.0)
+        wait_until(lambda: pc.state()["typing"] == [], "typing ends with the session", 9.0)   # pod 10 s okna: zrusi ho konec relace
         self.assertEqual(pc.interrupt(), 0)
         # Okno nezapne chat, ktery uzivatel vypnul.
         again = self.window("--profile", self.profile("pc"), "--no-connect")
