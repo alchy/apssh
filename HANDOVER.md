@@ -165,7 +165,7 @@ s nimi.
 - STUN na relay (UDP 3478, otevřeno ve firewallu) a zkouška průchodu NATem `apssh punch <zařízení>`.
 - Přímá cesta UDP + KCP se záložní cestou přes relay, nastavení `direct` (`docs/apssh/direct.md`).
 - Ověřeno: Windows a Linux 162/162; `punch` mezi dvěma počítači v jedné LAN. **Neověřeno:** skutečná firemní proxy, průchod mezi dvěma různými NATy (hotspot), macOS.
-- Rozpracováno: chat (návrh v `chat.html`).
+- Chat mezi vlastními zařízeními (knihovna 2049e1c, nasazeno 2026-12-15): návrh `chat.html`, příkazy `apssh chat`, `chat-history`, `chat-delete`, C API, Python. Ověřeno Windows a Linux 167/167. **Neověřeno:** dva skutečné počítače. **Nezačato:** stránka chatu v `apssh gui`, schránka na relay, kontakty jiných účtů, Android.
 
 **Hotovo a nasazeno (a736ace) – cesty k relay v mapě:**
 - Komponenty: `ithaca/net/route.h` (měření systémovým voláním, Windows `IcmpSendEcho`, Linux ICMP soket nebo UDP s `IP_RECVERR`; macOS nepodporováno), `ithaca/apssh/device/route_share.h` (aplikace `route`, popis zprávy v `docs/protocols/apssh-messages.md`, kap. 7.1), stránka „Mapa“ v GUI, příkaz `apssh route [host]`. Relay se neměnil.
