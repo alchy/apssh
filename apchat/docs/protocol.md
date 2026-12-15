@@ -329,16 +329,18 @@ viděl člověk; zařízení, které ji uložilo, může selhat dřív, než ji 
   zařízeními téhož účtu smí jít i zprávy autora z účtu kontaktu. Sourozenec ověří autora **podpisem
   z řetězu** (kap. 12), nikoli důvěrou v přeposílající zařízení; zprávy bez `seal` zobrazí jako
   nepotvrzené, dokud `seal` nedorazí.
-- **Přečteno** potvrzuje **jen uživatel výslovným úkonem**: odpovědí, nebo tlačítkem s okem vedle
-  Send. Nikdy automaticky při zobrazení. Je to **kumulativní kurzor** `(origin_device_id, stream,
+- **Přečteno** potvrzuje **jen uživatel výslovným úkonem** jedním tlačítkem: s textem ve vstupním poli
+  zprávu **odešle** (a tím potvrdí čtení), s prázdným polem a nepřečtenou zprávou od kontaktu
+  **pošle potvrzení o přečtení**; bez nepřečtené zprávy je neaktivní a ukáže důvod. Nikdy
+  automaticky při zobrazení a ne klávesou Enter v prázdném poli (jen kliknutím na tlačítko). Je to **kumulativní kurzor** `(origin_device_id, stream,
   seq)` na proud; nelze ho vzít zpět.
   - **Odpověď** potvrzuje čtení sama: zpráva v řetězu nese `seen` (hashe posledních viděných zpráv,
     kap. 12), z něhož odesílatel čtení odvodí. Nový rámec netřeba.
-  - **Tlačítko oka** pošle rámec `read {conversation_id, origin_device_id, stream, seq}` (nový typ,
+  - **Tlačítko s prázdným polem** pošle rámec `read {conversation_id, origin_device_id, stream, seq}` (nový typ,
     proto verze 2).
   - **Mezi mými zařízeními** se čtení synchronizuje (stav „přečtení“ je už v úložišti): přečteno na
     jednom zařízení znamená přečteno na všech.
-  - **Soukromí:** nastavení „neposílat potvrzení o přečtení“ skryje tlačítko oka a odpověď nenese `seen`
+  - **Soukromí:** nastavení „neposílat potvrzení o přečtení“ je tlačítko s prázdným polem neaktivní a odpověď nenese `seen`
     ke konverzaci. Odesílatel pak vidí nejvýš `doručeno`.
 - **Okno rizika:** zařízení potvrdí zprávu a zahyne dřív, než ji předá sourozencům. Odesílatel má
   `doručeno`, ale `přečteno` až po úkonu člověka; zařízení, které zprávu nemá, ji dostane při
