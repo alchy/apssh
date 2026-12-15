@@ -389,3 +389,6 @@ Rozhodnuto 2026-12-15, bez otevřených otázek:
    synchronizace Poznámek mezi vlastními zařízeními se **nemění**, takže limit jde později zvednout
    bez změny protokolu. Kontakty se staví jen pro jedno zařízení na stranu: seznamy zařízení kontaktu
    (kap. 6) a synchronizace `contact_state` mezi zařízeními (kap. 9) jsou „až při více zařízeních“.
+7. **Wipe konverzace:** v první etapě jen pro **Poznámky** (limit jednoho zařízení = bez potvrzení
+   druhé strany, žádné obnovení z jiného zařízení); wipe kontaktu (dohodnutá epocha s potvrzením druhé
+   strany, `protocol.md` kap. 12) je součást verze 2. U kontaktů zůstává do té doby jen místní smazání.
