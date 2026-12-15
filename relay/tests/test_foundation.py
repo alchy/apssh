@@ -86,6 +86,20 @@ def test_missing_secret_named(tmp_path):
         config.load_config(tmp_path, environment)
 
 
+def test_smtp_password_needed_only_with_username(tmp_path):
+    environment = dict(ENVIRONMENT)
+    del environment[config.ENV_SMTP_PASSWORD]
+    (tmp_path / "10-relay.json").write_text('{"public_host": "relay.example.org"}', encoding="utf-8")
+    assert config.load_config(tmp_path, environment).secrets.smtp_password == ""
+    environment[config.ENV_SMTP_PASSWORD] = ""
+    assert config.load_config(tmp_path, environment).secrets.smtp_password == ""
+    (tmp_path / "20-smtp.json").write_text('{"smtp.username": "posta"}', encoding="utf-8")
+    with pytest.raises(config.ConfigError, match=config.ENV_SMTP_PASSWORD):
+        config.load_config(tmp_path, environment)
+    environment[config.ENV_SMTP_PASSWORD] = "tajne"
+    assert config.load_config(tmp_path, environment).secrets.smtp_password == "tajne"
+
+
 def test_config_merge_and_validation(tmp_path):
     (tmp_path / "10-relay.json").write_text(json.dumps({
         "public_host": "relay.example.org", "realm.firma.slots_total": 10}), encoding="utf-8")

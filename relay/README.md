@@ -99,7 +99,7 @@ Tajemství jen z prostředí (chybějící = start selže a chybu pojmenuje):
 |---|---|
 | `AP_RELAY_SERVICE_KEY` | soukromý klíč služby X25519, base64 32 B |
 | `AP_RELAY_TOTP_KEY` | klíč AES-256-GCM pro tajemství TOTP, base64 32 B |
-| `AP_RELAY_SMTP_PASSWORD` | heslo SMTP |
+| `AP_RELAY_SMTP_PASSWORD` | heslo SMTP; smí být prázdné, dokud `smtp.username` není nastaveno (bez přihlášení k poště) |
 | `AP_RELAY_PROXY_SECRET` | hodnota hlavičky `X-Ap-Proxy`, kterou nastavuje nginx |
 | `AP_RELAY_REDIS_PASSWORD` | heslo uživatele `ap-relay` v Redisu |
 

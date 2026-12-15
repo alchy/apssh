@@ -31,6 +31,8 @@ ENV_REDIS_PASSWORD = "AP_RELAY_REDIS_PASSWORD"
 ENV_TOTP_KEY = "AP_RELAY_TOTP_KEY"              # AES-256-GCM pro tajemstvi TOTP, base64 32 B
 
 ALL_SECRETS = (ENV_SERVICE_KEY, ENV_SMTP_PASSWORD, ENV_PROXY_SECRET, ENV_REDIS_PASSWORD, ENV_TOTP_KEY)
+# Heslo SMTP muze byt prazdne: bez smtp.username se k poste nikdo neprihlasuje (viz build_config).
+OPTIONAL_SECRETS = (ENV_SMTP_PASSWORD,)
 
 _REALM_KEY = re.compile(r"realm\.([a-z][a-z0-9-]{0,31})\.(slots_total|locked)")
 _REALM_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -228,6 +230,8 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
         raise ConfigError("nejvys 64 realmu (realms_response)")
     if values["admin.realm"] not in realms:
         raise ConfigError(f"admin.realm {values['admin.realm']!r} neni mezi realmy")
+    if values["smtp.username"] and not secrets.smtp_password:
+        raise ConfigError(f"smtp.username je nastaveno, chybi promenna prostredi: {ENV_SMTP_PASSWORD}")
     return RelayConfig(values=values, realms=tuple(settings), secrets=secrets)
 
 
@@ -243,7 +247,7 @@ def _decode_key(name: str, text: str) -> bytes:
 
 def load_secrets(environ: Mapping[str, str], required: tuple[str, ...] = ALL_SECRETS) -> Secrets:
     """Tajemstvi z prostredi; chybejici povinna promenna = start selze s jejim jmenem."""
-    missing = [name for name in required if not environ.get(name)]
+    missing = [name for name in required if name not in OPTIONAL_SECRETS and not environ.get(name)]
     if missing:
         raise ConfigError("chybi promenna prostredi: " + ", ".join(missing))
 

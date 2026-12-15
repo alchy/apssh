@@ -140,7 +140,7 @@ $ as_svc git -C $SVC_HOME/src/apssh checkout &lt;stejná větev nebo commit jako
 <tr><th>Proměnná</th><th>Soubor</th><th>Obsah, jak vzniká</th></tr>
 <tr><td><code>AP_RELAY_SERVICE_KEY</code></td><td><code>ap-relay.env</code></td><td>soukromý klíč služby X25519, base64 z 32 náhodných bajtů. <b>Po registraci prvních zařízení se nemění</b> (zařízení si ho pamatují).</td></tr>
 <tr><td><code>AP_RELAY_TOTP_KEY</code></td><td><code>ap-relay.env</code></td><td>klíč AES-256-GCM k tajemstvím TOTP v Redisu, base64 z 32 bajtů. <b>Nikdy se nemění</b> – bez něj nejdou tajemství přečíst.</td></tr>
-<tr><td><code>AP_RELAY_SMTP_PASSWORD</code></td><td><code>ap-relay.env</code></td><td>heslo k SMTP. Doplňuje správce ručně editorem na serveru. <b>Nesmí zůstat prázdné</b> (viz kap. 14).</td></tr>
+<tr><td><code>AP_RELAY_SMTP_PASSWORD</code></td><td><code>ap-relay.env</code></td><td>heslo k SMTP. <b>Smí zůstat prázdné</b>, dokud <code>smtp.username</code> není nastaveno (místní pošta bez přihlášení). S uživatelským jménem ho správce doplní editorem na serveru; prázdné by pak relay odmítl.</td></tr>
 <tr><td><code>AP_RELAY_PROXY_SECRET</code></td><td><code>ap-relay.env</code></td><td>hodnota hlavičky <code>X-Ap-Proxy</code>; stejnou musí poslat nginx (kap. 8). Base64 z 32 bajtů.</td></tr>
 <tr><td><code>AP_RELAY_REDIS_PASSWORD</code></td><td><code>ap-relay.env</code> <b>i</b> <code>ap-redis.env</code></td><td>heslo uživatele <code>ap-relay</code> v Redisu; <b>stejná hodnota ve dvou souborech</b>. Redis ji z prostředí zapíše do ACL v tmpfs; na disk ani do obrazu se nedostane.</td></tr>
 </table></div>
@@ -149,13 +149,13 @@ $ as_svc git -C $SVC_HOME/src/apssh checkout &lt;stejná větev nebo commit jako
   REDIS_PASSWORD=$(head -c 32 /dev/urandom | base64) &amp;&amp; {
     echo "AP_RELAY_SERVICE_KEY=$(head -c 32 /dev/urandom | base64)"
     echo "AP_RELAY_TOTP_KEY=$(head -c 32 /dev/urandom | base64)"
-    echo "AP_RELAY_SMTP_PASSWORD=DOPLNIT"
+    echo "AP_RELAY_SMTP_PASSWORD="
     echo "AP_RELAY_PROXY_SECRET=$(head -c 32 /dev/urandom | base64)"
     echo "AP_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD"
   } &gt; ap-relay.env &amp;&amp;
   echo "AP_RELAY_REDIS_PASSWORD=$REDIS_PASSWORD" &gt; ap-redis.env &amp;&amp;
   chmod 0600 ap-relay.env ap-redis.env'
-# heslo SMTP doplnit editorem (nahradit DOPLNIT), hodnotu nikam nekopírovat:
+# heslo SMTP nechat prázdné bez smtp.username; jinak doplnit editorem, hodnotu nikam nekopírovat:
 # sudo -u apssh-relay -H vi /srv/apssh-relay/secrets/ap-relay.env</pre>
 <ul>
 <li>Hodnoty jsou base64 (mohou obsahovat <code>+ / =</code>), v souboru <code>NAZEV=hodnota</code> bez uvozovek a mezer; <code>podman --env-file</code> dělí na prvním <code>=</code>.</li>
@@ -515,7 +515,7 @@ Soubory v adresáři patří uživateli namapovanému na účet služby; <code>r
 <h2><span class="n">14</span>Závady: příznak → příčina → postup</h2>
 <div class="scroll"><table>
 <tr><th>Příznak</th><th>Příčina</th><th>Postup</th></tr>
-<tr><td>Relay skončí hned po startu: <code>ap-relay: chybi promenna prostredi: AP_RELAY_…</code></td><td>proměnná v <code>ap-relay.env</code> chybí <b>nebo je prázdná</b> (prázdná = chybějící; platí i pro <code>AP_RELAY_SMTP_PASSWORD=</code> z prázdné ukázky)</td><td>doplnit hodnotu; klíče musí být base64 z přesně 32 bajtů (<code>… musi mit 32 bajtu</code>, <code>… neni base64</code>)</td></tr>
+<tr><td>Relay skončí hned po startu: <code>ap-relay: chybi promenna prostredi: AP_RELAY_…</code></td><td>proměnná v <code>ap-relay.env</code> chybí <b>nebo je prázdná</b> (prázdná = chybějící; výjimka je jen <code>AP_RELAY_SMTP_PASSWORD</code>, který smí být prázdný bez <code>smtp.username</code>)</td><td>doplnit hodnotu; klíče musí být base64 z přesně 32 bajtů (<code>… musi mit 32 bajtu</code>, <code>… neni base64</code>)</td></tr>
 <tr><td><code>neznamy klic konfigurace</code> / <code>konflikt konfigurace u …</code> / <code>neplatny JSON v …</code> / <code>plochy tvar</code></td><td>překlep v <code>conf.d</code>, stejný klíč ve dvou souborech s různou hodnotou, vnořený objekt, komentář</td><td>opravit soubor; <code>as_svc cat …/conf.d/*.json | python3 -m json.tool</code> najde chybu syntaxe</td></tr>
 <tr><td><code>admin.realm 'x' neni mezi realmy</code></td><td>chybí <code>realm.x.slots_total</code> / <code>realm.x.locked</code></td><td>doplnit <code>realm.&lt;admin.realm&gt;.*</code> (kap. 7)</td></tr>
 <tr><td><code>connect.client_role_applications: 'direct' je vyhrazene jmeno</code> / neplatné jméno</td><td>v seznamu je <code>direct</code> nebo jméno mimo <code>[a-z][a-z0-9]{0,31}</code></td><td>odstranit <code>direct</code> (přidá ho relay)</td></tr>
