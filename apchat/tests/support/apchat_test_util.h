@@ -1,13 +1,13 @@
 // @component apchat-tests
 // @purpose   Pomocnici testu apchat: docasna slozka, nacteni zlatych vektoru z tests/fixtures, hex.
-// @depends   io, apssh_codec
+// @depends   io, ap_codec
 //
 // Testy nepisou mimo docasnou slozku; vektory se jen ctou.
 #pragma once
 
 #include <doctest.h>
 
-#include <ithaca/apssh/codec/text.h>
+#include <ithaca/ap/codec/text.h>
 #include <ithaca/io/json_file.h>
 #include <ithaca/io/native_vfs.h>
 
@@ -60,7 +60,7 @@ struct TempDir {
 
 }  // namespace test_support
 
-namespace apssh_test {
+namespace apchat_test {
 
 inline ithaca::io::Json loadFixture(const std::string& name) {
     ithaca::io::Vfs& vfs = ithaca::io::nativeVfs();
@@ -70,7 +70,7 @@ inline ithaca::io::Json loadFixture(const std::string& name) {
 }
 
 inline std::vector<uint8_t> hexBytes(const std::string& hex) {
-    ithaca::Result<std::vector<uint8_t>> bytes = ithaca::apssh::codec::fromHex(hex);
+    ithaca::Result<std::vector<uint8_t>> bytes = ithaca::ap::codec::fromHex(hex);
     REQUIRE(bytes.ok());
     return bytes.take();
 }
@@ -91,6 +91,6 @@ std::array<uint8_t, N> hexArray(const ithaca::io::Json& value) {
     return out;
 }
 
-inline std::string toHex(std::span<const uint8_t> bytes) { return ithaca::apssh::codec::toHexLower(bytes); }
+inline std::string toHex(std::span<const uint8_t> bytes) { return ithaca::ap::codec::toHexLower(bytes); }
 
-}  // namespace apssh_test
+}  // namespace apchat_test

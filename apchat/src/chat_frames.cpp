@@ -1,11 +1,11 @@
 // @component apchat
 // @purpose   Ramce relace `chat`: jmena vyctu, kontrola mezi, koder a prisny dekoder CBOR, ramovani delkou, id konverzaci a znaky textu.
-// @depends   crypto, apssh_codec
+// @depends   crypto, ap_codec
 // @thread    any
 #include <apchat/chat_frames.h>
 
-#include <ithaca/apssh/codec/cbor.h>
-#include <ithaca/apssh/codec/text.h>
+#include <ithaca/ap/codec/cbor.h>
+#include <ithaca/ap/codec/text.h>
 #include <ithaca/crypto/hash.h>
 
 #include <algorithm>

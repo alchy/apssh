@@ -1,6 +1,6 @@
 // @component apchat-app
 // @purpose   Sluzba za oknem apchat (UiBackend): snimek stavu zarizeni a chatu jako JSON (lide, ne zarizeni), akce registrace, pridani zarizeni, schvaleni a chatu.
-// @depends   apchat, apssh_local_web, apssh_device
+// @depends   apchat, ap_local_web, ap_device
 // @thread    any
 //
 // Okno ukazuje lidi: zatim jen "ja (Poznamky)" - konverzaci self pres vsechna moje zarizeni; zarizeni jsou
@@ -11,8 +11,8 @@
 #pragma once
 
 #include <apchat/chat_service.h>
-#include <ithaca/apssh/device/device.h>
-#include <ithaca/apssh/local_ui/ui_backend.h>
+#include <ithaca/ap/device/device.h>
+#include <ithaca/ap/local_ui/ui_backend.h>
 
 #include <cstdint>
 #include <functional>
@@ -23,16 +23,16 @@
 
 namespace apchat::app {
 
-class ChatBackend final : public ithaca::apssh::local_ui::UiBackend {
+class ChatBackend final : public ithaca::ap::local_ui::UiBackend {
 public:
-    ChatBackend(ithaca::apssh::device::Device& device, ChatService& chat);
+    ChatBackend(ithaca::ap::device::Device& device, ChatService& chat);
 
     std::string snapshot() override;
     Reply       action(std::string_view name, std::string_view body) override;
     void        setOnChange(std::function<void()> on_change) override;
 
     // Z vlakna programu: udalost zarizeni, kterou chat nespotreboval; udalosti chatu.
-    void onDeviceEvent(const ithaca::apssh::device::Event& event);
+    void onDeviceEvent(const ithaca::ap::device::Event& event);
     void onChatEvents(const std::vector<ChatEvent>& events);
     // Pripojeni k relay (blokuje nejdele mez otevreni spojeni); chybu si pamatuje pro stranku.
     void connect();
@@ -48,7 +48,7 @@ private:
     Reply actionChecked(std::string_view name, std::string_view body);
     Reply chatAction(std::string_view name, const std::string& body);
 
-    ithaca::apssh::device::Device& device_;
+    ithaca::ap::device::Device& device_;
     ChatService&                   chat_;
     mutable std::mutex             mutex_;
     std::function<void()>          on_change_;

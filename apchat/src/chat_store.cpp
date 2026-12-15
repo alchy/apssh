@@ -1,11 +1,11 @@
 // @component apchat
 // @purpose   Uloziste chatu: klic, sifrovany stav a segmenty (AES-256-GCM), nacteni s kontrolou, dvoufazovy zapis s navratem, odlozeni poskozene slozky.
-// @depends   crypto, io, util, apssh_codec
+// @depends   crypto, io, util, ap_codec
 // @thread    worker
 #include <apchat/chat_store.h>
 
-#include <ithaca/apssh/codec/cbor.h>
-#include <ithaca/apssh/codec/text.h>
+#include <ithaca/ap/codec/cbor.h>
+#include <ithaca/ap/codec/text.h>
 #include <ithaca/crypto/aead.h>
 #include <ithaca/crypto/hash.h>
 #include <ithaca/crypto/random.h>

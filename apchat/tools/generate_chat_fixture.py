@@ -1,7 +1,7 @@
 """Zlate vektory apchat: apchat/tests/fixtures/chat-frames.json.
 
 @component apchat-tools
-@purpose Vyrobi (nebo s --check overi) zlate vektory relace `chat`: id konverzaci, klice uloziste a ramce v1 i odmitnuta tela, referencnim kodekem apssh_cbor.
+@purpose Vyrobi (nebo s --check overi) zlate vektory relace `chat`: id konverzaci, klice uloziste a ramce v1 i odmitnuta tela, referencnim kodekem ap_cbor.
 @depends -
 """
 import argparse
@@ -11,9 +11,9 @@ import json
 import pathlib
 import sys
 
-# Referencni kodek CBOR je v knihovne (deps/ithaca-lib/tools/apssh).
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "deps" / "ithaca-lib" / "tools" / "apssh"))
-import apssh_cbor  # noqa: E402
+# Referencni kodek CBOR je v knihovne (deps/ithaca-lib/tools/ap).
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "deps" / "ithaca-lib" / "tools" / "ap"))
+import ap_cbor  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "chat-frames.json"
@@ -110,9 +110,9 @@ def build():
                  "conversation_key": hkdf_sha256(MASTER, b"apchat-store/1\x00" + pair).hex(),
                  "state_key": hkdf_sha256(MASTER, b"apchat-state/1").hex()},
         "frames": [{"name": name, "json": hexed(frame),
-                    "frame": (lambda body: (len(body).to_bytes(2, "big") + body).hex())(apssh_cbor.encode(frame))}
+                    "frame": (lambda body: (len(body).to_bytes(2, "big") + body).hex())(ap_cbor.encode(frame))}
                    for name, frame in frames],
-        "refusals": [{"name": name, "body": apssh_cbor.encode(frame).hex(), "reason": reason}
+        "refusals": [{"name": name, "body": ap_cbor.encode(frame).hex(), "reason": reason}
                      for name, frame, reason in refusals],
     }
 

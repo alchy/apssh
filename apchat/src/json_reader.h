@@ -1,10 +1,10 @@
 // @component apchat
 // @purpose   Vnitrni: cteni objektu JSON pro C API apchat s kontrolou typu a neznamych klicu (stejna pravidla jako C API knihovny).
-// @depends   core, apssh_codec
+// @depends   core, ap_codec
 // @thread    any
 #pragma once
 
-#include <ithaca/apssh/codec/text.h>
+#include <ithaca/ap/codec/text.h>
 #include <ithaca/core/result.h>
 
 #include <nlohmann/json.hpp>
@@ -25,7 +25,7 @@ using ithaca::Status;
 
 inline ithaca::Error invalid(const std::string& message) { return ithaca::makeError(ithaca::ErrorCode::InvalidArgument, message); }
 
-inline std::string hexOf(std::span<const uint8_t> bytes) { return ithaca::apssh::codec::toHexLower(bytes); }
+inline std::string hexOf(std::span<const uint8_t> bytes) { return ithaca::ap::codec::toHexLower(bytes); }
 
 // Text JSON -> objekt. Chyba: InvalidArgument.
 inline Result<Json> parseObject(const uint8_t* data, size_t size, const char* what) {
@@ -146,7 +146,7 @@ inline bool ObjectReader::booleanOr(const char* key, bool fallback) {
 inline std::vector<uint8_t> ObjectReader::bytes(const char* key) {
     const Json* value = take(key, true);
     if (value == nullptr) return {};
-    Result<std::vector<uint8_t>> decoded = value->is_string() ? ithaca::apssh::codec::fromHex(value->get<std::string>())
+    Result<std::vector<uint8_t>> decoded = value->is_string() ? ithaca::ap::codec::fromHex(value->get<std::string>())
                                                                : Result<std::vector<uint8_t>>(invalid("not a text"));
     if (!decoded.ok()) {
         fail(std::string(key) + " is not a hex text");

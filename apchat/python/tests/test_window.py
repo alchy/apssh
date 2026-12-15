@@ -18,7 +18,7 @@ import threading
 import time
 import unittest
 
-import apchat  # noqa: F401  (knihovna apchat pro balicek apssh)
+import apchat  # noqa: F401  (knihovna apchat pro balicek ithaca.ap)
 import device_relay
 from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
 
@@ -218,7 +218,7 @@ class WindowFlow(unittest.TestCase):
         self.assertIn("okno běží na", again.output())   # jazyk z profilu (nastaveny v okne)
         self.assertEqual(again.interrupt(), 0)
         for name in ("pc", "nb"):
-            with open(os.path.join(self.profile(name), "apssh.log"), encoding="utf-8", errors="replace") as log:
+            with open(os.path.join(self.profile(name), "ap.log"), encoding="utf-8", errors="replace") as log:
                 text = log.read()
             self.assertIn('"chat_session_opened"', text)
             self.assertNotIn("Ahoj", text)
@@ -229,11 +229,11 @@ class WindowFlow(unittest.TestCase):
         config = self.profile("config")
         os.makedirs(config)
         window = self.window("--relay", ADDRESS, "--no-connect", environment={"ITHACA_CONFIG_DIR": config})
-        self.assertTrue(os.path.isfile(os.path.join(config, "apchat", "apssh.device.json")))
-        self.assertFalse(os.path.exists(os.path.join(config, "apssh.device.json")))
+        self.assertTrue(os.path.isfile(os.path.join(config, "apchat", "ap.device.json")))
+        self.assertFalse(os.path.exists(os.path.join(config, "ap.device.json")))
         # apssh nad svym vychozim profilem (stejna slozka konfigurace) bezi vedle: jiny zamek.
-        import apssh
-        beside = apssh.Device(config)
+        from ithaca import ap
+        beside = ap.Device(config)
         self.assertNotEqual(beside.status().device_id, bytes.fromhex(window.state()["device"]["device_id"]))
         beside.free()
         status, headers, page = window.request("GET", "/", token=False)

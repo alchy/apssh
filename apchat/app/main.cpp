@@ -1,6 +1,6 @@
 // @component apchat-app
 // @purpose   Program apchat: chat nad protokolem ap - okno (vychozi), registrace, pridani a schvaleni zarizeni, stav, zarizeni, chat a historie z prikazove radky.
-// @depends   apchat, apssh_local_web, apssh_device, apssh_secure, apssh_identity, apssh_control, apssh_codec, crypto, util, core
+// @depends   apchat, ap_local_web, ap_device, ap_secure, ap_identity, ap_control, ap_codec, crypto, util, core
 // @thread    main
 //
 // Pouziti:
@@ -30,11 +30,11 @@
 
 #include <apchat/chat_frames.h>
 #include <apchat/chat_service.h>
-#include <ithaca/apssh/codec/text.h>
-#include <ithaca/apssh/device/device.h>
-#include <ithaca/apssh/identity/device_list.h>
-#include <ithaca/apssh/local_ui/local_ui.h>
-#include <ithaca/apssh/secure/fingerprint.h>
+#include <ithaca/ap/codec/text.h>
+#include <ithaca/ap/device/device.h>
+#include <ithaca/ap/identity/device_list.h>
+#include <ithaca/ap/local_ui/local_ui.h>
+#include <ithaca/ap/secure/fingerprint.h>
 #include <ithaca/core/result.h>
 #include <ithaca/crypto/tls.h>
 #include <ithaca/util/config_dir.h>
@@ -72,15 +72,15 @@
 extern char** environ;
 #endif
 
-// Stranka okna (vlozena pri prekladu z apchat/ui, cmake/ApsshLocalUiAssets.cmake, NAMESPACE apchat::ui).
+// Stranka okna (vlozena pri prekladu z apchat/ui, cmake/ApLocalUiAssets.cmake, NAMESPACE apchat::ui).
 namespace apchat::ui {
-using ithaca::apssh::local_ui::Asset;
+using ithaca::ap::local_ui::Asset;
 extern const Asset kAssets[];
 extern const size_t kAssetCount;
 }  // namespace apchat::ui
 
 using namespace ithaca;
-using namespace ithaca::apssh;
+using namespace ithaca::ap;
 
 namespace {
 

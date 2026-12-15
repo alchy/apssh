@@ -15,7 +15,7 @@
 #include <vector>
 
 namespace chat = apchat;
-namespace device = ithaca::apssh::device;
+namespace device = ithaca::ap::device;
 using ithaca::ErrorCode;
 
 namespace {
@@ -90,7 +90,7 @@ TEST_CASE("chat service accept without start refuses the session") {
     test_support::TempDir dir("chat-service-accept");
     auto device = openDevice(dir.str());
     auto service = openService(*device);
-    CHECK(service->accept(ithaca::apssh::control::Id16{}).code == ErrorCode::Io);
+    CHECK(service->accept(ithaca::ap::control::Id16{}).code == ErrorCode::Io);
     device::OperationFailed failed;
     failed.operation = "connect";
     CHECK_FALSE(service->handleDeviceEvent(failed));
@@ -132,7 +132,7 @@ TEST_CASE("chat service destruction waits for a call in another thread") {
 
 TEST_CASE("chat service close waits for calls in other threads") {
     // close() se vrati az po soubeznych volanich (accept() smi byt uprostred acceptIncoming): po close()
-    // smi volajici zarizeni uvolnit (apchat_close + apssh_device_free).
+    // smi volajici zarizeni uvolnit (apchat_close + ap_device_free).
     test_support::TempDir dir("chat-service-close-wait");
     auto                  device = openDevice(dir.str());
     auto                  service = openService(*device);
@@ -142,7 +142,7 @@ TEST_CASE("chat service close waits for calls in other threads") {
         callers.emplace_back([&, index] {
             if (index % 2 == 0) (void)service->waitEvents(10000);
             else
-                for (int round = 0; round < 200; ++round) (void)service->accept(ithaca::apssh::control::Id16{});
+                for (int round = 0; round < 200; ++round) (void)service->accept(ithaca::ap::control::Id16{});
             ++finished;
         });
     }
@@ -150,7 +150,7 @@ TEST_CASE("chat service close waits for calls in other threads") {
     const auto started = std::chrono::steady_clock::now();
     service->close();
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));   // zadne uvaznuti
-    CHECK(service->accept(ithaca::apssh::control::Id16{}).code == ErrorCode::Io);  // po close() na zarizeni nesaha
+    CHECK(service->accept(ithaca::ap::control::Id16{}).code == ErrorCode::Io);  // po close() na zarizeni nesaha
     for (std::thread& caller : callers) caller.join();
     CHECK(finished.load() == 4);
     service.reset();

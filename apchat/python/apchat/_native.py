@@ -1,11 +1,11 @@
 """Nacteni sdilene knihovny apchat (cffi, rezim ABI) pro balicek apchat.
 
 @component apchat-python
-@purpose Najde knihovnu apchat (APCHAT_LIBRARY, slozka balicku, build*/ v repozitari), nastavi ji balicku apssh jako APSSH_LIBRARY (stejna knihovna nese apssh_* i apchat_*) a nacte deklarace casti APCHAT-CDEF z apchat_c.h.
+@purpose Najde knihovnu apchat (APCHAT_LIBRARY, slozka balicku, build*/ v repozitari), preda ji balicku ithaca.ap (ap.use_library) (stejna knihovna nese ap_* i apchat_*) a nacte deklarace casti APCHAT-CDEF z apchat_c.h.
 @depends -
 
-Balicek apssh se musi nacist az pote, co je APSSH_LIBRARY nastavena na knihovnu apchat: zarizeni
-(apssh_device) a chat musi byt ze stejne knihovny.
+Balicek ithaca.ap smi nacist knihovnu az pote, co dostane knihovnu apchat (ap.use_library): zarizeni
+(ap_device) a chat musi byt ze stejne knihovny.
 """
 from __future__ import annotations
 
@@ -76,29 +76,31 @@ def declarations(header_text: str) -> str:
 
 
 LIBRARY_PATH = library_path()
-os.environ["APSSH_LIBRARY"] = str(LIBRARY_PATH)
+from ithaca import ap as _ap  # noqa: E402
+
+_ap.use_library(LIBRARY_PATH)   # balicek ithaca.ap nacte knihovnu aplikace (ne knihovnu ithaca-lib)
 
 import cffi  # noqa: E402
 
-from apssh import _native as apssh_native  # noqa: E402
+from ithaca.ap import _native as ap_native  # noqa: E402
 
-if Path(apssh_native.LIBRARY_PATH).resolve() != LIBRARY_PATH:
-    raise LibraryNotFoundError("apchat: balicek apssh uz nacetl jinou knihovnu (%s); importuj apchat drive nez apssh"
-                               % apssh_native.LIBRARY_PATH)
-apssh_native.BYTES_KEYS = apssh_native.BYTES_KEYS | CHAT_BYTES_KEYS
+if Path(ap_native.LIBRARY_PATH).resolve() != LIBRARY_PATH:
+    raise LibraryNotFoundError("apchat: balicek ithaca.ap uz nacetl jinou knihovnu (%s); importuj apchat drive nez pouzijes ithaca.ap"
+                               % ap_native.LIBRARY_PATH)
+ap_native.BYTES_KEYS = ap_native.BYTES_KEYS | CHAT_BYTES_KEYS
 
 
 def _load():
     header = header_path()
     ffi = cffi.FFI()
-    ffi.include(apssh_native.ffi)
+    ffi.include(ap_native.ffi)
     ffi.cdef(declarations(header.read_text(encoding="utf-8")))
     try:
         lib = ffi.dlopen(str(LIBRARY_PATH))
     except OSError as error:
         raise LibraryNotFoundError("apchat: knihovnu %s nejde nacist: %s" % (LIBRARY_PATH, error)) from error
     built, expected = lib.apchat_api_version(), lib.APCHAT_API_VERSION
-    # Stejne hlavni cislo a knihovna aspon tak nova jako hlavicka (pravidlo jako u apssh).
+    # Stejne hlavni cislo a knihovna aspon tak nova jako hlavicka (pravidlo jako u ithaca.ap).
     if built // 10000 != expected // 10000 or built < expected:
         raise LibraryNotFoundError("apchat: knihovna ma verzi rozhrani %d, hlavicka %d" % (built, expected))
     return ffi, lib, header

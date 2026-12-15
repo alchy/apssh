@@ -1,6 +1,6 @@
 // @component apchat
-// @purpose   C API apchat: sluzba apchat_* nad apssh_device (rozsireni C API knihovny), prevod zprav, udalosti a ramcu mezi C++ a JSON, id konverzaci podle uctu.
-// @depends   apchat, apssh_c, apssh_device, apssh_codec
+// @purpose   C API apchat: sluzba apchat_* nad ap_device (rozsireni C API knihovny), prevod zprav, udalosti a ramcu mezi C++ a JSON, id konverzaci podle uctu.
+// @depends   apchat, ap_c, ap_device, ap_codec
 // @thread    any
 //
 // Text zprav jde jen do JSON vystupu volajicimu, nikdy do logu ani do textu chyby.
@@ -10,9 +10,9 @@
 
 #include <apchat/chat_frames.h>
 #include <apchat/chat_service.h>
-#include <ithaca/apssh/apssh_c_extension.h>
-#include <ithaca/apssh/codec/text.h>
-#include <ithaca/apssh/device/device.h>
+#include <ithaca/ap/ap_c_extension.h>
+#include <ithaca/ap/codec/text.h>
+#include <ithaca/ap/device/device.h>
 
 #include <array>
 #include <cstring>
@@ -23,15 +23,15 @@
 #include <utility>
 
 using namespace ithaca;
-using namespace ithaca::apssh;
+using namespace ithaca::ap;
 namespace chat = ::apchat;
-namespace ext = ithaca::apssh::c_extension;
+namespace ext = ithaca::ap::c_extension;
 using ::apchat::c_json::hexOf;
 using ::apchat::c_json::Json;
 using ::apchat::c_json::ObjectReader;
 using ext::guardedCall;
 
-// Objekt sluzby; vazba na zarizeni ji zavre pred apssh_device_free.
+// Objekt sluzby; vazba na zarizeni ji zavre pred ap_device_free.
 struct apchat_service {
     std::shared_ptr<ext::DeviceLink>   link;
     uint64_t                           token = 0;
@@ -276,11 +276,11 @@ const char* stateName(const std::optional<chat::PresenceState>& state) { return 
 
 extern "C" {
 
-static_assert(APSSH_API_VERSION / 10000 == 2, "apchat stavi na apssh_c.h verze 2.x");
+static_assert(AP_API_VERSION / 10000 == 1, "apchat stavi na ap_c.h verze 1.x");
 
 uint32_t apchat_api_version(void) { return APCHAT_API_VERSION; }
 
-int32_t apchat_open(apssh_device* device, const uint8_t* options_json, size_t options_size, apchat_service** out_chat) {
+int32_t apchat_open(ap_device* device, const uint8_t* options_json, size_t options_size, apchat_service** out_chat) {
     return guardedCall([&]() -> Status {
         if (out_chat == nullptr) return invalid("out_chat is NULL");
         *out_chat = nullptr;
@@ -327,7 +327,7 @@ void apchat_free(apchat_service* chat) {
     if (chat == nullptr) return;
     try {
         if (chat->link != nullptr) {
-            // Pod zamkem vazby: apssh_device_free mezitim zarizeni neuvolni. Destruktor sluzby pocka na
+            // Pod zamkem vazby: ap_device_free mezitim zarizeni neuvolni. Destruktor sluzby pocka na
             // volani z jinych vlaken (napr. apchat_wait_events).
             const std::lock_guard<std::mutex> lock(chat->link->mutex);
             chat->link->closers.erase(chat->token);
@@ -352,7 +352,7 @@ int32_t apchat_close(apchat_service* chat) {
     });
 }
 
-int32_t apchat_settings(const apchat_service* chat, apssh_buffer* out_json) {
+int32_t apchat_settings(const apchat_service* chat, ap_buffer* out_json) {
     ext::resetBuffer(out_json);
     return onChat(chat, [&](chat::ChatService& service) {
         const chat::ChatSettings settings = service.settings();
@@ -413,7 +413,7 @@ int32_t apchat_handle_device_event(apchat_service* chat, const uint8_t* event_js
     });
 }
 
-int32_t apchat_conversations(const apchat_service* chat, apssh_buffer* out_json) {
+int32_t apchat_conversations(const apchat_service* chat, ap_buffer* out_json) {
     ext::resetBuffer(out_json);
     return onChat(chat, [&](chat::ChatService& service) {
         Json list = Json::array();
@@ -433,7 +433,7 @@ int32_t apchat_conversations(const apchat_service* chat, apssh_buffer* out_json)
 }
 
 int32_t apchat_history(const apchat_service* chat, const uint8_t* conversation_id, size_t size, const uint8_t* query_json,
-                           size_t query_size, apssh_buffer* out_json) {
+                           size_t query_size, ap_buffer* out_json) {
     ext::resetBuffer(out_json);
     return onChat(chat, [&](chat::ChatService& service) -> Status {
         const Result<chat::ConversationId> id = conversationArg(conversation_id, size);
@@ -472,7 +472,7 @@ int32_t apchat_history(const apchat_service* chat, const uint8_t* conversation_i
     });
 }
 
-int32_t apchat_send(apchat_service* chat, const uint8_t* conversation_id, size_t size, const char* text, apssh_buffer* out_json) {
+int32_t apchat_send(apchat_service* chat, const uint8_t* conversation_id, size_t size, const char* text, ap_buffer* out_json) {
     ext::resetBuffer(out_json);
     return onChat(chat, [&](chat::ChatService& service) -> Status {
         const Result<chat::ConversationId> id = conversationArg(conversation_id, size);
@@ -508,7 +508,7 @@ int32_t apchat_set_typing(apchat_service* chat, const uint8_t* conversation_id, 
     });
 }
 
-int32_t apchat_peers(const apchat_service* chat, apssh_buffer* out_json) {
+int32_t apchat_peers(const apchat_service* chat, ap_buffer* out_json) {
     ext::resetBuffer(out_json);
     return onChat(chat, [&](chat::ChatService& service) {
         Json list = Json::array();
@@ -529,7 +529,7 @@ int32_t apchat_peers(const apchat_service* chat, apssh_buffer* out_json) {
     });
 }
 
-int32_t apchat_wait_events(apchat_service* chat, int32_t timeout_ms, apssh_buffer* out_json) {
+int32_t apchat_wait_events(apchat_service* chat, int32_t timeout_ms, ap_buffer* out_json) {
     ext::resetBuffer(out_json);
     return onChat(chat, [&](chat::ChatService& service) -> Status {
         const Result<std::vector<chat::ChatEvent>> events = service.waitEvents(timeout_ms);
@@ -540,7 +540,7 @@ int32_t apchat_wait_events(apchat_service* chat, int32_t timeout_ms, apssh_buffe
     });
 }
 
-int32_t apchat_conversation_id(const char* kind, const char* user_id, const char* other_user_id, apssh_buffer* out_id) {
+int32_t apchat_conversation_id(const char* kind, const char* user_id, const char* other_user_id, ap_buffer* out_id) {
     ext::resetBuffer(out_id);
     return guardedCall([&]() -> Status {
         const std::string name = kind == nullptr ? "" : kind;
@@ -558,7 +558,7 @@ int32_t apchat_conversation_id(const char* kind, const char* user_id, const char
     });
 }
 
-int32_t apchat_frame_encode(const uint8_t* frame_json, size_t frame_size, apssh_buffer* out_body) {
+int32_t apchat_frame_encode(const uint8_t* frame_json, size_t frame_size, ap_buffer* out_body) {
     ext::resetBuffer(out_body);
     return guardedCall([&]() -> Status {
         const Result<Json> parsed = ::apchat::c_json::parseObject(frame_json, frame_size, "frame");
@@ -571,7 +571,7 @@ int32_t apchat_frame_encode(const uint8_t* frame_json, size_t frame_size, apssh_
     });
 }
 
-int32_t apchat_frame_decode(const uint8_t* body, size_t size, apssh_buffer* out_json) {
+int32_t apchat_frame_decode(const uint8_t* body, size_t size, ap_buffer* out_json) {
     ext::resetBuffer(out_json);
     return guardedCall([&]() -> Status {
         const Result<chat::Frame> frame = chat::decodeFrame(chat::ByteView(body, body == nullptr ? 0 : size));

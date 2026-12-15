@@ -15,8 +15,8 @@
 
 namespace chat = apchat;
 namespace fs = std::filesystem;
-using apssh_test::hexArray;
-using apssh_test::hexBytes;
+using apchat_test::hexArray;
+using apchat_test::hexBytes;
 
 namespace {
 
@@ -75,21 +75,21 @@ size_t recordsIn(const chat::ChatStore& store, size_t total) {
 std::string segmentPath(const std::string& directory, uint32_t number) {
     char name[16];
     std::snprintf(name, sizeof(name), "%08u.seg", number);
-    return (fs::path(directory) / ithaca::apssh::codec::toHexLower(kC) / name).string();
+    return (fs::path(directory) / ithaca::ap::codec::toHexLower(kC) / name).string();
 }
 
 }  // namespace
 
 TEST_CASE("chat store keys match the golden vectors") {
-    const ithaca::io::Json fixture = apssh_test::loadFixture("chat-frames.json");
+    const ithaca::io::Json fixture = apchat_test::loadFixture("chat-frames.json");
     const std::vector<uint8_t> master = hexBytes(fixture["keys"]["master"]);
     ithaca::Result<ithaca::crypto::SecretBytes> conversation =
         chat::deriveConversationKey(master, hexArray<16>(fixture["ids"]["contact_conversation_id"]));
     ithaca::Result<ithaca::crypto::SecretBytes> state = chat::deriveStateKey(master);
     REQUIRE(conversation.ok());
     REQUIRE(state.ok());
-    CHECK(apssh_test::toHex(conversation.value().view()) == fixture["keys"]["conversation_key"].get<std::string>());
-    CHECK(apssh_test::toHex(state.value().view()) == fixture["keys"]["state_key"].get<std::string>());
+    CHECK(apchat_test::toHex(conversation.value().view()) == fixture["keys"]["conversation_key"].get<std::string>());
+    CHECK(apchat_test::toHex(state.value().view()) == fixture["keys"]["state_key"].get<std::string>());
 }
 
 TEST_CASE("chat store keeps contiguous streams") {
@@ -133,7 +133,7 @@ TEST_CASE("chat store rolls back what it could not write") {
 
 TEST_CASE("chat store survives reopening and splits segments") {
     test_support::TempDir dir("chat");
-    const std::string     folder = dir.file("apssh.chat");
+    const std::string     folder = dir.file("apchat.store");
     chat::StreamId        stream{};
     {
         auto store = openStore(folder);
@@ -156,7 +156,7 @@ TEST_CASE("chat store survives reopening and splits segments") {
 
     SUBCASE("by record count") {
         test_support::TempDir other("chat-count");
-        const std::string     path = other.file("apssh.chat");
+        const std::string     path = other.file("apchat.store");
         {
             auto store = openStore(path);
             addConversation(*store);
@@ -172,7 +172,7 @@ TEST_CASE("chat store survives reopening and splits segments") {
     }
     SUBCASE("by text size") {
         test_support::TempDir other("chat-size");
-        const std::string     path = other.file("apssh.chat");
+        const std::string     path = other.file("apchat.store");
         {
             auto store = openStore(path);
             addConversation(*store);
@@ -192,7 +192,7 @@ TEST_CASE("chat store survives reopening and splits segments") {
 
 TEST_CASE("chat store encrypts everything") {
     test_support::TempDir dir("chat-cipher");
-    const std::string     folder = dir.file("apssh.chat");
+    const std::string     folder = dir.file("apchat.store");
     {
         auto store = openStore(folder);
         addConversation(*store);
@@ -216,7 +216,7 @@ TEST_CASE("chat store encrypts everything") {
 
 TEST_CASE("chat store moves a damaged folder aside") {
     test_support::TempDir dir("chat-broken");
-    const std::string     folder = dir.file("apssh.chat");
+    const std::string     folder = dir.file("apchat.store");
     chat::StreamId        stream{};
     {
         auto store = openStore(folder);
@@ -228,7 +228,7 @@ TEST_CASE("chat store moves a damaged folder aside") {
     const auto brokenFolders = [&] {
         size_t count = 0;
         for (const fs::directory_entry& entry : fs::directory_iterator(dir.path)) {
-            if (entry.path().filename().string().rfind("apssh.chat.broken-", 0) == 0) ++count;
+            if (entry.path().filename().string().rfind("apchat.store.broken-", 0) == 0) ++count;
         }
         return count;
     };
@@ -241,7 +241,7 @@ TEST_CASE("chat store moves a damaged folder aside") {
         CHECK(store->report().quarantined);
         CHECK(store->report().part == "segment");
         CHECK(store->report().reason == "verification");
-        CHECK(store->report().quarantined_to.rfind("apssh.chat.broken-", 0) == 0);
+        CHECK(store->report().quarantined_to.rfind("apchat.store.broken-", 0) == 0);
         CHECK(brokenFolders() == 1);
         CHECK(store->conversations().empty());
         CHECK(store->ownStream() != stream);
@@ -260,7 +260,7 @@ TEST_CASE("chat store moves a damaged folder aside") {
 
 TEST_CASE("chat store refuses a newer format and leaves it alone") {
     test_support::TempDir dir("chat-newer");
-    const std::string     folder = dir.file("apssh.chat");
+    const std::string     folder = dir.file("apchat.store");
     { openStore(folder); }
     const fs::path       state = fs::path(folder) / "state";
     std::vector<uint8_t> bytes = readFile(state);
@@ -275,10 +275,10 @@ TEST_CASE("chat store refuses a newer format and leaves it alone") {
 
 TEST_CASE("chat store without a folder is not created by open") {
     test_support::TempDir dir("chat-none");
-    ithaca::Result<std::unique_ptr<chat::ChatStore>> store = chat::ChatStore::open({dir.file("apssh.chat"), false, false});
+    ithaca::Result<std::unique_ptr<chat::ChatStore>> store = chat::ChatStore::open({dir.file("apchat.store"), false, false});
     REQUIRE_FALSE(store.ok());
     CHECK(store.error().code == ithaca::ErrorCode::NotFound);
-    CHECK_FALSE(chat::ChatStore::exists(dir.file("apssh.chat")));
+    CHECK_FALSE(chat::ChatStore::exists(dir.file("apchat.store")));
 }
 
 TEST_CASE("chat store orders history the same everywhere") {
@@ -376,7 +376,7 @@ TEST_CASE("chat store keeps peer claims within what exists") {
 
 TEST_CASE("chat store deletes a conversation and frees its space") {
     test_support::TempDir dir("chat-delete");
-    const std::string     folder = dir.file("apssh.chat");
+    const std::string     folder = dir.file("apchat.store");
     {
         auto store = openStore(folder);
         addConversation(*store);
@@ -400,7 +400,7 @@ TEST_CASE("chat store deletes a conversation and frees its space") {
 
 TEST_CASE("chat store ignores foreign folders and treats an oversized state as damage") {
     test_support::TempDir dir("chat-foreign");
-    const std::string     folder = dir.file("apssh.chat");
+    const std::string     folder = dir.file("apchat.store");
     {
         auto store = openStore(folder);
         addConversation(*store);
@@ -424,7 +424,7 @@ TEST_CASE("chat store ignores foreign folders and treats an oversized state as d
 #if !defined(_WIN32)
 TEST_CASE("chat store folders are private") {
     test_support::TempDir dir("chat-private");
-    const std::string     folder = dir.file("apssh.chat");
+    const std::string     folder = dir.file("apchat.store");
     auto                  store = openStore(folder);
     addConversation(*store);
     appendCommit(*store, message(kA, kStreamA, 1, 1));
@@ -436,7 +436,7 @@ TEST_CASE("chat store folders are private") {
 
 TEST_CASE("chat store remembers what peers have and the read mark") {
     test_support::TempDir dir("chat-peers");
-    const std::string     folder = dir.file("apssh.chat");
+    const std::string     folder = dir.file("apchat.store");
     {
         auto store = openStore(folder);
         addConversation(*store);

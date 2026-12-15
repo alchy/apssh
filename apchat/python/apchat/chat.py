@@ -1,4 +1,4 @@
-"""Chat apchat: sluzba nad apssh.Device, historie, pritomnost a hacky.
+"""Chat apchat: sluzba nad ap.Device, historie, pritomnost a hacky.
 
 @component apchat-python
 @purpose Trida ChatService (relace "chat", konverzace podle uctu, historie, pritomnost, udalosti a hacky v Pythonu), run_chat a pomocne funkce ramcu nad funkcemi apchat_* C API.
@@ -13,9 +13,9 @@ import asyncio
 import threading
 import traceback
 
-from apssh._native import call_bytes, call_json, check, data, json_argument, text
-from apssh.core import _Handle
-from apssh.errors import ApsshError
+from ithaca.ap._native import call_bytes, call_json, check, data, json_argument, text
+from ithaca.ap.core import _Handle
+from ithaca.ap.errors import ApError
 
 from ._native import ffi, lib
 
@@ -25,7 +25,7 @@ EVENT_NAMES = ("message_added", "message_delivered", "presence_changed", "typing
 
 
 class ChatService(_Handle):
-    """Chat tohoto zarizeni. free() ji zavre; Device.free() ji zavre take (dalsi volani pak vyhodi ApsshError)."""
+    """Chat tohoto zarizeni. free() ji zavre; Device.free() ji zavre take (dalsi volani pak vyhodi ApError)."""
 
     _free = staticmethod(lib.apchat_free)
 
@@ -103,7 +103,7 @@ class ChatService(_Handle):
         return call_json(lib.apchat_peers, self.pointer)
 
     def wait_events(self, timeout_ms: int = 0) -> list:
-        """Po close() vyda zbytek fronty, pak ApsshError (IO)."""
+        """Po close() vyda zbytek fronty, pak ApError (IO)."""
         thread = self._hook_thread
         if thread is not None and thread is not threading.current_thread():
             raise RuntimeError("chat hooks are running: events go to the hooks")
@@ -114,7 +114,7 @@ class ChatService(_Handle):
         while True:
             try:
                 events = await asyncio.to_thread(self.wait_events, timeout_ms)
-            except ApsshError:
+            except ApError:
                 return
             for event in events:
                 yield event
@@ -136,7 +136,7 @@ class ChatService(_Handle):
         if self._hook_thread is not None:
             return
         self._hook_stop.clear()
-        self._hook_thread = threading.Thread(target=self._dispatch, name="apssh-chat-hooks", daemon=True)
+        self._hook_thread = threading.Thread(target=self._dispatch, name="apchat-hooks", daemon=True)
         self._hook_thread.start()
 
     def stop_hooks(self) -> None:
@@ -153,7 +153,7 @@ class ChatService(_Handle):
             while not self._hook_stop.is_set():
                 try:
                     events = call_json(lib.apchat_wait_events, self.pointer, 200)
-                except (ApsshError, ValueError):     # sluzba zavrena nebo uvolnena
+                except (ApError, ValueError):     # sluzba zavrena nebo uvolnena
                     return
                 for event in events:
                     with self._hooks_lock:

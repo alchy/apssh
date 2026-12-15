@@ -1,13 +1,13 @@
 // @component apchat
 // @purpose   Ramce relace aplikace `chat` (verze 1): typy, meze, prisny kodek deterministickeho CBOR, ramovani delkou, id konverzaci a kontrola textu.
-// @depends   core, apssh_secure
+// @depends   core, ap_secure
 // @thread    any
 //
 // Format: docs/protocols/apssh-chat.md. Ramec na drate = 2 B delka (big-endian, 1..16384) + telo
 // (deterministicke CBOR, mapa s presne danymi klici). Vse bez I/O; vlakno libovolne mimo RT (alokace).
 #pragma once
 
-#include <ithaca/apssh/secure/types.h>
+#include <ithaca/ap/secure/types.h>
 #include <ithaca/core/result.h>
 
 #include <array>
@@ -25,7 +25,7 @@ namespace apchat {
 
 // apchat stoji na knihovne ithaca-lib (protokol ap): jeji jmena pouziva bez predpony.
 using namespace ::ithaca;
-using namespace ::ithaca::apssh;
+using namespace ::ithaca::ap;
 
 using ByteView       = std::span<const uint8_t>;
 using ConversationId = std::array<uint8_t, 16>;

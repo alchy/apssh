@@ -1,10 +1,10 @@
 // @component apchat
 // @purpose   Sluzba chatu: planovac odchozich relaci a prodlev, vlakno na relaci (Session <-> ChatPeer), odeslani a cteni historie, pritomnost, fronta udalosti a log.
-// @depends   util, io, apssh_codec, apssh_events
+// @depends   util, io, ap_codec, ap_events
 // @thread    any
 #include <apchat/chat_service.h>
 
-#include <ithaca/apssh/codec/text.h>
+#include <ithaca/ap/codec/text.h>
 #include <apchat/chat_log.h>
 #include <ithaca/io/private_file.h>
 #include <ithaca/util/utf8_path.h>
@@ -99,7 +99,7 @@ struct ChatService::Impl {
     device::Device& device;
     Options         options;
     log::Logger*    logger = nullptr;
-    std::string     directory;   // slozka apssh.chat
+    std::string     directory;   // slozka apchat.store
     std::unique_ptr<io::FileLock> folder_lock;   // jedna sluzba na slozku
 
     // Volani verejnych metod prave probihajici (destruktor na ne pocka).
@@ -188,7 +188,7 @@ struct ChatService::Impl {
     }
 
     // Zarizeni apchat: role client (apchat jinou roli nepouziva). Udaj je od relay a slouzi jen k vyberu,
-    // komu volat - duveru nese apssh obal a seznam uctu.
+    // komu volat - duveru nese ap obal a seznam uctu.
     bool chatDevice(const device::DeviceRecord& item) const {
         return !options.client_role_only || item.info.role == control::DeviceRole::Client;
     }

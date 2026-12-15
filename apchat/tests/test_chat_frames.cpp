@@ -9,8 +9,8 @@
 #include <doctest.h>
 
 namespace chat = apchat;
-using apssh_test::hexArray;
-using apssh_test::hexBytes;
+using apchat_test::hexArray;
+using apchat_test::hexBytes;
 using ithaca::io::Json;
 
 namespace {
@@ -84,7 +84,7 @@ std::vector<uint8_t> vectorFrame(const Json& fixture, const std::string& name) {
 }  // namespace
 
 TEST_CASE("chat frames match the golden vectors both ways") {
-    const Json fixture = apssh_test::loadFixture("chat-frames.json");
+    const Json fixture = apchat_test::loadFixture("chat-frames.json");
     REQUIRE(fixture["frames"].size() == 11);
     for (const Json& item : fixture["frames"]) {
         CAPTURE(item["name"].get<std::string>());
@@ -100,7 +100,7 @@ TEST_CASE("chat frames match the golden vectors both ways") {
 }
 
 TEST_CASE("chat conversation ids") {
-    const Json  fixture = apssh_test::loadFixture("chat-frames.json");
+    const Json  fixture = apchat_test::loadFixture("chat-frames.json");
     const Json& ids = fixture["ids"];
     ithaca::Result<chat::ConversationId> own = chat::selfConversationId(ids["user_id"].get<std::string>());
     REQUIRE(own.ok());
@@ -122,7 +122,7 @@ TEST_CASE("chat conversation ids") {
 }
 
 TEST_CASE("chat frames refuse everything outside their shape") {
-    const Json fixture = apssh_test::loadFixture("chat-frames.json");
+    const Json fixture = apchat_test::loadFixture("chat-frames.json");
     REQUIRE(fixture["refusals"].size() == 17);
     for (const Json& item : fixture["refusals"]) {
         CAPTURE(item["name"].get<std::string>());
@@ -145,7 +145,7 @@ TEST_CASE("chat frames refuse everything outside their shape") {
 }
 
 TEST_CASE("chat frame reader joins frames from any split") {
-    const Json                 fixture = apssh_test::loadFixture("chat-frames.json");
+    const Json                 fixture = apchat_test::loadFixture("chat-frames.json");
     const std::vector<uint8_t> hello = vectorFrame(fixture, "hello_1");
     const std::vector<uint8_t> ack = vectorFrame(fixture, "ack_1");
     const std::vector<uint8_t> bye = vectorFrame(fixture, "bye_idle");

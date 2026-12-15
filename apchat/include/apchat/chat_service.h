@@ -1,6 +1,6 @@
 // @component apchat
 // @purpose   Sluzba chatu nad fasadou Device: relace aplikace `chat` s vlastnimi zarizenimi uctu, synchronizace historie, fronta nedorucenych, pritomnost, udalosti frontou.
-// @depends   apssh_device
+// @depends   ap_device
 // @thread    any
 //
 // Metody smi volat libovolne vlakno. Sluzba ma vlakno planovace a jedno vlakno na relaci; do aplikace se
@@ -9,7 +9,7 @@
 #pragma once
 
 #include <apchat/chat_peer.h>
-#include <ithaca/apssh/device/device.h>
+#include <ithaca/ap/device/device.h>
 
 #include <memory>
 #include <optional>
@@ -89,7 +89,7 @@ public:
         int         retry_max_ms = 300000;
         size_t      max_sessions = 16;
         size_t      max_queued_events = 10000;
-        std::string store_directory;               // "" = <Device::status().directory>/apssh.chat
+        std::string store_directory;               // "" = <Device::status().directory>/apchat.store
         bool        memory_store = false;          // JEN TESTY
         // true: vytacet jen zarizeni uctu s roli client (zarizeni apchat); false: vsechna (testy).
         bool        client_role_only = true;

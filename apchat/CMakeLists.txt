@@ -1,16 +1,16 @@
 # apchat - chat nad protokolem ap (ithaca-lib). Samostatna aplikace: knihovna chatu, sdilena knihovna
-# `apchat` (C API apchat_* + cele C API protokolu apssh_*), program `apchat` s oknem a testy.
+# `apchat` (C API apchat_* + cele C API protokolu ap_*), program `apchat` s oknem a testy.
 #
 #   cmake -S apchat -B build-apchat -G Ninja -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build-apchat && ctest --test-dir build-apchat
 #
 # apchat nelinkuje nic z SSH (to je jen v aplikaci apssh/): webove rozhrani bere z komponenty
-# apssh_local_web, C API z objektove knihovny ithaca_apssh_c.
+# ap_local_web, C API z objektove knihovny ithaca_ap_c.
 cmake_minimum_required(VERSION 3.22)
 project(apchat VERSION 0.1.0 LANGUAGES C CXX)
 
 # Knihovna: jen protokol, bez okna, zvuku a MIDI.
-set(ITHACA_LIB_WITH_APSSH ON CACHE BOOL "" FORCE)
+set(ITHACA_LIB_WITH_AP ON CACHE BOOL "" FORCE)
 set(ITHACA_LIB_WITH_GUI OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_AUDIO OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_MIDI OFF CACHE BOOL "")
@@ -37,11 +37,11 @@ set_target_properties(apchat_core PROPERTIES POSITION_INDEPENDENT_CODE ON)   # j
 target_compile_features(apchat_core PUBLIC cxx_std_20)
 target_include_directories(apchat_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(apchat_core
-    PUBLIC  ithaca::core ithaca::crypto ithaca::apssh_secure ithaca::apssh_control ithaca::apssh_device ithaca::json
-    PRIVATE ithaca::apssh_codec ithaca::io)
+    PUBLIC  ithaca::core ithaca::crypto ithaca::ap_secure ithaca::ap_control ithaca::ap_device ithaca::json
+    PRIVATE ithaca::ap_codec ithaca::io)
 
 # --- sdilena knihovna apchat ------------------------------------------------------------------------
-# Objekty C API knihovny + apchat_c.cpp; exportuje apssh_* a apchat_*.
+# Objekty C API knihovny + apchat_c.cpp; exportuje ap_* a apchat_*.
 add_library(apchat_shared SHARED src/apchat_c.cpp)
 ithaca_target_defaults(apchat_shared)
 target_compile_definitions(apchat_shared PRIVATE APCHAT_BUILDING_SHARED)
@@ -53,12 +53,12 @@ set_target_properties(apchat_shared PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"   # dll vedle programu a testu
     LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib"
     ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib")
-target_link_libraries(apchat_shared PRIVATE ithaca_apssh_c apchat_core ithaca::apssh_codec)
+target_link_libraries(apchat_shared PRIVATE ithaca_ap_c apchat_core ithaca::ap_codec)
 if(APPLE)
-    target_link_options(apchat_shared PRIVATE "LINKER:-exported_symbol,_apssh_*" "LINKER:-exported_symbol,_apchat_*")
+    target_link_options(apchat_shared PRIVATE "LINKER:-exported_symbol,_ap_*" "LINKER:-exported_symbol,_apchat_*")
 elseif(UNIX)
     set(_apchat_exports "${CMAKE_CURRENT_BINARY_DIR}/apchat_exports.map")
-    file(WRITE "${_apchat_exports}" "{ global: apssh_*; apchat_*; local: *; };\n")
+    file(WRITE "${_apchat_exports}" "{ global: ap_*; apchat_*; local: *; };\n")
     target_link_options(apchat_shared PRIVATE "LINKER:--exclude-libs,ALL" "LINKER:--version-script=${_apchat_exports}")
 endif()
 
@@ -69,14 +69,14 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp")
     add_custom_command(
         OUTPUT "${_ui_assets}"
         COMMAND "${CMAKE_COMMAND}" "-DASSET_DIR=${_ui_static}" "-DOUTPUT=${_ui_assets}" "-DNAMESPACE=apchat::ui"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/cmake/ApsshLocalUiAssets.cmake"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/cmake/ApLocalUiAssets.cmake"
         DEPENDS "${_ui_static}/index.html" "${_ui_static}/app.css" "${_ui_static}/app.js"
-                "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/cmake/ApsshLocalUiAssets.cmake"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/cmake/ApLocalUiAssets.cmake"
         COMMENT "apchat: vlozeni stranky okna"
         VERBATIM)
     ithaca_add_executable(apchat
         SOURCES app/main.cpp app/chat_backend.cpp "${_ui_assets}"
-        DEPS apchat_core ithaca::apssh_local_web ithaca::apssh_device ithaca::apssh_codec ithaca::crypto ithaca::json
+        DEPS apchat_core ithaca::ap_local_web ithaca::ap_device ithaca::ap_codec ithaca::crypto ithaca::json
         OUTPUT_DIR "${PROJECT_BINARY_DIR}")
     target_include_directories(apchat PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
 endif()
@@ -84,7 +84,7 @@ endif()
 # --- testy ------------------------------------------------------------------------------------------
 if(APCHAT_BUILD_TESTS)
     enable_testing()
-    ithaca_add_tests(apchat "${CMAKE_CURRENT_SOURCE_DIR}/tests" apchat_core ithaca::apssh_codec ithaca::io ithaca::crypto)
+    ithaca_add_tests(apchat "${CMAKE_CURRENT_SOURCE_DIR}/tests" apchat_core ithaca::ap_codec ithaca::io ithaca::crypto)
     file(GLOB _apchat_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp")
     foreach(_source IN LISTS _apchat_tests)
         get_filename_component(_stem "${_source}" NAME_WE)
@@ -105,7 +105,7 @@ if(APCHAT_BUILD_TESTS)
         add_test(NAME test_apchat_python
             COMMAND "${APCHAT_PYTHON}" -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -t "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -v)
         set_tests_properties(test_apchat_python PROPERTIES TIMEOUT 900
-            ENVIRONMENT "APCHAT_LIBRARY=$<TARGET_FILE:apchat_shared>;APSSH_LIBRARY=$<TARGET_FILE:apchat_shared>;APCHAT_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apchat/apchat_c.h;APSSH_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include/ithaca/apssh/apssh_c.h;ITHACA_LIB_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib;APCHAT_PROGRAM=$<TARGET_FILE:apchat>"
-            ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/python;PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/python;PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/python/tests/apssh_api")
+            ENVIRONMENT "APCHAT_LIBRARY=$<TARGET_FILE:apchat_shared>;AP_LIBRARY=$<TARGET_FILE:apchat_shared>;APCHAT_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apchat/apchat_c.h;AP_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include/ithaca/ap/ap_c.h;ITHACA_LIB_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib;APCHAT_PROGRAM=$<TARGET_FILE:apchat>"
+            ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/python;PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/python;PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/python/tests/ap_api")
     endif()
 endif()

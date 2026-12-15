@@ -15,8 +15,8 @@ import tempfile
 import threading
 import unittest
 
-import apchat  # pred apssh: oba balicky sdileji knihovnu apchat
-import apssh
+import apchat  # pred ithaca.ap: oba balicky sdileji knihovnu apchat
+from ithaca import ap
 import device_relay
 from apchat import chat as chat_module
 from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
@@ -85,7 +85,7 @@ class ChatFlow(unittest.TestCase):
     def profile(self, name: str) -> str:
         return os.path.join(self.folder.name, name)
 
-    def open(self, name: str, label: str, plain: bool = False) -> apssh.Device:
+    def open(self, name: str, label: str, plain: bool = False) -> ap.Device:
         # plain = apssh s roli client bez chatu (relaci chat potichu odmitne)
         extra = {"client_role_applications": []} if plain else {}
         device = apchat.open_device(self.profile(name), transport=TRANSPORT, reconnect=RECONNECT, **extra)
@@ -137,7 +137,7 @@ class ChatFlow(unittest.TestCase):
         return chat_module.conversation_id_self(device.status().user_id)
 
     def log_text(self, name: str) -> str:
-        with open(os.path.join(self.profile(name), "apssh.log"), encoding="utf-8", errors="replace") as log:
+        with open(os.path.join(self.profile(name), "ap.log"), encoding="utf-8", errors="replace") as log:
             return log.read()
 
     def test_live_message_offline_queue_restart_and_clean_log(self):
@@ -326,13 +326,13 @@ class ChatFlow(unittest.TestCase):
         pc_node.chat.delete_conversation(cid)
         # Konverzace s aktualnim protejskem se hned znovu zalozi a jeho i vlastni zpravy se vrati od nej.
         wait_until(lambda: sorted(m.text for m in pc_node.chat.history(cid)) == ["dva", "jedna"], "pc got the history back")
-        with self.assertRaises(apssh.ApsshError):
+        with self.assertRaises(ap.ApError):
             pc_node.chat.delete_conversation(bytes(16))
 
     def test_second_service_on_one_profile_is_busy(self):
         pc = self.open("pc", "PC")
         node = self.node(pc)
-        with self.assertRaises(apssh.ApsshError) as raised:
+        with self.assertRaises(ap.ApError) as raised:
             apchat.ChatService(pc, **OPTIONS)
         self.assertEqual(raised.exception.name, "Busy")
         node.halt()
@@ -348,7 +348,7 @@ class ChatFlow(unittest.TestCase):
             try:
                 service.wait_events(10000)
                 outcome.append("events")
-            except apssh.ApsshError as error:
+            except ap.ApError as error:
                 outcome.append(error.name)
         waiter = threading.Thread(target=wait)
         waiter.start()
@@ -357,7 +357,7 @@ class ChatFlow(unittest.TestCase):
         pc.free()
         waiter.join(LIMIT)
         self.assertEqual(outcome, ["Io"])
-        with self.assertRaises(apssh.ApsshError):
+        with self.assertRaises(ap.ApError):
             service.wait_events(0)
         service.free()
 
@@ -386,7 +386,7 @@ class ChatFlow(unittest.TestCase):
                 session = mac.connect_to(pc_id, "chat", 5000)
                 session.wait_open(5000)
                 opened.append(session)
-            except apssh.ApsshError:
+            except ap.ApError:
                 refused += 1
         for session in opened:
             session.free()
@@ -411,7 +411,7 @@ class ChatFrames(unittest.TestCase):
         self.assertEqual(chat_module.conversation_id_contact(fixture["ids"]["user_id"], fixture["ids"]["other_user_id"]).hex(),
                          fixture["ids"]["contact_conversation_id"])
         self.assertEqual(chat_module.conversation_id_self(fixture["ids"]["user_id"]).hex(), fixture["ids"]["self_conversation_id"])
-        with self.assertRaises(apssh.FormatError):
+        with self.assertRaises(ap.FormatError):
             chat_module.decode_frame(b"\xff\x00")
 
 

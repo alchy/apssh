@@ -1,8 +1,8 @@
 # apchat – rozhraní (C++, C, Python, program)
 
 apchat je **chat nad protokolem ap**: samostatná aplikace vedle apssh (SSH nad protokolem ap).
-Z knihovny ithaca-lib používá jen protokol (zařízení, relace, apssh obal) a webovou vrstvu
-`apssh_local_web`; **nelinkuje nic z SSH** (`apssh_ssh`, `apssh_access`, libssh) ani stránku apssh
+Z knihovny ithaca-lib používá jen protokol (zařízení, relace, ap obal) a webovou vrstvu
+`ap_local_web`; **nelinkuje nic z SSH** (`apssh_ssh`, `apssh_access`, libssh) ani stránku apssh
 (`apssh_local_ui`) – ty jsou v aplikaci apssh (složka `apssh/`), knihovna je nemá.
 Formát na drátě a úložiště: [`protocol.md`](protocol.md). Kontakty mezi účty: návrh [`contacts.md`](contacts.md)
 (zatím ne).
@@ -17,13 +17,13 @@ cmake --build build-apchat && ctest --test-dir build-apchat
 | cíl | co to je |
 |---|---|
 | `apchat_core` (statická) | `src/chat_frames.cpp`, `chat_store.cpp`, `chat_peer.cpp`, `chat_service.cpp`, `chat_log.cpp`; hlavičky `include/apchat/` |
-| `apchat_shared` → `apchat.dll` / `libapchat.so` | celé C API protokolu `apssh_*` (objektová knihovna `ithaca_apssh_c`; funkce vzdáleného přístupu `apssh_access_*` v ní nejsou – jsou jen v knihovně `apssh` aplikace apssh) a `apchat_*` (`src/apchat_c.cpp`) |
-| `apchat` (program) | `app/main.cpp`, `app/chat_backend.cpp`, stránka `ui/` vložená při překladu (`ApsshLocalUiAssets.cmake`, `NAMESPACE apchat::ui`) |
+| `apchat_shared` → `apchat.dll` / `libapchat.so` | celé C API protokolu `ap_*` (objektová knihovna `ithaca_ap_c`; funkce vzdáleného přístupu `apssh_access_*` v ní nejsou – jsou jen v knihovně `apssh` aplikace apssh) a `apchat_*` (`src/apchat_c.cpp`) |
+| `apchat` (program) | `app/main.cpp`, `app/chat_backend.cpp`, stránka `ui/` vložená při překladu (`ApLocalUiAssets.cmake`, `NAMESPACE apchat::ui`) |
 | testy | `test_apchat_*` (doctest), `test_apchat_fixture_generated`, `test_apchat_python` (12 testů: chat nad C API a program proti testovacímu relay) |
 
 Knihovna se přidá jako podprojekt s `EXCLUDE_FROM_ALL` (staví se jen to, co apchat použije).
 Z knihovny apchat potřebuje jen veřejné rozhraní: `device::Device` (s volbou
-`client_role_applications`), `local_ui::LocalUi` + `UiBackend`, `apssh_c_extension.h` pro C API;
+`client_role_applications`), `local_ui::LocalUi` + `UiBackend`, `ap_c_extension.h` pro C API;
 vnitřní části C API knihovny (`c_api_support.h`, `json_values.h`) nepoužívá – má vlastní čtení JSON
 (`src/json_reader.h`).
 
@@ -42,8 +42,8 @@ Konverzace patří **lidem (účtům)**: `self` = Poznámky přes všechna moje 
 
 ## 3. C API (`include/apchat/apchat_c.h`, `APCHAT_API_VERSION 10000`)
 
-Stejná pravidla jako `apssh_c.h` (návratové kódy `APSSH_*`, `apssh_buffer`, `apssh_last_error`).
-Objekt `apchat_service` nad `apssh_device`; `apssh_device_free` ho nejdřív zavře
+Stejná pravidla jako `ap_c.h` verze 1.x (návratové kódy `AP_*`, `ap_buffer`, `ap_last_error`).
+Objekt `apchat_service` nad `ap_device`; `ap_device_free` ho nejdřív zavře
 (`c_extension::DeviceLink::closers`), uvolnit ho je pak stále třeba `apchat_free`.
 
 `apchat_api_version`, `apchat_open`, `apchat_free`, `apchat_start`, `apchat_close`, `apchat_settings`,
@@ -56,10 +56,10 @@ Objekt `apchat_service` nad `apssh_device`; `apssh_device_free` ho nejdřív zav
 ## 4. Python (`apchat/python/apchat`)
 
 ```python
-import apchat            # PŘED apssh: nastaví APSSH_LIBRARY na knihovnu apchat (jedna knihovna pro oba balíčky)
-import apssh
+import apchat            # zvolí knihovnu apchat pro ithaca.ap (ap.use_library; jedna knihovna pro oba balíčky)
+from ithaca import ap
 
-device = apchat.open_device("C:/profily/a")         # apssh.Device(..., client_role_applications=["chat"])
+device = apchat.open_device("C:/profily/a")         # ap.Device(..., client_role_applications=["chat"])
 chat = apchat.ChatService(device)
 chat.on("message_added", lambda event: print(event.text))   # háčky; text jen jako data
 chat.start_hooks(); chat.start()
@@ -80,12 +80,12 @@ apchat [--profile <složka>] [--relay <jméno>] [--name <jméno>] [--lang en|cs]
 ```
 
 - **Vlastní profil:** `--profile`, jinak `<ITHACA_CONFIG_DIR>/apchat`, jinak
-  `<místní složka konfigurace>/.ithaca-config/apchat`. Profil apssh je o úroveň výš a má jiný zámek –
+  `<místní složka konfigurace>/.ithaca-config/apchat`. Profil apssh je ve vedlejší složce `apssh` a má jiný zámek –
   apchat a apssh běží vedle sebe (ověřeno testem `test_page_protection_and_own_default_profile`).
   Okno bere port, který vybere systém (`--port 0`), takže se s `apssh gui` nepotká.
 - **Role `client`:** nový profil ji dostane hned; zařízení přijímá jen relace `chat` (a pomocné
   `direct`), ostatní odmítne. Starší profil s jinou rolí program jen upozorní.
-- **Okno:** `LocalUi` z `apssh_local_web` (127.0.0.1, Host, Origin, token ve fragmentu, CSP) nad
+- **Okno:** `LocalUi` z `ap_local_web` (127.0.0.1, Host, Origin, token ve fragmentu, CSP) nad
   `ChatBackend` (`app/chat_backend.h`): snímek (`device`, `devices`, `requests`, `chat`,
   `conversations`, `notes_id`, `typing`, `revision`, `problem`) a akce `settings`, `connect`,
   `register`, `register/code`, `register/cancel`, `device-add`, `device-add/code`,

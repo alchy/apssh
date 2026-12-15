@@ -4,7 +4,7 @@
 // @thread    any
 //
 // Radek = {"event": jmeno, pole v pevnem poradi}. Jmena a pole: docs/api.md, kap. Log. Knihovna ma
-// vlastni katalog udalosti protokolu (kanaly apssh.*); udalosti chatu patri aplikaci.
+// vlastni katalog udalosti protokolu (kanaly ap.*); udalosti chatu patri aplikaci.
 #pragma once
 
 #include <ithaca/log/log.h>

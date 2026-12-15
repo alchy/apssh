@@ -1,8 +1,8 @@
 # apchat – protokol chatu (relace `chat`), verze 1
 
 Závazný popis toho, co teče **uvnitř relace mezi zařízeními** s aplikací `chat` (pole `application`
-zprávy `connect`, `deps/ithaca-lib/docs/protocols/apssh-messages.md`), a formátu úložiště historie
-na disku. Vše v relaci je uvnitř apssh obalu protokolu ap (`deps/ithaca-lib/docs/protocols/apssh-protocol.md`,
+zprávy `connect`, `deps/ithaca-lib/docs/protocols/ap-messages.md`), a formátu úložiště historie
+na disku. Vše v relaci je uvnitř obalu protokolu ap (`deps/ithaca-lib/docs/protocols/ap-protocol.md`,
 kap. 5) – relay vidí jen, že mezi dvěma zařízeními běží relace `chat`, a velikosti a časy.
 Implementace: aplikace apchat ([`api.md`](api.md), `apchat/src`); zlaté vektory
 `apchat/tests/fixtures/chat-frames.json` (generátor `apchat/tools/generate_chat_fixture.py`, ctest

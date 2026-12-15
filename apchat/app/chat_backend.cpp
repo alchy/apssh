@@ -1,13 +1,13 @@
 // @component apchat-app
 // @purpose   Implementace sluzby za oknem apchat: snimek (zarizeni, lide, konverzace, zadosti o pridani), akce a prevod zprav do JSON.
-// @depends   apchat, apssh_local_web, apssh_device, apssh_secure, apssh_identity, apssh_control, apssh_codec
+// @depends   apchat, ap_local_web, ap_device, ap_secure, ap_identity, ap_control, ap_codec
 // @thread    any
 #include "chat_backend.h"
 
 #include <apchat/chat_frames.h>
-#include <ithaca/apssh/codec/text.h>
-#include <ithaca/apssh/identity/device_list.h>
-#include <ithaca/apssh/secure/fingerprint.h>
+#include <ithaca/ap/codec/text.h>
+#include <ithaca/ap/identity/device_list.h>
+#include <ithaca/ap/secure/fingerprint.h>
 
 #include <nlohmann/json.hpp>
 
@@ -22,18 +22,18 @@ namespace apchat::app {
 namespace {
 
 using Json = nlohmann::json;
-namespace device = ithaca::apssh::device;
-namespace local_ui = ithaca::apssh::local_ui;
+namespace device = ithaca::ap::device;
+namespace local_ui = ithaca::ap::local_ui;
 using ithaca::ErrorCode;
 using ithaca::Status;
 
-std::string hexOf(std::span<const uint8_t> bytes) { return ithaca::apssh::codec::toHexLower(bytes); }
+std::string hexOf(std::span<const uint8_t> bytes) { return ithaca::ap::codec::toHexLower(bytes); }
 
 // "ab12..." (presne N bajtu) -> pole; nullopt = spatny tvar.
 template <size_t N>
 std::optional<std::array<uint8_t, N>> fromHex(const Json& value) {
     if (!value.is_string()) return std::nullopt;
-    const ithaca::Result<std::vector<uint8_t>> bytes = ithaca::apssh::codec::fromHex(value.get<std::string>());
+    const ithaca::Result<std::vector<uint8_t>> bytes = ithaca::ap::codec::fromHex(value.get<std::string>());
     if (!bytes.ok() || bytes.value().size() != N) return std::nullopt;
     std::array<uint8_t, N> out{};
     std::copy(bytes.value().begin(), bytes.value().end(), out.begin());
@@ -54,8 +54,8 @@ local_ui::UiBackend::Reply failed(const Status& status) {
     return {http, local_ui::errorBody(ithaca::errorCodeName(status.code), status.message)};
 }
 
-const char* linkName(ithaca::apssh::connection::ControlConnection::LinkPhase phase) {
-    using Phase = ithaca::apssh::connection::ControlConnection::LinkPhase;
+const char* linkName(ithaca::ap::connection::ControlConnection::LinkPhase phase) {
+    using Phase = ithaca::ap::connection::ControlConnection::LinkPhase;
     switch (phase) {
         case Phase::Connecting: return "connecting";
         case Phase::Open:       return "open";
@@ -172,18 +172,18 @@ std::string ChatBackend::snapshot() {
     Json                       out;
     out["device"] = Json{{"name", status.settings.name},
                          {"device_id", hexOf(status.device_id)},
-                         {"class", ithaca::apssh::identity::deviceClassName(status.settings.device_class)},
-                         {"role", ithaca::apssh::control::deviceRoleName(status.settings.role)},
+                         {"class", ithaca::ap::identity::deviceClassName(status.settings.device_class)},
+                         {"role", ithaca::ap::control::deviceRoleName(status.settings.role)},
                          {"relay", status.settings.relay},
                          {"language", status.settings.language},
-                         {"registration", ithaca::apssh::profile::registrationStateName(status.registration)},
+                         {"registration", ithaca::ap::profile::registrationStateName(status.registration)},
                          {"user_id", status.user_id},
                          {"started", status.started},
                          {"link", linkName(status.link)},
                          {"connected", status.connected},
                          {"pending", device::pendingOperationName(status.pending)}};
-    if (status.safety_code.has_value()) out["device"]["safety_code"] = ithaca::apssh::secure::fingerprintDisplay(*status.safety_code);
-    if (status.pairing_code.has_value()) out["device"]["pairing_code"] = ithaca::apssh::secure::fingerprintDisplay(*status.pairing_code);
+    if (status.safety_code.has_value()) out["device"]["safety_code"] = ithaca::ap::secure::fingerprintDisplay(*status.safety_code);
+    if (status.pairing_code.has_value()) out["device"]["pairing_code"] = ithaca::ap::secure::fingerprintDisplay(*status.pairing_code);
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         out["registration_code"] = registration_code_;
@@ -201,7 +201,7 @@ std::string ChatBackend::snapshot() {
     for (const device::DeviceRecord& record : device_.devices()) {
         Json item{{"device_id", hexOf(record.device_id)},
                   {"name", record.name},
-                  {"class", ithaca::apssh::identity::deviceClassName(record.device_class)},
+                  {"class", ithaca::ap::identity::deviceClassName(record.device_class)},
                   {"this_device", record.this_device},
                   {"status_known", record.status_known},
                   {"online", record.this_device ? status.connected : record.online},
@@ -223,10 +223,10 @@ std::string ChatBackend::snapshot() {
     for (const device::PendingRequest& request : device_.pendingRequests()) {
         requests.push_back(Json{{"pairing_id", hexOf(request.pairing_id)},
                                 {"device_name", request.device_name},
-                                {"class", ithaca::apssh::identity::deviceClassName(request.device_class)},
+                                {"class", ithaca::ap::identity::deviceClassName(request.device_class)},
                                 {"client_address", request.client_address},
                                 {"replaces", request.replaces_device_id.has_value()},
-                                {"pairing_code", ithaca::apssh::secure::fingerprintDisplay(request.pairing_code)}});
+                                {"pairing_code", ithaca::ap::secure::fingerprintDisplay(request.pairing_code)}});
     }
     out["requests"] = std::move(requests);
 
@@ -288,7 +288,7 @@ local_ui::UiBackend::Reply ChatBackend::actionChecked(std::string_view name, std
         // Relay a jmeno jen pred pripojenim a bez uctu (jmeno v uctu nese podepsany seznam; relay za behu
         // spojeni knihovna nezmeni). Jazyk kdykoli.
         const device::DeviceStatus status = device_.status();
-        const bool locked = status.connected || status.registration != ithaca::apssh::profile::RegistrationState::Unregistered;
+        const bool locked = status.connected || status.registration != ithaca::ap::profile::RegistrationState::Unregistered;
         for (const char* key : {"relay", "name"}) {
             if (locked && in.contains(key)) return refused(409, "settings_locked", "Relay and name can be changed only before joining an account.");
         }

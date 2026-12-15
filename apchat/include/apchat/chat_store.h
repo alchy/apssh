@@ -91,7 +91,7 @@ Result<crypto::SecretBytes> deriveStateKey(ByteView master);
 class ChatStore {
 public:
     struct Options {
-        std::string directory;     // slozka apssh.chat (cesta UTF-8)
+        std::string directory;     // slozka apchat.store (cesta UTF-8)
         bool        create = false;   // chybi-li slozka: true = zalozit, false = NotFound
         bool        memory = false;   // JEN TESTY: nic na disk, directory se ignoruje
     };
