@@ -155,8 +155,10 @@ def test_totp_window_and_qr():
 def test_deploy_example_config_loads():
     example = PACKAGE.parent / "deploy" / "conf.d"
     relay_config = config.load_config(example, ENVIRONMENT)
-    assert relay_config.node == "1" and relay_config.realm("ap").slots_total == 256
-    assert relay_config.client_role_applications == {"chat", config.DIRECT_HELPER}
+    assert relay_config.node == "1"
+    assert relay_config.realm("apssh").slots_total == 256 and relay_config.realm("apchat").slots_total == 256
+    assert relay_config.client_role_applications_for("apchat") == {"chat", config.DIRECT_HELPER}
+    assert relay_config.client_role_applications_for("apssh") == frozenset()
     names = [line.split("=")[0] for line in (PACKAGE.parent / "deploy" / "ap-relay.env.example")
              .read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
     assert sorted(names) == sorted(config.ALL_SECRETS)
