@@ -267,4 +267,16 @@ Postup živé zkoušky po krocích: `tools/live/README.md`; měření NAT: `tool
   převzít jako princip, ne kód) – před M1c.
 - **Port UDP na relay a firewall serveru** jen se svolením uživatele.
 - **O7** externí bezpečnostní posouzení a fuzzing – před vydáním.
+- **První nasazení na dedikovaný server (2026-12-15) – poznatky pro klienta a plachtu:**
+  - GUI apssh: kroky zprovoznění (relay → připojit → vytvořit účet / přidat do účtu → schválit) jsou
+    rozházené po kartách (Devices, Service); logický první krok má být na prvním místě, nebo průvodce
+    připojením. Tlačítka účtu (Register, Add to account) jsou šedá, dokud není zařízení připojené
+    k relay, a GUI neříká proč.
+  - „Vytvořit účet“ s e-mailem, který relay už zná, účet **založí znovu** (id účtu je z e-mailu) a
+    starým zařízením zbyde „Account lost“. GUI má před tím varovat a nabídnout „Přidat do existujícího
+    účtu“. Po smazání profilu jediného zařízení účtu už nikdo nemůže schvalovat nová zařízení.
+  - Systémová jednotka s `RestrictSUIDSGID` selže při prvním spuštění nového obrazu (kopie vrstvy);
+    obraz je nutné jednou spustit ručně. Archiv `podman save` dvou obrazů dohromady dal po načtení
+    stejné ID – přenášet po jednom.
+  - Příklad nginx: regulární výraz `location ~ "…{1,16}…"` musí být v uvozovkách (opraveno).
 - Výsledky spiků mohou otevřít nové otázky – vždy k rozhodnutí uživateli.
