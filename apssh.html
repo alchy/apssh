@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>apssh – SSH přes ap (plachta)</title>
+<style>
+/* Samostatná stránka bez vnějších zdrojů; vzhled jako apchat.html. */
+:root{color-scheme:light dark;
+  --bg:#f6f8f7;--surface:#fff;--ink:#10201c;--mute:#5b6b66;--rule:#d9e3df;--accent:#00594c;--accent-ink:#fff;--soft:#e4f3ef;
+  --ok:#2d7600;--warn:#9a6b00;--warnbg:#fff7e0;--bad:#c2412c;--code:#eef3f1;--deep:#00463c;--lime:#e6f5c8;
+  --mono:ui-monospace,"Cascadia Mono","Cascadia Code",Consolas,Menlo,monospace}
+@media(prefers-color-scheme:dark){:root{
+  --bg:#0b1512;--surface:#111d1a;--ink:#e4eee9;--mute:#93a59f;--rule:#22332e;--accent:#7fd3c2;--accent-ink:#06201b;--soft:#10302a;
+  --ok:#8fd16a;--warn:#f0c24a;--warnbg:#221c08;--bad:#ff9a87;--code:#0e1916}}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--accent)}
+header.top{background:var(--deep);color:var(--lime);padding:32px max(4vw,16px) 26px}
+header.top h1{margin:0 0 6px;font-size:clamp(26px,3.6vw,40px);letter-spacing:-.02em;line-height:1.1}
+header.top p{margin:6px 0 0;max-width:95ch;color:#cfe6d8}
+header.top a{color:var(--lime)}
+header.top .eyebrow{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:#a9d3bf}
+nav.toc{display:flex;flex-wrap:wrap;gap:6px;margin-top:16px}
+nav.toc a{border:1px solid #2c6b5c;border-radius:8px;padding:4px 9px;text-decoration:none;font-size:13px;font-weight:600}
+main{max-width:1200px;margin:0 auto;padding:0 max(3vw,14px) 80px}
+section{border-top:1px solid var(--rule);padding:26px 0 8px}
+section:first-child{border-top:0}
+h2{font-size:24px;margin:0 0 10px;letter-spacing:-.01em}
+h2 .n{color:var(--accent);margin-right:8px}
+h3{font-size:17px;margin:22px 0 6px}
+p,li{max-width:100ch}
+code,pre{font-family:var(--mono);font-size:13px}
+p code,li code,td code{background:var(--code);padding:1px 4px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--rule);border-radius:8px;padding:12px 14px;overflow-x:auto;line-height:1.45;margin:8px 0 14px}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:8px 0 14px}
+th,td{text-align:left;padding:6px 9px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{color:var(--mute);font-weight:600}
+.scroll{overflow-x:auto}
+.say{border-left:4px solid var(--accent);background:var(--soft);padding:8px 14px;border-radius:0 8px 8px 0;margin:10px 0 14px}
+.warn{border-left:4px solid var(--warn);background:var(--warnbg);padding:8px 14px;border-radius:0 8px 8px 0;margin:10px 0 14px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media(max-width:860px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.card{border:1px solid var(--rule);border-radius:10px;background:var(--surface);padding:2px 14px}
+.no{color:var(--bad);font-weight:700}
+.maybe{color:var(--warn);font-weight:700}
+.yes{color:var(--ok);font-weight:700}
+.mute{color:var(--mute)}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="eyebrow">apssh · aplikace nad ap · plachta</div>
+  <h1>apssh – SSH mezi vlastními zařízeními přes ap</h1>
+  <p>Příkaz a interaktivní shell na vlastním počítači, ať je kdekoli. Spojení, identitu zařízení a šifrování dává
+  přenosová vrstva <a href="ap.html">ap</a>; uvnitř její relace běží obyčejný protokol SSH-2. Chat je samostatná aplikace
+  <a href="apchat.html">apchat</a>. Jeden program: <code>apssh</code> (příkazová řádka i okno v prohlížeči).</p>
+  <nav class="toc">
+    <a href="#vrstvy">1 Jak to jde dohromady</a><a href="#prikazy">2 Příkazy</a><a href="#exec">3 exec a shell</a>
+    <a href="#opravneni">4 Heslo a oprávnění</a><a href="#gui">5 gui</a><a href="#komponenty">6 Komponenty a API</a>
+    <a href="#relay">7 Co vidí relay</a><a href="#stav">8 Ověřeno a neověřeno</a>
+  </nav>
+</header>
+
+<main>
+
+<section id="vrstvy">
+<h2><span class="n">1</span>Jak to jde dohromady</h2>
+<pre>
+  volající                                                             cíl
+  apssh exec / shell / gui                                   apssh listen --allow-exec  /  apssh gui
+     access::RemoteConnection                                   access::AccessService
+     ssh::ClientConnection      ─── SSH-2 (heslo, kanál) ───    ssh::serveConnection → shell účtu
+     ap: relace se jménem <b>apssh</b>  ══ šifra mezi zařízeními (Noise NN + podpisy) ══
+                                  přes <a href="ap.html">relay</a> (443), nebo přímo UDP
+</pre>
+<p>Tři kanály, každý se svou úlohou: <b>obal relay</b> (jen brána ke službě), <b>obal mezi zařízeními</b> (důvěra mezi zařízeními)
+a <b>SSH s heslem</b> (kdo smí na cílový účet). Cílem i volajícím jsou jen zařízení <b>jednoho účtu</b>.</p>
+</section>
+
+<section id="prikazy">
+<h2><span class="n">2</span>Příkazy programu</h2>
+<pre>
+apssh [--profile &lt;složka&gt;] [--relay &lt;jméno&gt;] [--realm &lt;realm&gt;] [--name &lt;jméno&gt;] [--lang en|cs]
+      [--proxy &lt;p&gt;] [--direct auto|off] [--timeout &lt;s&gt;] [--wait &lt;s&gt;] &lt;příkaz&gt;
+</pre>
+<div class="scroll"><table>
+<tr><th>Příkaz</th><th>Co dělá</th></tr>
+<tr><td><code>status</code></td><td>profil, účet, otisky, stav spojení</td></tr>
+<tr><td><code>register &lt;e-mail&gt;</code> · <code>device-add &lt;e-mail&gt;</code> · <code>approve</code></td><td>nový účet · přidání tohoto zařízení · schválení jiného (porovnání párovacího kódu)</td></tr>
+<tr><td><code>devices</code> · <code>rename &lt;zařízení&gt; &lt;jméno&gt;</code> · <code>revoke &lt;zařízení&gt; [--yes]</code></td><td>zařízení účtu</td></tr>
+<tr><td><code>listen [--once] [--allow-exec]</code></td><td>přijímá relace (ozvěna); s <code>--allow-exec</code> i příkazy a shell – zeptá se na přístupové heslo</td></tr>
+<tr><td><code>exec &lt;zařízení&gt; [--end-access] -- &lt;příkaz&gt;</code></td><td>jeden příkaz na cíli</td></tr>
+<tr><td><code>shell &lt;zařízení&gt;</code></td><td>interaktivní terminál; konec <code>exit</code> nebo <code>~.</code></td></tr>
+<tr><td><code>gui [--port N] [--no-browser] [--no-connect]</code></td><td>okno v prohlížeči na 127.0.0.1</td></tr>
+<tr><td><code>connect &lt;zařízení&gt; --size N | --send &lt;soubor&gt; | --echo</code></td><td>zkouška relace a rychlosti (cíl běží <code>listen</code>)</td></tr>
+<tr><td><code>route [počítač]</code> · <code>punch &lt;zařízení&gt;</code></td><td>routery na cestě · zkouška přímé cesty (UDP)</td></tr>
+<tr><td><code>reset-account [--yes]</code> · <code>forget-service-key</code></td><td>smaže účet z profilu · zapomene připnutý klíč relay</td></tr>
+</table></div>
+<p>Zařízení se zadává jménem nebo začátkem <code>device_id</code>. Program ukončuje: 0 v pořádku, 1 selhání, 2 použití, 3 spojení, 4 profil, 5 čas; <code>exec</code> a <code>shell</code> vracejí kód příkazu, 255 = nevykonalo se.</p>
+<h3>První použití</h3>
+<pre>
+počítač A:  apssh --relay relay.example.org register uzivatel@example.org
+počítač B:  apssh --relay relay.example.org device-add uzivatel@example.org
+počítač A:  apssh approve                       # porovnat párovací kód na obou
+počítač B:  apssh listen --allow-exec           # nebo apssh gui; zadat přístupové heslo
+počítač A:  apssh exec &lt;jméno B&gt; -- hostname
+            apssh shell &lt;jméno B&gt;
+</pre>
+<p>Jeden profil drží jeden běžící proces: dokud nad ním běží <code>gui</code> nebo <code>listen</code>, další příkaz nad týmž profilem neprojde (výjimka: <code>route &lt;počítač&gt;</code>).</p>
+</section>
+
+<section id="exec">
+<h2><span class="n">3</span>exec a shell přes ap</h2>
+<ol>
+<li>Volající otevře relaci ap se jménem <code>apssh</code> (<code>connect</code>, ověření zařízení).</li>
+<li>Úvodní výměna <code>"apsshssh"</code>: cíl řekne, zda přístup povoluje, a pošle <b>klíč hostitele</b> (Ed25519) už ověřeným kanálem. Žádné „důvěřovat při prvním použití“; jiný klíč v SSH ukončí spojení dřív, než odejde heslo.</li>
+<li>SSH-2 (libssh): výměna klíče <code>mlkem768x25519-sha256</code> nebo <code>curve25519-sha256</code>, šifry ChaCha20-Poly1305 / AES-256-GCM. Jméno uživatele se ignoruje – vždy účet, pod kterým cíl běží.</li>
+<li>Přihlášení: <code>none</code> (má-li zařízení povolení), jinak <code>keyboard-interactive</code> s heslem.</li>
+<li>Kanál <code>session</code>: <code>exec</code>, nebo <code>pty-req</code> + <code>shell</code>. Subsystém <code>access-end@apssh</code> ruší povolení.</li>
+</ol>
+<div class="scroll"><table>
+<tr><th></th><th>Windows cíl</th><th>Linux cíl</th></tr>
+<tr><td><code>exec</code> (roury, bez PTY, stdout a stderr zvlášť, vstup, návratový kód)</td><td><code>pwsh</code>, jinak <code>powershell.exe</code> (<code>-NoProfile -NonInteractive</code>), výstup UTF-8</td><td>shell účtu <code>-c</code></td></tr>
+<tr><td><code>shell</code> (pseudoterminál, změna velikosti)</td><td>PowerShell na ConPTY</td><td>přihlašovací shell <code>-l</code></td></tr>
+</table></div>
+<p>Vše ostatní (<code>sftp</code>, <code>env</code>, přesměrování portů, jiné kanály) cíl <b>odmítá</b>. Meze serveru: přihlášení do 120 s, nečinné spojení 60 s, nejvýš 16 souběžných relací. Příkaz ani jeho výstup se nelogují.</p>
+</section>
+
+<section id="opravneni">
+<h2><span class="n">4</span>Přístupové heslo a oprávnění</h2>
+<div class="say"><b>Program <code>apssh</code> nechce heslo operačního systému.</b> Po každém startu <code>gui</code> nebo <code>listen --allow-exec</code>
+si majitel cíle v terminálu zvolí <b>vlastní přístupové heslo</b> (aspoň 6 znaků). Žije jen v paměti; volající ho zadá před prvním příkazem
+a stejné heslo chce i stránka <code>gui</code>.</div>
+<ul>
+<li><b>Výchozí stav je zakázáno.</b> <code>listen</code> bez <code>--allow-exec</code> každou relaci <code>apssh</code> odmítne; <code>gui</code> příkazy povolí zadáním hesla a jde je vypnout (vypnutí odvolá všechna povolení).</li>
+<li><b>Povolení patří zařízení:</b> po správném hesle další spojení téhož zařízení projdou bez hesla. Je jen v paměti cíle; končí <code>--end-access</code>, odvoláním na cíli nebo koncem programu. Bez časové meze.</li>
+<li><b>Tři špatná hesla</b> = blokace dvojice zařízení × účet na 15 minut; počítadla přežijí restart (<code>apssh.ssh_attempts.json</code>).</li>
+<li><b>Kdo projde, má shell s právy účtu, pod kterým cíl běží.</b> Jemnější oprávnění (jen některé příkazy, jen čtení) nejsou. Program nespouštět pod účtem s vyššími právy, než je potřeba.</li>
+<li>Zařízení s rolí <code>client</code> relaci <code>apssh</code> nepřijme (odmítne ji relay i zařízení).</li>
+<li>Knihovna (C API, Python <code>AccessService</code>) ve výchozím stavu ověřuje <b>heslo účtu OS</b> (Windows <code>LogonUser</code>, jinde PAM). Jiný ověřovač jde dát jen v C++ (<code>Options::verifier</code>, takto program používá přístupové heslo).</li>
+</ul>
+<p class="warn"><b>Rozpor se zadáním:</b> <code>docs/spec/design.md</code> (B2) popisuje heslo účtu OS; postavený program používá přístupové heslo. Platí kód.</p>
+</section>
+
+<section id="gui">
+<h2><span class="n">5</span><code>apssh gui</code></h2>
+<p>Program spustí server <b>jen na 127.0.0.1</b> a otevře stránku vloženou v programu. Texty anglicky, česky volbou.</p>
+<div class="grid2">
+<div class="card"><h3>Co umí</h3><ul>
+<li>registrace, přidání zařízení, schvalování žádostí, přejmenování a odvolání</li>
+<li>seznam zařízení, zkouška spojení (odezva, propustnost), otevřené relace a příchozí žádosti (ozvěna, do 30 s)</li>
+<li>jeden příkaz na jiném zařízení (nejdéle 2 min, z každého proudu 256 KiB)</li>
+<li>cíl příkazů a shellu pro moje ostatní zařízení, přehled a odvolání povolení</li>
+<li>mapa cest k relay, graf přenosu, nastavení (relay, realm, role, jméno, proxy, jazyk, log)</li>
+</ul></div>
+<div class="card"><h3>Co neumí</h3><ul>
+<li><b>terminál v okně</b> – tlačítko je neaktivní (rozpracováno)</li>
+<li>soubory a obrazovka – tlačítka neaktivní, nepostaveno</li>
+<li>není to nativní okno ani ikona v liště; běží, dokud běží program v terminálu</li>
+</ul>
+<h3>Ochrana stránky</h3><ul>
+<li>token sezení ve fragmentu odkazu <b>a</b> přístupové heslo (po 5 špatných pokusech 60 s pauza)</li>
+<li>kontrola <code>Host</code>, <code>Origin</code>, <code>Sec-Fetch-Site</code>, přísná CSP, žádné CORS</li>
+</ul></div>
+</div>
+</section>
+
+<section id="komponenty">
+<h2><span class="n">6</span>Komponenty a API</h2>
+<div class="scroll"><table>
+<tr><th>Komponenta</th><th>Úloha</th><th>Stojí na</th></tr>
+<tr><td><code>apssh_ssh</code></td><td>klient a server SSH nad proudem bajtů, klíč hostitele, povolení a blokace, spouštěč příkazů a terminálu</td><td><code>apssh_secure</code>; process, osauth; libssh. O relay ani o <code>Device</code> neví.</td></tr>
+<tr><td><code>apssh_access</code></td><td><code>AccessService</code> (cíl), <code>RemoteConnection</code> / <code>exec</code> (volající), <code>AccessPassword</code></td><td><code>apssh_device</code> + <code>apssh_ssh</code></td></tr>
+<tr><td><code>apssh_local_web</code></td><td>server HTTP na 127.0.0.1 a ochrana (používá i apchat)</td><td>core, crypto, net</td></tr>
+<tr><td><code>apssh_local_ui</code></td><td>služba nad zařízením (snímek, akce) a stránka</td><td><code>local_web</code>, <code>device</code>, <code>ssh</code>, <code>access</code></td></tr>
+<tr><td><code>examples/apssh/main.cpp</code></td><td>sám program <code>apssh</code></td><td>vše výše</td></tr>
+</table></div>
+<p>Sestavení v <code>deps/ithaca-lib</code>: <code>-DITHACA_LIB_WITH_APSSH=ON -DITHACA_LIB_WITH_APSSH_SSH=ON</code>. libssh (LGPL-2.1) je zakompilovaná staticky; bez volby SSH program příkazy neumí.</p>
+<h3>Totéž z kódu (heslo účtu OS)</h3>
+<pre>
+# Python – cíl
+service = apssh.AccessService(device, allow_exec=True)        # výchozí je zakázáno
+# u události incoming_session s application == "apssh":
+service.accept(event.session_id)
+
+# Python – volající (heslo je potřeba jen poprvé)
+done = device.exec(target_id, "hostname", password=heslo)
+print(done.exit_status, done.stdout.decode(), done.stderr.decode())
+</pre>
+<pre>
+// C++ – volající (ithaca::apssh::access)
+access::ConnectOptions options;
+options.password = [](const ssh::PasswordRequest&amp; request) { return askUser(request.prompt); };  // vaše funkce
+auto done = access::exec(*device, target_id, {.command = "hostname"}, options);
+// done.value().result.exit_status, .output, .error_output
+</pre>
+<p>C: <code>apssh_access_available</code>, <code>apssh_access_service_open / accept / revoke</code>, <code>apssh_device_exec</code>, <code>apssh_device_end_access</code>. Interaktivní shell C API ani Python nenabízejí; je jen v C++ (<code>ssh::ClientConnection::shell</code>).</p>
+<p class="mute">Po přejmenování knihovny bude SSH pod <code>ithaca::ap::ssh</code> (tabulka v <a href="ap.html#nazvy">ap.html</a>); zatím neproběhlo.</p>
+</section>
+
+<section id="relay">
+<h2><span class="n">7</span>Co vidí relay</h2>
+<div class="scroll"><table>
+<tr><th>Vidí</th><th>Nevidí a nemůže</th></tr>
+<tr><td>e-mail účtu, veřejné klíče, podepsaný seznam zařízení, tajemství TOTP (uložená šifrovaně, klíč má relay)</td><td>heslo (přístupové ani OS), příkazy, výstup, klíč hostitele SSH</td></tr>
+<tr><td>údaje o zařízení: jméno, třída, role, účet a verze OS, verze programu, poslední adresy</td><td>povolení k přístupu – nevidí ho, nevyrobí ani neprodlouží</td></tr>
+<tr><td>že zařízení A otevřelo relaci <code>apssh</code> na B, kdy, odkud, kolik bajtů a proč skončila (audit 30 dní); u přímé cesty jen založení relace</td><td>přidat zařízení do účtu, číst nebo měnit obsah relace</td></tr>
+<tr><td colspan="2">Smí blokovat a zdržovat. Program stažený ze stránky relay může relay podvrhnout i se součtem – důvěřovat jen vlastnímu sestavení ze zdrojů (podpis vydavatele zatím není).</td></tr>
+</table></div>
+</section>
+
+<section id="stav">
+<h2><span class="n">8</span>Ověřeno, neověřeno, nepostaveno</h2>
+<p>Podle <code>HANDOVER.md</code>; při psaní plachty se testy nespouštěly.</p>
+<div class="scroll"><table>
+<tr><th>Stav</th><th>Co</th></tr>
+<tr><td class="yes">ověřeno</td><td>automatické testy Windows a Linux (SSH, přístup, stránka proti místnímu relay); živě proti zkušebnímu relay registrace, přidání zařízení a relace; bezpečnostní revize knihovny (nálezy opraveny).</td></tr>
+<tr><td class="maybe">neověřeno</td><td><code>apssh exec</code> s heslem živě mezi dvěma skutečnými počítači; <code>shell</code> ve skutečném okně terminálu mezi dvěma počítači; skutečné heslo účtu OS (cesta knihovny, <code>LogonUser</code> / PAM); firemní proxy; přímá cesta přes dva různé NATy; mapa mezi dvěma počítači; macOS vůbec. Stránka <code>docs/api/apssh_ssh.md</code> uvádí Linux jen „čtením kódu“, <code>HANDOVER.md</code> pozdější průchod testů se SSH.</td></tr>
+<tr><td class="no">nepostaveno</td><td><code>sftp</code> / <code>scp</code>; tunely <code>-L -D -R</code>; <code>apssh call</code> pro <code>ssh</code>, <code>git</code>, VS Code; terminál v okně; obrazovka a ovládání, Remote Ready, schránka, zvuk; disky; nativní okno a běh po přihlášení; klíč v čipu; instalátory a podpis programu.</td></tr>
+</table></div>
+<p>Zadání v <code>docs/spec/design.md</code> (část B) popisuje cílovou aplikaci; tato plachta popisuje to, co je dnes postavené.</p>
+</section>
+
+</main>
+</body>
+</html>
