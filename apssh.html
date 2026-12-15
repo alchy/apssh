@@ -176,9 +176,9 @@ a stejné heslo chce i stránka <code>gui</code>.</div>
 <tr><td><code>apssh_access</code></td><td><code>AccessService</code> (cíl), <code>RemoteConnection</code> / <code>exec</code> (volající), <code>AccessPassword</code></td><td><code>apssh_device</code> + <code>apssh_ssh</code></td></tr>
 <tr><td><code>apssh_local_web</code></td><td>server HTTP na 127.0.0.1 a ochrana (používá i apchat)</td><td>core, crypto, net</td></tr>
 <tr><td><code>apssh_local_ui</code></td><td>služba nad zařízením (snímek, akce) a stránka</td><td><code>local_web</code>, <code>device</code>, <code>ssh</code>, <code>access</code></td></tr>
-<tr><td><code>examples/apssh/main.cpp</code></td><td>sám program <code>apssh</code></td><td>vše výše</td></tr>
+<tr><td><code>apssh/app/main.cpp</code></td><td>sám program <code>apssh</code></td><td>vše výše</td></tr>
 </table></div>
-<p>Sestavení v <code>deps/ithaca-lib</code>: <code>-DITHACA_LIB_WITH_APSSH=ON -DITHACA_LIB_WITH_APSSH_SSH=ON</code>. libssh (LGPL-2.1) je zakompilovaná staticky; bez volby SSH program příkazy neumí.</p>
+<p>Sestavení ze složky <code>apssh/</code> (vlastní CMake nad <code>deps/ithaca-lib</code>): <code>cmake -S apssh -B build-apssh</code>, volba <code>APSSH_WITH_SSH</code> (výchozí zapnuto). Komponenty <code>apssh_ssh</code>, <code>apssh_access</code>, <code>apssh_local_ui</code> a <code>osauth</code> jsou v aplikaci, <code>apssh_local_web</code> v knihovně. libssh (LGPL-2.1) je zakompilovaná staticky; bez volby SSH program příkazy neumí.</p>
 <h3>Totéž z kódu (heslo účtu OS)</h3>
 <pre>
 # Python – cíl

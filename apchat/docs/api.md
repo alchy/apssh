@@ -3,7 +3,7 @@
 apchat je **chat nad protokolem ap**: samostatná aplikace vedle apssh (SSH nad protokolem ap).
 Z knihovny ithaca-lib používá jen protokol (zařízení, relace, apssh obal) a webovou vrstvu
 `apssh_local_web`; **nelinkuje nic z SSH** (`apssh_ssh`, `apssh_access`, libssh) ani stránku apssh
-(`apssh_local_ui`). Staví se i s `ITHACA_LIB_WITH_APSSH_SSH=OFF` (výchozí v `apchat/CMakeLists.txt`).
+(`apssh_local_ui`) – ty jsou v aplikaci apssh (složka `apssh/`), knihovna je nemá.
 Formát na drátě a úložiště: [`protocol.md`](protocol.md). Kontakty mezi účty: návrh [`contacts.md`](contacts.md)
 (zatím ne).
 
@@ -17,7 +17,7 @@ cmake --build build-apchat && ctest --test-dir build-apchat
 | cíl | co to je |
 |---|---|
 | `apchat_core` (statická) | `src/chat_frames.cpp`, `chat_store.cpp`, `chat_peer.cpp`, `chat_service.cpp`, `chat_log.cpp`; hlavičky `include/apchat/` |
-| `apchat_shared` → `apchat.dll` / `libapchat.so` | celé C API protokolu `apssh_*` (objektové knihovny `ithaca_apssh_c` + `ithaca_apssh_c_no_access`: vzdálený přístup vrací `APSSH_UNSUPPORTED`) a `apchat_*` (`src/apchat_c.cpp`) |
+| `apchat_shared` → `apchat.dll` / `libapchat.so` | celé C API protokolu `apssh_*` (objektová knihovna `ithaca_apssh_c`; funkce vzdáleného přístupu `apssh_access_*` v ní nejsou – jsou jen v knihovně `apssh` aplikace apssh) a `apchat_*` (`src/apchat_c.cpp`) |
 | `apchat` (program) | `app/main.cpp`, `app/chat_backend.cpp`, stránka `ui/` vložená při překladu (`ApsshLocalUiAssets.cmake`, `NAMESPACE apchat::ui`) |
 | testy | `test_apchat_*` (doctest), `test_apchat_fixture_generated`, `test_apchat_python` (12 testů: chat nad C API a program proti testovacímu relay) |
 

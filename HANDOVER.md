@@ -28,7 +28,7 @@ nerozhodují a co je jeho volba (peníze, certifikáty, přístupy, chování vi
 
 ## 2. Repozitáře a jak commitovat
 
-- **apssh** (`alchy/apssh`): aplikace (`app/`), relay (`relay/`), dokumentace. `ithaca-lib` je
+- **apssh** (`alchy/apssh`): aplikace apssh (`apssh/`: program, `apssh gui`, SSH, `osauth`, libssh), apchat (`apchat/`), relay (`relay/`), dokumentace. `ithaca-lib` je
   **submodul `deps/ithaca-lib`** (`alchy/ithaca-lib`).
 - Kód protokolu, kryptografie, sítě a Python vazeb patří do **`ithaca-lib`** (v submodulu);
   aplikace a relay do **apssh**. Po změně v knihovně: commit a push v `deps/ithaca-lib`, pak v apssh
@@ -175,6 +175,8 @@ s nimi.
 - Ověřeno: Windows 158/158; Linux 157/158 při e96a6ba a opravený test cesty zvlášť (ICMP i UDP). Neověřeno: mapa mezi dvěma skutečnými počítači, macOS.
 
 **Stav 2026-12-14:** okno aplikace je přímo v programu `apssh` (`apssh gui`, komponenta knihovny `apssh_local_ui`; služba v Pythonu `app/` je nahrazená, zůstává jako předloha); texty programu, okna, stránky a návodu jsou ve výchozím stavu anglicky, čeština volbou. Bezpečnostní revize knihovny (control, local_ui, secure, ssh, access, osauth) našla 10 nálezů, všechny opraveny; Windows i Linux 154/154; knihovna `77d5aa7` je v `main`, balíčky nasazené na zkušebním relay. Tabulka výše popisuje stav z 2026-12-13.
+
+**Stav 2026-12-15 (rozdělení, větev `ap-cut`):** aplikace apssh (program, `apssh gui` – `LocalService` a stránka –, SSH, vzdálený přístup, `osauth`, libssh, C API `apssh_access_*`, Python `apssh_app`) se přestěhovala z knihovny do složky `apssh/` (vlastní CMake jako `apchat/`, volba `APSSH_WITH_SSH`); knihovna drží protokol ap, `apssh_local_web` a C API jádra. Služba v Pythonu `app/` je smazaná. Jména se nezměnila.
 
 Milníky: **M1a rozpracováno** (zbývá živá zkouška `apssh exec` s heslem a celý průběh programem `apssh` mezi dvěma stroji
 naživo); **M1b nezačato**; **M1c nezačato** v knihovně – zadání doplněné (značený první paket,

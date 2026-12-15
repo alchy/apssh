@@ -161,7 +161,7 @@ vlastní sdílená knihovna <code>apchat</code> (C API <code>apchat_*</code> + c
 zmizel. Dokud nejsou kontakty (kap. 19), apchat umí Poznámky mezi vlastními zařízeními.</li>
 <li><b>Vrstvy oddělené:</b> protokol ap (ithaca-lib), SSH (<code>apssh_ssh</code>, <code>apssh_access</code>) a chat (apchat). apchat
 nelinkuje nic z SSH: webové rozhraní bere z komponenty <code>apssh_local_web</code> (server 127.0.0.1 a ochrana, bez protokolu a SSH),
-C API z <code>ithaca_apssh_c</code> + <code>ithaca_apssh_c_no_access</code>; staví se i s <code>ITHACA_LIB_WITH_APSSH_SSH=OFF</code>.</li>
+C API z <code>ithaca_apssh_c</code> (knihovna SSH ani vzdálený přístup nemá – ty jsou v aplikaci apssh, složka <code>apssh/</code>).</li>
 <li><b>Role client:</b> které aplikace zařízení s rolí client přijme, určuje aplikace (<code>Device::Options::client_role_applications</code>):
 apssh žádnou, apchat <code>chat</code> (fasáda přidá <code>direct</code>).</li>
 <li><b>Okno:</b> jedno okno – seznam lidí vlevo, záložky konverzací vpravo; úzké okno = jeden sloupec.</li>

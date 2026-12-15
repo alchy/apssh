@@ -124,7 +124,7 @@ th{color:var(--mute);font-weight:600}
 <tr><td><code>apssh_ssh</code>, <code>apssh_access</code></td><td>SSH nad relací – patří aplikaci, viz <a href="apssh.html">apssh.html</a></td><td>secure; access i device</td><td>–</td></tr>
 <tr><td><code>apssh_local_web</code></td><td>server jen na 127.0.0.1 s ochranou, pro okno aplikace (bez protokolu)</td><td>core, crypto, net</td><td>síť (smyčka)</td></tr>
 </table></div>
-<p>Sestavení: <code>ITHACA_LIB_WITH_APSSH=ON</code>; SSH navíc <code>ITHACA_LIB_WITH_APSSH_SSH=ON</code> (výchozí vypnuto – ap se staví i bez něj).</p>
+<p>Sestavení: <code>ITHACA_LIB_WITH_APSSH=ON</code>. SSH v knihovně není – je v aplikaci apssh (složka <code>apssh/</code>, volba <code>APSSH_WITH_SSH</code>).</p>
 </section>
 
 <section id="drat">

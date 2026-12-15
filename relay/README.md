@@ -239,7 +239,7 @@ nenabízí. `GET /download/<soubor>` vydá jen soubor z manifestu (`Content-Disp
 cokoli jiného je 404. Limity: stránka 60/min, stažení 30/h na adresu (IPv6 po /64); katalog logu
 pro stránku ani stažení událost nemá (ani hodnotu `throttle_limit`), proto se nelogují.
 
-Program se staví **s SSH** (`ITHACA_LIB_WITH_APSSH_SSH=ON`: `exec`, `listen --allow-exec`)
+Program `apssh` se staví ze složky `apssh/` repozitáře apssh (commit `APCHAT_COMMIT`) **s SSH** (`APSSH_WITH_SSH=ON`: `exec`, `listen --allow-exec`)
 a balík nese **jediný spustitelný soubor** – libssh (LGPL-2.1) je v programu zakompilovaná. Balík
 obsahuje `README.txt` (požadavky, návod včetně `exec` s upozorněním, poznámka o licenci a postup,
 jak si program sestavit s vlastní verzí libssh ze zdrojů na přesném commitu) a `licenses/`
@@ -250,12 +250,11 @@ není a na Linuxu potřebuje ze systému jen glibc (stavba to ověří a pustí 
 s prázdným profilem); ve Windows je to samostatný `apchat.exe` (statický CRT, žádná `apchat.dll`
 vedle), dvojklik otevře okno.
 
-* **Linux x86_64** přeloží obraz sám ve stage 1 ze stejného commitu knihovny jako jádro, ale ve
-  **druhé složce sestavení** (`build-client/`, SSH zapnuté, `-static-libstdc++ -static-libgcc`).
-  Jádro relay (`build/`, `libapssh.so`) se staví **bez SSH**: relay vzdálený přístup nepotřebuje
-  a `libapssh` s SSH by do obrazu relay zatáhla libssh a závislost na PAM jen kvůli programu
-  ke stažení (stavba ověří, že `libapssh.so` na PAM ani libssh nezávisí). Za cenu delší stavby
-  (část knihovny se překládá dvakrát) zůstává obraz relay menší a bez PAM. Stavba ověří, že program
+* **Linux x86_64** přeloží obraz sám ve stage 1 nad stejným commitem knihovny jako jádro, ale ve
+  **druhé složce sestavení** (`build-client/` z `apssh/` repozitáře apssh, SSH zapnuté,
+  `-static-libstdc++ -static-libgcc`). Jádro relay (`build/`, `libapssh.so` z ithaca-lib) SSH
+  nemá: knihovna SSH ani PAM nezná (stavba ověří, že `libapssh.so` na PAM ani libssh nezávisí).
+  Za cenu delší stavby (část knihovny se překládá dvakrát) zůstává obraz relay menší a bez PAM. Stavba ověří, že program
   potřebuje ze systému jen glibc a `libpam.so.0` (PAM ověřuje heslo účtu u `exec`; ve stavbě je
   `libpam0g-dev`), zjistí nejvyšší potřebnou verzi glibc, pustí `apssh status` s prázdným profilem
   a ověří, že `apssh exec` se nehlásí „sestaven bez SSH“. Stage 1 je `python:3.12-slim` (Debian),

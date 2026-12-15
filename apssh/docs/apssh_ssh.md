@@ -1,9 +1,9 @@
 # `ithaca::apssh_ssh` – SSH nad relací mezi zařízeními (komponenta `apssh_ssh`)
 
-Cíl CMake `ithaca::apssh_ssh` (statická knihovna). Staví se jen s volbami `ITHACA_LIB_WITH_APSSH=ON`
-**a** `ITHACA_LIB_WITH_APSSH_SSH=ON` (výchozí vypnuto). Vrstva L3 protokolu apssh
-([apssh/design.md](../apssh/design.md), A5); bajty na drátě popisuje
-[protocols/apssh-ssh.md](../protocols/apssh-ssh.md).
+Cíl CMake `ithaca::apssh_ssh` (statická knihovna v `apssh/CMakeLists.txt`). Staví se jen s volbou
+`APSSH_WITH_SSH=ON` (výchozí zapnuto). Vrstva L3 protokolu apssh
+([apssh/design.md](../../deps/ithaca-lib/docs/apssh/design.md), A5); bajty na drátě popisuje
+[apssh-ssh.md](apssh-ssh.md).
 
 ## Účel
 
@@ -18,7 +18,7 @@ zařízení s heslem účtu operačního systému.
   (ověřuje port [`osauth`](osauth.md)); po úspěchu má volající *zařízení* povolení v paměti cíle.
 - **Limity**: tři špatná hesla = 15 minut blokace dvojice zařízení × účet, zdržení odpovědi po
   špatném hesle; stav pokusů jde uložit a načíst.
-- **`exec`**: příkaz vykoná shell účtu (port `CommandRunner`, adaptér nad [`process`](process.md));
+- **`exec`**: příkaz vykoná shell účtu (port `CommandRunner`, adaptér nad [`process`](../../deps/ithaca-lib/docs/api/process.md));
   stdout a stderr odděleně jako bajty, vstup, návratový kód.
 - Rozhraní počítá s dalšími kroky (shell s terminálem, sftp): klient i server jsou stavěné kolem
   kanálů SSH, dnes server ostatní žádosti odmítá.
@@ -123,7 +123,7 @@ okna) a `on_output` (bajty se sekvencemi VT). Na cíli shell spouští `CommandR
 
 ## Příklad
 
-Přeložený příklad je `tests/apssh/ssh/example_apssh_ssh.cpp` (test `test_apssh_ssh_example`); zkráceně:
+Přeložený příklad je `tests/ssh/example_apssh_ssh.cpp` (test `test_apssh_ssh_example`); zkráceně:
 
 ```cpp
 #include <ithaca/apssh/ssh/ssh_client.h>
@@ -152,7 +152,7 @@ auto result = connection.value()->exec({.command = "hostname"});
 
 ## Testy
 
-`tests/apssh/ssh/` – klient i server v jednom procesu nad `memoryStreamPair`, heslo ověřuje
+`tests/ssh/` – klient i server v jednom procesu nad `memoryStreamPair`, heslo ověřuje
 `osauth::TestPasswordVerifier`, příkazy falešný spouštěč (jeden test a příklad skutečný shell):
 
 - `test_apssh_ssh_access_control` – povolení, blokace po třech pokusech, vypršení, uložení a
@@ -167,13 +167,13 @@ auto result = connection.value()->exec({.command = "hostname"});
 ## Přenositelnost a známá omezení
 
 - Ověřeno překladem a testy na Windows 11 (MSVC). **Linux a macOS: zatím jen čtením kódu** – ručně
-  psaná konfigurace libssh (`src/apssh/ssh/libssh/config.h`) má větve pro glibc a macOS, které je
+  psaná konfigurace libssh (`src/ssh/libssh/config.h`) má větve pro glibc a macOS, které je
   třeba ověřit překladem.
 - libssh 0.12 si z volby `SSH_OPTIONS_FD` bere jen **dolních 16 bitů** popisovače soketu. Klient
   proto popisovač nad 65535 odmítne chybou `Internal` (na Windows by to znamenalo proces s více než
   ~16 tisíci otevřenými objekty). Server tímto omezením netrpí.
 - libssh soket předaný klientovi volbou při `ssh_disconnect` nezavírá; zavírá ho most (popsáno
-  v `src/apssh/ssh/bridge.h`).
+  v `src/ssh/bridge.h`).
 
 ## Hooky
 

@@ -1,7 +1,7 @@
 # `ithaca::osauth` – ověření hesla účtu operačního systému (komponenta `osauth`)
 
-Cíl CMake `ithaca::osauth` (statická knihovna). Staví se jen s volbou `ITHACA_LIB_WITH_APSSH=ON`.
-Vrstva L0 protokolu apssh ([apssh/design.md](../apssh/design.md), kap. A2, A8 a A11): adaptéry
+Cíl CMake `ithaca::osauth` (statická knihovna v `apssh/CMakeLists.txt`).
+Vrstva L0 protokolu apssh ([apssh/design.md](../../deps/ithaca-lib/docs/apssh/design.md), kap. A2, A8 a A11): adaptéry
 systému za jedním portem.
 
 ## Účel

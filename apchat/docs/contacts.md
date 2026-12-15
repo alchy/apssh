@@ -115,7 +115,7 @@ Jiný „kód“ kontakt nemá.
 
 ## 7. Handshake s cizím účtem – jen chat (R1)
 
-Ověřeno v kódu: `AccessService::serve` (`src/apssh/access/remote_access.cpp`, ř. 250) kontroluje jen
+Ověřeno v kódu: `AccessService::serve` (`apssh/src/access/remote_access.cpp`, ř. 250) kontroluje jen
 **jméno aplikace**, které přichází od relay a není svázané v apssh obalu; dnes to stačí jen proto, že
 `ControlClient` pustí relaci jen od zařízení vlastního seznamu. Před kontakty proto knihovna musí:
 
