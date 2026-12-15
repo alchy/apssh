@@ -20,6 +20,7 @@ from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
 from test_device import wait_until
 
 RELAY, ADDRESS = device_relay.start()
+REALM = device_relay.WORLD["realm"]   # zkusebni relay a podepsane seznamy fixtur jsou v tomto realmu, ne ve vychozim realmu apssh
 EMAIL = "tomas@firma.cz"
 
 
@@ -47,7 +48,7 @@ class ProgramFlow(unittest.TestCase):
         environment = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE))
         environment.pop("ITHACA_CONFIG_DIR", None)
         process = subprocess.Popen(
-            [PROGRAM, "--profile", os.path.join(self.folder.name, profile), "--relay", ADDRESS, "--timeout", "30", *arguments],
+            [PROGRAM, "--profile", os.path.join(self.folder.name, profile), "--relay", ADDRESS, "--realm", REALM, "--timeout", "30", *arguments],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment)
         process.stdin.write(keyboard.encode("ascii"))
         process.stdin.flush()

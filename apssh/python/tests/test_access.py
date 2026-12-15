@@ -87,6 +87,7 @@ class AccessFlow(unittest.TestCase):
         for device, name in ((pc, "PC-pracovna"), (mac, "MacBook")):
             device.set_setting("name", name)
             device.set_setting("relay", ADDRESS)
+            device.set_setting("realm", device_relay.WORLD["realm"])   # realm zkusebniho relay, ne vychozi realm apssh
         pc_seen, mac_seen = Watch(pc), Watch(mac)
         pc.connect()
         pc.wait_connected(20000)
@@ -119,6 +120,12 @@ class AccessFlow(unittest.TestCase):
         with self.assertRaises(ap.ApError) as raised:
             call()
         return raised.exception.name, raised.exception.detail
+
+    def test_new_profile_registers_in_the_apssh_realm(self):
+        device = self.open("realm")
+        self.assertEqual(device.status().settings.realm, "apssh")
+        device.set_setting("realm", "firma")                        # volba uzivatele (--realm) vychozi realm prebije
+        self.assertEqual(device.status().settings.realm, "firma")
 
     def test_password_only_the_first_time_then_grant_end_and_revoke(self):
         pc, mac = self.pair()
@@ -260,7 +267,7 @@ class AccessFlow(unittest.TestCase):
             self.fail("APSSH_PROGRAM does not point to the built apssh program: %r" % PROGRAM)
         environment = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE))
         environment.pop("ITHACA_CONFIG_DIR", None)
-        process = subprocess.Popen([PROGRAM, "--profile", self.profile(profile), "--timeout", "30", *arguments],
+        process = subprocess.Popen([PROGRAM, "--profile", self.profile(profile), "--realm", device_relay.WORLD["realm"], "--timeout", "30", *arguments],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment)
         process.stdin.write(keyboard.encode("utf-8"))
         process.stdin.close()

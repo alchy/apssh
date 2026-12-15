@@ -27,7 +27,7 @@ apssh [--profile <složka>] [--relay <jméno[:port]>] [--realm <realm>] [--name 
 Výpis cizích jmen je bezpečný pro terminál. Chat je samostatná aplikace apchat (repo apssh, složka `apchat/`).
 
 `<zařízení>` je jméno ze seznamu nebo začátek `device_id` (aspoň 6 hex). `--relay`, `--realm` a
-`--name` se uloží do profilu, příště nejsou potřeba. `connect --size N` pošle N náhodných bajtů,
+`--name` se uloží do profilu, příště nejsou potřeba. Výchozí realm nového profilu je `apssh` (vlastní realm aplikace; účty apssh a apchat jsou oddělené, i při stejném e-mailu); `--realm` ho přebíjí. `connect --size N` pošle N náhodných bajtů,
 čeká je zpět (druhá strana běží `listen`), porovná a vypíše čas a propustnost; `--send` pošle
 soubor, `--echo` řádky z klávesnice. Párovací kód a otisky se tisknou ve skupinách jako v okně.
 

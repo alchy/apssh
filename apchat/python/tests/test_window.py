@@ -46,6 +46,7 @@ class Window:
     def __init__(self, *arguments: str, environment: dict | None = None, expect_start: bool = True):
         env = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE))
         env.pop("APSSH_LANGUAGE", None)
+        env["AP_REALM"] = device_relay.WORLD["realm"]   # zkusebni relay a fixtury jsou v tomto realmu, ne ve vychozim realmu apchat
         env.update(environment or {})
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
         self.process = subprocess.Popen([PROGRAM, *arguments, "window", "--no-browser"], stdin=subprocess.DEVNULL,

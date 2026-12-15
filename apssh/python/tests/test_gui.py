@@ -63,7 +63,7 @@ class Gui:
         # Bez testovaciho overovace se program po startu pta na pristupove heslo (dvakrat) a API chce prihlaseni.
         self.password = None if "APSSH_TEST_ACCESS_PASSWORD" in (environment or {}) else PAGE_PASSWORD
         self.session = ""
-        self.process = subprocess.Popen([PROGRAM, "--profile", profile, *arguments, "gui", "--no-browser"],
+        self.process = subprocess.Popen([PROGRAM, "--profile", profile, "--realm", device_relay.WORLD["realm"], *arguments, "gui", "--no-browser"],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         env=env, creationflags=flags)
         try:

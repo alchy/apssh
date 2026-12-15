@@ -20,6 +20,7 @@ from ithaca.ap.errors import ApError
 from ._native import ffi, lib
 
 CHAT_APPLICATION = "chat"
+CHAT_REALM = "apchat"   # realm, ve kterem se zarizeni apchat registruje (vlastni ucty, oddelene od apssh)
 EVENT_NAMES = ("message_added", "message_delivered", "presence_changed", "typing_changed",
                "peer_link_changed", "conversation_changed", "storage_failed", "events_dropped")
 

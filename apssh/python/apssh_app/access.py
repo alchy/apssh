@@ -27,6 +27,7 @@ from ._native import ffi, lib
 
 # Jmeno aplikace relace vzdaleneho pristupu (udalost incoming_session, klic application).
 REMOTE_ACCESS_APPLICATION = "apssh"
+REALM = "apssh"   # realm, ve kterem se zarizeni apssh registruje (vlastni ucty)
 
 
 def access_available() -> bool:
@@ -36,6 +37,10 @@ def access_available() -> bool:
 
 class Device(ap.Device):
     """apssh.Device a navic prikaz na jinem zarizeni uctu (exec) a zruseni povoleni (end_access)."""
+
+    def __init__(self, profile=None, **options):
+        options.setdefault("default_realm", REALM)   # vlastni realm apssh; nastaveni realm ho prepise
+        super().__init__(profile, **options)
 
     # --- prikaz na jinem zarizeni ---
 

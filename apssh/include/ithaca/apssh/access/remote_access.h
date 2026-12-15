@@ -44,6 +44,8 @@ namespace ithaca::apssh::access {
 
 // Jmeno aplikace relace vzdaleneho pristupu (pole `application` zpravy `connect`).
 inline constexpr const char* kApplication = "apssh";
+// Realm, ve kterem se zarizeni apssh registruje (vlastni ucty, oddelene od jinych aplikaci).
+inline constexpr const char* kRealm = "apssh";
 // Soubory sluzby ve slozce profilu.
 inline constexpr const char* kHostKeyFile = "apssh.ssh_host_key";
 inline constexpr const char* kAttemptsFile = "apssh.ssh_attempts.json";

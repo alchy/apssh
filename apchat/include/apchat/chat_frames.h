@@ -33,6 +33,7 @@ using StreamId       = std::array<uint8_t, 8>;
 using DeviceId       = secure::DeviceId;   // std::array<uint8_t, 32>
 
 inline constexpr const char* kApplication     = "chat";   // pole `application` zpravy `connect`
+inline constexpr const char* kRealm           = "apchat"; // realm, ve kterem se zarizeni apchat registruje (vlastni ucty)
 inline constexpr uint16_t    kProtocolVersion = 1;
 inline constexpr size_t      kMaxFrameBytes   = 16384;    // telo ramce bez 2 B delky
 inline constexpr size_t      kMaxTextBytes    = 8192;

@@ -92,8 +92,15 @@ class ChatFlow(unittest.TestCase):
         device.set_setting("name", label)
         device.set_setting("role", "client")   # jako program apchat
         device.set_setting("relay", ADDRESS)
+        device.set_setting("realm", device_relay.WORLD["realm"])   # realm zkusebniho relay, ne vychozi realm apchat
         self.cleanups.append(device.free)
         return device
+
+    def test_new_profile_registers_in_the_apchat_realm(self):
+        device = apchat.open_device(self.profile("realm"), transport=TRANSPORT, reconnect=RECONNECT)
+        self.cleanups.append(device.free)
+        self.assertEqual(device.status().settings.realm, apchat.CHAT_REALM)
+        self.assertEqual(apchat.CHAT_REALM, "apchat")
 
     def node(self, device, enable: bool = True, **options) -> Node:
         node = Node(device, enable, **options)

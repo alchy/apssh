@@ -494,6 +494,7 @@ struct Program {
         options.directory = arguments.profile.empty() ? defaultProfile() : arguments.profile;
         options.log_to_profile = true;
         options.client_role_applications = {apchat::kApplication};
+        options.default_realm = apchat::kRealm;
         const std::string test_root = environmentValue("APSSH_TEST_ROOT_FILE");
         if (!test_root.empty()) {
             std::ifstream                file(util::u8path(test_root), std::ios::binary);

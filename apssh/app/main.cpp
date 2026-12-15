@@ -34,7 +34,7 @@
 //   --direct auto|off    prima cesta mezi zarizenimi (UDP); vychozi auto; ulozi se
 //   --proxy <p>          HTTP proxy k relay: auto (vychozi), none, http://[uzivatel@]host:port; ulozi se
 //   --relay <jmeno>      adresa relay, napr. relay.example.org nebo relay.example.org:8443; ulozi se do profilu
-//   --realm <realm>      realm (vychozi "ap"); ulozi se do profilu
+//   --realm <realm>      realm (vychozi "apssh"); ulozi se do profilu
 //   --name <jmeno>       jmeno tohoto zarizeni (jen dokud nema ucet); ulozi se do profilu
 //   --lang <en|cs>       jazyk textu programu i rozhrani gui; ulozi se do profilu
 //   --timeout <s>        mez jednoho kroku se siti (vychozi 30)
@@ -764,6 +764,7 @@ struct Program {
         ap::device::Device::Options options;
         options.directory = arguments.profile.empty() ? defaultProfile() : arguments.profile;
         options.log_to_profile = true;
+        options.default_realm = access::kRealm;
         const std::string test_root = environmentValue("APSSH_TEST_ROOT_FILE");
         if (!test_root.empty()) {
             std::ifstream file(test_root, std::ios::binary);

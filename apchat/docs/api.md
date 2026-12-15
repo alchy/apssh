@@ -4,7 +4,7 @@ apchat je **chat nad protokolem ap**: samostatná aplikace vedle apssh (SSH nad 
 Z knihovny ithaca-lib používá jen protokol (zařízení, relace, ap obal) a webovou vrstvu
 `ap_local_web`; **nelinkuje nic z SSH** (`apssh_ssh`, `apssh_access`, libssh) ani stránku apssh
 (`apssh_local_ui`) – ty jsou v aplikaci apssh (složka `apssh/`), knihovna je nemá.
-Formát na drátě a úložiště: [`protocol.md`](protocol.md). Kontakty mezi účty: návrh [`contacts.md`](contacts.md)
+Zařízení apchat se registruje v realmu `apchat` (`apchat::kRealm`, Python `apchat.CHAT_REALM`; knihovně ho předá aplikace přes `default_realm`), oddělenému od realmu `apssh`: stejný e-mail jsou dva účty. Formát na drátě a úložiště: [`protocol.md`](protocol.md). Kontakty mezi účty: návrh [`contacts.md`](contacts.md)
 (zatím ne).
 
 ## 1. Stavba
