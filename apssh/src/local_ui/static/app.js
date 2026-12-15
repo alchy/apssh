@@ -46,7 +46,7 @@ const TEXTS = {
     "nav.files": "Files",
     "nav.tunnels": "Tunnels",
     "nav.incoming": "Incoming",
-    "nav.service": "Service",
+    "nav.setup": "Setup",
     "nav.settings": "Settings",
 
     "app.test": "connection test (echo)",
@@ -83,30 +83,71 @@ const TEXTS = {
     "pairing.meta_address": " · address according to the relay (unverified): {address}",
     "pairing.meta_replaces": " · replaces device {id}",
 
-    "add_info.a": "On the new device start apssh and choose",
+    "add_info.a": "On the new device start apssh, open Setup and choose",
     "add_info.b": "Add to an existing account",
     "add_info.c": ". Enter the account e-mail and the authenticator code.",
     "add_info.d": "The request then appears here with a pairing code to compare. It must be approved by a computer that is already in the account and online.",
     "add_info.ok": "Got it",
 
     "devices.add": "Add device…",
+    "reason.no_relay": "First enter the relay (step 1).",
+    "reason.not_connected": "First connect to the relay (step 2).",
+    "reason.connecting": "Waiting for the connection to the relay (step 2).",
+    "reason.pending": "Another operation (registration or adding) is in progress – finish or cancel it in the registration window.",
+    "reason.add_device": "A device can be added once this device is in an account (step 3 in Setup).",
+    "reason.card_connect": "First connect to the relay.",
+    "reason.card_offline": "The device is offline.",
+    "reason.card_no_accept": "The device only connects, it does not accept connections.",
+    "reason.card_server": "This device only accepts connections; set the role to connect in Setup.",
     "devices.intro": "Your devices in the account. You can connect only to those that accept connections and are online.",
 
-    "onboarding.register": "Create account…",
-    "onboarding.add": "Add to an existing account…",
+    "setup_done.go": "Go to Devices",
+    "setup_done.on": "Setup is done – connected to {relay}.",
+    "setup_done.off": "Setup is done – not connected to {relay}.",
+    "wizard.title": "First connection",
+    "wizard.intro": "Five steps from a new installation to a working device. The highlighted step is the one to do now.",
+    "wizard.more": "Realm, device role, access passwords and the log are below.",
+    "wizard.now": "now",
+    "wizard.done": "done",
+    "wizard.s1_title": "Relay and device name",
+    "wizard.s2_title": "Connect to the relay",
+    "wizard.s3_title": "Account",
+    "wizard.s4_title": "Approval and pairing code",
+    "wizard.s5_title": "Done",
+    "wizard.save": "Save and continue",
+    "wizard.s1_none": "The relay is not set.",
+    "wizard.s1_set": "Relay {relay} · device {name}",
+    "wizard.s2_off": "Not connected.",
+    "wizard.s2_connecting": "Connecting to {relay}…",
+    "wizard.s2_on": "Connected to {relay}.",
+    "wizard.s3_wait": "Waits for the connection.",
+    "wizard.s3_none": "This device is not in any account yet. Create a new account, or add it to the one you already have.",
+    "wizard.s3_pending": "In progress – continue in the registration window.",
+    "wizard.s3_lost": "Account lost: the relay does not know this device in the account (it was revoked, or the account was created again).",
+    "wizard.s3_done": "This device is in the account.",
+    "wizard.s4_na": "Only when adding to an existing account.",
+    "wizard.s4_pairing": "Compare the code with the one on the approving device. It must be exactly the same.",
+    "wizard.s4_approval": "Waiting for approval on another device of the account (it must be online).",
+    "wizard.s4_done": "Approved.",
+    "wizard.s5_wait": "After the steps above.",
+    "wizard.s5_done": "The device is set up. Open Devices.",
+    "wizard.create": "Create a new account…",
+    "wizard.join": "Add to an existing account…",
+    "wizard.continue": "Continue…",
+    "wizard.lost_fix": "Delete account from profile and add again…",
+    "wizard.lost_ok": "Delete and continue",
+
     "onboarding.pending_registration": "Registration in progress",
     "onboarding.pending_add": "Adding to the account in progress",
     "onboarding.pending_text": "Continue in the registration / adding window.",
     "onboarding.lost_title": "Account lost",
     "onboarding.lost_text": "The relay does not know this device in the account (it was revoked, or the account was created again). " +
-      "In Service, delete the account from the profile and add the device again.",
+      "Use the button to delete the account from the profile and add the device again.",
     "onboarding.new_title": "This device is not in any account yet",
-    "onboarding.new_text": "The first device creates the account (e-mail + authenticator code). Further devices join the account " +
-      "and a computer from the account approves them.",
-    "onboarding.no_relay": "First set the relay in Service.",
+    "onboarding.new_text": "Continue in Setup: connect to the relay, then create the account or add this device to an existing one.",
+    "onboarding.no_relay": "First set the relay in Setup.",
     "onboarding.continue": "Continue…",
-    "onboarding.open_service": "Open Service",
-    "onboarding.set_relay": "Set relay…",
+    "onboarding.open_service": "Open Setup",
 
     "test.connecting": "Connecting…",
     "test.waiting_peer": "Waiting for the other side to accept the session (up to 30 s)…",
@@ -163,9 +204,9 @@ const TEXTS = {
     "card.no_ssh_note": "Commands on another device are not possible: the apssh library is built without SSH.",
 
     "sessions.intro": "Open sessions with other devices of the account. Encrypted end to end – the relay sees only ciphertext.",
-    "sessions.soon_title": "Terminal is not available yet.",
-    "sessions.soon_text": "Over SSH the library can so far run only single commands (Devices – Run command…); an interactive shell " +
-      "comes later. You start the connection test in Devices – Verify connection.",
+    "sessions.soon_title": "The terminal in this window is not available yet.",
+    "sessions.soon_text": "The interactive terminal works on the command line:",
+    "sessions.soon_more": "Single commands: Devices – Run command…; connection test: Devices – Verify connection.",
     "sessions.empty": "No open connection.",
     "sessions.outgoing": "outgoing",
     "sessions.close": "Disconnect",
@@ -192,7 +233,7 @@ const TEXTS = {
     "incoming.requests": "Connection requests",
     "incoming.connected": "Connected devices",
     "incoming.grants": "Command permissions",
-    "incoming.note": "A device with permission runs commands without a password until you remove the permission, the caller ends it or apssh is restarted. The caller enters your access password only on the first command. You accept the connection test (echo) manually above; commands are served by the service itself according to the setting in Service.",
+    "incoming.note": "A device with permission runs commands without a password until you remove the permission, the caller ends it or apssh is restarted. The caller enters your access password only on the first command. You accept the connection test (echo) manually above; commands are served by the service itself according to the setting in Setup.",
     "incoming.accept": "Accept",
     "incoming.reject": "Reject",
     "incoming.unsupported": "Application {application} – not available yet",
@@ -202,8 +243,8 @@ const TEXTS = {
 
     "grants.no_ssh": "The apssh library is built without SSH – this service does not accept commands from other devices.",
     "grants.access_failed": "The command service did not open: {detail}",
-    "grants.on": "Running commands from my devices is on (you turn it off in Service).",
-    "grants.off": "Running commands from my devices is off – it is turned on in Service.",
+    "grants.on": "Running commands from my devices is on (you turn it off in Setup).",
+    "grants.off": "Running commands from my devices is off – it is turned on in Setup.",
     "grants.running": " Commands running now: {n}.",
     "grants.remove": "Remove permission",
     "grants.remove_title": "Remove the permission of device {name}?",
@@ -299,6 +340,8 @@ const TEXTS = {
     "settings.version_label": "Version",
     "settings.version": "apssh library {library} · service {service}",
 
+    "account.recreate_warning": "If you already have an account, choose Add to an existing account. Creating it again replaces the old account and the other devices lose access.",
+    "account.use_existing": "Add to an existing account instead",
     "account.register_title": "Create account",
     "account.register_text": "This device will be the first in a new account. A link arrives by e-mail; then you enter the code from the authenticator on your phone.",
     "account.email": "E-mail",
@@ -360,7 +403,7 @@ const TEXTS = {
     "exec.password_accepted": " · password accepted, the device has permission",
     "exec.reason.password_required": "The target wants its access password (the one set in apssh there). Enter it and run again.",
     "exec.reason.bad_password": "The password does not match. After the third wrong password the target blocks this device for 15 minutes.",
-    "exec.reason.policy_denied": "Running commands is off on the target. Set the access password in apssh there, or turn commands on in Service.",
+    "exec.reason.policy_denied": "Running commands is off on the target. Set the access password in apssh there, or turn commands on in Setup.",
     "exec.reason.verifier_unavailable": "The target cannot check the password (no access password is set there).",
     "exec.reason.host_key_mismatch": "The SSH host key at the target does not match the key from the verified session – connection closed.",
     "exec.reason.account_locked": "The operating system of the target says its account is locked – the password was not accepted.",
@@ -491,7 +534,7 @@ const TEXTS = {
     "nav.files": "Soubory",
     "nav.tunnels": "Tunely",
     "nav.incoming": "Příchozí",
-    "nav.service": "Služba",
+    "nav.setup": "Připojení",
     "nav.settings": "Nastavení",
 
     "app.test": "zkouška spojení (ozvěna)",
@@ -528,29 +571,70 @@ const TEXTS = {
     "pairing.meta_address": " · adresa podle relay (neověřeno): {address}",
     "pairing.meta_replaces": " · nahradí zařízení {id}",
 
-    "add_info.a": "Na novém zařízení spusť apssh a zvol",
+    "add_info.a": "Na novém zařízení spusť apssh, otevři Připojení a zvol",
     "add_info.b": "Přidat k existujícímu účtu",
     "add_info.c": ". Zadej e-mail účtu a kód z autentikátoru.",
     "add_info.d": "Žádost se pak objeví tady s párovacím kódem k porovnání. Schválit ji musí počítač, který už v účtu je a je online.",
     "add_info.ok": "Rozumím",
 
     "devices.add": "Přidat zařízení…",
+    "reason.no_relay": "Nejdřív zadej relay (krok 1).",
+    "reason.not_connected": "Nejdřív se připoj k relay (krok 2).",
+    "reason.connecting": "Čekám na spojení s relay (krok 2).",
+    "reason.pending": "Právě probíhá jiná operace (registrace nebo přidání) – dokonči ji nebo zruš v okně registrace.",
+    "reason.add_device": "Zařízení lze přidat, až bude toto zařízení v účtu (krok 3 v části Připojení).",
+    "reason.card_connect": "Nejdřív se připoj k relay.",
+    "reason.card_offline": "Zařízení je offline.",
+    "reason.card_no_accept": "Zařízení se jen připojuje, spojení nepřijímá.",
+    "reason.card_server": "Toto zařízení jen přijímá spojení; v části Připojení změň roli na připojování.",
     "devices.intro": "Tvoje zařízení v účtu. Připojit se dá jen k těm, která přijímají spojení a jsou online.",
 
-    "onboarding.register": "Založit účet…",
-    "onboarding.add": "Přidat k existujícímu účtu…",
+    "setup_done.go": "Přejít na Zařízení",
+    "setup_done.on": "Nastavení je hotové – připojeno k relay {relay}.",
+    "setup_done.off": "Nastavení je hotové – nepřipojeno k relay {relay}.",
+    "wizard.title": "První připojení",
+    "wizard.intro": "Pět kroků od čerstvé instalace k fungujícímu zařízení. Zvýrazněný krok je ten, který je na řadě.",
+    "wizard.more": "Realm, role zařízení, přístupová hesla a log jsou níže.",
+    "wizard.now": "teď",
+    "wizard.done": "hotovo",
+    "wizard.s1_title": "Relay a jméno zařízení",
+    "wizard.s2_title": "Připojení k relay",
+    "wizard.s3_title": "Účet",
+    "wizard.s4_title": "Schválení a párovací kód",
+    "wizard.s5_title": "Hotovo",
+    "wizard.save": "Uložit a pokračovat",
+    "wizard.s1_none": "Relay není zadán.",
+    "wizard.s1_set": "Relay {relay} · zařízení {name}",
+    "wizard.s2_off": "Nepřipojeno.",
+    "wizard.s2_connecting": "Připojuji k {relay}…",
+    "wizard.s2_on": "Připojeno k {relay}.",
+    "wizard.s3_wait": "Čeká na připojení.",
+    "wizard.s3_none": "Toto zařízení zatím není v žádném účtu. Založ nový účet, nebo ho přidej k tomu, který už máš.",
+    "wizard.s3_pending": "Probíhá – pokračuj v okně registrace.",
+    "wizard.s3_lost": "Účet ztracen: relay toto zařízení v účtu nezná (bylo odvoláno, nebo byl účet založen znovu).",
+    "wizard.s3_done": "Toto zařízení je v účtu.",
+    "wizard.s4_na": "Jen při přidání k existujícímu účtu.",
+    "wizard.s4_pairing": "Porovnej kód s kódem na schvalujícím zařízení. Musí být úplně stejný.",
+    "wizard.s4_approval": "Čekám na schválení na jiném zařízení účtu (musí být online).",
+    "wizard.s4_done": "Schváleno.",
+    "wizard.s5_wait": "Až po krocích výše.",
+    "wizard.s5_done": "Zařízení je nastavené. Otevři Zařízení.",
+    "wizard.create": "Založit nový účet…",
+    "wizard.join": "Přidat k existujícímu účtu…",
+    "wizard.continue": "Pokračovat…",
+    "wizard.lost_fix": "Smazat účet z profilu a přidat znovu…",
+    "wizard.lost_ok": "Smazat a pokračovat",
     "onboarding.pending_registration": "Registrace probíhá",
     "onboarding.pending_add": "Přidání k účtu probíhá",
     "onboarding.pending_text": "Pokračuj v okně registrace / přidání.",
     "onboarding.lost_title": "Účet ztracen",
     "onboarding.lost_text": "Relay toto zařízení v účtu nezná (bylo odvoláno, nebo byl účet založen znovu). " +
-      "V části Služba smaž účet z profilu a zařízení přidej znovu.",
+      "Tlačítkem smaž účet z profilu a zařízení přidej znovu.",
     "onboarding.new_title": "Toto zařízení zatím není v žádném účtu",
-    "onboarding.new_text": "První zařízení účet založí (e-mail + kód z autentikátoru). Další zařízení se k účtu přidá a počítač z účtu ho schválí.",
-    "onboarding.no_relay": "Nejdřív v části Služba nastav relay.",
+    "onboarding.new_text": "Pokračuj v části Připojení: připoj se k relay a pak založ účet, nebo toto zařízení přidej k existujícímu.",
+    "onboarding.no_relay": "Nejdřív v části Připojení nastav relay.",
     "onboarding.continue": "Pokračovat…",
-    "onboarding.open_service": "Otevřít Službu",
-    "onboarding.set_relay": "Nastavit relay…",
+    "onboarding.open_service": "Otevřít Připojení",
 
     "test.connecting": "Spojuji…",
     "test.waiting_peer": "Čekám, až druhá strana relaci přijme (do 30 s)…",
@@ -607,9 +691,9 @@ const TEXTS = {
     "card.no_ssh_note": "Příkazy na jiném zařízení nejdou: knihovna apssh je sestavená bez SSH.",
 
     "sessions.intro": "Otevřené relace s ostatními zařízeními účtu. Šifrované od konce ke konci – relay vidí jen šifru.",
-    "sessions.soon_title": "Terminál zatím není.",
-    "sessions.soon_text": "Knihovna zatím umí přes SSH jen jednotlivé příkazy (Zařízení – Spustit příkaz…); interaktivní shell " +
-      "přijde později. Zkoušku spojení spustíš v části Zařízení – Ověřit spojení.",
+    "sessions.soon_title": "Terminál v tomto okně zatím není.",
+    "sessions.soon_text": "Interaktivní terminál funguje v příkazové řádce:",
+    "sessions.soon_more": "Jednotlivé příkazy: Zařízení – Spustit příkaz…; zkouška spojení: Zařízení – Ověřit spojení.",
     "sessions.empty": "Žádné otevřené spojení.",
     "sessions.outgoing": "odchozí",
     "sessions.close": "Odpojit",
@@ -636,7 +720,7 @@ const TEXTS = {
     "incoming.requests": "Žádosti o spojení",
     "incoming.connected": "Připojená zařízení",
     "incoming.grants": "Povolení příkazů",
-    "incoming.note": "Zařízení s povolením spouští příkazy bez hesla, dokud povolení neodebereš, volající ho neukončí nebo se apssh nerestartuje. Přístupové heslo zadává volající jen u prvního příkazu. Zkoušku spojení (ozvěnu) přijímáš ručně výše; příkazy obsluhuje služba sama podle nastavení v části Služba.",
+    "incoming.note": "Zařízení s povolením spouští příkazy bez hesla, dokud povolení neodebereš, volající ho neukončí nebo se apssh nerestartuje. Přístupové heslo zadává volající jen u prvního příkazu. Zkoušku spojení (ozvěnu) přijímáš ručně výše; příkazy obsluhuje služba sama podle nastavení v části Připojení.",
     "incoming.accept": "Přijmout",
     "incoming.reject": "Odmítnout",
     "incoming.unsupported": "Aplikace {application} – zatím není",
@@ -646,8 +730,8 @@ const TEXTS = {
 
     "grants.no_ssh": "Knihovna apssh je sestavená bez SSH – příkazy z jiných zařízení tato služba nepřijímá.",
     "grants.access_failed": "Služba příkazů se neotevřela: {detail}",
-    "grants.on": "Spouštění příkazů z mých zařízení je zapnuté (vypneš ho v části Služba).",
-    "grants.off": "Spouštění příkazů z mých zařízení je vypnuté – zapíná se v části Služba.",
+    "grants.on": "Spouštění příkazů z mých zařízení je zapnuté (vypneš ho v části Připojení).",
+    "grants.off": "Spouštění příkazů z mých zařízení je vypnuté – zapíná se v části Připojení.",
     "grants.running": " Právě běží příkazů: {n}.",
     "grants.remove": "Odebrat povolení",
     "grants.remove_title": "Odebrat povolení zařízení {name}?",
@@ -743,6 +827,8 @@ const TEXTS = {
     "settings.version_label": "Verze",
     "settings.version": "knihovna apssh {library} · služba {service}",
 
+    "account.recreate_warning": "Pokud už účet máš, zvol „Přidat k existujícímu účtu“. Nové založení starý účet nahradí a ostatní zařízení ztratí přístup.",
+    "account.use_existing": "Místo toho přidat k existujícímu účtu",
     "account.register_title": "Založit účet",
     "account.register_text": "Toto zařízení bude první v novém účtu. Na e-mail přijde odkaz; pak zadáš kód z autentikátoru v telefonu.",
     "account.email": "E-mail",
@@ -803,7 +889,7 @@ const TEXTS = {
     "exec.password_accepted": " · heslo přijato, zařízení má povolení",
     "exec.reason.password_required": "Cíl chce své přístupové heslo (to, které je na něm nastavené v apssh). Zadej ho a spusť znovu.",
     "exec.reason.bad_password": "Heslo nesouhlasí. Po třetím špatném hesle cíl toto zařízení na 15 minut zablokuje.",
-    "exec.reason.policy_denied": "Cíl má spouštění příkazů vypnuté. Nastav na něm v apssh přístupové heslo, nebo příkazy zapni v části Služba.",
+    "exec.reason.policy_denied": "Cíl má spouštění příkazů vypnuté. Nastav na něm v apssh přístupové heslo, nebo příkazy zapni v části Připojení.",
     "exec.reason.verifier_unavailable": "Cíl neumí heslo ověřit (nemá nastavené přístupové heslo).",
     "exec.reason.host_key_mismatch": "Klíč hostitele SSH na cíli nesouhlasí s klíčem z ověřené relace – spojení ukončeno.",
     "exec.reason.account_locked": "Systém cíle hlásí, že jeho účet je zamčený – heslo nebylo přijato.",
@@ -1182,7 +1268,7 @@ const backend = {
   start() {
     const match = location.hash.match(/token=([A-Za-z0-9_-]+)/);
     const view = location.hash.match(/view=([a-z]+)/);           // odkaz rovnou na cast (#view=service)
-    if (view && views.some((entry) => entry.id === view[1])) current_view = view[1];
+    if (view && views.some((entry) => entry.id === view[1])) { current_view = view[1]; view_chosen = true; }
     if (match) {
       sessionStorage.setItem(TOKEN_KEY, match[1]);
       history.replaceState(null, "", location.pathname);       // token zmizi z adresy
@@ -1213,15 +1299,18 @@ const backend = {
 
 // --- pomocne ---
 
+// Poradi podle pouziti: pripojeni a ucet, zarizeni, akce, nastaveni (viz docs/gui-flow.md).
 const views = [
+  { id: "service",  title: "nav.setup",    roles: ["client", "both", "server"] },
+  { separator: true },
   { id: "devices",  title: "nav.devices",  roles: ["client", "both", "server"] },
-  { id: "sessions", title: "nav.sessions", roles: ["client", "both"], count: () => outgoing_sessions().length },
-  { id: "map",      title: "nav.map",      roles: ["client", "both", "server"] },
+  { separator: true },
   { id: "files",    title: "nav.files",    roles: ["client", "both"] },
   { id: "tunnels",  title: "nav.tunnels",  roles: ["client", "both"] },
+  { id: "sessions", title: "nav.sessions", roles: ["client", "both"], count: () => outgoing_sessions().length },
   { id: "incoming", title: "nav.incoming", roles: ["server", "both"], count: () => S().pending_incoming.length + incoming_sessions().length },
+  { id: "map",      title: "nav.map",      roles: ["client", "both", "server"] },
   { separator: true },
-  { id: "service",  title: "nav.service",  roles: ["client", "both", "server"] },
   { id: "settings", title: "nav.settings", roles: ["client", "both", "server"] }
 ];
 
@@ -1233,6 +1322,7 @@ const element = (tag, properties = {}, children = []) => {
 };
 const S = () => backend.state;
 let current_view = "devices";
+let view_chosen = false;             // odkaz #view=... nebo prvni vykresleni uz zvolilo cast
 let local_error = null;              // zprava (viz message) z posledni nepovedene akce
 let gate_key = "";
 let account_mode = "register";
@@ -1394,6 +1484,28 @@ function open_pairing(request) {
   if (!dialog.open) dialog.showModal();
 }
 
+// Duvod, proc nejde zakladat ucet ani se pridat k uctu ("" = jde). Poradi viz docs/gui-flow.md.
+function account_blocker() {
+  const status = S().status;
+  if (!status.settings.relay) return "reason.no_relay";
+  if (!status.connected) return status.started ? "reason.connecting" : "reason.not_connected";
+  if (status.pending !== "none") return "reason.pending";
+  return "";
+}
+
+// Pruvodce hotov = zarizeni je v uctu a nic se nerozdelalo.
+const setup_complete = () => S().status.registration === "registered" && S().status.pending === "none";
+const STEP4_PENDING = ["device_add_waiting_pairing", "device_add_waiting_approval", "registration_waiting_account"];
+
+// Reset ztraceneho uctu a zpet na pridani (pripojeni se resetem zavre, pruvodce zacne u pripojeni / uctu).
+function fix_lost_account() {
+  ask(["service.reset_title"], "service.reset_text", "wizard.lost_ok", async () => {
+    account_mode = "add";
+    if (await act("account/reset")) show("service");
+  });
+}
+
+// Karta na strance Zarizeni: jen rozcestnik; kroky jsou v casti Pripojeni.
 function render_onboarding() {
   const status = S().status;
   const box = $("onboarding");
@@ -1411,10 +1523,75 @@ function render_onboarding() {
     $("onboarding_title").textContent = t("onboarding.new_title");
     $("onboarding_text").textContent = relay ? t("onboarding.new_text") : t("onboarding.no_relay");
   }
-  $("onboarding_register").hidden = !relay || pending || status.registration !== "unregistered";
-  $("onboarding_add").hidden = !relay || pending || status.registration !== "unregistered";
-  $("onboarding_service").hidden = relay && !pending && status.registration !== "lost";
-  $("onboarding_service").textContent = pending ? t("onboarding.continue") : (relay ? t("onboarding.open_service") : t("onboarding.set_relay"));
+  $("onboarding_reset").hidden = pending || status.registration !== "lost";
+  $("onboarding_service").textContent = pending ? t("onboarding.continue") : t("onboarding.open_service");
+}
+
+// Pruvodce prvnim pripojenim (nahore v casti Pripojeni): cte jen stav sluzby.
+function render_wizard() {
+  const status = S().status;
+  const settings = status.settings;
+  const registered = status.registration === "registered";
+  const lost = status.registration === "lost";
+  const pending = status.pending;
+  const complete = setup_complete();
+  $("wizard").hidden = complete;
+  $("setup_done").hidden = !complete;
+  if (complete) {
+    $("setup_done_text").textContent = t(status.connected ? "setup_done.on" : "setup_done.off", { relay: settings.relay });
+    return;
+  }
+  const relay = !!settings.relay;
+  const in_step4 = STEP4_PENDING.includes(pending);
+  const done = [relay, status.connected, registered, registered && !in_step4 && pending === "none", false];
+  let current = 5;
+  if (!relay) current = 1;
+  else if (!status.connected) current = 2;
+  else if (in_step4) current = 4;
+  else current = 3;
+  const reason = account_blocker();
+  const texts = [
+    relay ? t("wizard.s1_set", { relay: settings.relay, name: settings.name }) : t("wizard.s1_none"),
+    status.connected ? t("wizard.s2_on", { relay: settings.relay })
+      : (status.started ? t("wizard.s2_connecting", { relay: settings.relay }) + (status.attempt > 1 ? t("header.attempt", { n: status.attempt }) : "") : t("wizard.s2_off")) +
+        (status.close_reason && status.close_reason !== "none" ? t("service.last_close", { reason: status.close_reason }) : ""),
+    !status.connected && !registered ? t("wizard.s3_wait")
+      : lost ? t("wizard.s3_lost") : (registered ? t("wizard.s3_done") : (pending !== "none" && !in_step4 ? t("wizard.s3_pending") : t("wizard.s3_none"))),
+    pending === "device_add_waiting_pairing" ? t("wizard.s4_pairing") : (in_step4 ? t("wizard.s4_approval") : t("wizard.s4_na")),
+    t("wizard.s5_wait")
+  ];
+  for (let n = 1; n <= 5; n++) {
+    const item = $("step_" + n);
+    const state = n === current ? "current" : (done[n - 1] ? "done" : "todo");
+    item.className = "step " + state;
+    if (state === "current") item.setAttribute("aria-current", "step"); else item.removeAttribute("aria-current");
+    $("step_" + n + "_tag").textContent = state === "current" ? t("wizard.now") : (state === "done" ? t("wizard.done") : "");
+    $("step_" + n + "_tag").hidden = state === "todo";
+    $("step_" + n + "_text").textContent = texts[n - 1];
+    if ($("step_" + n + "_body")) $("step_" + n + "_body").hidden = state !== "current";
+  }
+  // krok 1: pole se neprepisuji, kdyz uzivatel pise
+  for (const [id, value] of [["wiz_relay", settings.relay], ["wiz_name", settings.name]])
+    if (document.activeElement !== $(id) && !$(id).dataset.dirty) $(id).value = value;
+  // krok 2
+  $("wiz_connect").disabled = !relay || status.started;
+  $("wiz_connect_reason").textContent = !relay ? t("reason.no_relay") : "";
+  // krok 3
+  const pending3 = pending !== "none";
+  $("wiz_choose").hidden = pending3 || lost;
+  $("wiz_warning").hidden = pending3 || lost;
+  $("wiz_continue").hidden = !pending3 || in_step4;
+  $("wiz_reset").hidden = !lost || pending3;
+  $("wiz_create").disabled = $("wiz_join").disabled = !!reason;
+  $("wiz_reason").textContent = reason && !pending3 && !lost ? t(reason) : "";
+  $("wiz_create").title = $("wiz_join").title = reason ? t(reason) : "";
+  // krok 4
+  const pairing = pending === "device_add_waiting_pairing";
+  $("wiz_code").hidden = !pairing;
+  $("wiz_code_matches").hidden = !pairing;
+  if (pairing)
+    $("wiz_code").replaceChildren(...(status.pairing_code_display || groups(status.pairing_code)).split(/\s+/).filter(Boolean)
+      .map((group) => element("span", { textContent: group })));
 }
 
 function test_line(test) {
@@ -1496,6 +1673,8 @@ function render_devices() {
   const can_connect = role() !== "server" && status.connected;
   const registered = status.registration === "registered";
   $("add_device_button").disabled = !registered;
+  $("add_device_reason").textContent = registered ? "" : t("reason.add_device");
+  $("add_device_button").title = registered ? "" : t("reason.add_device");
   const devices = [...S().devices].sort((a, b) => (b.this_device - a.this_device) || a.name.localeCompare(b.name, language));
   $("device_cards").replaceChildren(...devices.map((device) => {
     const info = device.device_info || {};
@@ -1548,10 +1727,12 @@ function render_devices() {
       });
     }
     if (registered) {
-      rename = element("button", { className: "btn", type: "button", textContent: t("card.rename"), disabled: !status.connected });
+      rename = element("button", { className: "btn", type: "button", textContent: t("card.rename"), disabled: !status.connected,
+                                   title: status.connected ? "" : t("reason.card_connect") });
       rename.addEventListener("click", () => open_rename(device));
       if (!me) {
-        revoke = element("button", { className: "btn danger", type: "button", textContent: t("card.revoke"), disabled: !status.connected });
+        revoke = element("button", { className: "btn danger", type: "button", textContent: t("card.revoke"), disabled: !status.connected,
+                                     title: status.connected ? "" : t("reason.card_connect") });
         revoke.addEventListener("click", () => ask(["card.revoke_title", { name: device.name }], "card.revoke_text", "card.revoke_ok",
           () => act("devices/revoke", { device_id: device.device_id })));
       }
@@ -1559,6 +1740,13 @@ function render_devices() {
     const actions = element("div", { className: "actions" }, [check, exec, ...later, slot(), rename, revoke]);
     const result = test_line(S().tests[device.device_id]);
     const notes = result ? [result] : [];
+    const blocked = !me && device.device_class === "computer" && !(reachable && can_connect)
+      ? (!status.connected ? "reason.card_connect" : (role() === "server" ? "reason.card_server"
+         : (!online ? "reason.card_offline" : (info.role === "client" ? "reason.card_no_accept" : "")))) : "";
+    if (blocked) {
+      notes.push(element("div", { className: "test", textContent: t(blocked) }));
+      for (const button of [check, exec]) if (button.disabled) button.title = t(blocked);
+    }
     if (!me && device.device_class === "computer" && !S().access.available)
       notes.push(element("div", { className: "test", textContent: t("card.no_ssh_note") }));
     return element("article", { className: "card" }, [top, list, traffic_chart(device), actions, element("div", {}, notes)]);
@@ -1689,7 +1877,11 @@ function render_service() {
   const unregistered = status.registration === "unregistered";
   $("register_button").hidden = !unregistered;
   $("join_button").hidden = !unregistered;
-  $("register_button").disabled = $("join_button").disabled = !status.connected || status.pending !== "none";
+  const blocker = account_blocker();
+  $("register_button").disabled = $("join_button").disabled = !!blocker;
+  $("register_button").title = $("join_button").title = blocker ? t(blocker) : "";
+  $("account_reason").textContent = unregistered && blocker ? t(blocker) : "";
+  $("account_reason").hidden = !$("account_reason").textContent;
   $("reset_button").hidden = unregistered;
   $("forget_key_button").hidden = !(unregistered && status.service_pin);
   const log = $("service_log");
@@ -1752,9 +1944,11 @@ function render_account() {
     case "register_email":
       title = t("account.register_title");
       content = [element("p", { textContent: t("account.register_text") }),
+                 element("p", { className: "warning", id: "account_warning", textContent: t("account.recreate_warning") }),
                  element("label", { htmlFor: "account_email", textContent: t("account.email") }),
                  element("input", { type: "email", id: "account_email", className: "field", autocomplete: "email", required: true, maxLength: 254 })];
-      actions = [account_button("common.cancel", "", hide), account_button("account.send_email", "primary", null, true)];
+      actions = [account_button("common.cancel", "", hide), account_button("account.use_existing", "", () => open_account("add")),
+                 account_button("account.send_email", "primary", null, true)];
       break;
     case "add_email":
       title = t("account.add_title");
@@ -2017,8 +2211,9 @@ function render() {
   gate_key = "";
   $("gate").hidden = true;
   $("app").hidden = false;
-  render_header(); render_banner(); render_onboarding(); render_devices(); render_sessions(); render_incoming(); render_service();
+  render_header(); render_banner(); render_onboarding(); render_wizard(); render_devices(); render_sessions(); render_incoming(); render_service();
   render_access();
+  if (!view_chosen) { view_chosen = true; current_view = setup_complete() ? "devices" : "service"; }
   render_nav(); show(current_view);
   if ($("account_dialog").open) render_account();
   else if (S().status.pending !== "none" && account_phase_shown === "") open_account(account_mode);
@@ -2455,9 +2650,23 @@ function wire() {
   $("banner_close").addEventListener("click", () => { if (local_error) { local_error = null; render(); } else act("outcome/dismiss"); });
   $("add_device_button").addEventListener("click", () => $("add_info_dialog").showModal());
   $("add_info_close").addEventListener("click", () => $("add_info_dialog").close());
-  $("onboarding_register").addEventListener("click", () => open_account("register"));
-  $("onboarding_add").addEventListener("click", () => open_account("add"));
   $("onboarding_service").addEventListener("click", () => S().status.pending !== "none" ? open_account(account_mode) : show("service"));
+  $("onboarding_reset").addEventListener("click", fix_lost_account);
+  $("wiz_create").addEventListener("click", () => open_account("register"));
+  $("wiz_join").addEventListener("click", () => open_account("add"));
+  $("wiz_continue").addEventListener("click", () => open_account(account_mode));
+  $("wiz_open_dialog").addEventListener("click", () => open_account(account_mode));
+  $("wiz_code_matches").addEventListener("click", () => act("device-add/confirm-pairing"));
+  $("wiz_reset").addEventListener("click", fix_lost_account);
+  $("wiz_connect").addEventListener("click", () => act("connect"));
+  $("setup_done_devices").addEventListener("click", () => show("devices"));
+  for (const id of ["wiz_relay", "wiz_name"]) $(id).addEventListener("input", () => { $(id).dataset.dirty = "1"; });
+  $("wiz_save").addEventListener("click", async () => {
+    if (await act("settings", { values: { relay: $("wiz_relay").value, name: $("wiz_name").value } })) {
+      delete $("wiz_relay").dataset.dirty; delete $("wiz_name").dataset.dirty;
+      render();
+    }
+  });
   $("register_button").addEventListener("click", () => open_account("register"));
   $("join_button").addEventListener("click", () => open_account("add"));
   $("account_form").addEventListener("submit", submit_account);

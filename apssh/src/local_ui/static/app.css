@@ -147,3 +147,24 @@ dialog .btns .spacer{flex:1}
 .map canvas.over{cursor:pointer}
 .map-tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:8px;padding:6px 9px;white-space:nowrap}
 .map-tip[hidden]{display:none}
+/* Pruvodce prvnim pripojenim (cast Pripojeni). */
+.wizard{margin-bottom:14px;max-width:720px;background:var(--surface);border:1px solid var(--rule);border-radius:12px;padding:14px}
+.steps{list-style:none;margin:10px 0;padding:0;display:grid;gap:8px}
+.step{border:1px solid var(--rule);border-radius:10px;padding:8px 12px}
+.step.current{border-color:var(--accent);background:var(--soft)}
+.step.done .mark{background:var(--ok);color:var(--accent-ink)}
+.step-head{display:flex;align-items:center;gap:8px}
+.step-head .tag{margin-left:auto}
+.mark{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:var(--rule);font-size:12px;font-weight:600;flex:none}
+.step.current .mark{background:var(--accent);color:var(--accent-ink)}
+.step-text{margin:4px 0 0 30px}
+.step-body{margin:8px 0 2px 30px;display:grid;gap:6px}
+.step-body .actions{margin:4px 0 0}
+.step-body label{color:var(--mute)}
+.step-body p{margin:0}
+.warn{color:var(--warn)}
+.warning{color:var(--warn) !important;font-size:13px}
+.done-line{display:flex;gap:12px;align-items:center;margin:0 0 14px;max-width:720px}
+.done-line .spacer{flex:1}
+#add_device_reason{flex-basis:100%}
+.form .hint.warn{margin-top:0}
