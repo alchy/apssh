@@ -108,6 +108,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -377,6 +378,24 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
     {"\nDisconnected.\n", "\nOdpojeno.\n"},
     {"Password for the HTTP proxy: ", "Heslo k HTTP proxy: "},
     {"Path of the data: %s.\n", "Cesta dat: %s.\n"},
+    {"Why not direct: %s (%s).\n", "Proč ne přímo: %s (%s).\n"},
+    {"the direct path is switched off in the settings", "přímá cesta je v nastavení vypnutá"},
+    {"an earlier direct attempt to this computer failed a short time ago and is not repeated yet",
+     "předchozí pokus o přímou cestu k tomuto počítači před chvílí selhal a zatím se neopakuje"},
+    {"another direct attempt to this computer is running", "k tomuto počítači právě běží jiný pokus o přímou cestu"},
+    {"the other computer refused or did not answer the helper request for the direct path",
+     "druhý počítač odmítl pomocný požadavek na přímou cestu, nebo na něj neodpověděl"},
+    {"the helper session for the direct path did not open in time", "pomocná relace pro přímou cestu se včas neotevřela"},
+    {"the other computer did not answer the offer of the direct path in time (older version?)",
+     "druhý počítač včas neodpověděl na nabídku přímé cesty (starší verze?)"},
+    {"the other computer offered no network address for the direct path", "druhý počítač nenabídl pro přímou cestu žádnou adresu"},
+    {"no packet got through on the direct path (firewall, NAT or isolated Wi-Fi?)",
+     "po přímé cestě neprošel žádný paket (firewall, NAT nebo izolovaná Wi-Fi?)"},
+    {"the direct path could not be started on this computer", "přímou cestu se na tomto počítači nepodařilo rozjet"},
+    {"the direct attempt was cancelled", "pokus o přímou cestu byl zrušen"},
+    {"the other computer did not offer a direct path, or it was not found in time",
+     "druhý počítač přímou cestu nenabídl, nebo se nenašla včas"},
+    {"the first data arrived over the relay", "první data přišla přes relay"},
     {"The connection goes through the proxy %s.\n", "Spojení jde přes proxy %s.\n"},
     {"error: the relay is not set (apssh --relay <name> ...) - give a host: apssh route <host>\n",
      "chyba: relay není nastaven (apssh --relay <jméno> ...) - zadej počítač: apssh route <počítač>\n"},
@@ -1167,6 +1186,28 @@ std::vector<uint8_t> patternBytes(size_t size) {
     return data;
 }
 
+// Proc relace nejde primo (jen pri relay a znamem duvodu); text duvodu podle kodu z knihovny, pak podrobnost.
+void printPathReason(const ap::device::Session& session) {
+    const std::string reason = session.pathReason();
+    if (reason.empty() || reason == "not_eligible" || session.path().rfind("direct", 0) == 0) return;
+    static const std::map<std::string, const char*> texts = {
+        {"off", "the direct path is switched off in the settings"},
+        {"recent_failure", "an earlier direct attempt to this computer failed a short time ago and is not repeated yet"},
+        {"busy", "another direct attempt to this computer is running"},
+        {"helper_refused", "the other computer refused or did not answer the helper request for the direct path"},
+        {"helper_not_opened", "the helper session for the direct path did not open in time"},
+        {"no_answer", "the other computer did not answer the offer of the direct path in time (older version?)"},
+        {"no_address", "the other computer offered no network address for the direct path"},
+        {"no_path", "no packet got through on the direct path (firewall, NAT or isolated Wi-Fi?)"},
+        {"internal", "the direct path could not be started on this computer"},
+        {"cancelled", "the direct attempt was cancelled"},
+        {"not_offered", "the other computer did not offer a direct path, or it was not found in time"},
+        {"relay_first", "the first data arrived over the relay"},
+    };
+    const auto found = texts.find(reason);
+    std::printf(T("Why not direct: %s (%s).\n"), found != texts.end() ? T(found->second) : reason.c_str(), session.pathDetail().c_str());
+}
+
 int Program::connectTo() {
     const int modes = (arguments.echo ? 1 : 0) + (arguments.send_file.empty() ? 0 : 1) + (arguments.size > 0 ? 1 : 0);
     if (arguments.positional.size() != 1 || modes != 1) return usage(T("connect <device> --size N | --send <file> | --echo"));
@@ -1197,6 +1238,7 @@ int Program::connectTo() {
     const double setup_s = std::chrono::duration<double>(Clock::now() - started).count();
     std::printf(T("The session with '%s' is open (peer verified, %.2f s).\n"), target->name.c_str(), setup_s);
     std::printf(T("Path of the data: %s.\n"), session.path().c_str());
+    printPathReason(session);
 
     if (arguments.echo) {
         for (;;) {
@@ -1266,6 +1308,7 @@ void echoSession(std::unique_ptr<ap::device::Session> session, std::atomic<int>&
         return;
     }
     std::printf(T("Path of the data: %s.\n"), session->path().c_str());
+    printPathReason(*session);
     uint64_t total = 0;
     for (;;) {
         const ap::device::Session::Received received = session->receive(1000);

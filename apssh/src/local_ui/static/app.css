@@ -131,6 +131,7 @@ dialog .error{color:var(--bad);font-size:13px}
 @media (max-width:760px){.form .wide{grid-column:1}}
 .form .actions{margin:0;align-items:center}
 .muted{color:var(--mute)}
+.why{font-size:12px;max-width:34em;white-space:normal}
 .check{display:flex;gap:8px;align-items:center;color:var(--ink) !important}
 .check input{accent-color:var(--accent)}
 .form .hint.warn{color:var(--warn)}

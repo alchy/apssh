@@ -336,6 +336,19 @@ const TEXTS = {
     "settings.path_hint": "Automatic: data goes directly between the devices when their networks allow it (UDP), otherwise through the relay. Encrypted end to end both ways.",
     "path.direct": "direct",
     "path.relay": "relay",
+    "path.why": "Not direct: {why}",
+    "path.why.off": "the direct path is switched off in the settings",
+    "path.why.recent_failure": "an earlier direct attempt to this computer failed a short time ago and is not repeated yet",
+    "path.why.busy": "another direct attempt to this computer is running",
+    "path.why.helper_refused": "the other computer refused or did not answer the helper request for the direct path",
+    "path.why.helper_not_opened": "the helper session for the direct path did not open in time",
+    "path.why.no_answer": "the other computer did not answer the offer of the direct path in time (older version?)",
+    "path.why.no_address": "the other computer offered no network address for the direct path",
+    "path.why.no_path": "no packet got through on the direct path (firewall, NAT or isolated Wi-Fi?)",
+    "path.why.internal": "the direct path could not be started on this computer",
+    "path.why.cancelled": "the direct attempt was cancelled",
+    "path.why.not_offered": "the other computer did not offer a direct path, or it was not found in time",
+    "path.why.relay_first": "the first data arrived over the relay",
     "settings.dir": "Settings folder",
     "settings.version_label": "Version",
     "settings.version": "apssh library {library} · service {service}",
@@ -823,6 +836,19 @@ const TEXTS = {
     "settings.path_hint": "Automaticky: data jdou mezi zařízeními napřímo, když to jejich sítě dovolí (UDP), jinak přes relay. V obou případech šifrovaná od konce ke konci.",
     "path.direct": "napřímo",
     "path.relay": "relay",
+    "path.why": "Ne přímo: {why}",
+    "path.why.off": "přímá cesta je v nastavení vypnutá",
+    "path.why.recent_failure": "předchozí pokus o přímou cestu k tomuto počítači před chvílí selhal a zatím se neopakuje",
+    "path.why.busy": "k tomuto počítači právě běží jiný pokus o přímou cestu",
+    "path.why.helper_refused": "druhý počítač odmítl pomocný požadavek na přímou cestu, nebo na něj neodpověděl",
+    "path.why.helper_not_opened": "pomocná relace pro přímou cestu se včas neotevřela",
+    "path.why.no_answer": "druhý počítač včas neodpověděl na nabídku přímé cesty (starší verze?)",
+    "path.why.no_address": "druhý počítač nenabídl pro přímou cestu žádnou adresu",
+    "path.why.no_path": "po přímé cestě neprošel žádný paket (firewall, NAT nebo izolovaná Wi-Fi?)",
+    "path.why.internal": "přímou cestu se na tomto počítači nepodařilo rozjet",
+    "path.why.cancelled": "pokus o přímou cestu byl zrušen",
+    "path.why.not_offered": "druhý počítač přímou cestu nenabídl, nebo se nenašla včas",
+    "path.why.relay_first": "první data přišla přes relay",
     "settings.dir": "Složka nastavení",
     "settings.version_label": "Verze",
     "settings.version": "knihovna apssh {library} · služba {service}",
@@ -1382,6 +1408,24 @@ const role = () => S().status.settings.role;
 // "relay" nebo "direct <adresa>:<port>"
 const path_class = (path) => (path || "").startsWith("direct") ? "path-direct" : "path-relay";
 const path_text = (path) => (path || "").startsWith("direct") ? (t("path.direct") + path.slice(6)) : t("path.relay");
+// Proc data nejdou primo (jen u relay a znameho duvodu); "" = nic k ukazani. Podrobnost z knihovny je anglicky.
+function path_why(item) {
+  const reason = item && item.path_reason;
+  if ((item && item.path || "").startsWith("direct") || !reason || reason === "not_eligible") return "";
+  const known = has_text("path.why." + reason);
+  const why = known ? t("path.why." + reason) : (item.path_detail || reason);
+  return t("path.why", { why }) + (known && item.path_detail ? " (" + item.path_detail + ")" : "");
+}
+// Bunka s cestou: text cesty a pod nim male vysvetleni, proc to neni primo.
+function path_cell(item, prefix = "", properties = {}) {
+  const why = path_why(item);
+  const cell = element("td", { ...properties, textContent: prefix + path_text(item.path) });
+  if (why) {
+    cell.append(element("div", { className: "muted why", textContent: why }));
+    cell.title = why;
+  }
+  return cell;
+}
 
 function time_text(ms) {
   if (!ms) return "";
@@ -1606,7 +1650,8 @@ function test_line(test) {
     if (test.bytes) text += t("test.transfer", { bytes: bytes_text(test.bytes), seconds: number(test.seconds, 2) }) +
       (test.mib_s ? t("test.speed", { speed: number(test.mib_s, 2) }) : "");
     if (test.path) text += " · " + path_text(test.path);
-    return element("div", { className: "test ok", textContent: text });
+    const why = path_why(test);
+    return element("div", { className: "test ok", textContent: text + (why ? " · " + why : "") });
   }
   if (test.phase === "failed")
     return element("div", { className: "test bad", textContent: t("test.failed", { reason: test_error_text(test) }), role: "status" });
@@ -1764,7 +1809,7 @@ function render_sessions() {
   $("sessions_table").hidden = sessions.length === 0;
   $("session_rows").replaceChildren(...sessions.map((session) => session_row(session, [
     element("td", { textContent: session.peer_name }), element("td", { textContent: app_label(session.application) }),
-    element("td", { textContent: t("sessions.outgoing") + " · " + path_text(session.path) }),
+    path_cell(session, t("sessions.outgoing") + " · "),
     element("td", { className: "num", textContent: bytes_text(session.bytes_sent) + " / " + bytes_text(session.bytes_received) }),
     element("td", { className: "num", textContent: time_text(session.opened_at_ms) })])));
 }
@@ -1818,7 +1863,7 @@ function render_incoming() {
   const connected = incoming_sessions().map((session) => session_row(session, [
     element("td", { textContent: session.peer_name }), element("td", { textContent: app_label(session.application) }),
     element("td", { className: "num", textContent: time_text(session.opened_at_ms) }),
-    element("td", { className: path_class(session.path), textContent: path_text(session.path) })]));
+    path_cell(session, "", { className: path_class(session.path) })]));
   $("connected_rows").replaceChildren(...(connected.length ? connected
     : [element("tr", {}, element("td", { colSpan: 5, textContent: t("incoming.nobody") }))]));
   render_grants();
