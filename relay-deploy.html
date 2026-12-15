@@ -296,11 +296,11 @@ fi</pre>
 
 <h3>1.10 Pošta: Postfix na localhostu a důvěra poštovního serveru</h3>
 <p>Relay posílá odkazy k registraci. Nemá vlastní přihlášení k SMTP: odesílá přes Postfix na <code>127.0.0.1:25</code>, ten vše bez doručování lokálně předá poštovnímu serveru domény. Z internetu je Postfix nedostupný (poslouchá jen na loopbacku) a poštovní server zůstává pro ostatní zavřený – žádný open relay.</p>
-<pre># postconf -e 'inet_interfaces = loopback-only' 'inet_protocols = ipv4' 'mynetworks = 127.0.0.0/8' \
+<pre># cp -a /etc/postfix/main.cf /etc/postfix/main.cf.bak-$(date +%Y%m%d)
+# postconf -e 'inet_interfaces = loopback-only' 'inet_protocols = ipv4' 'mynetworks = 127.0.0.0/8' \
     'relayhost = example.org' 'smtp_tls_security_level = encrypt' \
     'smtp_tls_CAfile = /etc/pki/tls/certs/ca-bundle.crt' 'smtp_tls_CApath = /etc/pki/tls/certs' \
     'smtpd_relay_restrictions = permit_mynetworks, reject' 'canonical_maps = regexp:/etc/postfix/canonical.regexp'
-# cp -a /etc/postfix/main.cf /etc/postfix/main.cf.bak-$(date +%Y%m%d)     # před postconf -e
 # cat /etc/postfix/canonical.regexp           # adresy @relay.example.org nemají schránku: přepsat na hlavní doménu
 /^(.+)@relay\.example\.org$/  ${1}@example.org
 # postfix check &amp;&amp; systemctl enable --now postfix &amp;&amp; postconf -n | grep -E 'relayhost|inet_|mynetworks|canonical'</pre>
