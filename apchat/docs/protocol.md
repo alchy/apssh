@@ -239,7 +239,9 @@ objektů. Příklad: `{"type":"bye","reason":"idle"}` ↔ rámec `0016a264747970
   zjištění, zda soubor existuje) a novější `format_version` jsou fatální: složka zůstane a chat je
   nedostupný.
 - **Smazání konverzace** (`deleteConversation`, `apssh chat-delete`): stav přestane konverzaci znát
-  (atomický zápis), pak se smaže její složka; uvolní se kvóty. Konverzace s aktuálním protějškem nebo
+  (atomický zápis), pak se smaže její složka; uvolní se kvóty. Hned potom se vylosuje nový vlastní proud
+  (bez meze jednou za hodinu): vlastní zprávy z dosavadního proudu se tak vrátí jako obyčejná historie
+  už v první relaci, i když je protějšek pošle se `sync` v jedné dávce (kap. 4). Konverzace s aktuálním protějškem nebo
   Poznámky se hned založí znovu prázdné a zprávy autorů z aktuálního seznamu se při příští `sync` vrátí
   z ostatních zařízení; zprávy odvolaných zařízení už ne.
 - **Obnova proudu:** nové úložiště vylosuje nový proud. Když protějšek ukáže, že od mého aktuálního proudu

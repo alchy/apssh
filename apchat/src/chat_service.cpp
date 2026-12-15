@@ -1051,6 +1051,10 @@ Status ChatService::deleteConversation(const ConversationId& id) {
     }
     Status deleted = s.store->deleteConversation(id);
     if (!deleted.ok()) return deleted;
+    // Vlastni zpravy aktualniho proudu se od protejsku vrati jen do jineho nez aktualniho proudu (kap. 4):
+    // vymenit ho hned, jinak je protejsek posle spolu se sync v jedne davce, odmitnou se a vrati se az
+    // dalsi relace. Vymena na prani uzivatele nepodleha meze jednou za hodinu (ta je proti protejsku).
+    if (Status rotated = s.store->rotateOwnStream(); !rotated.ok()) s.storeFailed("state", "io", false, rotated.message);
     for (auto& [device_id, peer] : s.runtime) peer.synced = false;
     s.ensureConversations();
     s.push(ConversationChanged{id});

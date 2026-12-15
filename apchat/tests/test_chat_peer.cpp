@@ -292,6 +292,44 @@ TEST_CASE("chat peer notices a restored old copy of its own stream") {
     CHECK(a.store->have(meta.conversation_id, kA, stream) == 5);
 }
 
+// Smazana konverzace: vlastni zpravy aktualniho proudu se od protejsku vrati jen do jineho nez aktualniho
+// proudu. Protejsek posle sync i zpravy casto v jedne davce (pod zatezi skoro vzdy); bez vymeny proudu
+// pred relaci je pak odmitne a vrati je az dalsi relace (po necinnosti 120 s). Proto deleteConversation
+// proud vymeni hned.
+TEST_CASE("chat peer gets own messages of a deleted conversation back in one batch only after the stream is rotated") {
+    const chat::ConversationMeta meta = pairMeta(kA, kB);
+    const chat::ConversationId   cid = meta.conversation_id;
+    for (const bool rotate : {false, true}) {
+        CAPTURE(rotate);
+        Side a, b;
+        a.id = kA;
+        b.id = kB;
+        const chat::StreamId own = a.store->ownStream();
+        addMessages(*a.store, meta, kA, own, 1, 1);
+        addMessages(*b.store, meta, kA, own, 1, 1);
+        addMessages(*b.store, meta, kB, b.store->ownStream(), 1, 1);
+        REQUIRE(a.store->deleteConversation(cid).ok());
+        if (rotate) REQUIRE(a.store->rotateOwnStream().ok());
+        a.connect(kB, {meta}, {kA, kB});
+        b.connect(kA, {meta}, {kA, kB});
+        // Hello se krizi; B posle hello a sync, A (zpozdene vlakno) je jeste necte.
+        const std::vector<uint8_t> hello_a = a.peer->takeOutput(1u << 20, {});
+        const std::vector<uint8_t> hello_b = b.peer->takeOutput(1u << 20, {});
+        feed(b, hello_a);
+        const std::vector<uint8_t> sync_b = b.peer->takeOutput(1u << 20, {});
+        // A precte jen hello od B a posle svou sync; B pak posle zpravy.
+        feed(a, hello_b);
+        feed(b, a.peer->takeOutput(1u << 20, {}));
+        const std::vector<uint8_t> messages_b = b.peer->takeOutput(1u << 20, {});
+        REQUIRE(framesOfType<chat::SyncFrame>(sync_b).size() == 1);
+        REQUIRE(framesOfType<chat::MessageFrame>(messages_b).size() == 2);
+        feed(a, join({sync_b, messages_b}));   // sync i obe zpravy v jedne davce
+        CHECK(a.store->have(cid, kB, b.store->ownStream()) == 1);
+        CHECK(a.store->have(cid, kA, own) == (rotate ? 1u : 0u));
+        CHECK(a.all<chat::PeerBehind>().empty() == rotate);
+    }
+}
+
 TEST_CASE("chat peer does not let the other side write into its current stream") {
     const chat::ConversationMeta meta = pairMeta(kA, kB);
     Side a;
