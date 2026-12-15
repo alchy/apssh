@@ -384,3 +384,8 @@ Rozhodnuto 2026-12-15, bez otevřených otázek:
 3. **Strop hran na účet: 512**, nastavitelný správcem relay (kap. 4).
 4. **Odebrání ani blokace se druhé straně neoznamují** (kap. 10); blokace není odlišitelná od odebrání.
 5. **B také pojmenuje A**: pole `alias` je u obou stran, jméno protějšku je jen návrh (kap. 3.2).
+6. **Počet zařízení: limit jedno zařízení na účet v realmu `apchat`** (relay: `realm.apchat.max_devices = 1`,
+   nová funkce první etapy; realm `apssh` zůstává bez limitu). Formát, pole `origin_device_id` a
+   synchronizace Poznámek mezi vlastními zařízeními se **nemění**, takže limit jde později zvednout
+   bez změny protokolu. Kontakty se staví jen pro jedno zařízení na stranu: seznamy zařízení kontaktu
+   (kap. 6) a synchronizace `contact_state` mezi zařízeními (kap. 9) jsou „až při více zařízeních“.
