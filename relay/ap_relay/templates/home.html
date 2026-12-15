@@ -57,7 +57,7 @@ footer { text-align: center; margin: 1.5rem 0 2rem; }
 {% set lin = linux.file if linux else "apssh-<" ~ t("home.version_word") ~ ">-linux-x86_64.tar.gz" %}
 {% set lin_dir = linux.folder if linux else "apssh-<" ~ t("home.version_word") ~ ">-linux-x86_64" %}
 <div class="card">
-  <p class="eyebrow">apssh relay · {{ host }} · {% if lang == "cs" %}<a href="/">English</a>{% else %}<a href="/?lang=cs">Česky</a>{% endif %}</p>
+  <p class="eyebrow">ap relay · {{ host }} · {% if lang == "cs" %}<a href="/">English</a>{% else %}<a href="/?lang=cs">Česky</a>{% endif %}</p>
   <h1>{{ t("home.title") }}</h1>
   <p>{{ t("home.intro") }}</p>
   <p>{{ t("home.intro_apchat") }}</p>
@@ -80,9 +80,9 @@ footer { text-align: center; margin: 1.5rem 0 2rem; }
         <dt>SHA-256</dt><dd class="mono">{{ f.sha256_groups }}</dd>
         <dt>{{ t("home.field_build") }}</dt>
         <dd>{{ t("home.version_word") }} {{ f.version }}, {{ t("home.library_commit") }}
-          <a href="{{ library_url }}/tree/{{ f.commit }}/examples/apssh"><code>{{ f.commit_short }}</code></a>,
-          {% if f.apchat %}apchat {{ f.apchat_version }}, {{ t("home.apchat_commit") }}
-          <a href="{{ source_url }}/tree/{{ f.apchat_commit }}/apchat"><code>{{ f.apchat_commit_short }}</code></a>,{% endif %}
+          <a href="{{ library_url }}/tree/{{ f.commit }}"><code>{{ f.commit_short }}</code></a>,
+          {% if f.apchat %}apchat {{ f.apchat_version }}, {% endif %}{{ t("home.apps_commit") }}
+          <a href="{{ source_url }}/tree/{{ f.apps_commit }}"><code>{{ f.apps_commit_short }}</code></a>,
           {{ f.built_at }}</dd>
         <dt>{{ t("home.field_requires") }}</dt>
         <dd>{% if f.windows %}{{ t("home.requires_windows") }}{% else %}{{ t("home.requires_linux") }} {{ f.glibc }} {{ t("home.requires_linux_tail") }}{% endif %}</dd>
@@ -90,7 +90,7 @@ footer { text-align: center; margin: 1.5rem 0 2rem; }
     </div>
     {% endfor %}
     {% if not windows %}<p class="notice">{{ t("home.no_windows") }}</p>{% endif %}
-    <p class="muted">{{ t("home.license") }} <a href="{{ program_url }}"><code>{{ library_commit_short }}</code></a>{{ t("home.license_tail") }}</p>
+    <p class="muted">{{ t("home.license") }} <a href="{{ program_url }}"><code>{{ apps_commit_short }}</code></a>{{ t("home.license_tail") }}</p>
     <p class="label">{{ t("home.checksum_hint") }}</p>
     <div class="pair">
       <div><p class="label">PowerShell</p><pre>Get-FileHash .\{{ win }} -Algorithm SHA256</pre></div>
@@ -197,7 +197,8 @@ cd {{ lin_dir }}
   <h2>{{ t("home.sources") }}</h2>
   <ul>
     <li><a href="{{ source_url }}">{{ source_url }}</a> – {{ t("home.sources_apssh") }}</li>
-    <li><a href="{{ program_url }}">{{ t("home.sources_program") }}</a>{% if library_commit %} ({{ t("home.library_commit") }} <code>{{ library_commit_short }}</code>){% endif %}</li>
+    <li><a href="{{ program_url }}">{{ t("home.sources_program") }}</a>{% if apps_commit %} ({{ t("home.apps_commit") }} <code>{{ apps_commit_short }}</code>){% endif %}</li>
+    <li><a href="{{ library_url }}">{{ library_url }}</a> – {{ t("home.sources_library") }}{% if library_commit %} ({{ t("home.library_commit") }} <code>{{ library_commit_short }}</code>){% endif %}</li>
     <li><a href="{{ program_doc_url }}">{{ t("home.sources_doc") }}</a></li>
     <li><a href="{{ apchat_url }}">{{ t("home.sources_apchat") }}</a></li>
     <li><a href="{{ design_url }}">{{ t("home.sources_design") }}</a></li>

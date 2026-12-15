@@ -5,8 +5,8 @@
 #
 #     deploy/container-build-ap-relay.sh [tag]
 #
-# Programy apssh a apchat ke stazeni (jeden balik na system): Linux prelozi obraz sam (zdroje apchat
-# stahne z APCHAT_COMMIT, ne z pracovni kopie), sestaveni pro Windows vezme z relay/dist/
+# Programy apssh a apchat ke stazeni (jeden balik na system): Linux prelozi obraz sam (zdroje obou
+# stahne z APPS_COMMIT repozitare aplikaci, ne z pracovni kopie), sestaveni pro Windows vezme z relay/dist/
 # (deploy/build-windows-client.ps1, musi byt ze stejnych commitu - jinak stavba skonci).
 set -eu
 

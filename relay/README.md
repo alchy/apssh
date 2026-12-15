@@ -1,6 +1,6 @@
 # ap-relay
 
-Nedůvěryhodný prostředník apssh: drží řídicí spojení zařízení, vede registraci
+Nedůvěryhodný prostředník protokolu ap (dříve apssh): drží řídicí spojení zařízení, vede registraci
 (R1, R3) a přidání zařízení (R2), páruje datové nohy a přelévá jejich bajty.
 Relay **nic nepodepisuje, o adrese zařízení nerozhoduje a obsah nevidí** (zákon 2).
 Veškerá logika protokolu je v jádru knihovny ithaca-lib (`ithaca.ap.server.ControlServer`,
@@ -27,7 +27,7 @@ start hláškou „jádro protokolu není k dispozici“.
 
 | Soubor | Co dělá |
 |---|---|
-| `ap_relay/core.py` | Jediné místo, které importuje `apssh`: načtení jádra (`create_relay_core`), `result`, kodér událostí, `describe_device_list`; bez balíčku jasná chyba. |
+| `ap_relay/core.py` | Jediné místo, které importuje `ithaca.ap`: načtení jádra (`create_relay_core`), `result`, kodér událostí, `describe_device_list`; bez balíčku jasná chyba. |
 | `ap_relay/config.py` | Konfigurace `conf.d/*.json` (plochá, A2) a tajemství **jen** z proměnných prostředí. |
 | `ap_relay/keys.py` | Všechny klíče Redisu (popis v `docs/redis-keys.md`). |
 | `ap_relay/store.py` | Operace nad Redisem: realmy a sloty, účty, seznamy, záznamy registrace a párování, relace, přítomnost. |
@@ -47,7 +47,7 @@ start hláškou „jádro protokolu není k dispozici“.
 | `ap_relay/leg.py` | Datová noha: token, spárování do 30 s (do té doby drží nejvýš 4 KiB, víc = kód 1009), přelévání se zpětným tlakem, 4001/4002, bajty a důvod konce (`peer` / `network` / `protocol_error` / `pair_timeout`) v auditu `session_close`. |
 | `ap_relay/expiry.py` | Vypršení registrací a párování (sweeper) – oznámí zařízení i počítačům, které žádost dostaly. |
 | `ap_relay/broadcast.py` | `device_list_update` a `devices_status` zařízením účtu. |
-| `ap_relay/home_page.py`, `downloads.py` | Úvodní stránka `/` (stažení programu `apssh`, návod s příkazy pro tento relay, upozornění k důvěře, TODO) a `GET /download/<soubor>` jen ze souborů manifestu; `downloads.py` čte a ověřuje manifest a při stavbě obrazu balí program (sám spustitelný skript). |
+| `ap_relay/home_page.py`, `downloads.py` | Úvodní stránka `/` (stažení programů `apssh` a `apchat`, návod s příkazy pro tento relay, upozornění k důvěře, TODO) a `GET /download/<soubor>` jen ze souborů manifestu; `downloads.py` čte a ověřuje manifest a při stavbě obrazu balí programy (sám spustitelný skript). |
 | `ap_relay/public_api.py` | `GET /ap/v1/compat`, `/ap/v1/realms`, `/healthz`; strážce `X-Ap-Proxy`. |
 | `ap_relay/admin_accounts.py`, `admin_console.py` | Správce `relay-admin` (dva po sobě jdoucí kódy) a konzole: audit, provozní log, sloty a zámek. |
 | `ap_relay/pages.py`, `templates/`, `translations/` | Stránky (Jinja2, autoescape), CS/EN. |
@@ -130,13 +130,13 @@ python -m ap_relay admin-create --conf /etc/ap-relay/conf.d     # jednou, ukáž
 
 Provoz v kontejnerech: `deploy/container-install-ap-relay.sh` (pak kroky,
 které vypíše). Na testovacím serveru běží relay i Redis pod jedním účtem
-`ap-relay`, Redis jen na unixovém soketu v `~/ipc/`, relay na
+`apssh-relay` (jméno účtu i jeho domov zatím zůstávají), Redis jen na unixovém soketu v `~/ipc/`, relay na
 `127.0.0.1:23101`, konzole na `127.0.0.1:23100` (jen SSH tunel).
 
 ## Provoz
 
 Zkušenosti z prvního nasazení na zkušební server (Rocky Linux 10, rootless podman 6, účet
-služby `ap-relay`, před relay nginx s TLS). Jméno serveru ani adresy sem nepatří –
+služby `apssh-relay`, před relay nginx s TLS). Jméno serveru ani adresy sem nepatří –
 v příkladech je `<relay>`.
 
 ### Obrazy
@@ -226,19 +226,24 @@ postup v `tools/live/README.md` (potřebuje funkční poštu relay).
 
 ## Programy ke stažení (stránka `/`)
 
-**Jeden balík na systém nese oba programy vedle sebe:** `apssh` (z knihovny `ithaca-lib`) a
-`apchat` (chat mezi zařízeními účtu, z repozitáře `apssh`, složka `apchat/`), jeden `README.txt`
-pro oba (česky a anglicky pro apchat: spuštění, přidání k účtu, druhý počítač, poznámka; kde má
-který program profil) a všechny licence. Stránka má jednu položku ke stažení na systém a krátký
-návod pro apchat. Manifest u souboru uvádí `programs`, `apchat_commit` a `apchat_version`.
+**Jeden balík na systém nese oba programy vedle sebe:** `apssh` (vzdálený přístup, složka `apssh/`)
+a `apchat` (chat mezi zařízeními účtu, složka `apchat/`), oba z repozitáře aplikací `apssh` nad
+knihovnou `ithaca-lib`; jeden `README.txt` pro oba (česky a anglicky pro apchat: spuštění, přidání
+k účtu, druhý počítač, poznámka; profily `.ithaca-config/apssh` a `.ithaca-config/apchat`) a všechny
+licence. Stránka má jednu položku ke stažení na systém a krátký návod pro apchat. Manifest
+(`manifest.json`) i JSON sestavení pro Windows uvádějí `programs`, `library_commit` (+ `version`
+= verze knihovny, kterou hlásí `apssh status`), `apps_commit` a `apchat_version`.
 
-**Připnutí zdrojů apchat:** `ARG APCHAT_COMMIT` v Containerfile = pushnutý commit repozitáře
-`apssh` (`APCHAT_REPOSITORY`). Stavba (obraz i skript pro Windows) ho stáhne z repozitáře – ne
-z pracovní kopie, takže kontext obrazu zůstává `relay/` a stavba nezávisí na necommitnutých
-souborech – a ověří, že jeho podmodul `deps/ithaca-lib` ukazuje právě na `ITHACA_LIB_COMMIT`
-(`git ls-tree`); knihovnu pak vezme ze staženého `ithaca-lib` na tom commitu. Commit
-s Containerfile nemůže obsahovat sám sebe, proto `APCHAT_COMMIT` ukazuje na dřívější commit
-(se stejnými zdroji apchat); při změně apchat: commit a push apchat, pak připnout jeho hash.
+**Připnutí zdrojů:** `ARG ITHACA_LIB_COMMIT` = pushnutý commit `ithaca-lib` (`ITHACA_LIB_REPOSITORY`),
+`ARG APPS_COMMIT` = pushnutý commit repozitáře aplikací `apssh` (`APPS_REPOSITORY`) se složkami
+`apssh/` a `apchat/`. Stavba (obraz i skript pro Windows) oba stáhne z repozitářů – ne z pracovní
+kopie, takže kontext obrazu zůstává `relay/` a stavba nezávisí na necommitnutých souborech – a ověří,
+že podmodul `deps/ithaca-lib` v `APPS_COMMIT` ukazuje právě na `ITHACA_LIB_COMMIT` (`git ls-tree`).
+Commit s Containerfile nemůže obsahovat sám sebe, proto `APPS_COMMIT` ukazuje na dřívější commit
+(se stejnými zdroji obou programů); při změně programů: commit a push, pak připnout jeho hash.
+Odkazy na zdroje (stránka, `README.txt`) vedou do repozitáře aplikací na `APPS_COMMIT`
+(`…/tree/<commit>/apssh`, `…/apchat`, dokumentace programu `apssh/docs/program.md`) a do
+`ithaca-lib` na `ITHACA_LIB_COMMIT`.
 
 Relay na adrese bez cesty ukáže stránku se stažením programů a základním návodem
 (`register`, `device-add` + `approve`, `listen` + `connect`, `listen --allow-exec` + `exec`) s příkazy pro tento relay
@@ -249,19 +254,20 @@ nenabízí. `GET /download/<soubor>` vydá jen soubor z manifestu (`Content-Disp
 cokoli jiného je 404. Limity: stránka 60/min, stažení 30/h na adresu (IPv6 po /64); katalog logu
 pro stránku ani stažení událost nemá (ani hodnotu `throttle_limit`), proto se nelogují.
 
-Program `apssh` se staví ze složky `apssh/` repozitáře apssh (commit `APCHAT_COMMIT`) **s SSH** (`APSSH_WITH_SSH=ON`: `exec`, `listen --allow-exec`)
+Program `apssh` se staví ze složky `apssh/` repozitáře aplikací (commit `APPS_COMMIT`) **s SSH** (`APSSH_WITH_SSH=ON`: `exec`, `listen --allow-exec`)
 a balík nese **jediný spustitelný soubor** – libssh (LGPL-2.1) je v programu zakompilovaná. Balík
 obsahuje `README.txt` (požadavky, návod včetně `exec` s upozorněním, poznámka o licenci a postup,
 jak si program sestavit s vlastní verzí libssh ze zdrojů na přesném commitu) a `licenses/`
-(libssh `COPYING`, `BSD`, `AUTHORS`; Mbed TLS `LICENSE`; nlohmann/json `LICENSE.MIT` – seznam
-KCP `LICENSE` – seznam `LICENSE_FILES` v `ap_relay/downloads.py` a stejný v
-`build-windows-client.ps1`; chybějící soubor = chyba stavby). `apchat` je bez SSH: libssh v něm
+(libssh `COPYING`, `BSD`, `AUTHORS` z `apssh/3rd-party/libssh` repozitáře aplikací; Mbed TLS
+`LICENSE`, nlohmann/json `LICENSE.MIT` a KCP `LICENSE` z `3rd-party/` knihovny – seznam
+`LICENSE_FILES` v `ap_relay/downloads.py` a stejný v `build-windows-client.ps1`; chybějící
+soubor = chyba stavby). `apchat` je bez SSH: libssh v něm
 není a na Linuxu potřebuje ze systému jen glibc (stavba to ověří a pustí `apchat status`
 s prázdným profilem); ve Windows je to samostatný `apchat.exe` (statický CRT, žádná `apchat.dll`
 vedle), dvojklik otevře okno.
 
 * **Linux x86_64** přeloží obraz sám ve stage 1 nad stejným commitem knihovny jako jádro, ale ve
-  **druhé složce sestavení** (`build-client/` z `apssh/` repozitáře apssh, SSH zapnuté,
+  **druhé složce sestavení** (`build-client/` z `apssh/` repozitáře aplikací, SSH zapnuté,
   `-static-libstdc++ -static-libgcc`). Jádro relay (`build/`, `libap.so` z ithaca-lib) SSH
   nemá: knihovna SSH ani PAM nezná (stavba ověří, že `libap.so` na PAM ani libssh nezávisí).
   Za cenu delší stavby (část knihovny se překládá dvakrát) zůstává obraz relay menší a bez PAM. Stavba ověří, že program
@@ -270,11 +276,11 @@ vedle), dvojklik otevře okno.
   a ověří, že `apssh exec` se nehlásí „sestaven bez SSH“. Stage 1 je `python:3.12-slim` (Debian),
   ne Rocky – verzi glibc proto stránka uvádí podle skutečně sestaveného programu.
 * **Windows x86_64** obraz přeložit neumí; převezme ho z `relay/dist/`, kam ho uloží
-  `deploy/build-windows-client.ps1` (zdroje stáhne z commitů `ITHACA_LIB_COMMIT` a `APCHAT_COMMIT`
+  `deploy/build-windows-client.ps1` (zdroje stáhne z commitů `ITHACA_LIB_COMMIT` a `APPS_COMMIT`
   v Containerfile do `%TEMP%`, MSVC se statickým CRT i pro libssh, `dumpbin` u obou programů ověří,
   že nepotřebují VCRUNTIME / MSVCP / UCRT ani žádnou DLL mimo systém, `apssh.exe status`
   a `apchat.exe status` s prázdným profilem a `exec` bez hlášky „sestaven bez SSH“).
-  **Soubor z jiného commitu knihovny nebo apchat stavba obrazu odmítne.** Bez něj stránka nabídne
+  **Soubor z jiného commitu knihovny nebo aplikací stavba obrazu odmítne.** Bez něj stránka nabídne
   jen Linux.
 
 **Důvěra:** relay je nedůvěryhodný (zákon 2) – může podvrhnout program i stránku zároveň.
@@ -285,8 +291,8 @@ který na serveru neleží (TODO níže, `docs/spec/design.md`, „Distribuce pr
 ### Vydání nové verze
 
 1. V `deploy/Containerfile.ap-relay` změnit `ARG ITHACA_LIB_COMMIT=` na nový commit
-   `ithaca-lib` (pushnutý; stejný jako podmodul `deps/ithaca-lib`) a `ARG APCHAT_COMMIT=` na
-   pushnutý commit repozitáře `apssh`, jehož podmodul ukazuje na ten commit knihovny; projít testy relay.
+   `ithaca-lib` (pushnutý; stejný jako podmodul `deps/ithaca-lib`) a `ARG APPS_COMMIT=` na
+   pushnutý commit repozitáře aplikací `apssh`, jehož podmodul ukazuje na ten commit knihovny; projít testy relay.
 2. Na Windows: `relay\deploy\build-windows-client.ps1` – uloží do `relay\dist\`
    `apssh-<verze>-<commit7>-windows-x86_64.zip` (apssh.exe + apchat.exe) a
    `apssh-windows-x86_64.json` (commity, SHA-256) a vypíše SHA-256.
@@ -303,7 +309,7 @@ který na serveru neleží (TODO níže, `docs/spec/design.md`, „Distribuce pr
 GitHub Actions v repu `apssh`, spuštění ručně nebo tagem: matice `windows-latest` (MSVC, statický
 CRT, `dumpbin`), `ubuntu` v kontejneru se starší glibc (např. `manylinux_2_28` → širší
 použitelnost) a `macos-latest` (arm64 + x86_64, `MACOSX_DEPLOYMENT_TARGET`). Každá úloha sestaví
-`apssh` z commitu v `ITHACA_LIB_COMMIT`, pustí `status` s prázdným profilem a uloží balík +
+`apssh` a `apchat` z commitů `APPS_COMMIT` a `ITHACA_LIB_COMMIT`, pustí `status` s prázdným profilem a uloží balík +
 JSON (commit, SHA-256) jako artefakt / koncept vydání. Obraz relay by si pak soubory stáhl
 z vydání a ověřil commit i SHA-256 (podpis z kroku TODO 1 – soukromý klíč v CI nesmí být,
 podepisuje vydavatel u sebe). Výhoda: soubor nevzniká na jednom stroji vývojáře; nevýhoda: GitHub
@@ -331,7 +337,7 @@ a runnery se stávají součástí řetězu důvěry.
 **Co je zajištěné:**
 
 * Knihovna (jádro protokolu i programy ke stažení) je připnutá **commitem** (`ITHACA_LIB_COMMIT`),
-  zdroje apchat commitem repozitáře apssh (`APCHAT_COMMIT`, jeho podmodul musí ukazovat na
+  zdroje obou programů commitem repozitáře aplikací (`APPS_COMMIT`, jeho podmodul musí ukazovat na
   `ITHACA_LIB_COMMIT`); stavba ověří, že stažené stromy mají právě ty commity.
 * Základní obrazy jsou připnuté **digestem** (`python:3.12-slim@sha256:…`, `redis:7.4-alpine@sha256:…`;
   tag vedle jen pro čitelnost).

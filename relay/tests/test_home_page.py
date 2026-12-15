@@ -1,7 +1,7 @@
 """Testy uvodni stranky `/`, stazeni programu a slozky stazeni (manifest, sestaveni pri stavbe obrazu).
 
 @component relay_tests
-@purpose Stranka s navodem a soubory (jeden balik apssh + apchat na system), manifest a jeho kontrola, stazeni, neznamy soubor a `..`, limit, bez souboru, odmitnuti sestaveni pro Windows z jineho commitu knihovny nebo apchat, README bez nevyplnenych mist.
+@purpose Stranka s navodem a soubory (jeden balik apssh + apchat na system), manifest a jeho kontrola, stazeni, neznamy soubor a `..`, limit, bez souboru, odmitnuti sestaveni pro Windows z jineho commitu knihovny nebo aplikaci, licence z obou repozitaru, README bez nevyplnenych mist a s odkazy do repozitare aplikaci.
 @depends relay
 """
 from __future__ import annotations
@@ -27,7 +27,7 @@ from ap_relay.context import Timing
 
 RELAY_ROOT = Path(__file__).resolve().parents[1]
 COMMIT = "f6004a6c8fa175b3c908e98aaab242f14bcd6d41"
-APCHAT_COMMIT = "820b7aa3a81b64ef3b635368e38cdd507e0d365d"
+APPS_COMMIT = "820b7aa3a81b64ef3b635368e38cdd507e0d365d"
 OTHER_COMMIT = "0" * 40
 HOST = "relay.example.org"
 PROGRAM = b"\x7fELF falesny program apssh"
@@ -35,50 +35,59 @@ CHAT_PROGRAM = b"\x7fELF falesny program apchat"
 WINDOWS_ZIP = b"PK\x03\x04 falesny zip"
 
 
+def _licenses(source: Path, origin: str) -> None:
+    for where, relative, _ in downloads.LICENSE_FILES:
+        if where == origin:
+            path = source / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(f"licence {origin} {relative}\n".encode())
+
+
 def _library_source(directory: Path) -> Path:
-    """Falesne zdroje knihovny: hlavicka verze a licencni texty cizich knihoven."""
+    """Falesne zdroje knihovny: hlavicka verze a licence Mbed TLS, nlohmann/json, KCP."""
     source = directory / "ithaca-lib"
     header = source / "include" / "ithaca" / "core" / "version.h"
     header.parent.mkdir(parents=True)
     header.write_text("#define ITHACA_LIB_VERSION_MAJOR 0\n#define ITHACA_LIB_VERSION_MINOR 1\n"
                       "#define ITHACA_LIB_VERSION_PATCH 0\n", encoding="utf-8")
-    for relative, _ in downloads.LICENSE_FILES:
-        path = source / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(f"licence {relative}\n".encode())
+    _licenses(source, "library")
     return source
 
 
-def _apchat(directory: Path) -> downloads.Apchat:
-    """Falesny program apchat a jeho zdroje (CMakeLists.txt s verzi)."""
-    source = directory / "apssh-repo" / "apchat"
-    source.mkdir(parents=True)
-    (source / "CMakeLists.txt").write_text("project(apchat VERSION 0.2.0 LANGUAGES C CXX)\n", encoding="utf-8")
-    program = directory / "apchat"
-    program.write_bytes(CHAT_PROGRAM)
-    return downloads.Apchat(program, source, APCHAT_COMMIT)
+def _apps(directory: Path) -> downloads.Apps:
+    """Falesny repozitar aplikaci (apchat/CMakeLists.txt s verzi, licence libssh v apssh/3rd-party)
+    a falesne prelozene programy apssh a apchat."""
+    source = directory / "apps"
+    (source / "apchat").mkdir(parents=True)
+    (source / "apchat" / "CMakeLists.txt").write_text("project(apchat VERSION 0.2.0 LANGUAGES C CXX)\n",
+                                                      encoding="utf-8")
+    _licenses(source, "apps")
+    program = directory / "apssh"
+    program.write_bytes(PROGRAM)
+    chat = directory / "apchat"
+    chat.write_bytes(CHAT_PROGRAM)
+    return downloads.Apps(source, APPS_COMMIT, program, chat)
 
 
 def _windows_dist(directory: Path, commit: str = COMMIT, data: bytes = WINDOWS_ZIP,
-                  apchat_commit: str = APCHAT_COMMIT) -> Path:
+                  apps_commit: str = APPS_COMMIT) -> Path:
     dist = directory / "dist"
     dist.mkdir()
     name = f"apssh-0.1.0-{commit[:7]}-windows-x86_64.zip"
     (dist / name).write_bytes(data)
     (dist / downloads.WINDOWS_INFO).write_text(json.dumps({
         "file": name, "system": "windows-x86_64", "library_commit": commit, "version": "0.1.0",
-        "programs": ["apssh", "apchat"], "apchat_commit": apchat_commit, "apchat_version": "0.2.0",
+        "programs": ["apssh", "apchat"], "apps_commit": apps_commit, "apchat_version": "0.2.0",
         "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "built_at": "2026-12-13T10:00:00Z",
     }), encoding="utf-8-sig")       # PowerShell pise i s BOM
     return dist
 
 
-def _package(tmp_path: Path, dist: Path | None, source: Path | None = None) -> tuple[Path, dict]:
-    program = tmp_path / "apssh"
-    program.write_bytes(PROGRAM)
+def _package(tmp_path: Path, dist: Path | None, source: Path | None = None,
+             apps: downloads.Apps | None = None) -> tuple[Path, dict]:
     out = tmp_path / "download"
-    manifest = downloads.package(out, program, RELAY_ROOT / "deploy" / "client-readme.txt",
-                                 source or _library_source(tmp_path), COMMIT, "2.34", dist, _apchat(tmp_path),
+    manifest = downloads.package(out, RELAY_ROOT / "deploy" / "client-readme.txt",
+                                 source or _library_source(tmp_path), COMMIT, "2.34", dist, apps or _apps(tmp_path),
                                  arch="x86_64", now=START)
     return out, manifest
 
@@ -112,43 +121,47 @@ def test_package_builds_linux_archive_and_takes_windows(tmp_path):
     out, manifest = _package(tmp_path, _windows_dist(tmp_path))
     assert manifest["library_commit"] == COMMIT and manifest["version"] == "0.1.0"
     assert manifest["built_at"] == "2026-12-13T00:00:00Z"
-    assert (manifest["apchat_commit"], manifest["apchat_version"]) == (APCHAT_COMMIT, "0.2.0")
+    assert (manifest["apps_commit"], manifest["apchat_version"]) == (APPS_COMMIT, "0.2.0")
     windows, linux = manifest["files"]           # jeden balik na system
     assert windows["file"] == "apssh-0.1.0-f6004a6-windows-x86_64.zip"
-    assert (windows["programs"], windows["apchat_commit"]) == (["apssh", "apchat"], APCHAT_COMMIT)
+    assert (windows["programs"], windows["apps_commit"]) == (["apssh", "apchat"], APPS_COMMIT)
     assert (out / windows["file"]).read_bytes() == WINDOWS_ZIP
     assert linux == {"file": "apssh-0.1.0-f6004a6-linux-x86_64.tar.gz", "system": "linux-x86_64",
                      "size": (out / linux["file"]).stat().st_size,
                      "sha256": hashlib.sha256((out / linux["file"]).read_bytes()).hexdigest(),
                      "library_commit": COMMIT, "version": "0.1.0", "built_at": "2026-12-13T00:00:00Z",
-                     "glibc": "2.34", "programs": ["apssh", "apchat"], "apchat_commit": APCHAT_COMMIT,
+                     "glibc": "2.34", "programs": ["apssh", "apchat"], "apps_commit": APPS_COMMIT,
                      "apchat_version": "0.2.0"}
     with tarfile.open(out / linux["file"]) as archive:
         members = {member.name: member for member in archive.getmembers()}
         stem = "apssh-0.1.0-f6004a6-linux-x86_64"
         assert sorted(members) == sorted([f"{stem}/README.txt", f"{stem}/apssh", f"{stem}/apchat"]
-                                         + [f"{stem}/{target}" for _, target in downloads.LICENSE_FILES])
-        assert archive.extractfile(f"{stem}/licenses/libssh/COPYING").read() == b"licence 3rd-party/libssh/COPYING\n"
+                                         + [f"{stem}/{target}" for _, _, target in downloads.LICENSE_FILES])
+        # libssh z aplikace apssh (repozitar aplikaci), ostatni z knihovny
+        assert (archive.extractfile(f"{stem}/licenses/libssh/COPYING").read()
+                == b"licence apps apssh/3rd-party/libssh/COPYING\n")
         program = members["apssh-0.1.0-f6004a6-linux-x86_64/apssh"]
         assert program.mode == 0o755 and archive.extractfile(program).read() == PROGRAM
         chat = members[f"{stem}/apchat"]
         assert chat.mode == 0o755 and archive.extractfile(chat).read() == CHAT_PROGRAM
-        assert archive.extractfile(f"{stem}/licenses/kcp/LICENSE").read() == b"licence 3rd-party/kcp/LICENSE\n"
+        assert archive.extractfile(f"{stem}/licenses/kcp/LICENSE").read() == b"licence library 3rd-party/kcp/LICENSE\n"
         readme = archive.extractfile("apssh-0.1.0-f6004a6-linux-x86_64/README.txt").read().decode()
     assert COMMIT in readme and "./apssh status" in readme and "{" not in readme
     assert "glibc 2.34" in readme and "libpam.so.0" in readme
     assert "./apssh listen --allow-exec" in readme and "./apssh exec <device-name> -- hostname" in readme and "./apssh gui" in readme
-    # program apssh se stavi ze slozky apssh/ repozitare apssh nad knihovnou na COMMIT
+    # program apssh se stavi ze slozky apssh/ repozitare aplikaci nad knihovnou na COMMIT
     assert "libssh (LGPL-2.1" in readme and "cmake -S apssh -B build-apssh" in readme
-    assert f"https://github.com/alchy/apssh/tree/{APCHAT_COMMIT}/apssh" in readme
+    assert f"https://github.com/alchy/apssh/tree/{APPS_COMMIT}/apssh" in readme
+    assert f"https://github.com/alchy/ithaca-lib/tree/{COMMIT}" in readme
     # apchat: oba jazyky, spusteni, pridani k uctu, druhy pocitac, poznamka; profily obou programu
-    assert "apchat 0.2.0" in readme and f"git checkout {APCHAT_COMMIT}" in readme
-    assert f"https://github.com/alchy/apssh/tree/{APCHAT_COMMIT}/apchat" in readme
+    assert "apchat 0.2.0" in readme and f"git checkout {APPS_COMMIT}" in readme
+    assert f"https://github.com/alchy/apssh/tree/{APPS_COMMIT}/apchat" in readme
     for text in ("apchat - English", "apchat - česky", "Add this device to your account", "Second computer",
                  "Send a note", "Přidání zařízení k účtu", "Druhý počítač", "Poslat poznámku", "Me (notes)",
                  "Já (Poznámky)"):
         assert text in readme, text
-    assert "~/.config/.ithaca-config/apchat" in readme and "$XDG_CONFIG_HOME/.ithaca-config" in readme
+    assert "~/.config/.ithaca-config/apchat" in readme and "~/.config/.ithaca-config/apssh" in readme
+    assert "$XDG_CONFIG_HOME/.ithaca-config/apchat" in readme and "$XDG_CONFIG_HOME/.ithaca-config/apssh" in readme
     assert json.loads((out / "manifest.json").read_text(encoding="utf-8")) == manifest
 
 
@@ -157,15 +170,15 @@ def test_package_refuses_windows_build_from_other_commit(tmp_path):
         _package(tmp_path, _windows_dist(tmp_path, commit=OTHER_COMMIT))
 
 
-def test_package_refuses_windows_build_with_other_apchat(tmp_path):
-    with pytest.raises(downloads.PackageError, match="apchat"):
-        _package(tmp_path, _windows_dist(tmp_path, apchat_commit=OTHER_COMMIT))
+def test_package_refuses_windows_build_with_other_apps(tmp_path):
+    with pytest.raises(downloads.PackageError, match="aplikaci"):
+        _package(tmp_path, _windows_dist(tmp_path, apps_commit=OTHER_COMMIT))
 
 
 def test_readme_template_has_only_known_places():
     template = (RELAY_ROOT / "deploy" / "client-readme.txt").read_text(encoding="utf-8")
     places = set(re.findall(r"\{([a-z_]+)\}", template))
-    common = {"version", "system", "commit", "requirements", "apchat_version", "apchat_commit"}
+    common = {"version", "system", "commit", "requirements", "apchat_version", "apps_commit"}
     assert places == common | set(downloads.LINUX_README)
     # Skript pro Windows vyplnuje stejne klice.
     script = (RELAY_ROOT / "deploy" / "build-windows-client.ps1").read_text(encoding="utf-8-sig")
@@ -181,10 +194,14 @@ def test_package_refuses_damaged_windows_build(tmp_path):
 
 
 def test_package_refuses_missing_license(tmp_path):
-    source = _library_source(tmp_path)
-    (source / "3rd-party" / "libssh" / "COPYING").unlink()
+    apps = _apps(tmp_path)
+    (apps.source / "apssh" / "3rd-party" / "libssh" / "COPYING").unlink()
     with pytest.raises(downloads.PackageError, match="licence"):
-        _package(tmp_path, None, source)
+        _package(tmp_path, None, apps=apps)
+    source = _library_source(tmp_path / "znovu")
+    (source / "3rd-party" / "kcp" / "LICENSE").unlink()
+    with pytest.raises(downloads.PackageError, match="licence"):
+        _package(tmp_path, None, source, _apps(tmp_path / "znovu"))
 
 
 def test_package_without_windows(tmp_path):
@@ -242,11 +259,14 @@ async def test_home_page(site):
     assert "glibc 2.34" in text
     assert "chrání jen proti poškození při přenosu, ne proti podvrhu" in text
     assert "TODO / co ještě chybí" in text and "ssh-keygen -Y verify" in text
-    assert f"https://github.com/alchy/ithaca-lib/tree/{COMMIT}/examples/apssh" in text
+    # zdroje programu v repozitari aplikaci na commitu z manifestu, knihovna zvlast
+    assert f"https://github.com/alchy/apssh/tree/{APPS_COMMIT}/apssh" in text
+    assert f"https://github.com/alchy/apssh/blob/{APPS_COMMIT}/apssh/docs/program.md" in text
+    assert f"https://github.com/alchy/ithaca-lib/tree/{COMMIT}" in text and "examples/apssh" not in text
     # jeden balik na system s obema programy; apchat ma vlastni kratky navod
     assert text.count('class="button" href="/download/') == 2
     assert "<code>apssh.exe</code>, <code>apchat.exe</code>" in text and "<code>apssh</code>, <code>apchat</code>" in text
-    assert f"https://github.com/alchy/apssh/tree/{APCHAT_COMMIT}/apchat" in text
+    assert f"https://github.com/alchy/apssh/tree/{APPS_COMMIT}/apchat" in text
     assert ".\\apchat.exe" in text and "./apchat" in text and "Já (Poznámky)" in text
     assert "apchat – chat mezi vašimi zařízeními" in text
 

@@ -7,11 +7,11 @@
 #
 # Co dela:
 #   1. z deploy\Containerfile.ap-relay vezme ITHACA_LIB_REPOSITORY, ITHACA_LIB_COMMIT,
-#      APCHAT_REPOSITORY a APCHAT_COMMIT (pushnuty commit repozitare apssh se slozkami apssh\
-#      a apchat\; jmeno ARG zustalo z doby, kdy z nej byl jen apchat),
+#      APPS_REPOSITORY a APPS_COMMIT (pushnuty commit repozitare aplikaci apssh se slozkami apssh\
+#      a apchat\),
 #   2. zdroje stahne z repozitaru (git fetch --depth 1 <commit>) do docasne slozky MIMO pracovni
-#      kopii (%TEMP%\apssh-client-build\<lib7>-<apchat7>): repozitar apssh na APCHAT_COMMIT a do
-#      jeho deps\ithaca-lib knihovnu na ITHACA_LIB_COMMIT; podmodul deps/ithaca-lib v APCHAT_COMMIT
+#      kopii (%TEMP%\apssh-client-build\<lib7>-<apps7>): repozitar aplikaci na APPS_COMMIT a do
+#      jeho deps\ithaca-lib knihovnu na ITHACA_LIB_COMMIT; podmodul deps/ithaca-lib v APPS_COMMIT
 #      musi ukazovat prave na ITHACA_LIB_COMMIT (git ls-tree), jinak konec. Pracovni kopii
 #      (deps\ithaca-lib, apssh\ ani apchat\) nepouziva - balik nezavisi na necommitnutych souborech,
 #   3. prelozi cil apssh z apssh\ s SSH (APSSH_WITH_SSH=ON: exec, listen --allow-exec; libssh
@@ -29,7 +29,7 @@
 #      zavislosti). Jine soubory v dist\ nemaze - jen predchozi balik apssh-*-windows-x86_64.zip.
 #
 # Obraz relay soubor z dist\ pribali, jen kdyz commity v JSON odpovidaji ITHACA_LIB_COMMIT
-# a APCHAT_COMMIT; jinak sestaveni obrazu skonci chybou. dist\ neni v gitu.
+# a APPS_COMMIT; jinak sestaveni obrazu skonci chybou. dist\ neni v gitu.
 # Pozn.: skript musi bezet ve Windows PowerShell 5.1 (zadne &&, ?: ani ??).
 
 param(
@@ -124,38 +124,38 @@ function Test-Dependencies($exe) {
 # --- 1. commity z Containerfile ---------------------------------------------------------------
 $Repository = Get-ContainerArg 'ITHACA_LIB_REPOSITORY'
 $Commit = Get-ContainerArg 'ITHACA_LIB_COMMIT'
-$ChatRepository = Get-ContainerArg 'APCHAT_REPOSITORY'
-$ChatCommit = Get-ContainerArg 'APCHAT_COMMIT'
+$AppsRepository = Get-ContainerArg 'APPS_REPOSITORY'
+$AppsCommit = Get-ContainerArg 'APPS_COMMIT'
 if ($Commit -notmatch '^[0-9a-f]{40}$') { Fail "ITHACA_LIB_COMMIT neni plny commit (40 hex): $Commit" }
-if ($ChatCommit -notmatch '^[0-9a-f]{40}$') { Fail "APCHAT_COMMIT neni plny commit (40 hex): $ChatCommit" }
+if ($AppsCommit -notmatch '^[0-9a-f]{40}$') { Fail "APPS_COMMIT neni plny commit (40 hex): $AppsCommit" }
 $Short = $Commit.Substring(0, 7)
-Write-Host "knihovna: $Repository @ $Commit"
-Write-Host "apssh:    $ChatRepository @ $ChatCommit (programy apssh a apchat)"
+Write-Host "knihovna:  $Repository @ $Commit"
+Write-Host "aplikace:  $AppsRepository @ $AppsCommit (programy apssh a apchat)"
 
 foreach ($tool in 'git.exe', 'cmake.exe', 'ninja.exe', 'tar.exe') {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { Fail "chybi $tool v PATH" }
 }
 
 # --- 2. zdroje do docasne slozky mimo pracovni kopii --------------------------------------------
-$Work = Join-Path $WorkRoot ($Short + '-' + $ChatCommit.Substring(0, 7))
-$ChatRoot = Join-Path $Work 'apssh'
-$Source = Join-Path $ChatRoot 'deps\ithaca-lib'
+$Work = Join-Path $WorkRoot ($Short + '-' + $AppsCommit.Substring(0, 7))
+$AppsRoot = Join-Path $Work 'apps'
+$Source = Join-Path $AppsRoot 'deps\ithaca-lib'
 $Build = Join-Path $Work 'build'
 $ChatBuild = Join-Path $Work 'build-apchat'
 $Stage = Join-Path $Work 'stage'
 New-Item -ItemType Directory -Force $Work | Out-Null
-$sourcesReady = (Test-Path (Join-Path $Source '.git')) -and (Test-Path (Join-Path $ChatRoot '.git'))
+$sourcesReady = (Test-Path (Join-Path $Source '.git')) -and (Test-Path (Join-Path $AppsRoot '.git'))
 if ($sourcesReady) {
-    $sourcesReady = ((Invoke-Tool "git -C `"$ChatRoot`" rev-parse HEAD") | Select-Object -Last 1) -eq $ChatCommit
+    $sourcesReady = ((Invoke-Tool "git -C `"$AppsRoot`" rev-parse HEAD") | Select-Object -Last 1) -eq $AppsCommit
 }
 if (-not $sourcesReady) {
-    if (Test-Path $ChatRoot) { Remove-Item -Recurse -Force $ChatRoot }
-    Get-Source $ChatRoot $ChatRepository $ChatCommit
+    if (Test-Path $AppsRoot) { Remove-Item -Recurse -Force $AppsRoot }
+    Get-Source $AppsRoot $AppsRepository $AppsCommit
 }
-# Podmodul v APCHAT_COMMIT: apchat musi stavet na stejne knihovne jako obraz.
-$tree = (Invoke-Tool "git -C `"$ChatRoot`" ls-tree HEAD deps/ithaca-lib") | Select-Object -Last 1
-if ($tree -notmatch '^160000 commit ([0-9a-f]{40})\s') { Fail "APCHAT_COMMIT nema podmodul deps/ithaca-lib ($tree)" }
-if ($Matches[1] -ne $Commit) { Fail "apchat na $ChatCommit stavi na ithaca-lib $($Matches[1]), obraz na $Commit" }
+# Podmodul v APPS_COMMIT: aplikace musi stavet na stejne knihovne jako obraz.
+$tree = (Invoke-Tool "git -C `"$AppsRoot`" ls-tree HEAD deps/ithaca-lib") | Select-Object -Last 1
+if ($tree -notmatch '^160000 commit ([0-9a-f]{40})\s') { Fail "APPS_COMMIT nema podmodul deps/ithaca-lib ($tree)" }
+if ($Matches[1] -ne $Commit) { Fail "aplikace na $AppsCommit stavi na ithaca-lib $($Matches[1]), obraz na $Commit" }
 Get-Source $Source $Repository $Commit
 
 $versionHeader = Get-Content -Raw (Join-Path $Source 'include\ithaca\core\version.h')
@@ -164,7 +164,7 @@ $parts = foreach ($part in 'MAJOR', 'MINOR', 'PATCH') {
     $Matches[1]
 }
 $Version = $parts -join '.'
-$chatCmake = Get-Content -Raw (Join-Path $ChatRoot 'apchat\CMakeLists.txt')
+$chatCmake = Get-Content -Raw (Join-Path $AppsRoot 'apchat\CMakeLists.txt')
 if ($chatCmake -notmatch 'project\(apchat VERSION (\d+\.\d+\.\d+)') { Fail 'verze apchat: chybi project(apchat VERSION ...)' }
 $ChatVersion = $Matches[1]
 
@@ -172,7 +172,7 @@ $ChatVersion = $Matches[1]
 Import-MsvcEnvironment
 if (-not (Test-Path (Join-Path $Build 'CMakeCache.txt'))) {
     Write-Host 'konfiguruji (Ninja, MSVC, Release, staticky CRT) ...'
-    $out = Invoke-Tool ("cmake -S `"$(Join-Path $ChatRoot 'apssh')`" -B `"$Build`" -G Ninja -DCMAKE_BUILD_TYPE=Release " +
+    $out = Invoke-Tool ("cmake -S `"$(Join-Path $AppsRoot 'apssh')`" -B `"$Build`" -G Ninja -DCMAKE_BUILD_TYPE=Release " +
         '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW ' +
         '-DAPSSH_WITH_SSH=ON -DAPSSH_BUILD_TESTS=OFF')
     if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 30 | ForEach-Object { [Console]::Error.WriteLine($_) }; Fail 'konfigurace CMake selhala' }
@@ -185,7 +185,7 @@ if (-not (Test-Path $Exe)) { Fail "program nevznikl: $Exe" }
 
 if (-not (Test-Path (Join-Path $ChatBuild 'CMakeCache.txt'))) {
     Write-Host 'konfiguruji apchat (Ninja, MSVC, Release, staticky CRT, bez SSH) ...'
-    $out = Invoke-Tool ("cmake -S `"$(Join-Path $ChatRoot 'apchat')`" -B `"$ChatBuild`" -G Ninja -DCMAKE_BUILD_TYPE=Release " +
+    $out = Invoke-Tool ("cmake -S `"$(Join-Path $AppsRoot 'apchat')`" -B `"$ChatBuild`" -G Ninja -DCMAKE_BUILD_TYPE=Release " +
         '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DAPCHAT_BUILD_TESTS=OFF')
     if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 30 | ForEach-Object { [Console]::Error.WriteLine($_) }; Fail 'konfigurace CMake (apchat) selhala' }
 }
@@ -223,12 +223,11 @@ New-Item -ItemType Directory -Force $Stage | Out-Null
 Copy-Item $Exe (Join-Path $Stage 'apssh.exe')
 Copy-Item $ChatExe (Join-Path $Stage 'apchat.exe')
 # Licence zakompilovanych knihoven - stejny seznam jako LICENSE_FILES v ap_relay/downloads.py.
-# libssh je v aplikaci apssh (apssh\3rd-party repozitare apssh), ostatni v knihovne.
-$AppSource = Join-Path $ChatRoot 'apssh'
+# libssh je v aplikaci apssh (apssh\3rd-party repozitare aplikaci), ostatni v knihovne (3rd-party).
 $licenses = @(
-    @($AppSource, '3rd-party\libssh\COPYING', 'licenses\libssh\COPYING'),
-    @($AppSource, '3rd-party\libssh\BSD', 'licenses\libssh\BSD'),
-    @($AppSource, '3rd-party\libssh\AUTHORS', 'licenses\libssh\AUTHORS'),
+    @($AppsRoot, 'apssh\3rd-party\libssh\COPYING', 'licenses\libssh\COPYING'),
+    @($AppsRoot, 'apssh\3rd-party\libssh\BSD', 'licenses\libssh\BSD'),
+    @($AppsRoot, 'apssh\3rd-party\libssh\AUTHORS', 'licenses\libssh\AUTHORS'),
     @($Source, '3rd-party\mbedtls\LICENSE', 'licenses\mbedtls\LICENSE'),
     @($Source, '3rd-party\nlohmann_json\LICENSE.MIT', 'licenses\nlohmann_json\LICENSE.MIT'),
     @($Source, '3rd-party\kcp\LICENSE', 'licenses\kcp\LICENSE'))
@@ -257,7 +256,7 @@ $values = [ordered]@{
 }
 $text = (Get-Content -Raw -Encoding UTF8 $Readme).Replace('{version}', $Version).Replace('{system}', 'Windows x86_64')
 $text = $text.Replace('{requirements}', $requirements).Replace('{commit}', $Commit)
-$text = $text.Replace('{apchat_version}', $ChatVersion).Replace('{apchat_commit}', $ChatCommit)
+$text = $text.Replace('{apchat_version}', $ChatVersion).Replace('{apps_commit}', $AppsCommit)
 foreach ($key in $values.Keys) { $text = $text.Replace('{' + $key + '}', $values[$key]) }
 if ($text -match '\{[a-z_]+\}') { Fail "README.txt: nevyplnene misto $($Matches[0])" }
 $text = $text.Replace("`r`n", "`n").Replace("`n", "`r`n")
@@ -277,7 +276,7 @@ $info = [ordered]@{
     programs            = @('apssh', 'apchat')
     library_commit      = $Commit
     version             = $Version
-    apchat_commit       = $ChatCommit
+    apps_commit         = $AppsCommit
     apchat_version      = $ChatVersion
     size                = (Get-Item $Zip).Length
     sha256              = Get-Sha256 $Zip
@@ -296,4 +295,4 @@ Write-Host "hotovo: $Zip"
 Write-Host "  velikost $($info.size) B, SHA-256 $($info.sha256)"
 Write-Host "  apssh.exe SHA-256 $exeHash"
 Write-Host "  apchat.exe SHA-256 $chatHash"
-Write-Host "  commit knihovny $Commit, commit apchat $ChatCommit"
+Write-Host "  commit knihovny $Commit, commit aplikaci $AppsCommit"

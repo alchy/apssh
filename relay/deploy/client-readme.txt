@@ -12,18 +12,18 @@ Both go through a relay. The relay sees only encrypted data: trust between the
 devices rests on device keys and on the device list signed by your account
 key, not on the relay.
 
-Built from the sources (both over the ithaca-lib library, commit {commit}):
-  apssh   apssh repository, commit {apchat_commit}
-          https://github.com/alchy/apssh/tree/{apchat_commit}/apssh
-  apchat  apssh repository, commit {apchat_commit}
-          https://github.com/alchy/apssh/tree/{apchat_commit}/apchat
+Built from the sources (applications repository apssh, commit {apps_commit};
+both programs over the ithaca-lib library, commit {commit}):
+  apssh    https://github.com/alchy/apssh/tree/{apps_commit}/apssh
+  apchat   https://github.com/alchy/apssh/tree/{apps_commit}/apchat
+  library  https://github.com/alchy/ithaca-lib/tree/{commit}
 
 Requirements:
 {requirements}
 
 WARNING - where these programs came from
   You probably downloaded this file from the relay's page. By design the
-  apssh relay is untrusted, so it could have replaced the programs. The
+  relay of the ap protocol is untrusted, so it could have replaced the programs. The
   SHA-256 checksum on that page only protects against transfer damage, not
   against substitution. Only a source outside the relay gives certainty:
   your own build from the sources (links above), later a publisher signature
@@ -34,8 +34,8 @@ Where the programs keep their profiles (device key, account, history):
   apchat  {profile_apchat}
   The two programs are two separate devices of your account (each has its
   own key and lock), so they run side by side. ITHACA_CONFIG_DIR=<folder>
-  moves both (apchat then uses <folder>{separator}apchat); --profile <folder> picks
-  any other folder. "status" prints the folder in use.
+  moves both (apssh uses <folder>{separator}apssh, apchat <folder>{separator}apchat);
+  --profile <folder> picks any other folder. "status" prints the folder in use.
 
 ==========================================================================
 apchat - English
@@ -157,10 +157,10 @@ Licences
   nlohmann/json (MIT) and KCP (MIT) - texts in licenses/. apchat does not
   contain libssh.
   You can build apssh with your own version of libssh from the sources at
-  commit {apchat_commit} of the apssh repository:
+  commit {apps_commit} of the apssh repository:
     git clone https://github.com/alchy/apssh.git
     cd apssh
-    git checkout {apchat_commit}
+    git checkout {apps_commit}
     git submodule update --init deps/ithaca-lib
     (replace the sources in apssh/3rd-party/libssh with your own libssh
      version; the list of compiled libssh files is in apssh/cmake/Libssh.cmake)
@@ -169,7 +169,7 @@ Licences
     cmake --build build-apssh --target apssh
   The program appears in build-apssh/. On Linux the build needs the PAM
   headers (e.g. libpam0g-dev / pam-devel).
-  apchat from the same sources (commit {apchat_commit}, after the submodule
+  apchat from the same sources (commit {apps_commit}, after the submodule
   step above):
     cmake -S apchat -B build-apchat -DCMAKE_BUILD_TYPE=Release
           -DAPCHAT_BUILD_TESTS=OFF

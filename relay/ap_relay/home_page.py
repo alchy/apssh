@@ -20,6 +20,7 @@ from .context import CLIENT_ADDRESS, RELAY, RelayContext
 
 DOWNLOADS = web.AppKey("downloads", downloads.Downloads)
 
+#: Repozitar aplikaci (apssh/, apchat/, relay/) a knihovna ithaca-lib (jadro protokolu ap).
 SOURCE_URL = "https://github.com/alchy/apssh"
 LIBRARY_URL = "https://github.com/alchy/ithaca-lib"
 
@@ -84,8 +85,8 @@ def _file_values(entry: downloads.DownloadFile) -> dict:
         "commit_short": entry.library_commit[:7],
         "programs": list(entry.programs),
         "apchat": "apchat" in entry.programs,
-        "apchat_commit": entry.apchat_commit,
-        "apchat_commit_short": entry.apchat_commit[:7],
+        "apps_commit": entry.apps_commit,
+        "apps_commit_short": entry.apps_commit[:7],
         "apchat_version": entry.apchat_version,
         "folder": entry.file.removesuffix(".tar.gz").removesuffix(".zip"),
     }
@@ -101,16 +102,18 @@ async def home(request: web.Request) -> web.Response:
     windows = next((item for item in files if item["windows"]), None)
     linux = next((item for item in files if not item["windows"]), None)
     commit = available.library_commit
+    apps = available.apps_commit or "main"
     language = _language(request)
     text = pages.render(
         "home.html", language,
         host=str(ctx.config["public_host"]), files=files, windows=windows, linux=linux,
         library_commit=commit, library_commit_short=commit[:7],
+        apps_commit=available.apps_commit, apps_commit_short=available.apps_commit[:7],
         relay_version=ctx.config.relay_version,
         source_url=SOURCE_URL, library_url=LIBRARY_URL,
-        program_url=f"{LIBRARY_URL}/tree/{commit}/examples/apssh" if commit else f"{LIBRARY_URL}/tree/main/examples/apssh",
-        program_doc_url=(f"{LIBRARY_URL}/blob/{commit or 'main'}/docs/api/apssh_device.md#program-apssh"),
-        apchat_url=f"{SOURCE_URL}/tree/{available.apchat_commit or 'main'}/apchat",
+        program_url=f"{SOURCE_URL}/tree/{apps}/apssh",
+        program_doc_url=f"{SOURCE_URL}/blob/{apps}/apssh/docs/program.md",
+        apchat_url=f"{SOURCE_URL}/tree/{apps}/apchat",
         design_url=f"{SOURCE_URL}/blob/main/docs/spec/design.md",
     )
     response = web.Response(text=text, content_type="text/html")

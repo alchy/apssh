@@ -11,16 +11,17 @@ relay ho importuje.
 Manifest `manifest.json` ve slozce stazeni:
 
     {"library_commit": "<40 hex>", "version": "0.1.0", "built_at": "RRRR-MM-DDTHH:MM:SSZ",
-     "apchat_commit": "<40 hex>", "apchat_version": "0.1.0",
+     "apps_commit": "<40 hex>", "apchat_version": "0.1.0",
      "files": [{"file": "...", "system": "linux-x86_64", "size": 123, "sha256": "<64 hex>",
                 "library_commit": "...", "version": "...", "built_at": "...",
                 "glibc": "2.36", "programs": ["apssh", "apchat"],
-                "apchat_commit": "...", "apchat_version": "..."}, ...]}
+                "apps_commit": "...", "apchat_version": "..."}, ...]}
 
-Jeden balik na system nese oba programy vedle sebe (apssh z knihovny ithaca-lib, apchat z repozitare
-apssh) s jednim README.txt a vsemi licencemi. `library_commit` = commit ithaca-lib (z nej je apssh
-i knihovna v apchat), `apchat_commit` = commit repozitare apssh, ze ktereho je apchat; jeho podmodul
-deps/ithaca-lib musi ukazovat na `library_commit` (kontroluje stavba obrazu i skript pro Windows).
+Jeden balik na system nese oba programy vedle sebe s jednim README.txt a vsemi licencemi. Oba jsou
+z repozitare aplikaci apssh (slozky apssh/ a apchat/) nad knihovnou ithaca-lib: `apps_commit` =
+commit repozitare aplikaci, `library_commit` = commit ithaca-lib, na ktery v nem ukazuje podmodul
+deps/ithaca-lib (kontroluje stavba obrazu i skript pro Windows). `version` = verze knihovny (tu hlasi
+`apssh status`), `apchat_version` = verze z apchat/CMakeLists.txt.
 
 Relay pri startu kazdy soubor zkontroluje (jmeno bez cesty, obycejny soubor ve slozce, velikost
 a SHA-256 souhlasi s manifestem); co neprojde, nenabizi. SHA-256 v manifestu chrani jen proti
@@ -64,8 +65,8 @@ class DownloadFile:
     built_at: str
     glibc: str
     path: Path
-    programs: tuple[str, ...] = ("apssh",)
-    apchat_commit: str = ""
+    programs: tuple[str, ...] = PROGRAMS
+    apps_commit: str = ""
     apchat_version: str = ""
 
 
@@ -75,7 +76,7 @@ class Downloads:
     version: str
     built_at: str
     files: tuple[DownloadFile, ...]
-    apchat_commit: str = ""
+    apps_commit: str = ""
     apchat_version: str = ""
 
     def get(self, name: str) -> DownloadFile | None:
@@ -131,21 +132,21 @@ def load(directory: Path) -> Downloads:
             continue
         if any(existing.file == name for existing in files):
             continue
-        programs = entry.get("programs", ["apssh"])
+        programs = entry.get("programs")
         if not isinstance(programs, list) or not programs or any(item not in PROGRAMS for item in programs):
             continue
-        apchat_commit = _text(entry, "apchat_commit")
-        if apchat_commit and not _COMMIT.fullmatch(apchat_commit):
+        apps_commit = _text(entry, "apps_commit")
+        if not _COMMIT.fullmatch(apps_commit):
             continue
         files.append(DownloadFile(file=name, system=system, size=size, sha256=sha256, library_commit=commit,
                                   version=_text(entry, "version"), built_at=_text(entry, "built_at"),
                                   glibc=_text(entry, "glibc"), path=path, programs=tuple(programs),
-                                  apchat_commit=apchat_commit, apchat_version=_text(entry, "apchat_version")))
+                                  apps_commit=apps_commit, apchat_version=_text(entry, "apchat_version")))
     files.sort(key=lambda item: (SYSTEMS.index(item.system), item.file))
-    apchat_commit = _text(data, "apchat_commit")
+    apps_commit = _text(data, "apps_commit")
     return Downloads(library_commit=_text(data, "library_commit"), version=_text(data, "version"),
                      built_at=_text(data, "built_at"), files=tuple(files),
-                     apchat_commit=apchat_commit if _COMMIT.fullmatch(apchat_commit) else "",
+                     apps_commit=apps_commit if _COMMIT.fullmatch(apps_commit) else "",
                      apchat_version=_text(data, "apchat_version"))
 
 
@@ -156,16 +157,17 @@ class PackageError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class Apchat:
-    """Program apchat pro balik: prelozeny program a zdroje (slozka apchat/ repozitare apssh)."""
-    program: Path
+class Apps:
+    """Zdroje a commit repozitare aplikaci (slozky apssh/ a apchat/) a prelozene programy."""
     source: Path
     commit: str
+    apssh_program: Path
+    apchat_program: Path
 
 
-def apchat_version(source: Path) -> str:
-    """Verze z `project(apchat VERSION x.y.z)` v apchat/CMakeLists.txt."""
-    path = Path(source) / "CMakeLists.txt"
+def apchat_version(apps_source: Path) -> str:
+    """Verze z `project(apchat VERSION x.y.z)` v apchat/CMakeLists.txt repozitare aplikaci."""
+    path = Path(apps_source) / "apchat" / "CMakeLists.txt"
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as error:
@@ -187,27 +189,29 @@ def library_version(header: Path) -> str:
     return ".".join(parts)
 
 
-#: Licencni texty cizich knihoven zakompilovanych v programu: (cesta ve zdrojich knihovny, cesta v baliku).
-#: libssh (LGPL-2.1) je v programu apssh staticky - balik nese jeji licenci a README.txt postup, jak si
-#: program sestavit s vlastni verzi libssh. Mbed TLS, nlohmann/json a KCP jsou v obou programech.
-#: Stejny seznam ma deploy/build-windows-client.ps1.
+#: Licencni texty cizich knihoven zakompilovanych v programech: (puvod, cesta ve zdrojich, cesta v baliku).
+#: Puvod `apps` = repozitar aplikaci (libssh je jen v aplikaci apssh, apssh/3rd-party), `library` =
+#: ithaca-lib (3rd-party). libssh (LGPL-2.1) je v programu apssh staticky - balik nese jeji licenci
+#: a README.txt postup, jak si program sestavit s vlastni verzi libssh. Mbed TLS, nlohmann/json a KCP
+#: jsou v obou programech. Stejny seznam ma deploy/build-windows-client.ps1.
 LICENSE_FILES = (
-    ("3rd-party/libssh/COPYING", "licenses/libssh/COPYING"),
-    ("3rd-party/libssh/BSD", "licenses/libssh/BSD"),
-    ("3rd-party/libssh/AUTHORS", "licenses/libssh/AUTHORS"),
-    ("3rd-party/mbedtls/LICENSE", "licenses/mbedtls/LICENSE"),
-    ("3rd-party/nlohmann_json/LICENSE.MIT", "licenses/nlohmann_json/LICENSE.MIT"),
-    ("3rd-party/kcp/LICENSE", "licenses/kcp/LICENSE"),
+    ("apps", "apssh/3rd-party/libssh/COPYING", "licenses/libssh/COPYING"),
+    ("apps", "apssh/3rd-party/libssh/BSD", "licenses/libssh/BSD"),
+    ("apps", "apssh/3rd-party/libssh/AUTHORS", "licenses/libssh/AUTHORS"),
+    ("library", "3rd-party/mbedtls/LICENSE", "licenses/mbedtls/LICENSE"),
+    ("library", "3rd-party/nlohmann_json/LICENSE.MIT", "licenses/nlohmann_json/LICENSE.MIT"),
+    ("library", "3rd-party/kcp/LICENSE", "licenses/kcp/LICENSE"),
 )
 
 
-def license_files(library_source: Path) -> list[tuple[str, bytes]]:
-    """Licencni texty ze zdroju knihovny; chybejici = chyba stavby (balik bez licence nesmi vzniknout)."""
+def license_files(library_source: Path, apps_source: Path) -> list[tuple[str, bytes]]:
+    """Licencni texty ze zdroju; chybejici = chyba stavby (balik bez licence nesmi vzniknout)."""
+    roots = {"library": Path(library_source), "apps": Path(apps_source)}
     files = []
-    for source, target in LICENSE_FILES:
-        path = Path(library_source) / source
+    for origin, source, target in LICENSE_FILES:
+        path = roots[origin] / source
         if not path.is_file():
-            raise PackageError(f"ve zdrojich knihovny chybi licence {source}")
+            raise PackageError(f"ve zdrojich ({origin}) chybi licence {source}")
         files.append((target, path.read_bytes()))
     return files
 
@@ -220,16 +224,16 @@ LINUX_README = {
     "apchat_start_cs": "./apchat\n   (bez prikazu = okno; na pocitaci bez prohlizece konzole vypise odkaz)",
     "apchat_cli": "./apchat",
     "profile_apssh": "$XDG_CONFIG_HOME/.ithaca-config/apssh, else ~/.config/.ithaca-config/apssh",
-    "profile_apchat": "the same folder + /apchat (e.g. ~/.config/.ithaca-config/apchat)",
+    "profile_apchat": "$XDG_CONFIG_HOME/.ithaca-config/apchat, else ~/.config/.ithaca-config/apchat",
     "separator": "/",
 }
 
 
 def readme_text(template: str, *, version: str, system_label: str, commit: str, requirements: str,
-                apchat_version: str, apchat_commit: str, values: dict[str, str]) -> str:
+                apchat_version: str, apps_commit: str, values: dict[str, str]) -> str:
     text = (template.replace("{version}", version).replace("{system}", system_label)
             .replace("{commit}", commit).replace("{requirements}", requirements)
-            .replace("{apchat_version}", apchat_version).replace("{apchat_commit}", apchat_commit))
+            .replace("{apchat_version}", apchat_version).replace("{apps_commit}", apps_commit))
     for key, value in values.items():
         text = text.replace("{" + key + "}", value)
     return text
@@ -252,26 +256,26 @@ def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes, mode: int, mtim
     archive.addfile(info, io.BytesIO(data))
 
 
-def package_linux(out: Path, program: Path, apchat: Apchat, readme: str, licenses: list[tuple[str, bytes]], *,
+def package_linux(out: Path, apps: Apps, readme: str, licenses: list[tuple[str, bytes]], *,
                   version: str, commit: str, apchat_version_text: str, arch: str, glibc: str, mtime: int) -> str:
     """tar.gz: slozka apssh-<verze>-<commit7>-linux-<arch>/ s programy apssh a apchat, README.txt a licencemi."""
     stem = f"apssh-{version}-{commit[:7]}-linux-{arch}"
     name = f"{stem}.tar.gz"
     text = readme_text(readme, version=version, system_label=f"Linux {arch}", commit=commit,
                        requirements=linux_requirements(glibc), apchat_version=apchat_version_text,
-                       apchat_commit=apchat.commit, values=LINUX_README)
+                       apps_commit=apps.commit, values=LINUX_README)
     if re.search(r"\{[a-z_]+\}", text):
         raise PackageError("README.txt: nevyplnene misto " + re.search(r"\{[a-z_]+\}", text).group(0))
     with tarfile.open(out / name, "w:gz", format=tarfile.PAX_FORMAT) as archive:
-        _add_bytes(archive, f"{stem}/apssh", Path(program).read_bytes(), 0o755, mtime)
-        _add_bytes(archive, f"{stem}/apchat", Path(apchat.program).read_bytes(), 0o755, mtime)
+        _add_bytes(archive, f"{stem}/apssh", Path(apps.apssh_program).read_bytes(), 0o755, mtime)
+        _add_bytes(archive, f"{stem}/apchat", Path(apps.apchat_program).read_bytes(), 0o755, mtime)
         _add_bytes(archive, f"{stem}/README.txt", text.encode("utf-8"), 0o644, mtime)
         for target, data in licenses:
             _add_bytes(archive, f"{stem}/{target}", data, 0o644, mtime)
     return name
 
 
-def take_windows(dist: Path, out: Path, commit: str, apchat_commit: str) -> dict | None:
+def take_windows(dist: Path, out: Path, commit: str, apps_commit: str) -> dict | None:
     """Sestaveni pro Windows z dist/ (build-windows-client.ps1). Jiny commit = chyba stavby."""
     info_path = Path(dist) / WINDOWS_INFO
     if not info_path.is_file():
@@ -281,9 +285,9 @@ def take_windows(dist: Path, out: Path, commit: str, apchat_commit: str) -> dict
         raise PackageError(f"dist/{WINDOWS_INFO}: sestaveno z commitu knihovny {info.get('library_commit')!r}, "
                            f"obraz stavi {commit!r} - spust znovu deploy/build-windows-client.ps1 "
                            f"nebo soubory z dist/ odstran")
-    if info.get("apchat_commit") != apchat_commit or info.get("programs") != list(PROGRAMS):
-        raise PackageError(f"dist/{WINDOWS_INFO}: apchat z commitu {info.get('apchat_commit')!r} "
-                           f"(programy {info.get('programs')!r}), obraz stavi apchat z {apchat_commit!r} - "
+    if info.get("apps_commit") != apps_commit or info.get("programs") != list(PROGRAMS):
+        raise PackageError(f"dist/{WINDOWS_INFO}: programy z commitu aplikaci {info.get('apps_commit')!r} "
+                           f"(programy {info.get('programs')!r}), obraz stavi z {apps_commit!r} - "
                            f"spust znovu deploy/build-windows-client.ps1 nebo soubory z dist/ odstran")
     name = info.get("file", "")
     if not isinstance(name, str) or not FILE_NAME.fullmatch(name):
@@ -298,39 +302,39 @@ def take_windows(dist: Path, out: Path, commit: str, apchat_commit: str) -> dict
     return {"file": name, "system": "windows-x86_64", "size": source.stat().st_size, "sha256": digest,
             "library_commit": commit, "version": str(info.get("version", "")),
             "built_at": str(info.get("built_at", "")), "glibc": "", "programs": list(PROGRAMS),
-            "apchat_commit": apchat_commit, "apchat_version": str(info.get("apchat_version", ""))}
+            "apps_commit": apps_commit, "apchat_version": str(info.get("apchat_version", ""))}
 
 
-def package(out: Path, program: Path, readme_template: Path, library_source: Path, commit: str,
-            glibc: str, dist: Path | None, apchat: Apchat, arch: str | None = None, now: int | None = None) -> dict:
+def package(out: Path, readme_template: Path, library_source: Path, commit: str,
+            glibc: str, dist: Path | None, apps: Apps, arch: str | None = None, now: int | None = None) -> dict:
     """Cela slozka stazeni: balik pro Linux (apssh + apchat), prevzate sestaveni pro Windows, manifest."""
     if not _COMMIT.fullmatch(commit):
         raise PackageError(f"commit knihovny neni 40 hex: {commit!r}")
-    if not _COMMIT.fullmatch(apchat.commit):
-        raise PackageError(f"commit apchat neni 40 hex: {apchat.commit!r}")
+    if not _COMMIT.fullmatch(apps.commit):
+        raise PackageError(f"commit aplikaci neni 40 hex: {apps.commit!r}")
     now = int(time.time()) if now is None else now
     built_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     arch = arch or {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine())
     if f"linux-{arch}" not in SYSTEMS:
         raise PackageError(f"nezname procesorove architektury: {arch}")
     version = library_version(Path(library_source) / "include" / "ithaca" / "core" / "version.h")
-    apchat_version_text = apchat_version(apchat.source)
-    licenses = license_files(library_source)
+    apchat_version_text = apchat_version(apps.source)
+    licenses = license_files(library_source, apps.source)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     template = Path(readme_template).read_text(encoding="utf-8")
     files = []
-    windows = take_windows(dist, out, commit, apchat.commit) if dist is not None else None
+    windows = take_windows(dist, out, commit, apps.commit) if dist is not None else None
     if windows is not None:
         files.append(windows)
-    name = package_linux(out, program, apchat, template, licenses, version=version, commit=commit,
+    name = package_linux(out, apps, template, licenses, version=version, commit=commit,
                          apchat_version_text=apchat_version_text, arch=arch, glibc=glibc, mtime=now)
     files.append({"file": name, "system": f"linux-{arch}", "size": (out / name).stat().st_size,
                   "sha256": sha256_of(out / name), "library_commit": commit, "version": version,
                   "built_at": built_at, "glibc": glibc, "programs": list(PROGRAMS),
-                  "apchat_commit": apchat.commit, "apchat_version": apchat_version_text})
+                  "apps_commit": apps.commit, "apchat_version": apchat_version_text})
     manifest = {"library_commit": commit, "version": version, "built_at": built_at,
-                "apchat_commit": apchat.commit, "apchat_version": apchat_version_text, "files": files}
+                "apps_commit": apps.commit, "apchat_version": apchat_version_text, "files": files}
     (out / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
 
@@ -340,20 +344,21 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     pack = sub.add_parser("package")
     pack.add_argument("--out", type=Path, required=True)
-    pack.add_argument("--program", type=Path, required=True)
     pack.add_argument("--readme", type=Path, required=True)
-    pack.add_argument("--library-source", type=Path, required=True)
+    pack.add_argument("--library-source", type=Path, required=True, help="koren ithaca-lib")
     pack.add_argument("--library-commit", required=True)
+    pack.add_argument("--apps-source", type=Path, required=True, help="koren repozitare aplikaci (apssh/, apchat/)")
+    pack.add_argument("--apps-commit", required=True)
+    pack.add_argument("--apssh-program", type=Path, required=True)
+    pack.add_argument("--apchat-program", type=Path, required=True)
     pack.add_argument("--glibc", required=True)
     pack.add_argument("--dist", type=Path)
-    pack.add_argument("--apchat-program", type=Path, required=True)
-    pack.add_argument("--apchat-source", type=Path, required=True, help="slozka apchat/ repozitare apssh")
-    pack.add_argument("--apchat-commit", required=True)
     arguments = parser.parse_args(argv)
     try:
-        manifest = package(arguments.out, arguments.program, arguments.readme, arguments.library_source,
+        manifest = package(arguments.out, arguments.readme, arguments.library_source,
                            arguments.library_commit, arguments.glibc, arguments.dist,
-                           Apchat(arguments.apchat_program, arguments.apchat_source, arguments.apchat_commit))
+                           Apps(arguments.apps_source, arguments.apps_commit,
+                                arguments.apssh_program, arguments.apchat_program))
     except PackageError as error:
         print(f"CHYBA: {error}", file=sys.stderr)
         return 1

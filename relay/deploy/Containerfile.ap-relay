@@ -1,5 +1,5 @@
 # @component relay_deploy
-# @purpose Obraz relay: stage 1 prelozi jadro protokolu (libap z ithaca-lib, bez SSH), programy apssh (s SSH) a apchat ke stazeni (jeden balik) z repozitare apssh nad stejnym commitem ithaca-lib, stage 2 = Python 3.12 + relay.
+# @purpose Obraz relay: stage 1 prelozi jadro protokolu (libap z ithaca-lib, bez SSH), programy apssh (s SSH) a apchat ke stazeni (jeden balik) z repozitare aplikaci nad stejnym commitem ithaca-lib, stage 2 = Python 3.12 + relay.
 # @depends -
 #
 # Stavi se z adresare relay/:
@@ -7,10 +7,10 @@
 # Commit knihovny (build argument; vychozi = commit ithaca-lib, se kterym relay prosla testy - drzet
 # stejny jako podmodul deps/ithaca-lib):
 #     podman build --build-arg ITHACA_LIB_COMMIT=<commit> ...
-# Programy apssh a apchat jsou v repozitari apssh (slozky apssh/ a apchat/): APCHAT_COMMIT = PUSHNUTY
-# commit toho repozitare (ne pracovni kopie - stavba nezavisi na necommitnutych souborech, kontext
-# zustava relay/). Jmeno ARG zustalo z doby, kdy z repozitare apssh byl jen apchat; plati pro oba
-# programy. Podmodul deps/ithaca-lib v nem musi ukazovat na ITHACA_LIB_COMMIT, jinak stavba skonci chybou.
+# Programy apssh a apchat jsou v repozitari aplikaci apssh (slozky apssh/ a apchat/): APPS_COMMIT =
+# PUSHNUTY commit toho repozitare (ne pracovni kopie - stavba nezavisi na necommitnutych souborech,
+# kontext zustava relay/). Podmodul deps/ithaca-lib v nem musi ukazovat na ITHACA_LIB_COMMIT, jinak
+# stavba skonci chybou.
 # Sestaveni pro Windows (relay/dist/, deploy/build-windows-client.ps1) musi byt ze STEJNYCH commitu,
 # jinak stavba skonci chybou. Bez nej obraz nabidne ke stazeni jen Linux.
 #
@@ -28,18 +28,18 @@
 #                 a komponenta `ap` (libap.so + include/ithaca/ap/ap_c.h) - knihovna
 #                 SSH ani PAM nema (vzdaleny pristup je jen v aplikaci apssh). Relay ho nepotrebuje;
 #                 libssh a libpam by do obrazu relay jen pridaly plochu utoku.
-#   build-client/ program `apssh` ke stazeni z apssh/ repozitare apssh: APSSH_WITH_SSH=ON (exec,
+#   build-client/ program `apssh` ke stazeni z apssh/ repozitare aplikaci: APSSH_WITH_SSH=ON (exec,
 #                 listen --allow-exec), libssh zakompilovana v programu, libstdc++ a libgcc staticky;
 #                 ze systemu potrebuje jen glibc a libpam.so.0 (overeni hesla uctu OS).
-#   build-apchat/ program `apchat` z apchat/ repozitare apssh (bez SSH).
+#   build-apchat/ program `apchat` z apchat/ repozitare aplikaci (bez SSH).
 # Cizi knihovny jsou v repozitarich (mbedTLS, nlohmann_json, KCP v ithaca-lib/3rd-party, libssh
-# v apssh/3rd-party repozitare apssh) - sit jen pro git.
+# v apssh/3rd-party repozitare aplikaci) - sit jen pro git.
 FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217 AS core
 
 ARG ITHACA_LIB_REPOSITORY=https://github.com/alchy/ithaca-lib.git
-ARG ITHACA_LIB_COMMIT=b72683d9025dad62ff1a2222b5bf97d3839a59e0
-ARG APCHAT_REPOSITORY=https://github.com/alchy/apssh.git
-ARG APCHAT_COMMIT=820b7aa3a81b64ef3b635368e38cdd507e0d365d
+ARG ITHACA_LIB_COMMIT=9311aca02bf4ef63f8caf987f06077c306091f68
+ARG APPS_REPOSITORY=https://github.com/alchy/apssh.git
+ARG APPS_COMMIT=53ba3759cbbac4626e594294678d6d8f2ec9755c
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates libpam0g-dev \
@@ -70,22 +70,22 @@ RUN cmake -S ithaca-lib -B build -G Ninja \
  && if readelf -d /opt/ap/lib/libap.so | grep -E 'NEEDED.*(libpam|libssh)'; then \
         echo "CHYBA: jadro relay nema zaviset na PAM ani libssh" >&2; exit 1; fi
 
-# Repozitar apssh na APCHAT_COMMIT (programy apssh a apchat); knihovna = uz stazena ithaca-lib
+# Repozitar aplikaci na APPS_COMMIT (programy apssh a apchat); knihovna = uz stazena ithaca-lib
 # (podmodul deps/ithaca-lib musi ukazovat na ITHACA_LIB_COMMIT).
-RUN git init apssh \
- && git -C apssh remote add origin "$APCHAT_REPOSITORY" \
- && git -C apssh fetch --depth 1 origin "$APCHAT_COMMIT" \
- && git -C apssh checkout --detach FETCH_HEAD \
- && test "$(git -C apssh rev-parse HEAD)" = "$APCHAT_COMMIT" \
- && pinned=$(git -C apssh ls-tree HEAD deps/ithaca-lib | awk '$2 == "commit" { print $3 }') \
+RUN git init apps \
+ && git -C apps remote add origin "$APPS_REPOSITORY" \
+ && git -C apps fetch --depth 1 origin "$APPS_COMMIT" \
+ && git -C apps checkout --detach FETCH_HEAD \
+ && test "$(git -C apps rev-parse HEAD)" = "$APPS_COMMIT" \
+ && pinned=$(git -C apps ls-tree HEAD deps/ithaca-lib | awk '$2 == "commit" { print $3 }') \
  && if [ "$pinned" != "$ITHACA_LIB_COMMIT" ]; then \
-        echo "CHYBA: apchat na $APCHAT_COMMIT stavi na ithaca-lib $pinned, obraz na $ITHACA_LIB_COMMIT" >&2; exit 1; fi \
- && rmdir apssh/deps/ithaca-lib \
- && ln -s /src/ithaca-lib apssh/deps/ithaca-lib
+        echo "CHYBA: aplikace na $APPS_COMMIT stavi na ithaca-lib $pinned, obraz na $ITHACA_LIB_COMMIT" >&2; exit 1; fi \
+ && rmdir apps/deps/ithaca-lib \
+ && ln -s /src/ithaca-lib apps/deps/ithaca-lib
 
 # Program apssh (s SSH: libssh staticky v programu). libstdc++ a libgcc staticky; ze systemu potrebuje
 # jen glibc a libpam.so.0.
-RUN cmake -S apssh/apssh -B build-client -G Ninja \
+RUN cmake -S apps/apssh -B build-client -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
         -DAPSSH_WITH_SSH=ON \
@@ -93,7 +93,7 @@ RUN cmake -S apssh/apssh -B build-client -G Ninja \
  && cmake --build build-client --target apssh
 
 # Program apchat (chat; bez SSH). libstdc++ a libgcc staticky; ze systemu potrebuje jen glibc.
-RUN cmake -S apssh/apchat -B build-apchat -G Ninja \
+RUN cmake -S apps/apchat -B build-apchat -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
         -DAPCHAT_BUILD_TESTS=OFF \
@@ -101,9 +101,8 @@ RUN cmake -S apssh/apchat -B build-apchat -G Ninja \
 
 # Programy ke stazeni (/opt/ap/download + manifest.json). dist/ se kopiruje az tady, aby zmena
 # v nem neprekladala knihovnu znovu; wrapper sestaveni dist/ zalozi, kdyz chybi.
-# downloads.py cte verzi a licencni texty z jedne slozky zdroju (--library-source): od rozdeleni
-# knihovny a aplikace lezi libssh v repozitari apssh, ostatni v ithaca-lib - slozka package-source
-# je sklada odkazy (include/ a 3rd-party/* z ithaca-lib, 3rd-party/libssh z apssh/apssh).
+# downloads.py cte verzi knihovny a licence Mbed TLS, nlohmann/json a KCP z ithaca-lib
+# (--library-source), licenci libssh a verzi apchat z repozitare aplikaci (--apps-source).
 # Kontroly: jediny soubor (zadna sdilena libssh vedle), ze systemu jen glibc a libpam, program jde
 # spustit a umi exec (neni "sestaven bez SSH").
 COPY ap_relay/downloads.py deploy/client-readme.txt /src/package/
@@ -141,14 +140,11 @@ RUN set -eu; \
     mkdir -p /tmp/apchat-smoke; cp "$chat" /tmp/apchat-smoke/apchat; \
     /tmp/apchat-smoke/apchat --profile /tmp/apchat-smoke/profil status; \
     rm -rf /tmp/apchat-smoke; \
-    mkdir -p /src/package-source/3rd-party; \
-    ln -s /src/ithaca-lib/include /src/package-source/include; \
-    for name in mbedtls nlohmann_json kcp; do ln -s "/src/ithaca-lib/3rd-party/$name" "/src/package-source/3rd-party/$name"; done; \
-    ln -s /src/apssh/apssh/3rd-party/libssh /src/package-source/3rd-party/libssh; \
-    python /src/package/downloads.py package --out /opt/ap/download --program "$program" \
-        --readme /src/package/client-readme.txt --library-source /src/package-source \
-        --library-commit "$ITHACA_LIB_COMMIT" --glibc "$glibc" --dist /src/dist \
-        --apchat-program "$chat" --apchat-source apssh/apchat --apchat-commit "$APCHAT_COMMIT"
+    python /src/package/downloads.py package --out /opt/ap/download \
+        --readme /src/package/client-readme.txt \
+        --library-source /src/ithaca-lib --library-commit "$ITHACA_LIB_COMMIT" \
+        --apps-source /src/apps --apps-commit "$APPS_COMMIT" \
+        --apssh-program "$program" --apchat-program "$chat" --glibc "$glibc" --dist /src/dist
 
 # == Stage 2: relay ============================================================
 FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217
