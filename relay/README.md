@@ -53,7 +53,7 @@ start hláškou „jádro protokolu není k dispozici“.
 | `apssh_relay/pages.py`, `templates/`, `translations/` | Stránky (Jinja2, autoescape), CS/EN. |
 | `apssh_relay/app.py`, `__main__.py` | Složení aplikací a CLI `serve` / `admin-create`. |
 | `tests/` | pytest proti skutečnému jádru: zařízení = `apssh.core.ControlClient` přes skutečný WebSocket, relace = dvě `apssh.core.DeviceSession` přes datovou nohu relay; fakeredis, falešné hodiny, zachytávaný e-mail. `test_live_tool.py` pustí relay na `127.0.0.1` se skutečnými hodinami a projde nástroj živé zkoušky `tools/live/apssh_live.py`. |
-| `deploy/` | Obrazy, wrappery, systemd, nginx, instalace; `build-windows-client.ps1` (program pro Windows do `dist/`), `client-readme.txt` (README.txt v balíčcích ke stažení). |
+| `deploy/` | Obrazy, wrappery, systemd, nginx, instalace; `build-windows-client.ps1` (balík apssh + apchat pro Windows do `dist/`), `client-readme.txt` (README.txt v balíčcích ke stažení, pro oba programy). |
 | `requirements.lock` | Zamčené závislosti obrazu s kontrolními součty (Linux x86_64, CPython 3.12). |
 | `dist/` | Sestavení programu pro Windows pro příští obraz (není v gitu). |
 | `layers.json` | Vrstvy pro `codemap.py --lint` (komponenty `relay`, `relay_tests`, `relay_deploy`). |
@@ -214,9 +214,23 @@ curl -s 'https://<relay>/apssh/v1/realms'
 (registrace, přidání zařízení, spojení s přenosem dat, stav): `tools/live/apssh_live.py`,
 postup v `tools/live/README.md` (potřebuje funkční poštu relay).
 
-## Program ke stažení (stránka `/`)
+## Programy ke stažení (stránka `/`)
 
-Relay na adrese bez cesty ukáže stránku se stažením programu `apssh` a základním návodem
+**Jeden balík na systém nese oba programy vedle sebe:** `apssh` (z knihovny `ithaca-lib`) a
+`apchat` (chat mezi zařízeními účtu, z repozitáře `apssh`, složka `apchat/`), jeden `README.txt`
+pro oba (česky a anglicky pro apchat: spuštění, přidání k účtu, druhý počítač, poznámka; kde má
+který program profil) a všechny licence. Stránka má jednu položku ke stažení na systém a krátký
+návod pro apchat. Manifest u souboru uvádí `programs`, `apchat_commit` a `apchat_version`.
+
+**Připnutí zdrojů apchat:** `ARG APCHAT_COMMIT` v Containerfile = pushnutý commit repozitáře
+`apssh` (`APCHAT_REPOSITORY`). Stavba (obraz i skript pro Windows) ho stáhne z repozitáře – ne
+z pracovní kopie, takže kontext obrazu zůstává `relay/` a stavba nezávisí na necommitnutých
+souborech – a ověří, že jeho podmodul `deps/ithaca-lib` ukazuje právě na `ITHACA_LIB_COMMIT`
+(`git ls-tree`); knihovnu pak vezme ze staženého `ithaca-lib` na tom commitu. Commit
+s Containerfile nemůže obsahovat sám sebe, proto `APCHAT_COMMIT` ukazuje na dřívější commit
+(se stejnými zdroji apchat); při změně apchat: commit a push apchat, pak připnout jeho hash.
+
+Relay na adrese bez cesty ukáže stránku se stažením programů a základním návodem
 (`register`, `device-add` + `approve`, `listen` + `connect`, `listen --allow-exec` + `exec`) s příkazy pro tento relay
 (`public_host`), PowerShell i shell. Soubory leží v obrazu v `/opt/apssh/download` s manifestem
 (`manifest.json`: soubor, systém, velikost, SHA-256, commit knihovny, verze, datum, u Linuxu
@@ -230,8 +244,11 @@ a balík nese **jediný spustitelný soubor** – libssh (LGPL-2.1) je v program
 obsahuje `README.txt` (požadavky, návod včetně `exec` s upozorněním, poznámka o licenci a postup,
 jak si program sestavit s vlastní verzí libssh ze zdrojů na přesném commitu) a `licenses/`
 (libssh `COPYING`, `BSD`, `AUTHORS`; Mbed TLS `LICENSE`; nlohmann/json `LICENSE.MIT` – seznam
-`LICENSE_FILES` v `apssh_relay/downloads.py` a stejný v `build-windows-client.ps1`; chybějící
-soubor = chyba stavby).
+KCP `LICENSE` – seznam `LICENSE_FILES` v `apssh_relay/downloads.py` a stejný v
+`build-windows-client.ps1`; chybějící soubor = chyba stavby). `apchat` je bez SSH: libssh v něm
+není a na Linuxu potřebuje ze systému jen glibc (stavba to ověří a pustí `apchat status`
+s prázdným profilem); ve Windows je to samostatný `apchat.exe` (statický CRT, žádná `apchat.dll`
+vedle), dvojklik otevře okno.
 
 * **Linux x86_64** přeloží obraz sám ve stage 1 ze stejného commitu knihovny jako jádro, ale ve
   **druhé složce sestavení** (`build-client/`, SSH zapnuté, `-static-libstdc++ -static-libgcc`).
@@ -244,10 +261,11 @@ soubor = chyba stavby).
   a ověří, že `apssh exec` se nehlásí „sestaven bez SSH“. Stage 1 je `python:3.12-slim` (Debian),
   ne Rocky – verzi glibc proto stránka uvádí podle skutečně sestaveného programu.
 * **Windows x86_64** obraz přeložit neumí; převezme ho z `relay/dist/`, kam ho uloží
-  `deploy/build-windows-client.ps1` (zdroje stáhne z commitu `ITHACA_LIB_COMMIT` v Containerfile do
-  `%TEMP%`, MSVC se statickým CRT i pro libssh, `dumpbin` ověří, že nepotřebuje VCRUNTIME / MSVCP /
-  UCRT ani žádnou DLL mimo systém, `apssh.exe status` s prázdným profilem a `exec` bez hlášky
-  „sestaven bez SSH“). **Soubor z jiného commitu stavba obrazu odmítne.** Bez něj stránka nabídne
+  `deploy/build-windows-client.ps1` (zdroje stáhne z commitů `ITHACA_LIB_COMMIT` a `APCHAT_COMMIT`
+  v Containerfile do `%TEMP%`, MSVC se statickým CRT i pro libssh, `dumpbin` u obou programů ověří,
+  že nepotřebují VCRUNTIME / MSVCP / UCRT ani žádnou DLL mimo systém, `apssh.exe status`
+  a `apchat.exe status` s prázdným profilem a `exec` bez hlášky „sestaven bez SSH“).
+  **Soubor z jiného commitu knihovny nebo apchat stavba obrazu odmítne.** Bez něj stránka nabídne
   jen Linux.
 
 **Důvěra:** relay je nedůvěryhodný (zákon 2) – může podvrhnout program i stránku zároveň.
@@ -258,10 +276,11 @@ který na serveru neleží (TODO níže, `docs/spec/design.md`, „Distribuce pr
 ### Vydání nové verze
 
 1. V `deploy/Containerfile.apssh-relay` změnit `ARG ITHACA_LIB_COMMIT=` na nový commit
-   `ithaca-lib` (pushnutý; stejný jako podmodul `deps/ithaca-lib`) a projít testy relay.
+   `ithaca-lib` (pushnutý; stejný jako podmodul `deps/ithaca-lib`) a `ARG APCHAT_COMMIT=` na
+   pushnutý commit repozitáře `apssh`, jehož podmodul ukazuje na ten commit knihovny; projít testy relay.
 2. Na Windows: `relay\deploy\build-windows-client.ps1` – uloží do `relay\dist\`
-   `apssh-<verze>-<commit7>-windows-x86_64.zip` a `apssh-windows-x86_64.json` (commit, SHA-256)
-   a vypíše SHA-256.
+   `apssh-<verze>-<commit7>-windows-x86_64.zip` (apssh.exe + apchat.exe) a
+   `apssh-windows-x86_64.json` (commity, SHA-256) a vypíše SHA-256.
 3. Přenést `relay/dist/` (oba soubory) na server do `relay/dist/` pracovní kopie účtu služby
    (např. `scp`), spolu se změněným Containerfile (git pull).
 4. Na serveru pod účtem služby: `deploy/container-build-apssh-relay.sh`, pak `podman image prune`.
@@ -302,8 +321,9 @@ a runnery se stávají součástí řetězu důvěry.
 
 **Co je zajištěné:**
 
-* Knihovna (jádro protokolu i program ke stažení) je připnutá **commitem** (`ITHACA_LIB_COMMIT`);
-  stavba ověří, že stažený strom má právě ten commit.
+* Knihovna (jádro protokolu i programy ke stažení) je připnutá **commitem** (`ITHACA_LIB_COMMIT`),
+  zdroje apchat commitem repozitáře apssh (`APCHAT_COMMIT`, jeho podmodul musí ukazovat na
+  `ITHACA_LIB_COMMIT`); stavba ověří, že stažené stromy mají právě ty commity.
 * Základní obrazy jsou připnuté **digestem** (`python:3.12-slim@sha256:…`, `redis:7.4-alpine@sha256:…`;
   tag vedle jen pro čitelnost).
 * Závislosti Pythonu se instalují jen ze **zamčeného seznamu s kontrolními součty**

@@ -60,6 +60,7 @@ footer { text-align: center; margin: 1.5rem 0 2rem; }
   <p class="eyebrow">apssh relay · {{ host }} · {% if lang == "cs" %}<a href="/">English</a>{% else %}<a href="/?lang=cs">Česky</a>{% endif %}</p>
   <h1>{{ t("home.title") }}</h1>
   <p>{{ t("home.intro") }}</p>
+  <p>{{ t("home.intro_apchat") }}</p>
   <p class="muted">{{ t("home.intro_relay") }}</p>
 </div>
 
@@ -74,11 +75,14 @@ footer { text-align: center; margin: 1.5rem 0 2rem; }
       </div>
       <dl>
         <dt>{{ t("home.field_file") }}</dt><dd class="mono">{{ f.file }}</dd>
+        <dt>{{ t("home.contains") }}</dt><dd>{% for p in f.programs %}<code>{{ p }}{% if f.windows %}.exe{% endif %}</code>{% if not loop.last %}, {% endif %}{% endfor %}</dd>
         <dt>{{ t("home.field_size") }}</dt><dd>{{ f.size }} ({{ f.size_bytes }} B)</dd>
         <dt>SHA-256</dt><dd class="mono">{{ f.sha256_groups }}</dd>
         <dt>{{ t("home.field_build") }}</dt>
         <dd>{{ t("home.version_word") }} {{ f.version }}, {{ t("home.library_commit") }}
           <a href="{{ library_url }}/tree/{{ f.commit }}/examples/apssh"><code>{{ f.commit_short }}</code></a>,
+          {% if f.apchat %}apchat {{ f.apchat_version }}, {{ t("home.apchat_commit") }}
+          <a href="{{ source_url }}/tree/{{ f.apchat_commit }}/apchat"><code>{{ f.apchat_commit_short }}</code></a>,{% endif %}
           {{ f.built_at }}</dd>
         <dt>{{ t("home.field_requires") }}</dt>
         <dd>{% if f.windows %}{{ t("home.requires_windows") }}{% else %}{{ t("home.requires_linux") }} {{ f.glibc }} {{ t("home.requires_linux_tail") }}{% endif %}</dd>
@@ -172,12 +176,30 @@ cd {{ lin_dir }}
   <p class="muted">{{ t("home.profile_note") }}</p>
 </div>
 
+<div class="card" id="apchat">
+  <h2>{{ t("home.apchat") }}</h2>
+  <p>{{ t("home.apchat_text") }}</p>
+  <ol class="steps">
+    <li>
+      <h3>{{ t("home.apchat_start") }}</h3>
+      <div class="pair">
+        <div><p class="label">PowerShell (Windows)</p><pre>.\apchat.exe</pre></div>
+        <div><p class="label">shell (Linux)</p><pre>./apchat</pre></div>
+      </div>
+    </li>
+    <li><p>{{ t("home.apchat_join") }}</p><pre>{{ host }}</pre></li>
+    <li><p>{{ t("home.apchat_second") }}</p></li>
+    <li><p>{{ t("home.apchat_note") }}</p></li>
+  </ol>
+</div>
+
 <div class="card" id="sources">
   <h2>{{ t("home.sources") }}</h2>
   <ul>
     <li><a href="{{ source_url }}">{{ source_url }}</a> – {{ t("home.sources_apssh") }}</li>
     <li><a href="{{ program_url }}">{{ t("home.sources_program") }}</a>{% if library_commit %} ({{ t("home.library_commit") }} <code>{{ library_commit_short }}</code>){% endif %}</li>
     <li><a href="{{ program_doc_url }}">{{ t("home.sources_doc") }}</a></li>
+    <li><a href="{{ apchat_url }}">{{ t("home.sources_apchat") }}</a></li>
     <li><a href="{{ design_url }}">{{ t("home.sources_design") }}</a></li>
   </ul>
 </div>

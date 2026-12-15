@@ -1,7 +1,7 @@
 """Uvodni stranka relay `/` (stazeni programu a zakladni navod) a `GET /download/<soubor>`.
 
 @component relay
-@purpose Stranka se stazenim programu apssh podle systemu, SHA-256, navodem s prikazy pro tento relay a poctivym upozornenim; stahovani jen souboru z manifestu.
+@purpose Stranka se stazenim baliku programu apssh a apchat podle systemu (jeden balik na system), SHA-256, navodem pro oba programy pro tento relay a poctivym upozornenim; stahovani jen souboru z manifestu.
 @depends -
 
 Jmeno relay v prikazech je `public_host` z konfigurace, ne hlavicka Host (tu nginx neposila a
@@ -82,6 +82,11 @@ def _file_values(entry: downloads.DownloadFile) -> dict:
         "glibc": entry.glibc,
         "commit": entry.library_commit,
         "commit_short": entry.library_commit[:7],
+        "programs": list(entry.programs),
+        "apchat": "apchat" in entry.programs,
+        "apchat_commit": entry.apchat_commit,
+        "apchat_commit_short": entry.apchat_commit[:7],
+        "apchat_version": entry.apchat_version,
         "folder": entry.file.removesuffix(".tar.gz").removesuffix(".zip"),
     }
 
@@ -105,6 +110,7 @@ async def home(request: web.Request) -> web.Response:
         source_url=SOURCE_URL, library_url=LIBRARY_URL,
         program_url=f"{LIBRARY_URL}/tree/{commit}/examples/apssh" if commit else f"{LIBRARY_URL}/tree/main/examples/apssh",
         program_doc_url=(f"{LIBRARY_URL}/blob/{commit or 'main'}/docs/api/apssh_device.md#program-apssh"),
+        apchat_url=f"{SOURCE_URL}/tree/{available.apchat_commit or 'main'}/apchat",
         design_url=f"{SOURCE_URL}/blob/main/docs/spec/design.md",
     )
     response = web.Response(text=text, content_type="text/html")
