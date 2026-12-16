@@ -457,3 +457,147 @@ TEST_CASE("chat store remembers what peers have and the read mark") {
     REQUIRE(store->rotateOwnStream().ok());
     CHECK(store->ownStream() != before);
 }
+
+namespace {
+
+chat::ContactRecord contactRecordFor(uint8_t seed, chat::ContactState state) {
+    chat::ContactRecord record;
+    record.user_fp.fill(seed);
+    record.has_key = state == chat::ContactState::Active || state == chat::ContactState::PendingOut;
+    if (record.has_key) {   // bez klice (removed, blocked) jsou v zaznamu nuly
+        record.user_public_key.fill(seed);
+        record.user_public_key[0] = 0x04;
+    }
+    record.user_id = "u_" + std::string(32, 'a');
+    record.realm = "apchat";
+    record.signed_device_list = {1, 2, 3, seed};
+    record.list_received_at = 1700000000;
+    record.verified = state == chat::ContactState::Active;
+    record.state = state;
+    record.alias = "Karel \xC4\x8D";
+    record.suggested_name = "sam si rekl";
+    record.has_handle = state == chat::ContactState::PendingOut;
+    if (record.has_handle) record.handle.fill(seed);
+    record.relay_done = state == chat::ContactState::PendingOut;
+    record.origin_device = kA;
+    record.counter = 7;
+    return record;
+}
+
+}  // namespace
+
+TEST_CASE("chat store keeps the contact registry and block marks encrypted and across restarts") {
+    test_support::TempDir dir("chat-contacts");
+    const std::string     folder = dir.file("apchat.store");
+    chat::ContactData     data;
+    data.contacts.push_back(contactRecordFor(1, chat::ContactState::Active));
+    data.contacts.push_back(contactRecordFor(2, chat::ContactState::PendingOut));
+    data.contacts.push_back(contactRecordFor(3, chat::ContactState::Removed));
+    data.contacts.push_back(contactRecordFor(4, chat::ContactState::Blocked));
+    data.blocks.push_back(chat::BlockMark{data.contacts[3].user_fp, "u_" + std::string(32, 'b')});
+    {
+        auto store = openStore(folder);
+        CHECK(store->contactData().contacts.empty());
+        REQUIRE(store->setContactData(data).ok());
+        CHECK(store->contactData() == data);
+    }
+    for (const fs::directory_entry& entry : fs::recursive_directory_iterator(folder)) {
+        if (!entry.is_regular_file()) continue;
+        const std::vector<uint8_t> bytes = readFile(entry.path());
+        const std::string          alias = "Karel";
+        CHECK(std::search(bytes.begin(), bytes.end(), alias.begin(), alias.end()) == bytes.end());
+    }
+    auto reopened = openStore(folder, false);
+    CHECK(reopened->contactData() == data);
+}
+
+TEST_CASE("chat store rejects damaged contact records and too many of them") {
+    auto            store = memoryStore();
+    chat::ContactData data;
+    chat::ContactRecord bad = contactRecordFor(1, chat::ContactState::Active);
+    bad.alias = std::string(chat::kMaxAliasBytes + 1, 'x');
+    data.contacts.push_back(bad);
+    CHECK_FALSE(store->setContactData(data).ok());
+    CHECK(store->contactData().contacts.empty());   // selhani nic nezmeni
+    data.contacts.clear();
+    data.contacts.push_back(contactRecordFor(1, chat::ContactState::Active));
+    data.contacts.push_back(contactRecordFor(1, chat::ContactState::Active));   // dvakrat stejny otisk
+    CHECK_FALSE(store->setContactData(data).ok());
+}
+
+TEST_CASE("chat store holds streams until released and keeps the hold across restarts") {
+    test_support::TempDir dir("chat-held");
+    const std::string     folder = dir.file("apchat.store");
+    {
+        auto store = openStore(folder);
+        addConversation(*store);
+        appendCommit(*store, message(kA, kStreamA, 1, 1));
+        CHECK_FALSE(store->isHeld(kC, kStreamA));
+        REQUIRE(store->holdStream(kC, kStreamA).ok());
+        CHECK(store->isHeld(kC, kStreamA));
+        CHECK(store->heldStreams(kC) == std::vector<chat::StreamId>{kStreamA});
+        chat::ConversationId unknown{};
+        unknown.fill(0x77);
+        CHECK(store->holdStream(unknown, kStreamA).code == ithaca::ErrorCode::NotFound);
+    }
+    auto store = openStore(folder, false);
+    CHECK(store->isHeld(kC, kStreamA));
+    REQUIRE(store->releaseHeld(kC).ok());
+    CHECK_FALSE(store->isHeld(kC, kStreamA));
+    CHECK(store->heldStreams(kC).empty());
+    // Smazani konverzace zahodi i drzeni.
+    REQUIRE(store->holdStream(kC, kStreamA).ok());
+    REQUIRE(store->deleteConversation(kC).ok());
+    CHECK_FALSE(store->isHeld(kC, kStreamA));
+}
+
+TEST_CASE("chat store counts the quota per contact account, not per device, and ignores own devices") {
+    auto store = memoryStore();
+    addConversation(*store);
+    store->setOwnDevices({kA});
+    store->setContactAccountQuotaForTest(1000, 3);
+    // Dve zarizeni kontaktu dohromady: tri zpravy.
+    REQUIRE(store->append(message(kB, kStreamB, 1, 1)).ok());
+    chat::DeviceId other{};
+    other.fill(0x33);
+    REQUIRE(store->append(message(other, kStreamB, 1, 1)).ok());
+    REQUIRE(store->append(message(other, kStreamB, 2, 2)).ok());
+    REQUIRE(store->commit().status.ok());
+    chat::DeviceId third{};
+    third.fill(0x44);
+    ithaca::Result<bool> over = store->append(message(third, kStreamB, 1, 1));
+    REQUIRE_FALSE(over.ok());
+    CHECK(over.error().code == ithaca::ErrorCode::Busy);
+    // Vlastni zarizeni se do kvoty uctu kontaktu nepocita.
+    CHECK(store->append(message(kA, kStreamA, 1, 1)).ok());
+    // Text: jedno velke zarizeni zaplni ucet.
+    auto big = memoryStore();
+    addConversation(*big);
+    big->setOwnDevices({kA});
+    big->setContactAccountQuotaForTest(10, 100);
+    REQUIRE(big->append(message(kB, kStreamB, 1, 1, "123456")).ok());
+    REQUIRE(big->commit().status.ok());
+    CHECK_FALSE(big->append(message(other, kStreamB, 1, 1, "12345")).ok());
+}
+
+TEST_CASE("chat store opens a state without contact keys (stage one format) and members must be fingerprints") {
+    test_support::TempDir dir("chat-format");
+    const std::string     folder = dir.file("apchat.store");
+    {
+        auto store = openStore(folder);
+        addConversation(*store);
+        REQUIRE(store->setSettings({true, false, chat::PresenceState::Away, "x", 1}).ok());
+    }
+    auto store = openStore(folder, false);   // stav bez klicu contacts a held: prazdny registr
+    CHECK(store->contactData().contacts.empty());
+    CHECK(store->settings().enabled);
+    CHECK_FALSE(store->settings().contacts_visible);
+    // Clenove konverzace contact: dva ruzne otisky (64 hex malymi), serazene.
+    auto memory = memoryStore();
+    chat::ConversationId id{};
+    id.fill(0x05);
+    CHECK_FALSE(memory->ensureConversation({id, chat::ConversationKind::Contact, {"u_0123456789abcdef0123456789abcdef", kUserB}}).ok());
+    CHECK_FALSE(memory->ensureConversation({id, chat::ConversationKind::Contact, {kUserB, kUserA}}).ok());   // nesetridene
+    CHECK_FALSE(memory->ensureConversation({id, chat::ConversationKind::Contact, {kUserA, kUserA}}).ok());
+    CHECK(memory->ensureConversation({id, chat::ConversationKind::Contact, {kUserA, kUserB}}).ok());
+}

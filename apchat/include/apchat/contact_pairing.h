@@ -62,7 +62,7 @@ const char* inviteePhaseName(InviteePhase phase) noexcept;
 // cas na schvaleni (monotonne, s rezervou); can_approve = dialog smi nabidnout Schvalit.
 struct InviterView {
     InviterPhase          phase = InviterPhase::Idle;
-    std::string           code_text;            // 41 znaku ve skupinach (QR i text pod nim); jen QrShown
+    std::string           code_text;            // 51 znaku ve skupinach (QR i text pod nim); jen QrShown
     uint32_t              expires_in = 0;       // zbyvajici sekundy QR
     std::string           suggested_name;       // jmeno od B (zadal si sam)
     std::string           security_code;        // 64 hex velkymi, 16 skupin po 4

@@ -101,7 +101,7 @@ APCHAT_API int32_t apchat_frame_encode(const uint8_t* frame_json, size_t frame_s
 APCHAT_API int32_t apchat_frame_decode(const uint8_t* body, size_t size, ap_buffer* out_json);
 
 // ---- Kontakty (docs/contacts.md) ----
-// Strana A. apchat_invitation: {"phase":"idle|creating|qr_shown|request_pending|approving|done|ended","code_text" (41 znaku ve skupinach),
+// Strana A. apchat_invitation: {"phase":"idle|creating|qr_shown|request_pending|approving|done|ended","code_text" (51 znaku ve skupinach),
 // "expires_in","suggested_name" (jmeno, ktere o sobe napsal B; jen navrh),"security_code" (16 skupin po 4 hex),"key_change",
 // "approve_expires_in","can_approve","peer_user_fp","message": kod hlasky nebo null}. Zalozeni QR: apchat_invitation_create (jedine zive;
 // predchozi se zrusi). Zavreni dialogu: apchat_invitation_close (invite_cancel / odmitnuti). Schvaleni vyzaduje neprazdny alias a

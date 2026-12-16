@@ -91,7 +91,9 @@ struct ContactPairing::Invitee {
 };
 
 ContactPairing::ContactPairing(identity::ContactDirectory& directory, Options options)
-    : directory_(directory), options_(std::move(options)) {}
+    : directory_(directory), options_(std::move(options)) {
+    if (options_.random == nullptr) options_.random = &secure::systemRandomSource();
+}
 
 ContactPairing::~ContactPairing() = default;
 
