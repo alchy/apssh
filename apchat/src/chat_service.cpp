@@ -1039,8 +1039,8 @@ ReplacementStatus ChatService::Impl::computeReplacement() const {
     }
     status.state = status.expires_in == 0 ? ReplacementStatus::State::Expired : ReplacementStatus::State::PendingOther;
     for (const device::DeviceRecord& item : devices) {
-        if (item.replacement_expires_in.has_value() || item.this_device || item.device_id == self_id) continue;
-        status.originals.push_back(item.device_id);
+        if (item.replacement_expires_in.has_value()) continue;
+        status.originals.push_back(item.device_id);   // i toto zarizeni: odchazejici zarizeni se vyradi samo
     }
     return status;
 }

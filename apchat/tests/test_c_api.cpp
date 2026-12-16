@@ -116,3 +116,23 @@ TEST_CASE("apchat_c: chat service over a device profile") {
     ap_device_free(device);
     std::filesystem::remove_all(profile, ec);
 }
+
+TEST_CASE("apchat_c: contact functions refuse a NULL service and the message catalog is complete") {
+    ap_buffer out{};
+    CHECK(apchat_invitation_create(nullptr) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_invitation_approve(nullptr, "Bob", 1, 0) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_invite_enter(nullptr, "x") == AP_INVALID_ARGUMENT);
+    CHECK(apchat_contacts(nullptr, &out) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_contact_remove(nullptr, "x") == AP_INVALID_ARGUMENT);
+    CHECK(apchat_wipe_notes(nullptr) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_replacement(nullptr, &out) == AP_INVALID_ARGUMENT);
+    REQUIRE(apchat_message_catalog(&out) == AP_OK);
+    const std::string catalog = take(out);
+    for (const char* code : {"code_typo", "invite_invalid", "peer_offline", "invite_rejected", "five_minutes", "approval_expired", "corrupted",
+                             "blocked_requester", "already_contact", "own_account", "device_overlap", "foreign_realm", "key_changed", "contact_limit",
+                             "replacement_locked"}) {
+        CAPTURE(code);
+        CHECK(catalog.find(std::string("\"code\":\"") + code + "\"") != std::string::npos);
+    }
+    CHECK(catalog.find("\"cs\":\"") != std::string::npos);
+}

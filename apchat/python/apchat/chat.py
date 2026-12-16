@@ -26,6 +26,11 @@ EVENT_NAMES = ("message_added", "message_delivered", "presence_changed", "typing
                "contact_changed", "pairing_changed", "pairing_message", "replacement_changed")
 
 
+def _fp(value) -> str:
+    """Otisk uzivatelskeho klice jako 64 hex malymi: bytes (z vystupu knihovny) i str."""
+    return value.hex() if isinstance(value, (bytes, bytearray)) else value
+
+
 class ChatService(_Handle):
     """Chat tohoto zarizeni. free() ji zavre; Device.free() ji zavre take (dalsi volani pak vyhodi ApError)."""
 
@@ -136,21 +141,21 @@ class ChatService(_Handle):
     def contacts(self) -> list:
         return call_json(lib.apchat_contacts, self.pointer)
 
-    def remove_contact(self, user_fp: str) -> None:
-        check(lib.apchat_contact_remove(self.pointer, text(user_fp)))
+    def remove_contact(self, user_fp) -> None:
+        check(lib.apchat_contact_remove(self.pointer, text(_fp(user_fp))))
 
-    def block_contact(self, user_fp: str) -> None:
-        check(lib.apchat_contact_block(self.pointer, text(user_fp)))
+    def block_contact(self, user_fp) -> None:
+        check(lib.apchat_contact_block(self.pointer, text(_fp(user_fp))))
 
-    def unblock_contact(self, user_fp: str) -> None:
-        check(lib.apchat_contact_unblock(self.pointer, text(user_fp)))
+    def unblock_contact(self, user_fp) -> None:
+        check(lib.apchat_contact_unblock(self.pointer, text(_fp(user_fp))))
 
-    def set_contact_alias(self, user_fp: str, alias: str) -> None:
-        check(lib.apchat_contact_set_alias(self.pointer, text(user_fp), text(alias)))
+    def set_contact_alias(self, user_fp, alias: str) -> None:
+        check(lib.apchat_contact_set_alias(self.pointer, text(_fp(user_fp)), text(alias)))
 
-    def resend_undelivered(self, user_fp: str) -> None:
+    def resend_undelivered(self, user_fp) -> None:
         """Odesle zpravy drzene po odebrani kontaktu (samy se neposilaji)."""
-        check(lib.apchat_contact_resend(self.pointer, text(user_fp)))
+        check(lib.apchat_contact_resend(self.pointer, text(_fp(user_fp))))
 
     def wipe_notes(self) -> None:
         check(lib.apchat_wipe_notes(self.pointer))
@@ -250,9 +255,9 @@ def conversation_id_self(user_id: str) -> bytes:
     return call_bytes(lib.apchat_conversation_id, text("self"), text(user_id), ffi.NULL)
 
 
-def conversation_id_contact(user_fp: str, other_user_fp: str) -> bytes:
+def conversation_id_contact(user_fp, other_user_fp) -> bytes:
     """Id konverzace dvou uctu podle otisku jejich uzivatelskych klicu (64 hex malymi; poradi nehraje roli)."""
-    return call_bytes(lib.apchat_conversation_id, text("contact"), text(user_fp), text(other_user_fp))
+    return call_bytes(lib.apchat_conversation_id, text("contact"), text(_fp(user_fp)), text(_fp(other_user_fp)))
 
 
 def message_catalog() -> list:

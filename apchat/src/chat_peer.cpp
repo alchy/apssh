@@ -96,6 +96,15 @@ struct ChatPeer::Impl {
         return false;
     }
 
+    // Co smime protejsku POSLAT: vlastnimu zarizeni zpravy mych zarizeni; kontaktu v nasi konverzaci contact take zpravy mych
+    // zarizeni (zpravy zarizeni jineho kontaktu mu nepreposilame - kazdy je ma od svych zarizeni).
+    bool sendAllowed(const ConvState& conv, const DeviceId& origin) const {
+        const auto in = [](const std::vector<DeviceId>& list, const DeviceId& id) { return std::find(list.begin(), list.end(), id) != list.end(); };
+        if (!in(context.account_devices, origin)) return false;
+        if (in(context.account_devices, context.peer_device_id)) return true;
+        return conv.meta.kind == ConversationKind::Contact;
+    }
+
     void finishClose(std::vector<PeerOutput>& out, ByeReason reason, bool by_peer, bool network) {
         if (reported_closed) return;
         reported_closed = true;
@@ -320,7 +329,7 @@ struct ChatPeer::Impl {
             if (!conv.peer_synced) continue;
             for (const StreamSeq& stream : store.haveAll(id)) {
                 const FullKey key{id, stream.origin_device_id, stream.stream};
-                if (refused.count(key) > 0 || !authorAllowed(conv, stream.origin_device_id)) continue;
+                if (refused.count(key) > 0 || !sendAllowed(conv, stream.origin_device_id)) continue;
                 // Proud drzeny po odpojeni kontaktu (kap. 10) se sam neposila; odesle ho az vyslovne resend_undelivered.
                 if (stream.origin_device_id == context.self_device_id && store.isHeld(id, stream.stream)) continue;
                 const auto     found = conv.next.find({stream.origin_device_id, stream.stream});
