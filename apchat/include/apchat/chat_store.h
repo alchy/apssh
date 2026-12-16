@@ -10,6 +10,7 @@
 #pragma once
 
 #include <apchat/chat_frames.h>
+#include <apchat/contact_model.h>
 #include <ithaca/crypto/secret_bytes.h>
 
 #include <memory>
@@ -32,6 +33,10 @@ inline constexpr uint64_t    kAuthorRecordQuota  = 65536;           // zprav jed
 inline constexpr uint64_t    kStoreQuota         = 256ull << 20;    // bajty textu celkem
 inline constexpr uint64_t    kStoreRecordQuota   = 524288;          // zprav celkem
 inline constexpr size_t      kMaxPeerEntries     = 262144;          // zaznamu "co ma protejsek" ve stavu
+// Kvota na UCET kontaktu v konverzaci contact (soucet vsech jeho zarizeni; docs/contacts.md kap. 11): kontakt s mnoha
+// zarizenimi nezaplni uloziste. Pocita se z autoru, kteri nejsou mezi vlastnimi zarizenimi (setOwnDevices).
+inline constexpr uint64_t    kContactAccountTextQuota   = 32ull << 20;
+inline constexpr uint64_t    kContactAccountRecordQuota = 131072;
 
 struct StoredMessage {
     ConversationId conversation_id{};
@@ -64,10 +69,11 @@ struct ConversationMeta {
 
 struct StoredSettings {
     bool          enabled = false;
-    bool          hidden = false;    // false = viditelnost "devices", true = "hidden"
+    bool          hidden = false;    // false = viditelnost "devices" (nebo "contacts"), true = "hidden"
     PresenceState state = PresenceState::Available;
     std::string   note;
     uint64_t      changed_at = 0;    // s
+    bool          contacts_visible = false;   // viditelnost "contacts": pritomnost a "pise" vidi i kontakty (jen kdyz !hidden)
     bool operator==(const StoredSettings&) const = default;
 };
 
@@ -145,6 +151,21 @@ public:
     // Jen roste. Zapise se jen pro proud, ktery mam (have > 0), a nejvys do mého have: protejsek nemuze
     // tvrdit vic, nez existuje, a stav neroste o cizi proudy. Nad kMaxPeerEntries se nove zaznamy nepridavaji.
     void     setPeerHave(const DeviceId& peer, const ConversationId& id, const DeviceId& origin, const StreamId& stream, uint64_t seq);
+
+    // ---- kontakty (docs/contacts.md kap. 2, 9) ----
+    // Registr kontaktu a znacky blokace; setContactData zapise stav hned (selhani nic nezmeni). InvalidArgument: tvar zaznamu.
+    ContactData contactData() const;
+    Status      setContactData(ContactData data);
+    // Vlastni proudy konverzace, ktere se samy neposilaji (zpravy z doby odpojeni kontaktu, kap. 10): drzene proudy
+    // zustanou ulozene a odeslou se az po releaseHeld (resend_undelivered). NotFound: konverzace neni.
+    Status                 holdStream(const ConversationId& id, const StreamId& stream);
+    Status                 releaseHeld(const ConversationId& id);
+    std::vector<StreamId>  heldStreams(const ConversationId& id) const;
+    bool                   isHeld(const ConversationId& id, const StreamId& stream) const;
+    // Zarizeni mého uctu (pro kvotu na ucet kontaktu); neuklada se.
+    void                   setOwnDevices(std::vector<DeviceId> devices);
+    // JEN TESTY: mensi kvota na ucet kontaktu.
+    void                   setContactAccountQuotaForTest(uint64_t text_bytes, uint64_t records) noexcept;
 
     // ---- nastaveni a stav ----
     StoredSettings settings() const;

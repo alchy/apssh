@@ -31,7 +31,10 @@ add_library(apchat_core STATIC
     src/chat_log.cpp
     src/chat_peer.cpp
     src/chat_service.cpp
-    src/chat_store.cpp)
+    src/chat_store.cpp
+    src/contact_messages.cpp
+    src/contact_model.cpp
+    src/contact_pairing.cpp)
 ithaca_target_defaults(apchat_core)
 set_target_properties(apchat_core PROPERTIES POSITION_INDEPENDENT_CODE ON)   # jde do libapchat.so
 target_compile_features(apchat_core PUBLIC cxx_std_20)

@@ -415,7 +415,7 @@ class ChatFrames(unittest.TestCase):
             body = chat_module.encode_frame(frame)
             self.assertEqual(body, bytes.fromhex(item["frame"])[2:], item["name"])
             self.assertEqual(chat_module.decode_frame(body), frame, item["name"])
-        self.assertEqual(chat_module.conversation_id_contact(fixture["ids"]["user_id"], fixture["ids"]["other_user_id"]).hex(),
+        self.assertEqual(chat_module.conversation_id_contact(fixture["ids"]["user_fp"], fixture["ids"]["other_user_fp"]).hex(),
                          fixture["ids"]["contact_conversation_id"])
         self.assertEqual(chat_module.conversation_id_self(fixture["ids"]["user_id"]).hex(), fixture["ids"]["self_conversation_id"])
         with self.assertRaises(ap.FormatError):

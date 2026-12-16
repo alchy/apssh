@@ -23,11 +23,11 @@ const chat::DeviceId kB = device(0x22);
 const chat::DeviceId kC = device(0x33);
 const chat::DeviceId kX = device(0x44);
 
-// Ucet pro zkousku: "u_" + 32 hex z prvniho bajtu id zarizeni (kA -> u_1111...).
+// Ucet pro zkousku: otisk uzivatelskeho klice = 64 hex z prvniho bajtu id zarizeni (kA -> 1111...).
 std::string userOf(const chat::DeviceId& device_id) {
     static const char* digits = "0123456789abcdef";
-    std::string out = "u_";
-    for (int i = 0; i < 16; ++i) {
+    std::string out;
+    for (int i = 0; i < 32; ++i) {
         out += digits[device_id[0] >> 4];
         out += digits[device_id[0] & 15];
     }

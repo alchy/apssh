@@ -8,6 +8,7 @@
 #pragma once
 
 #include <ithaca/ap/secure/types.h>
+#include <ithaca/ap/secure/fingerprint.h>
 #include <ithaca/core/result.h>
 
 #include <array>
@@ -147,11 +148,15 @@ private:
     bool                 failed_ = false;
 };
 
-// Id konverzaci podle uctu. Chyba: InvalidArgument (user_id neni "u_" + 32 hex malymi, contact se stejnym
-// uctem dvakrat), Internal (SHA-256).
+// Id konverzaci podle uctu. Chyba: InvalidArgument (user_id neni "u_" + 32 hex malymi, otisk neni 64 hex malymi,
+// contact se stejnym uctem dvakrat), Internal (SHA-256).
+// self = SHA-256("apchat-self/1" 0x00 user_id)[0..16]; contact = SHA-256("apchat-contact/2" 0x00 min(fpA,fpB) max(fpA,fpB))[0..16]
+// nad OTISKY uzivatelskych klicu (surove bajty, `docs/contacts.md` kap. 1), poradi a, b nehraje roli.
 bool                   isUserId(std::string_view user_id) noexcept;
+bool                   isFingerprintHex(std::string_view text) noexcept;   // 64 hex malymi (clen konverzace contact)
 Result<ConversationId> selfConversationId(std::string_view user_id);
-Result<ConversationId> contactConversationId(std::string_view a, std::string_view b);   // poradi a, b nehraje roli
+Result<ConversationId> contactConversationId(const secure::Fingerprint& a, const secure::Fingerprint& b);
+Result<ConversationId> contactConversationId(std::string_view fingerprint_hex_a, std::string_view fingerprint_hex_b);
 
 // Znaky textu a poznamky. Predpoklad: platne UTF-8. note = false: zakazane U+0000-U+001F krome \t a \n
 // a U+007F; note = true: zakazane vsechny U+0000-U+001F a U+007F. Delku kontroluje volajici.

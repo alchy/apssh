@@ -105,8 +105,8 @@ TEST_CASE("chat conversation ids") {
     ithaca::Result<chat::ConversationId> own = chat::selfConversationId(ids["user_id"].get<std::string>());
     REQUIRE(own.ok());
     CHECK(own.value() == hexArray<16>(ids["self_conversation_id"]));
-    const std::string a = ids["user_id"].get<std::string>();
-    const std::string b = ids["other_user_id"].get<std::string>();
+    const std::string a = ids["user_fp"].get<std::string>();
+    const std::string b = ids["other_user_fp"].get<std::string>();
     ithaca::Result<chat::ConversationId> ab = chat::contactConversationId(a, b);
     ithaca::Result<chat::ConversationId> ba = chat::contactConversationId(b, a);
     REQUIRE(ab.ok());
@@ -115,6 +115,8 @@ TEST_CASE("chat conversation ids") {
     CHECK(ab.value() == hexArray<16>(ids["contact_conversation_id"]));
     CHECK(chat::contactConversationId(a, a).error().code == ithaca::ErrorCode::InvalidArgument);   // dva ruzne ucty
     CHECK_FALSE(chat::contactConversationId(a, "u_x").ok());
+    CHECK_FALSE(chat::contactConversationId(a, ids["user_id"].get<std::string>()).ok());   // user_id neni otisk
+    CHECK_FALSE(chat::contactConversationId(a, "ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789").ok());   // velka pismena
     ithaca::Result<chat::ConversationId> bad = chat::selfConversationId("x");
     REQUIRE_FALSE(bad.ok());
     CHECK(bad.error().code == ithaca::ErrorCode::InvalidArgument);

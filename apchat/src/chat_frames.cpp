@@ -381,23 +381,34 @@ Result<ConversationId> selfConversationId(std::string_view user_id) {
     return id;
 }
 
-Result<ConversationId> contactConversationId(std::string_view a, std::string_view b) {
-    if (!isUserId(a) || !isUserId(b)) return makeError(ErrorCode::InvalidArgument, "user_id must be u_ followed by 32 lowercase hex digits");
+bool isFingerprintHex(std::string_view text) noexcept { return text.size() == 64 && std::all_of(text.begin(), text.end(), isLowerHex); }
+
+Result<ConversationId> contactConversationId(const secure::Fingerprint& a, const secure::Fingerprint& b) {
     if (a == b) return makeError(ErrorCode::InvalidArgument, "a contact conversation needs two different accounts");
-    const std::string_view low = a < b ? a : b;
-    const std::string_view high = a < b ? b : a;
+    const secure::Fingerprint& low = a < b ? a : b;
+    const secure::Fingerprint& high = a < b ? b : a;
     std::vector<uint8_t> input;
-    const std::string_view label = "apchat-contact/1";
+    const std::string_view label = "apchat-contact/2";
     input.insert(input.end(), label.begin(), label.end());
     input.push_back(0);
     input.insert(input.end(), low.begin(), low.end());
-    input.push_back(0);
     input.insert(input.end(), high.begin(), high.end());
     const Result<crypto::Sha256Digest> digest = crypto::sha256(input);
     if (!digest.ok()) return digest.error();
     ConversationId id{};
     std::copy_n(digest.value().begin(), id.size(), id.begin());
     return id;
+}
+
+Result<ConversationId> contactConversationId(std::string_view a, std::string_view b) {
+    if (!isFingerprintHex(a) || !isFingerprintHex(b)) return makeError(ErrorCode::InvalidArgument, "a fingerprint must be 64 lowercase hex digits");
+    secure::Fingerprint first{}, second{};
+    const Result<std::vector<uint8_t>> x = codec::fromHex(a);
+    const Result<std::vector<uint8_t>> y = codec::fromHex(b);
+    if (!x.ok() || !y.ok()) return makeError(ErrorCode::InvalidArgument, "a fingerprint must be 64 lowercase hex digits");
+    std::copy(x.value().begin(), x.value().end(), first.begin());
+    std::copy(y.value().begin(), y.value().end(), second.begin());
+    return contactConversationId(first, second);
 }
 
 bool isAllowedText(std::string_view utf8, bool note) noexcept {

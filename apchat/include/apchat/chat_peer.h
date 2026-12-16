@@ -27,14 +27,18 @@ struct PeerContext {
     DeviceId                      self_device_id{};
     DeviceId                      peer_device_id{};   // overeny: Session::peerDeviceId() po waitOpen()
     bool                          outgoing = false;   // tato strana volala connectTo
-    std::string                   self_user_id;       // muj ucet ("" = bez uctu)
+    // Muj ucet jako clen konverzace: u konverzace contact otisk meho uzivatelskeho klice (64 hex), jinak user_id; "" = bez uctu.
+    std::string                   self_user_id;
     std::vector<ConversationMeta> shared;             // vlastni zarizeni: self (ma-li ucet) a vsechny contact; kontakt: jen nase contact
     std::vector<DeviceId>         account_devices;    // aktualni seznam uctu (vcetne self)
-    // Overene seznamy zarizeni kontaktu (user_id -> zarizeni); autori zprav v contact konverzaci smi byt
-    // jen z meho seznamu nebo ze seznamu druheho clena. Kontakty zatim nejsou (navrh: docs/contacts.md).
+    // Overene seznamy zarizeni kontaktu (otisk klice v hex -> zarizeni); autori zprav v contact konverzaci smi byt
+    // jen z meho seznamu nebo ze seznamu druheho clena (docs/contacts.md).
     std::map<std::string, std::vector<DeviceId>> contact_devices;
     std::vector<uint16_t>         protocol_versions{kProtocolVersion};
     bool                          enabled = true;     // false: prvni vystup je bye disabled
+    // Pritomnost a "pise" se posilaji jen kdyz to viditelnost dovoluje: vlastnim zarizenim vzdy (kdyz neni hidden), kontaktum jen pri
+    // viditelnosti "contacts". false = setTyping nic neposila.
+    bool                          share_status = true;
 };
 
 struct PeerLimits {
@@ -88,6 +92,8 @@ public:
 
     void storeChanged();
     void setAccountDevices(std::vector<DeviceId> devices);
+    void setContactDevices(std::map<std::string, std::vector<DeviceId>> devices);   // aktualni seznamy kontaktu (po zmene seznamu)
+    void setShareStatus(bool share);
     void setPresence(std::optional<PresenceFrame> presence);   // nullopt = skryty: nic neposilat
     void setTyping(const ConversationId& id, bool active, PeerTime now);
     void close(ByeReason reason);                             // zaradi bye; stav Closing

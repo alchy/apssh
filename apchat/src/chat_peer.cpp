@@ -321,6 +321,8 @@ struct ChatPeer::Impl {
             for (const StreamSeq& stream : store.haveAll(id)) {
                 const FullKey key{id, stream.origin_device_id, stream.stream};
                 if (refused.count(key) > 0 || !authorAllowed(conv, stream.origin_device_id)) continue;
+                // Proud drzeny po odpojeni kontaktu (kap. 10) se sam neposila; odesle ho az vyslovne resend_undelivered.
+                if (stream.origin_device_id == context.self_device_id && store.isHeld(id, stream.stream)) continue;
                 const auto     found = conv.next.find({stream.origin_device_id, stream.stream});
                 const uint64_t next = found == conv.next.end() ? 1 : found->second;
                 if (next > stream.seq) continue;
@@ -533,6 +535,10 @@ void ChatPeer::storeChanged() {}   // takeOutput cte uloziste pokazde znovu
 
 void ChatPeer::setAccountDevices(std::vector<DeviceId> devices) { impl_->context.account_devices = std::move(devices); }
 
+void ChatPeer::setContactDevices(std::map<std::string, std::vector<DeviceId>> devices) { impl_->context.contact_devices = std::move(devices); }
+
+void ChatPeer::setShareStatus(bool share) { impl_->context.share_status = share; }
+
 void ChatPeer::setPresence(std::optional<PresenceFrame> presence) {
     impl_->presence = presence;
     if (impl_->state == State::Open) impl_->presence_out = presence;   // nullopt: nic neposilat
@@ -540,7 +546,7 @@ void ChatPeer::setPresence(std::optional<PresenceFrame> presence) {
 
 void ChatPeer::setTyping(const ConversationId& id, bool active, PeerTime now) {
     Impl& s = *impl_;
-    if (s.state != State::Open || s.conversations.count(id) == 0) return;
+    if (s.state != State::Open || s.conversations.count(id) == 0 || !s.context.share_status) return;
     LocalTyping& typing = s.local_typing[id];
     if (active) {
         typing.last_call_ms = now.steady_ms;

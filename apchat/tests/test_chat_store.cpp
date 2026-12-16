@@ -24,8 +24,9 @@ const chat::DeviceId       kA = [] { chat::DeviceId id{}; id.fill(0x11); return 
 const chat::DeviceId       kB = [] { chat::DeviceId id{}; id.fill(0x22); return id; }();
 const chat::StreamId       kStreamA = [] { chat::StreamId id{}; id.fill(0xa1); return id; }();
 const chat::StreamId       kStreamB = [] { chat::StreamId id{}; id.fill(0xb2); return id; }();
-const std::string kUserA = "u_0123456789abcdef0123456789abcdef";
-const std::string kUserB = "u_fedcba9876543210fedcba9876543210";
+// Clenove konverzace contact jsou otisky uzivatelskych klicu (64 hex).
+const std::string kUserA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const std::string kUserB = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const chat::ConversationId kC = [] { chat::ConversationId id{}; id.fill(0x0c); return id; }();
 
 chat::StoredMessage message(const chat::DeviceId& origin, const chat::StreamId& stream, uint64_t seq, uint64_t sent, std::string text = "x") {

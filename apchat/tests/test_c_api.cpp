@@ -44,15 +44,16 @@ TEST_CASE("apchat_c: one library with ap_* and apchat_*") {
 
 TEST_CASE("apchat_c: chat helpers without a network") {
     ap_buffer id{};
-    REQUIRE(apchat_conversation_id("contact", "u_0123456789abcdef0123456789abcdef", "u_fedcba9876543210fedcba9876543210", &id) == AP_OK);
-    CHECK(hex(id) == "7fadcd5bb62d31630cee744145ca5dd8");
+    REQUIRE(apchat_conversation_id("contact", "8573f886509fb3dfa795f6fc4c2ae9904fcd5f65490e0b5666293143c32ddb18", "6c06251b8d4f6b38e0978c6e4ebe2352238de7b3f5c590b968c9b485f5a8dcb5", &id) == AP_OK);
+    CHECK(hex(id) == "a91d74f7febd24e2a87bf10ef0c232fc");
     ap_buffer_free(&id);
     REQUIRE(apchat_conversation_id("self", "u_0123456789abcdef0123456789abcdef", nullptr, &id) == AP_OK);
     CHECK(hex(id) == "bfc329707a5b10f62001761512647d7c");
     ap_buffer_free(&id);
     CHECK(apchat_conversation_id("self", "x", nullptr, &id) == AP_INVALID_ARGUMENT);
     CHECK(apchat_conversation_id("device", "u_0123456789abcdef0123456789abcdef", nullptr, &id) == AP_INVALID_ARGUMENT);
-    CHECK(apchat_conversation_id("contact", "u_0123456789abcdef0123456789abcdef", "u_0123456789abcdef0123456789abcdef", &id) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_conversation_id("contact", "u_0123456789abcdef0123456789abcdef", "u_fedcba9876543210fedcba9876543210", &id) == AP_INVALID_ARGUMENT);   // user_id neni otisk
+    CHECK(apchat_conversation_id("contact", "8573f886509fb3dfa795f6fc4c2ae9904fcd5f65490e0b5666293143c32ddb18", "8573f886509fb3dfa795f6fc4c2ae9904fcd5f65490e0b5666293143c32ddb18", &id) == AP_INVALID_ARGUMENT);
 
     const std::string bye = R"({"type":"bye","reason":"idle"})";
     ap_buffer      body{};

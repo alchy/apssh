@@ -131,6 +131,68 @@ CborValue messageRecord(const StoredMessage& message) {
     return map;
 }
 
+bool validText(std::string_view text, size_t max_bytes) {
+    return text.size() <= max_bytes && codec::isValidUtf8(text) && isAllowedText(text, true);
+}
+
+CborValue contactRecord(const ContactRecord& record) {
+    CborValue map = CborValue::map();
+    map.set("user_fp", CborValue::bytes(record.user_fp));
+    map.set("user_public_key", CborValue::bytes(record.has_key ? ByteView(record.user_public_key) : ByteView()));
+    map.set("user_id", CborValue::text(record.user_id));
+    map.set("realm", CborValue::text(record.realm));
+    map.set("signed_device_list", CborValue::bytes(record.signed_device_list));
+    map.set("list_received_at", CborValue::unsignedInteger(record.list_received_at));
+    map.set("verified", CborValue::boolean(record.verified));
+    map.set("state", CborValue::text(contactStateName(record.state)));
+    map.set("alias", CborValue::text(record.alias));
+    map.set("suggested_name", CborValue::text(record.suggested_name));
+    map.set("handle", CborValue::bytes(record.has_handle ? ByteView(record.handle) : ByteView()));
+    map.set("relay_done", CborValue::boolean(record.relay_done));
+    map.set("origin_device_id", CborValue::bytes(record.origin_device));
+    map.set("counter", CborValue::unsignedInteger(record.counter));
+    return map;
+}
+
+// Rozebere zaznam kontaktu; false = poskozeny tvar.
+bool readContactRecord(const CborValue& item, ContactRecord& out) {
+    if (!item.hasExactKeys({"user_fp", "user_public_key", "user_id", "realm", "signed_device_list", "list_received_at", "verified", "state",
+                            "alias", "suggested_name", "handle", "relay_done", "origin_device_id", "counter"}))
+        return false;
+    ContactRecord record;
+    const CborValue* key = item.find("user_public_key");
+    const CborValue* handle = item.find("handle");
+    const CborValue* list = item.find("signed_device_list");
+    if (!readArray(item.find("user_fp"), record.user_fp) || !key->isBytes() || !handle->isBytes() || !list->isBytes() ||
+        !item.find("user_id")->isText() || !item.find("realm")->isText() || !item.find("verified")->isBoolean() ||
+        !item.find("state")->isText() || !item.find("alias")->isText() || !item.find("suggested_name")->isText() ||
+        !item.find("relay_done")->isBoolean() || !readUnsigned(item.find("list_received_at"), record.list_received_at) ||
+        !readArray(item.find("origin_device_id"), record.origin_device) || !readUnsigned(item.find("counter"), record.counter))
+        return false;
+    if (key->asBytes().size() != 0 && key->asBytes().size() != record.user_public_key.size()) return false;
+    if (handle->asBytes().size() != 0 && handle->asBytes().size() != record.handle.size()) return false;
+    if (list->asBytes().size() > (1u << 20)) return false;
+    record.has_key = !key->asBytes().empty();
+    if (record.has_key) std::memcpy(record.user_public_key.data(), key->asBytes().data(), record.user_public_key.size());
+    record.has_handle = !handle->asBytes().empty();
+    if (record.has_handle) std::memcpy(record.handle.data(), handle->asBytes().data(), record.handle.size());
+    record.signed_device_list = list->asBytes();
+    record.user_id = std::string(item.find("user_id")->asText());
+    record.realm = std::string(item.find("realm")->asText());
+    record.verified = item.find("verified")->asBoolean();
+    const std::optional<ContactState> state = parseContactState(item.find("state")->asText());
+    if (!state.has_value() || *state == ContactState::PendingIn) return false;
+    record.state = *state;
+    record.alias = std::string(item.find("alias")->asText());
+    record.suggested_name = std::string(item.find("suggested_name")->asText());
+    record.relay_done = item.find("relay_done")->asBoolean();
+    if (!isUserId(record.user_id) || record.realm.size() > 32 || !validText(record.alias, kMaxAliasBytes) ||
+        !validText(record.suggested_name, kMaxAliasBytes))
+        return false;
+    out = std::move(record);
+    return true;
+}
+
 }  // namespace
 
 MessagePosition positionOf(const StoredMessage& message) noexcept {
@@ -186,6 +248,11 @@ struct ChatStore::Impl {
     StoredSettings                 settings;
     std::map<ConversationId, Conv> conversations;
     std::map<PeerKey, uint64_t>    peers;
+    ContactData                    contacts;
+    std::map<ConversationId, std::set<StreamId>> held;    // proudy, ktere se samy neposilaji (kap. 10 contacts.md)
+    std::set<DeviceId>             own_devices;           // jen v pameti (kvota na ucet kontaktu)
+    uint64_t                       account_text_quota = kContactAccountTextQuota;
+    uint64_t                       account_record_quota = kContactAccountRecordQuota;
     uint64_t                       total_text = 0;
     uint64_t                       total_records = 0;
     bool                           state_dirty = false;
@@ -300,7 +367,7 @@ struct ChatStore::Impl {
         state.set("stream", CborValue::bytes(own_stream));
         CborValue s = CborValue::map();
         s.set("enabled", CborValue::boolean(settings.enabled));
-        s.set("visibility", CborValue::text(settings.hidden ? "hidden" : "devices"));
+        s.set("visibility", CborValue::text(settings.hidden ? "hidden" : settings.contacts_visible ? "contacts" : "devices"));
         s.set("state", CborValue::text(presenceStateName(settings.state)));
         s.set("note", CborValue::text(settings.note));
         s.set("changed_at", CborValue::unsignedInteger(settings.changed_at));
@@ -344,6 +411,35 @@ struct ChatStore::Impl {
             peer_list.append(std::move(item));
         }
         state.set("peers", std::move(peer_list));
+        // Rozsireni formatu 1 (kontakty): klice se zapisuji jen kdyz maji obsah, takze uloziste bez kontaktu je beze zmeny.
+        if (!contacts.contacts.empty() || !contacts.blocks.empty()) {
+            CborValue records = CborValue::array();
+            for (const ContactRecord& record : contacts.contacts) records.append(contactRecord(record));
+            CborValue blocks = CborValue::array();
+            for (const BlockMark& mark : contacts.blocks) {
+                CborValue item = CborValue::map();
+                item.set("user_fp", CborValue::bytes(mark.user_fp));
+                item.set("user_id", CborValue::text(mark.user_id));
+                blocks.append(std::move(item));
+            }
+            CborValue block = CborValue::map();
+            block.set("records", std::move(records));
+            block.set("blocks", std::move(blocks));
+            state.set("contacts", std::move(block));
+        }
+        if (!held.empty()) {
+            CborValue list_held = CborValue::array();
+            for (const auto& [id, streams] : held) {
+                if (streams.empty()) continue;
+                CborValue item = CborValue::map();
+                item.set("conversation_id", CborValue::bytes(id));
+                CborValue items = CborValue::array();
+                for (const StreamId& stream : streams) items.append(CborValue::bytes(stream));
+                item.set("streams", std::move(items));
+                list_held.append(std::move(item));
+            }
+            if (list_held.size() != 0) state.set("held", std::move(list_held));
+        }
         return state;
     }
 
@@ -388,7 +484,16 @@ struct ChatStore::Impl {
         uint64_t version = 0;
         if (!readUnsigned(state.find("format_version"), version)) return damaged("format", "format_version");
         if (version != kFormatVersion) return LoadError{LoadFailure::Unsupported, "state", "unsupported", path(kStateFile) + ": newer format"};
-        if (!state.hasExactKeys({"format_version", "stream", "settings", "conversations", "read", "peers"})) return damaged("format", "keys");
+        // Povinne klice formatu 1; "contacts" a "held" jsou volitelna rozsireni (starsi uloziste je nema).
+        for (size_t k = 0; k < state.size(); ++k) {
+            const std::string& name = state.keyAt(k);
+            if (name != "format_version" && name != "stream" && name != "settings" && name != "conversations" && name != "read" &&
+                name != "peers" && name != "contacts" && name != "held")
+                return damaged("format", "keys");
+        }
+        for (const char* required : {"format_version", "stream", "settings", "conversations", "read", "peers"}) {
+            if (state.find(required) == nullptr) return damaged("format", "keys");
+        }
         if (!readArray(state.find("stream"), own_stream)) return damaged("format", "stream");
         const CborValue* s = state.find("settings");
         StoredSettings   loaded;
@@ -398,8 +503,9 @@ struct ChatStore::Impl {
             return damaged("format", "settings");
         loaded.enabled = s->find("enabled")->asBoolean();
         const std::string_view visibility = s->find("visibility")->asText();
-        if (visibility != "hidden" && visibility != "devices") return damaged("format", "visibility");
+        if (visibility != "hidden" && visibility != "devices" && visibility != "contacts") return damaged("format", "visibility");
         loaded.hidden = visibility == "hidden";
+        loaded.contacts_visible = visibility == "contacts";
         const std::optional<PresenceState> presence = parsePresenceState(s->find("state")->asText());
         if (!presence.has_value()) return damaged("format", "state");
         loaded.state = *presence;
@@ -419,7 +525,7 @@ struct ChatStore::Impl {
             conv.meta.kind = *kind;
             const CborValue* members = item.find("members");
             for (size_t m = 0; m < members->size(); ++m) {
-                if (!members->at(m).isText() || !isUserId(members->at(m).asText())) return damaged("format", "member");
+                if (!members->at(m).isText() || !isFingerprintHex(members->at(m).asText())) return damaged("format", "member");
                 conv.meta.members.emplace_back(members->at(m).asText());
             }
             const bool members_ok = conv.meta.kind == ConversationKind::Self
@@ -459,6 +565,44 @@ struct ChatStore::Impl {
                     !readArray(have->at(h).find("stream"), stream) || !readUnsigned(have->at(h).find("seq"), seq))
                     return damaged("format", "peer have");
                 if (peers.size() < kMaxPeerEntries) peers[{device, id, origin, stream}] = seq;
+            }
+        }
+        if (const CborValue* block = state.find("contacts")) {
+            if (!block->hasExactKeys({"records", "blocks"}) || !block->find("records")->isArray() || !block->find("blocks")->isArray())
+                return damaged("format", "contacts");
+            const CborValue* records = block->find("records");
+            const CborValue* blocks = block->find("blocks");
+            if (records->size() > kMaxContacts || blocks->size() > kMaxContacts) return damaged("format", "contacts size");
+            for (size_t i = 0; i < records->size(); ++i) {
+                ContactRecord record;
+                if (!readContactRecord(records->at(i), record)) return damaged("format", "contact record");
+                if (findContact(contacts, record.user_fp) != nullptr) return damaged("format", "duplicate contact");
+                contacts.contacts.push_back(std::move(record));
+            }
+            for (size_t i = 0; i < blocks->size(); ++i) {
+                BlockMark mark;
+                const CborValue& item = blocks->at(i);
+                if (!item.hasExactKeys({"user_fp", "user_id"}) || !readArray(item.find("user_fp"), mark.user_fp) || !item.find("user_id")->isText())
+                    return damaged("format", "block mark");
+                mark.user_id = std::string(item.find("user_id")->asText());
+                if (!mark.user_id.empty() && !isUserId(mark.user_id)) return damaged("format", "block mark");
+                contacts.blocks.push_back(std::move(mark));
+            }
+        }
+        if (const CborValue* list_held = state.find("held")) {
+            if (!list_held->isArray()) return damaged("format", "held");
+            for (size_t i = 0; i < list_held->size(); ++i) {
+                const CborValue& item = list_held->at(i);
+                ConversationId   id{};
+                if (!item.hasExactKeys({"conversation_id", "streams"}) || !readArray(item.find("conversation_id"), id) || !item.find("streams")->isArray())
+                    return damaged("format", "held entry");
+                if (conversations.find(id) == conversations.end()) continue;   // konverzace uz neni: nic se nedrzi
+                const CborValue* streams = item.find("streams");
+                for (size_t k = 0; k < streams->size(); ++k) {
+                    StreamId stream{};
+                    if (!readArray(&streams->at(k), stream)) return damaged("format", "held stream");
+                    held[id].insert(stream);
+                }
             }
         }
         return std::nullopt;
@@ -661,7 +805,10 @@ Result<std::unique_ptr<ChatStore>> ChatStore::open(const Options& options) {
     if (ec) return makeError(ErrorCode::Io, "the damaged chat store cannot be moved aside: " + ec.message());
     auto fresh = std::make_unique<Impl>();
     fresh->directory = options.directory;
-    if (settings.has_value()) fresh->settings = *settings;
+    if (settings.has_value()) {
+        fresh->settings = *settings;
+        if (failed->part == "segment") fresh->contacts = impl->contacts;   // stav se precetl cely: kontakty (pin, seznam) se neztrati; historie se doplni z kontaktu
+    }
     if (std::optional<LoadError> created = fresh->createFresh()) return makeError(ErrorCode::Io, created->detail);
     fresh->report = OpenReport{true, target, failed->part, failed->reason, failed->detail};
     return std::unique_ptr<ChatStore>(new ChatStore(std::move(fresh)));
@@ -681,6 +828,10 @@ Status ChatStore::rotateOwnStream() {
 }
 
 Status ChatStore::ensureConversation(const ConversationMeta& meta) {
+    if (meta.kind == ConversationKind::Contact &&
+        !(meta.members.size() == 2 && meta.members[0] < meta.members[1] && isFingerprintHex(meta.members[0]) && isFingerprintHex(meta.members[1])))
+        return makeError(ErrorCode::InvalidArgument, "a contact conversation needs two sorted account fingerprints");
+    if (meta.kind == ConversationKind::Self && !meta.members.empty()) return makeError(ErrorCode::InvalidArgument, "a self conversation has no members");
     const auto found = impl_->conversations.find(meta.conversation_id);
     if (found != impl_->conversations.end()) {
         if (found->second.meta.kind != meta.kind || found->second.meta.members != meta.members)
@@ -707,6 +858,11 @@ Status ChatStore::deleteConversation(const ConversationId& id) {
     if (found->second.staged.has_value()) return makeError(ErrorCode::Busy, "the conversation has uncommitted messages");
     Impl::Conv removed = std::move(found->second);
     impl_->conversations.erase(found);
+    std::set<StreamId> removed_held;
+    if (const auto held = impl_->held.find(id); held != impl_->held.end()) {
+        removed_held = std::move(held->second);
+        impl_->held.erase(held);
+    }
     std::map<PeerKey, uint64_t> removed_peers;
     for (auto it = impl_->peers.begin(); it != impl_->peers.end();) {
         if (std::get<1>(it->first) == id) {
@@ -720,6 +876,7 @@ Status ChatStore::deleteConversation(const ConversationId& id) {
     if (!written.ok()) {
         impl_->conversations.emplace(id, std::move(removed));
         impl_->peers.insert(removed_peers.begin(), removed_peers.end());
+        if (!removed_held.empty()) impl_->held[id] = std::move(removed_held);
         return written;
     }
     impl_->total_text -= removed.text_bytes;
@@ -772,6 +929,17 @@ Result<bool> ChatStore::append(StoredMessage message) {
     if (have == 0 && author.streams >= kMaxStreamsPerAuthor) return makeError(ErrorCode::Busy, "quota: streams of the author");
     if (author.text_bytes + message.text.size() > kAuthorTextQuota || author.records + 1 > kAuthorRecordQuota)
         return makeError(ErrorCode::Busy, "quota: messages of the author");
+    if (conv.meta.kind == ConversationKind::Contact && impl_->own_devices.count(message.origin_device_id) == 0) {
+        // Ucet kontaktu: soucet vsech jeho zarizeni (kontakt s mnoha zarizenimi nezaplni uloziste).
+        uint64_t text = message.text.size();
+        uint64_t records = 1;
+        for (const auto& [device, use] : conv.authors) {
+            if (impl_->own_devices.count(device) != 0) continue;
+            text += use.text_bytes;
+            records += use.records;
+        }
+        if (text > impl_->account_text_quota || records > impl_->account_record_quota) return makeError(ErrorCode::Busy, "quota: account of the contact");
+    }
     if (impl_->total_text + message.text.size() > kStoreQuota || impl_->total_records + 1 > kStoreRecordQuota)
         return makeError(ErrorCode::Busy, "quota: chat store");
     if (!conv.staged.has_value()) conv.staged = Impl::Snapshot{conv.records.size(), conv.segments, conv.text_bytes};
@@ -902,6 +1070,68 @@ void ChatStore::setPeerHave(const DeviceId& peer, const ConversationId& id, cons
         found->second = seq;
         impl_->state_dirty = true;
     }
+}
+
+ContactData ChatStore::contactData() const { return impl_->contacts; }
+
+Status ChatStore::setContactData(ContactData data) {
+    // pending_in se neuklada (zadost po restartu zanika, docs/contacts.md kap. 3.4).
+    data.contacts.erase(std::remove_if(data.contacts.begin(), data.contacts.end(),
+                                       [](const ContactRecord& record) { return record.state == ContactState::PendingIn; }),
+                        data.contacts.end());
+    if (data.contacts.size() > kMaxContacts || data.blocks.size() > kMaxContacts) return makeError(ErrorCode::Busy, "quota: contacts");
+    std::set<Fingerprint> seen;
+    for (const ContactRecord& record : data.contacts) {
+        if (!seen.insert(record.user_fp).second) return makeError(ErrorCode::InvalidArgument, "duplicate contact");
+        if (!isUserId(record.user_id) || !validText(record.alias, kMaxAliasBytes) || !validText(record.suggested_name, kMaxAliasBytes) ||
+            record.realm.size() > 32 || record.signed_device_list.size() > (1u << 20))
+            return makeError(ErrorCode::InvalidArgument, "invalid contact record");
+    }
+    ContactData previous = std::move(impl_->contacts);
+    impl_->contacts = std::move(data);
+    Status written = impl_->writeState();
+    if (!written.ok()) impl_->contacts = std::move(previous);
+    return written;
+}
+
+Status ChatStore::holdStream(const ConversationId& id, const StreamId& stream) {
+    if (impl_->conversations.find(id) == impl_->conversations.end()) return makeError(ErrorCode::NotFound, "unknown conversation");
+    const bool inserted = impl_->held[id].insert(stream).second;
+    if (!inserted) return okStatus();
+    Status written = impl_->writeState();
+    if (!written.ok()) {
+        impl_->held[id].erase(stream);
+        if (impl_->held[id].empty()) impl_->held.erase(id);
+    }
+    return written;
+}
+
+Status ChatStore::releaseHeld(const ConversationId& id) {
+    const auto found = impl_->held.find(id);
+    if (found == impl_->held.end()) return okStatus();
+    std::set<StreamId> previous = std::move(found->second);
+    impl_->held.erase(found);
+    Status written = impl_->writeState();
+    if (!written.ok()) impl_->held[id] = std::move(previous);
+    return written;
+}
+
+std::vector<StreamId> ChatStore::heldStreams(const ConversationId& id) const {
+    const auto found = impl_->held.find(id);
+    if (found == impl_->held.end()) return {};
+    return std::vector<StreamId>(found->second.begin(), found->second.end());
+}
+
+bool ChatStore::isHeld(const ConversationId& id, const StreamId& stream) const {
+    const auto found = impl_->held.find(id);
+    return found != impl_->held.end() && found->second.count(stream) != 0;
+}
+
+void ChatStore::setOwnDevices(std::vector<DeviceId> devices) { impl_->own_devices = std::set<DeviceId>(devices.begin(), devices.end()); }
+
+void ChatStore::setContactAccountQuotaForTest(uint64_t text_bytes, uint64_t records) noexcept {
+    impl_->account_text_quota = text_bytes;
+    impl_->account_record_quota = records;
 }
 
 StoredSettings ChatStore::settings() const { return impl_->settings; }

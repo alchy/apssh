@@ -23,7 +23,9 @@ B = bytes([0x22]) * 32
 STREAM_A = bytes([0xA1]) * 8
 STREAM_B = bytes([0xB2]) * 8
 USER_ID = "u_0123456789abcdef0123456789abcdef"
-OTHER_USER_ID = "u_fedcba9876543210fedcba9876543210"
+# Otisky uzivatelskych klicu obou uctu (SHA-256 s rolí ap-user/1; zde jen pevne zkusebni hodnoty): clenove konverzace contact.
+USER_FP = hashlib.sha256(b"apchat test user a").digest()
+OTHER_USER_FP = hashlib.sha256(b"apchat test user b").digest()
 MASTER = bytes(range(32))
 
 
@@ -32,8 +34,9 @@ def self_conversation_id(user_id):
 
 
 def contact_conversation_id(a, b):
+    """apchat-contact/2 nad otisky uzivatelskych klicu (surove bajty, mensi prvni): docs/contacts.md kap. 1."""
     low, high = sorted([a, b])
-    return hashlib.sha256(b"apchat-contact/1\x00" + low.encode("ascii") + b"\x00" + high.encode("ascii")).digest()[:16]
+    return hashlib.sha256(b"apchat-contact/2\x00" + low + high).digest()[:16]
 
 
 def hkdf_sha256(ikm, info, length=32):
@@ -58,7 +61,7 @@ def hexed(value):
 
 def build():
     own = self_conversation_id(USER_ID)
-    pair = contact_conversation_id(USER_ID, OTHER_USER_ID)
+    pair = contact_conversation_id(USER_FP, OTHER_USER_FP)
     message = {"type": "message", "conversation_id": pair, "origin_device_id": A, "stream": STREAM_A, "seq": 1,
                "sent_at_ms": 1765700000000, "text": "Ahoj"}
     frames = [
@@ -105,7 +108,7 @@ def build():
     return {
         "format": 1,
         "ids": {"user_id": USER_ID, "device_a": A.hex(), "device_b": B.hex(), "stream_a": STREAM_A.hex(),
-                "stream_b": STREAM_B.hex(), "self_conversation_id": own.hex(), "other_user_id": OTHER_USER_ID, "contact_conversation_id": pair.hex()},
+                "stream_b": STREAM_B.hex(), "self_conversation_id": own.hex(), "user_fp": USER_FP.hex(), "other_user_fp": OTHER_USER_FP.hex(), "contact_conversation_id": pair.hex()},
         "keys": {"master": MASTER.hex(),
                  "conversation_key": hkdf_sha256(MASTER, b"apchat-store/1\x00" + pair).hex(),
                  "state_key": hkdf_sha256(MASTER, b"apchat-state/1").hex()},
