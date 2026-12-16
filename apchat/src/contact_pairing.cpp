@@ -842,7 +842,7 @@ Status ContactPairing::removeContact(const Fingerprint& user_fp) {
     record->state = ContactState::Removed;
     record->has_key = false;
     record->user_public_key = {};
-    record->signed_device_list.clear();
+
     record->has_handle = false;
     record->relay_done = false;
     record->counter += 1;

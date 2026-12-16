@@ -22,7 +22,8 @@ from ._native import ffi, lib
 CHAT_APPLICATION = "chat"
 CHAT_REALM = "apchat"   # realm, ve kterem se zarizeni apchat registruje (vlastni ucty, oddelene od apssh)
 EVENT_NAMES = ("message_added", "message_delivered", "presence_changed", "typing_changed",
-               "peer_link_changed", "conversation_changed", "storage_failed", "events_dropped")
+               "peer_link_changed", "conversation_changed", "storage_failed", "events_dropped",
+               "contact_changed", "pairing_changed", "pairing_message", "replacement_changed")
 
 
 class ChatService(_Handle):
@@ -99,6 +100,69 @@ class ChatService(_Handle):
 
     def set_typing(self, conversation_id: bytes, active: bool) -> None:
         check(lib.apchat_set_typing(self.pointer, *data(conversation_id), 1 if active else 0))
+
+    # ---- Kontakty (docs/contacts.md) ----
+
+    def invitation(self) -> dict:
+        """Dialog strany A: phase, code_text, expires_in, suggested_name, security_code, can_approve, message ..."""
+        return call_json(lib.apchat_invitation, self.pointer)
+
+    def create_invitation(self) -> None:
+        check(lib.apchat_invitation_create(self.pointer))
+
+    def close_invitation(self) -> None:
+        check(lib.apchat_invitation_close(self.pointer))
+
+    def approve_invitation(self, alias: str, codes_match: bool, confirm_key_change: bool = False) -> None:
+        """Schvaleni: alias povinny a codes_match musi byt True (jinak ApError INVALID_ARGUMENT)."""
+        check(lib.apchat_invitation_approve(self.pointer, text(alias), 1 if codes_match else 0, 1 if confirm_key_change else 0))
+
+    def reject_invitation(self) -> None:
+        check(lib.apchat_invitation_reject(self.pointer))
+
+    def invitee(self) -> dict:
+        """Dialog strany B: phase, suggested_name, security_code, expires_in, message ..."""
+        return call_json(lib.apchat_invitee, self.pointer)
+
+    def enter_invite_code(self, code: str) -> None:
+        check(lib.apchat_invite_enter(self.pointer, text(code)))
+
+    def confirm_invite(self, alias: str, confirm_key_change: bool = False) -> None:
+        check(lib.apchat_invite_confirm(self.pointer, text(alias), 1 if confirm_key_change else 0))
+
+    def cancel_invite(self) -> None:
+        check(lib.apchat_invite_cancel(self.pointer))
+
+    def contacts(self) -> list:
+        return call_json(lib.apchat_contacts, self.pointer)
+
+    def remove_contact(self, user_fp: str) -> None:
+        check(lib.apchat_contact_remove(self.pointer, text(user_fp)))
+
+    def block_contact(self, user_fp: str) -> None:
+        check(lib.apchat_contact_block(self.pointer, text(user_fp)))
+
+    def unblock_contact(self, user_fp: str) -> None:
+        check(lib.apchat_contact_unblock(self.pointer, text(user_fp)))
+
+    def set_contact_alias(self, user_fp: str, alias: str) -> None:
+        check(lib.apchat_contact_set_alias(self.pointer, text(user_fp), text(alias)))
+
+    def resend_undelivered(self, user_fp: str) -> None:
+        """Odesle zpravy drzene po odebrani kontaktu (samy se neposilaji)."""
+        check(lib.apchat_contact_resend(self.pointer, text(user_fp)))
+
+    def wipe_notes(self) -> None:
+        check(lib.apchat_wipe_notes(self.pointer))
+
+    def replacement(self) -> dict:
+        return call_json(lib.apchat_replacement, self.pointer)
+
+    def finish_replacement(self, original_device_id: bytes | None = None) -> None:
+        if original_device_id is None:
+            check(lib.apchat_replacement_finish(self.pointer, ffi.NULL, 0))
+        else:
+            check(lib.apchat_replacement_finish(self.pointer, *data(original_device_id)))
 
     def peers(self) -> list:
         return call_json(lib.apchat_peers, self.pointer)
@@ -186,9 +250,14 @@ def conversation_id_self(user_id: str) -> bytes:
     return call_bytes(lib.apchat_conversation_id, text("self"), text(user_id), ffi.NULL)
 
 
-def conversation_id_contact(user_id: str, other_user_id: str) -> bytes:
-    """Id konverzace dvou uctu (poradi nehraje roli)."""
-    return call_bytes(lib.apchat_conversation_id, text("contact"), text(user_id), text(other_user_id))
+def conversation_id_contact(user_fp: str, other_user_fp: str) -> bytes:
+    """Id konverzace dvou uctu podle otisku jejich uzivatelskych klicu (64 hex malymi; poradi nehraje roli)."""
+    return call_bytes(lib.apchat_conversation_id, text("contact"), text(user_fp), text(other_user_fp))
+
+
+def message_catalog() -> list:
+    """Hlasky z tabulky 3.4 (docs/contacts.md): [{"code", "en", "cs"}]."""
+    return call_json(lib.apchat_message_catalog)
 
 
 def encode_frame(frame: dict) -> bytes:

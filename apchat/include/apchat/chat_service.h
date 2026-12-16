@@ -9,8 +9,11 @@
 #pragma once
 
 #include <apchat/chat_peer.h>
+#include <apchat/contact_messages.h>
+#include <apchat/contact_pairing.h>
 #include <ithaca/ap/device/device.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,8 +23,9 @@
 
 namespace apchat {
 
-enum class Visibility : uint8_t { Hidden, Devices };
-const char*               visibilityName(Visibility visibility) noexcept;   // "hidden" | "devices"
+// hidden: nikomu; devices: jen vlastnim zarizenim; contacts: i kontaktum (pritomnost a "pise"; docs/contacts.md kap. 8).
+enum class Visibility : uint8_t { Hidden, Devices, Contacts };
+const char*               visibilityName(Visibility visibility) noexcept;   // "hidden" | "devices" | "contacts"
 std::optional<Visibility> parseVisibility(std::string_view name) noexcept;
 
 // ---- Udalosti ----
@@ -33,10 +37,16 @@ struct PeerLinkChanged     { DeviceId device_id{}; bool live = false; std::strin
 struct ConversationChanged { ConversationId conversation_id{}; };            // nova, neprectene, archivace
 struct StorageFailed       { std::string what; std::string detail; };        // what: "key" | "state" | "segment"
 struct EventsDropped       { uint64_t count = 0; };
+struct ContactChanged      { std::string user_fp; };                         // otisk (64 hex): zaznam kontaktu se zmenil
+struct PairingChanged      { bool inviter = false; };                        // dialog strany A / B ma novou fazi
+struct PairingMessage      { Msg message = Msg::Busy; bool inviter = false; };   // hlaska z tabulky 3.4 (text: messageText)
+struct ReplacementChanged  {};                                               // stav nahrady zarizeni na limitu
 using ChatEvent = std::variant<MessageAdded, MessageDelivered, PresenceChanged, TypingChanged, PeerLinkChanged,
-                               ConversationChanged, StorageFailed, EventsDropped>;
+                               ConversationChanged, StorageFailed, EventsDropped, ContactChanged, PairingChanged, PairingMessage,
+                               ReplacementChanged>;
 // "message_added", "message_delivered", "presence_changed", "typing_changed", "peer_link_changed",
-// "conversation_changed", "storage_failed", "events_dropped". Vlakno: libovolne, RT-SAFE.
+// "conversation_changed", "storage_failed", "events_dropped", "contact_changed", "pairing_changed", "pairing_message",
+// "replacement_changed". Vlakno: libovolne, RT-SAFE.
 const char* chatEventName(const ChatEvent& event) noexcept;
 
 struct ChatSettings {
@@ -51,20 +61,55 @@ struct ChatSettings {
 struct ConversationInfo {
     ConversationId               conversation_id{};
     ConversationKind             kind = ConversationKind::Self;
-    std::string                  peer_user_id;     // contact: druhy ucet; self: ""
-    std::string                  title;            // contact: jmeno kontaktu (az budou kontakty); self: ""
+    std::string                  peer_user_id;     // contact: otisk klice druheho uctu (64 hex); self: ""
+    std::string                  title;            // contact: alias kontaktu; self: ""
     bool                         archived = false;
     uint64_t                     message_count = 0;
     uint64_t                     unread = 0;
     std::optional<StoredMessage> last;
 };
 
+// Stav doruceni vlastni zpravy v konverzaci contact (docs/contacts.md kap. 9): waiting = ulozena, kontakt nema zive spojeni;
+// saved = ulozena a spojeni je (odesila se); delivered = prvni potvrzeni od libovolneho zarizeni kontaktu. None = self.
+enum class Delivery : uint8_t { None, Waiting, Saved, Delivered };
+const char* deliveryName(Delivery delivery) noexcept;   // "" | "waiting" | "saved" | "delivered"
+
 struct HistoryEntry {
     StoredMessage         message;
+    Delivery              delivery = Delivery::None;
+    bool                  held = false;            // "nedorucena - poslat znovu?": proud drzen po odebrani kontaktu (resendUndelivered)
     bool                  own = false;             // origin_device_id == toto zarizeni
     std::vector<DeviceId> delivered_to;            // jen u vlastnich: ostatni zarizeni seznamu s peerHave >= seq
     uint32_t              recipients = 0;          // jen u vlastnich: pocet ostatnich zarizeni (moje + u contact zarizeni kontaktu)
 };
+
+// Kontakt v seznamu (pending_in jen po dobu dialogu strany A; do uloziste se nezapisuje).
+struct ContactInfo {
+    std::string  user_fp;                 // 64 hex
+    std::string  user_id;
+    std::string  alias;
+    std::string  suggested_name;          // jmeno, ktere o sobe napsal druhy (zadal si ho sam)
+    ContactState state = ContactState::PendingOut;
+    bool         verified = false;
+    std::string  security_code;           // 16 skupin po 4 hex; "" bez klice
+    std::optional<ConversationId> conversation_id;
+    bool         live = false;            // je otevrena relace chatu s nekterym zarizenim kontaktu
+    bool         blocked = false;
+    uint64_t     undelivered = 0;         // vlastni zpravy, ktere zadne zarizeni kontaktu neprokazalo
+    bool         held = false;            // existuji drzene zpravy (resendUndelivered)
+    size_t       devices = 0;
+};
+
+// Stav nahrady zarizeni na limitu zarizeni (docs/contacts.md kap. 15, bod 8).
+struct ReplacementStatus {
+    enum class State : uint8_t { None, PendingHere, PendingOther, Expired };
+    State                   state = State::None;
+    uint32_t                expires_in = 0;
+    std::optional<DeviceId> replacement;                 // nahrazujici zarizeni
+    std::vector<DeviceId>   originals;                   // zarizeni, ktera lze vyradit (finishReplacement)
+    bool                    contacts_locked = false;     // PendingHere: kontakty jsou do dokonceni zamcene
+};
+const char* replacementStateName(ReplacementStatus::State state) noexcept;   // "none" | "pending_here" | "pending_other" | "expired"
 
 struct PeerInfo {
     DeviceId                     device_id{};
@@ -93,6 +138,10 @@ public:
         bool        memory_store = false;          // JEN TESTY
         // true: vytacet jen zarizeni uctu s roli client (zarizeni apchat); false: vsechna (testy).
         bool        client_role_only = true;
+        std::string own_name;                      // jmeno, ktere o sobe sdelim kontaktum v pozvance (jen navrh); "" = "apchat"
+        Language    language = Language::En;       // jazyk textu hlasek (messageText)
+        // Hodiny pro casovace parovani (monotonni ms); nullptr = steady_clock. JEN TESTY.
+        std::function<uint64_t()> steady_clock;
     };
 
     // Otevre uloziste, jen kdyz slozka existuje (nezaklada ji). Chyby: Io, Unsupported, Busy (slozku uz ma
@@ -136,6 +185,34 @@ public:
     // Chyby: NotFound, Io, InvalidArgument (chat nikdy nezapnut).
     Status                            deleteConversation(const ConversationId& id);
     Status                            setTyping(const ConversationId& id, bool active);
+
+    // ---- Kontakty (docs/contacts.md) ----
+    // Strana A. createInvitation zalozi jedine zive QR (code_text v invitation()); closeInvitation = zavreni dialogu (invite_cancel
+    // nebo odmitnuti cekajici zadosti). approveInvitation: alias A povinny a codes_match musi byt true, jinak InvalidArgument.
+    Status                            createInvitation();
+    Status                            closeInvitation();
+    InviterView                       invitation() const;
+    Status                            approveInvitation(std::string_view alias, bool codes_match, bool confirm_key_change);
+    Status                            rejectInvitation();
+    // Strana B. enterInviteCode (kontrolni soucet je mistni), confirmInvitee (alias B povinny), cancelInvitee, invitee() = stav dialogu.
+    Status                            enterInviteCode(std::string_view code);
+    Status                            confirmInvitee(std::string_view alias, bool confirm_key_change);
+    Status                            cancelInvitee();
+    InviteeView                       invitee() const;
+    std::vector<ContactInfo>          contacts() const;
+    Status                            removeContact(std::string_view user_fp);   // contact_remove; nic se neoznamuje; konverzace se archivuje
+    Status                            blockContact(std::string_view user_fp);
+    Status                            unblockContact(std::string_view user_fp);
+    Status                            setContactAlias(std::string_view user_fp, std::string_view alias);
+    // Odesle zpravy drzene po odebrani kontaktu (a po opetovnem parovani); samy se neodesilaji nikdy.
+    Status                            resendUndelivered(std::string_view user_fp);
+    // Mistni smazani poznamek (konverzace self): jen toto zarizeni, bez znovunaplneni; ostatni zarizeni uctu zustanou.
+    Status                            wipeNotes();
+    // Nahrada zarizeni na limitu: stav a dokonceni (vyradi puvodni zarizeni; bez argumentu jen kdyz je jedine mozne).
+    ReplacementStatus                 replacement() const;
+    Status                            finishReplacement(const std::optional<DeviceId>& original);
+    // Hlasky z tabulky 3.4 v jazyce Options::language.
+    std::string                       messageText(Msg message) const;
     std::vector<PeerInfo>             peers() const;
 
     // Udalosti v poradi vzniku; ceka nejdele timeout_ms (0 = neceka, < 0 = bez meze). Kazda udalost dojde

@@ -5,6 +5,8 @@
 #include <apchat/chat_service.h>
 
 #include <ithaca/ap/codec/text.h>
+#include <ithaca/ap/identity/device_list.h>
+#include <ithaca/ap/secure/fingerprint.h>
 #include <apchat/chat_log.h>
 #include <ithaca/io/private_file.h>
 #include <ithaca/util/utf8_path.h>
@@ -51,17 +53,46 @@ Error closedError() { return makeError(ErrorCode::Io, "the chat service is close
 
 }  // namespace
 
-const char* visibilityName(Visibility visibility) noexcept { return visibility == Visibility::Hidden ? "hidden" : "devices"; }
+const char* visibilityName(Visibility visibility) noexcept {
+    switch (visibility) {
+        case Visibility::Hidden: return "hidden";
+        case Visibility::Devices: return "devices";
+        case Visibility::Contacts: return "contacts";
+    }
+    return "devices";
+}
+
+const char* deliveryName(Delivery delivery) noexcept {
+    switch (delivery) {
+        case Delivery::None: return "";
+        case Delivery::Waiting: return "waiting";
+        case Delivery::Saved: return "saved";
+        case Delivery::Delivered: return "delivered";
+    }
+    return "";
+}
+
+const char* replacementStateName(ReplacementStatus::State state) noexcept {
+    switch (state) {
+        case ReplacementStatus::State::None: return "none";
+        case ReplacementStatus::State::PendingHere: return "pending_here";
+        case ReplacementStatus::State::PendingOther: return "pending_other";
+        case ReplacementStatus::State::Expired: return "expired";
+    }
+    return "none";
+}
 
 std::optional<Visibility> parseVisibility(std::string_view name) noexcept {
     if (name == "hidden") return Visibility::Hidden;
     if (name == "devices") return Visibility::Devices;
+    if (name == "contacts") return Visibility::Contacts;
     return std::nullopt;
 }
 
 const char* chatEventName(const ChatEvent& event) noexcept {
     static constexpr const char* kNames[] = {"message_added",     "message_delivered", "presence_changed", "typing_changed",
-                                             "peer_link_changed", "conversation_changed", "storage_failed", "events_dropped"};
+                                             "peer_link_changed", "conversation_changed", "storage_failed", "events_dropped",
+                                             "contact_changed",  "pairing_changed",   "pairing_message", "replacement_changed"};
     return kNames[event.index()];
 }
 
@@ -80,6 +111,7 @@ struct ChatService::Impl {
         bool                             by_peer = false;
         bool                             network = false;
         bool                             opened = false;
+        std::optional<Fingerprint>       contact;    // relace s kontaktem (otisk klice jeho uctu)
         std::thread                      thread;
     };
 
@@ -127,6 +159,17 @@ struct ChatService::Impl {
     bool                            closed = false;
     bool                            woken = false;
     std::thread                     scheduler;
+    // Kontakty (docs/contacts.md): automat parovani, vlastni otisk, posledni stavy zaznamu, nahrada zarizeni.
+    std::unique_ptr<ContactPairing>   pairing;
+    std::optional<control::ClientAccount> account_cache;
+    bool                            have_fp = false;
+    Fingerprint                     my_fp{};
+    std::string                     my_fp_hex;
+    std::map<std::string, ContactState> contact_seen;
+    std::map<DeviceId, uint64_t>    revoke_sent_ms;
+    std::set<std::string>           pending_remove;     // user_id: contact_remove, ktere se nepodarilo odeslat
+    ReplacementStatus::State        replacement_state = ReplacementStatus::State::None;
+    bool                            replacement_locked = false;
 
     Impl(device::Device& d, Options o) : device(d), options(std::move(o)), logger(d.logger()) {}
 
@@ -200,18 +243,77 @@ struct ChatService::Impl {
         return found == runtime.end() || now >= found->second.non_chat_until;
     }
 
-    // Druhy ucet konverzace contact ("" u self).
+    // Druhy ucet konverzace contact: otisk jeho klice (64 hex); "" u self.
     std::string otherUser(const ConversationMeta& meta) const {
         for (const std::string& member : meta.members) {
-            if (member != user_id) return member;
+            if (member != my_fp_hex) return member;
         }
         return std::string();
     }
 
-    // Archivovana: self jineho uctu; contact, ve kterem nejsem clenem. (Odebrany kontakt pozdeji tez.)
+    // Archivovana: self jineho uctu; contact, ve kterem nejsem clenem nebo jehoz kontakt neni aktivni (odebrany, blokovany,
+    // zmena klice: historie zustava, odesilat nelze).
     bool archived(const ConversationMeta& meta) const {
         if (meta.kind == ConversationKind::Self) return selfConversation() != meta.conversation_id;
-        return user_id.empty() || std::find(meta.members.begin(), meta.members.end(), user_id) == meta.members.end();
+        if (!have_fp || std::find(meta.members.begin(), meta.members.end(), my_fp_hex) == meta.members.end()) return true;
+        const std::optional<Fingerprint> other = parseFingerprintKey(otherUser(meta));
+        if (!other.has_value() || pairing == nullptr) return true;
+        const ContactRecord* record = findContact(pairing->data(), *other);
+        return record == nullptr || record->state != ContactState::Active;
+    }
+
+    uint64_t clockMs() const { return options.steady_clock ? options.steady_clock() : steadyMs(); }
+
+    std::vector<std::string> contactMembers(const Fingerprint& other) const {
+        std::vector<std::string> members{my_fp_hex, fingerprintKey(other)};
+        std::sort(members.begin(), members.end());
+        return members;
+    }
+
+    std::optional<ConversationMeta> contactMeta(const Fingerprint& other) const {
+        if (!have_fp) return std::nullopt;
+        Result<ConversationId> id = contactConversationId(my_fp, other);
+        if (!id.ok()) return std::nullopt;
+        return ConversationMeta{id.value(), ConversationKind::Contact, contactMembers(other)};
+    }
+
+    // Sdilene konverzace se zarizenim kontaktu: jen nase konverzace s nim.
+    std::vector<ConversationMeta> sharedWithContact(const Fingerprint& other) const {
+        std::vector<ConversationMeta> shared;
+        if (std::optional<ConversationMeta> meta = contactMeta(other)) shared.push_back(*meta);
+        return shared;
+    }
+
+    bool contactsVisible() const {
+        if (store == nullptr) return false;
+        const StoredSettings settings = store->settings();
+        return !settings.hidden && settings.contacts_visible;
+    }
+
+    // Kontakt, jehoz seznam obsahuje zarizeni (jen aktivni).
+    std::optional<Fingerprint> contactOfDevice(const DeviceId& device_id) const {
+        if (pairing == nullptr) return std::nullopt;
+        for (const ContactRecord& item : pairing->data().contacts) {
+            if (item.state != ContactState::Active || !item.has_key) continue;
+            const std::vector<DeviceId> list = devicesOfList(item.signed_device_list);
+            if (std::find(list.begin(), list.end(), device_id) != list.end()) return item.user_fp;
+        }
+        return std::nullopt;
+    }
+
+    bool contactLive(const Fingerprint& fp) const {
+        return std::any_of(sessions.begin(), sessions.end(), [&](const auto& item) {
+            return item.second->contact.has_value() && *item.second->contact == fp && item.second->live && !item.second->finished;
+        });
+    }
+
+    bool pairingBusy() const {
+        if (pairing == nullptr) return false;
+        const InviterView a = pairing->inviter(clockMs());
+        const InviteeView b = pairing->invitee(clockMs());
+        return a.phase == InviterPhase::Creating || a.phase == InviterPhase::QrShown || a.phase == InviterPhase::RequestPending ||
+               a.phase == InviterPhase::Approving || b.phase == InviteePhase::Fetching || b.phase == InviteePhase::Accepting ||
+               b.phase == InviteePhase::WaitingApproval || b.phase == InviteePhase::WaitingContact;
     }
 
     // Zalozi konverzace podle uctu a seznamu (jen se zapnutym chatem).
@@ -219,6 +321,12 @@ struct ChatService::Impl {
         if (!enabled()) return;
         std::vector<ConversationMeta> wanted;
         if (std::optional<ConversationId> own = selfConversation()) wanted.push_back({*own, ConversationKind::Self, {}});
+        if (pairing != nullptr) {
+            for (const ContactRecord& item : pairing->data().contacts) {
+                if (item.state != ContactState::Active) continue;
+                if (std::optional<ConversationMeta> meta = contactMeta(item.user_fp)) wanted.push_back(*meta);
+            }
+        }
         for (const ConversationMeta& meta : wanted) {
             if (store->conversation(meta.conversation_id).has_value()) continue;
             Status created = store->ensureConversation(meta);
@@ -230,12 +338,14 @@ struct ChatService::Impl {
         }
     }
 
-    std::optional<PresenceFrame> ownPresence() const {
+    // Pritomnost pro vlastni zarizeni (kdyz neni hidden) nebo pro kontakty (jen pri viditelnosti "contacts").
+    std::optional<PresenceFrame> presenceFor(bool contact) const {
         if (store == nullptr) return std::nullopt;
         const StoredSettings settings = store->settings();
-        if (settings.hidden) return std::nullopt;
+        if (settings.hidden || (contact && !settings.contacts_visible)) return std::nullopt;
         return PresenceFrame{settings.state, settings.note, settings.changed_at};
     }
+    std::optional<PresenceFrame> ownPresence() const { return presenceFor(false); }
 
     void notifyStoreChanged() {
         for (auto& [token, entry] : sessions) {
@@ -365,9 +475,15 @@ struct ChatService::Impl {
     // Ma P neco, o cem nevim, ze to ma? (have > peerHave v proudu sdilene konverzace, autor smi)
     bool somethingFor(const DeviceId& peer) const {
         const std::vector<DeviceId> account = accountIds();
-        for (const ConversationMeta& meta : sharedWith(peer)) {
+        std::vector<ConversationMeta> shared = sharedWith(peer);
+        if (shared.empty()) {
+            if (const std::optional<Fingerprint> contact = contactOfDevice(peer)) shared = sharedWithContact(*contact);
+        }
+        for (const ConversationMeta& meta : shared) {
+            if (!store->conversation(meta.conversation_id).has_value()) continue;
             for (const StreamSeq& stream : store->haveAll(meta.conversation_id)) {
                 if (std::find(account.begin(), account.end(), stream.origin_device_id) == account.end()) continue;
+                if (stream.origin_device_id == self_id && store->isHeld(meta.conversation_id, stream.stream)) continue;   // drzene: jen resendUndelivered
                 if (stream.seq > store->peerHave(peer, meta.conversation_id, stream.origin_device_id, stream.stream)) return true;
             }
         }
@@ -378,13 +494,29 @@ struct ChatService::Impl {
 
     void runSession(std::shared_ptr<Entry> entry, std::optional<control::Id16> incoming);
     void runScheduler();
-    void startSession(const DeviceId& peer, bool outgoing, std::shared_ptr<device::Session> session);
+    void startSession(const DeviceId& peer, bool outgoing, std::shared_ptr<device::Session> session,
+                      std::optional<Fingerprint> contact = std::nullopt);
+    // Kontakty (pod zamkem).
+    void       refreshOwn();
+    void       drain();
+    Status     runAction(const PairingAction& action);
+    void       onContactChanged(const Fingerprint& fp);
+    void       holdUndelivered(const Fingerprint& fp);
+    void       closeContactSessions(const Fingerprint& fp);
+    void       onListUpdated(const device::ContactListUpdated& update);
+    void       retryRemoves();
+    ReplacementStatus computeReplacement() const;
+    void       updateReplacement(uint64_t now);
+    void       loadContacts();
+    Status     pairingGuard(bool inviter);
     void reapFinished();
 };
 
-void ChatService::Impl::startSession(const DeviceId& peer, bool outgoing, std::shared_ptr<device::Session> session) {
+void ChatService::Impl::startSession(const DeviceId& peer, bool outgoing, std::shared_ptr<device::Session> session,
+                                     std::optional<Fingerprint> contact) {
     auto entry = std::make_shared<Entry>();
     entry->peer_id = peer;
+    entry->contact = contact;
     entry->outgoing = outgoing;
     entry->session = std::move(session);
     sessions[next_entry++] = entry;
@@ -417,7 +549,9 @@ void ChatService::Impl::runSession(std::shared_ptr<Entry> entry, std::optional<c
     };
     // 1. Odchozi: vytocit (bez zamku).
     if (entry->outgoing && !entry->session) {
-        Result<std::unique_ptr<device::Session>> dialed = device.connectTo(entry->peer_id, kApplication, options.connect_timeout_ms);
+        Result<std::unique_ptr<device::Session>> dialed = entry->contact.has_value()
+            ? device.connectContact(entry->peer_id, kApplication, options.connect_timeout_ms)
+            : device.connectTo(entry->peer_id, kApplication, options.connect_timeout_ms);
         if (!dialed.ok()) {
             const std::lock_guard<std::mutex> lock(mutex);
             retryAfterError(entry->peer_id, dialed.error().code);
@@ -476,17 +610,48 @@ void ChatService::Impl::runSession(std::shared_ptr<Entry> entry, std::optional<c
         entry->path = path;
         runtime[peer_id].unanswered = 0;        // relace chatu se otevrela: je to protejsek chatu
         runtime[peer_id].non_chat_until = 0;
-        const bool member = peer_id != self_id && record(peer_id) != nullptr;
+        // Zarizeni jineho uctu: musi patrit pripnutemu kontaktu (aktivni, nebo pending_out - A se ozval jako prvni) a byt v jeho
+        // seznamu; jinak se relace odmitne (docs/contacts.md kap. 3.2 krok 6, kap. 10).
+        const bool is_contact = !session.peerAccount().own;
+        std::optional<ContactRecord> contact_record;
+        if (is_contact && have_fp && pairing != nullptr) {
+            const ContactRecord* held = findContact(pairing->data(), session.peerAccount().user_fp);
+            std::vector<DeviceId> listed;
+            if (held != nullptr) listed = devicesOfList(held->signed_device_list);
+            const bool usable = held != nullptr && held->has_key &&
+                                (held->state == ContactState::Active || held->state == ContactState::PendingOut) &&
+                                std::find(listed.begin(), listed.end(), peer_id) != listed.end();
+            if (!usable || replacement_locked) {
+                log(LogEvent::ContactRefused, {{"reason", replacement_locked ? "locked" : "not_contact"}});
+            } else {
+                if (held->state == ContactState::PendingOut) {
+                    // Zarizeni A promluvilo v relaci chat (overeno obalem proti klici z baliku): B je aktivni.
+                    (void)pairing->onContactSession(held->user_fp);
+                    drain();
+                }
+                if (const ContactRecord* now_record = findContact(pairing->data(), session.peerAccount().user_fp)) {
+                    if (now_record->state == ContactState::Active) contact_record = *now_record;
+                }
+            }
+        }
+        const bool member = is_contact ? contact_record.has_value() : (peer_id != self_id && record(peer_id) != nullptr);
+        if (contact_record.has_value()) entry->contact = contact_record->user_fp;
         const bool on = enabled() && !closed;
         PeerContext context;
         context.self_device_id = self_id;
         context.peer_device_id = peer_id;
         context.outgoing = entry->outgoing;
         context.account_devices = accountIds();
-        context.self_user_id = user_id;
+        context.self_user_id = is_contact ? my_fp_hex : user_id;
+        context.share_status = !is_contact || contactsVisible();
         context.enabled = on && member;
         if (context.enabled) {
-            context.shared = sharedWith(peer_id);
+            if (contact_record.has_value()) {
+                context.contact_devices[fingerprintKey(contact_record->user_fp)] = devicesOfList(contact_record->signed_device_list);
+                context.shared = sharedWithContact(contact_record->user_fp);
+            } else {
+                context.shared = sharedWith(peer_id);
+            }
             for (const ConversationMeta& meta : context.shared) {
                 if (!store->conversation(meta.conversation_id).has_value()) (void)store->ensureConversation(meta);
             }
@@ -513,7 +678,7 @@ void ChatService::Impl::runSession(std::shared_ptr<Entry> entry, std::optional<c
         } else if (!on) {
             entry->reason = ByeReason::Disabled;
         }
-        if (context.enabled) entry->peer->setPresence(ownPresence());
+        if (context.enabled) entry->peer->setPresence(presenceFor(is_contact));
         refuse_member = on && !member;
     }
     if (refuse_member) {
@@ -596,14 +761,23 @@ void ChatService::Impl::runScheduler() {
         // Stav zarizeni bez zamku.
         const device::DeviceStatus              status = device.status();
         const std::vector<device::DeviceRecord> records = device.devices();
+        const std::optional<control::ClientAccount> account_now = device.account();
         std::vector<DeviceId>                   dial;
+        std::vector<std::pair<Fingerprint, DeviceId>> dial_contacts;
         {
             std::unique_lock<std::mutex> lock(mutex);
             if (closed) return;
             self_id = status.device_id;
             user_id = status.registration == profile::RegistrationState::Registered ? status.user_id : std::string();
             devices = records;
+            account_cache = account_now;
             const uint64_t now = steadyMs();
+            refreshOwn();
+            if (store != nullptr) store->setOwnDevices(accountIds());
+            updateReplacement(now);
+            pairing->tick(clockMs());
+            retryRemoves();
+            drain();
             ensureConversations();
             const std::vector<DeviceId> account = accountIds();
             for (auto& [token, entry] : sessions) {
@@ -630,17 +804,281 @@ void ChatService::Impl::runScheduler() {
                     dial.push_back(item.device_id);
                 }
             }
+            // Zarizeni kontaktu: online neznam, vytaci se s prodlevou, ktera roste (jako nedostupne zarizeni uctu).
+            if (enabled() && !replacement_locked && have_fp && pairing != nullptr) {
+                for (const ContactRecord& item : pairing->data().contacts) {
+                    if (item.state != ContactState::Active || !item.has_key) continue;
+                    for (const DeviceId& other : devicesOfList(item.signed_device_list)) {
+                        if (std::find(account.begin(), account.end(), other) != account.end()) continue;
+                        PeerRuntime& peer = runtime[other];
+                        if (sessionWith(other) || now < peer.retry_at || now < peer.non_chat_until) continue;
+                        if (sessions.size() + dial.size() + dial_contacts.size() >= options.max_sessions) continue;
+                        std::vector<ConversationMeta> shared = sharedWithContact(item.user_fp);
+                        bool pending = !peer.synced;
+                        if (!pending && !shared.empty() && store->conversation(shared.front().conversation_id).has_value()) pending = somethingFor(other);
+                        if (pending) dial_contacts.emplace_back(item.user_fp, other);
+                    }
+                }
+            }
             for (const DeviceId& id : dial) startSession(id, true, nullptr);
+            for (const auto& [fp, other] : dial_contacts) startSession(other, true, nullptr, fp);
             if (store != nullptr && store->stateDirty() && now >= last_flush + kStateFlushMs) {
                 last_flush = now;
                 Status flushed = store->flushState();
                 if (!flushed.ok()) storeFailed("state", "io", false, flushed.message);
             }
-            scheduler_wake.wait_for(lock, std::chrono::milliseconds(options.poll_ms), [&] { return woken || closed; });
+            const int wait_ms = pairingBusy() ? std::min(options.poll_ms, 1000) : options.poll_ms;
+            scheduler_wake.wait_for(lock, std::chrono::milliseconds(wait_ms), [&] { return woken || closed; });
             woken = false;
             if (closed) return;
         }
     }
+}
+
+
+// ---- Kontakty (vse pod zamkem sluzby) ----------------------------------------------------------------
+
+void ChatService::Impl::refreshOwn() {
+    PairingOwn own;
+    have_fp = false;
+    if (account_cache.has_value() && !user_id.empty()) {
+        const Result<secure::Fingerprint> fp = secure::userKeyFingerprint(account_cache->user_public_key);
+        if (fp.ok()) {
+            have_fp = true;
+            my_fp = fp.value();
+            my_fp_hex = fingerprintKey(my_fp);
+            own.valid = true;
+            own.user_fp = my_fp;
+            own.user_public_key = account_cache->user_public_key;
+            own.user_id = user_id;
+            own.signed_device_list = account_cache->signed_device_list;
+            const Result<identity::SignedDeviceList> envelope = identity::decodeSignedDeviceList(own.signed_device_list);
+            if (envelope.ok()) {
+                const Result<identity::DeviceList> list = identity::parseDeviceList(envelope.value().list_bytes);
+                if (list.ok()) own.realm = list.value().realm;
+            }
+            own.devices = accountIds();
+            own.self_device = self_id;
+            own.name = options.own_name;
+        }
+    }
+    if (pairing != nullptr) pairing->setOwn(std::move(own));
+}
+
+void ChatService::Impl::loadContacts() {
+    if (pairing == nullptr || store == nullptr) return;
+    refreshOwn();
+    pairing->load(store->contactData(), clockMs());
+    contact_seen.clear();
+    for (const ContactRecord& item : pairing->data().contacts) contact_seen[fingerprintKey(item.user_fp)] = item.state;
+    (void)pairing->takeNotes();
+    if (pairing->takeDirty()) (void)store->setContactData(pairing->data());   // load mohlo zaznam presunout do key_changed
+}
+
+Status ChatService::Impl::runAction(const PairingAction& action) {
+    switch (action.kind) {
+        case ActionKind::InviteCreate: return device.inviteCreate(action.handle, action.box);
+        case ActionKind::InviteCancel: return device.inviteCancel(action.handle);
+        case ActionKind::InviteFetch: return device.inviteFetch(action.handle);
+        case ActionKind::InviteAccept: pending_remove.clear(); return device.inviteAccept(action.handle, action.box);
+        case ActionKind::InviteReject: return device.inviteReject(action.handle);
+        case ActionKind::InviteDone: pending_remove.clear(); return device.inviteDone(action.handle);
+        case ActionKind::InviteStatus: return device.inviteStatus(action.handle);
+        case ActionKind::ContactRemove: {
+            Status sent = device.contactRemove(action.user_id);
+            if (!sent.ok()) pending_remove.insert(action.user_id);   // bez spojeni s relay: znovu po pripojeni
+            return okStatus();
+        }
+    }
+    return okStatus();
+}
+
+void ChatService::Impl::retryRemoves() {
+    if (pending_remove.empty()) return;
+    for (auto it = pending_remove.begin(); it != pending_remove.end();) {
+        if (device.contactRemove(*it).ok()) {
+            it = pending_remove.erase(it);
+        } else {
+            break;
+        }
+    }
+}
+
+void ChatService::Impl::drain() {
+    if (pairing == nullptr) return;
+    for (int round = 0; round < 8; ++round) {
+        std::vector<PairingAction> actions = pairing->takeActions();
+        if (actions.empty()) break;
+        for (const PairingAction& action : actions) {
+            const Status done = runAction(action);
+            if (!done.ok()) {
+                log(LogEvent::Pairing, {{"role", ""}, {"step", "action_failed"}, {"reason", errorCodeName(done.code)}});
+                pairing->onActionFailed(action, done, clockMs());
+            }
+        }
+    }
+    for (const PairingNote& note : pairing->takeNotes()) {
+        switch (note.kind) {
+            case NoteKind::Message:
+                push(PairingMessage{note.message, note.inviter});
+                log(LogEvent::Pairing, {{"role", note.inviter ? "inviter" : "invitee"}, {"step", "message"}, {"reason", messageCode(note.message)}});
+                break;
+            case NoteKind::PhaseChanged: {
+                push(PairingChanged{note.inviter});
+                const std::string phase = note.inviter ? inviterPhaseName(pairing->inviter(clockMs()).phase)
+                                                       : inviteePhaseName(pairing->invitee(clockMs()).phase);
+                log(LogEvent::Pairing, {{"role", note.inviter ? "inviter" : "invitee"}, {"step", phase}, {"reason", ""}});
+                break;
+            }
+            case NoteKind::ContactChanged: onContactChanged(note.fp); break;
+        }
+    }
+    if (pairing->takeDirty() && store != nullptr) {
+        Status written = store->setContactData(pairing->data());
+        if (!written.ok()) storeFailed("state", "io", false, written.message);
+    }
+}
+
+void ChatService::Impl::closeContactSessions(const Fingerprint& fp) {
+    for (auto& [token, entry] : sessions) {
+        if (entry->contact.has_value() && *entry->contact == fp && entry->peer && entry->peer->state() != ChatPeer::State::Closed)
+            entry->peer->close(ByeReason::Shutdown);
+    }
+}
+
+// Vlastni nedorucene zpravy konverzace s kontaktem, ktery prestava byt aktivni, se zadrzi: zustanou ulozene a odeslou se jen na
+// vyslovnou zadost (resendUndelivered). Aktualni proud se vymeni, aby nove zpravy (jine konverzace) tekly dal.
+void ChatService::Impl::holdUndelivered(const Fingerprint& fp) {
+    if (store == nullptr || !have_fp) return;
+    const std::optional<ConversationMeta> meta = contactMeta(fp);
+    if (!meta.has_value() || !store->conversation(meta->conversation_id).has_value()) return;
+    std::vector<DeviceId> devices_of;
+    if (const ContactRecord* record = findContact(pairing->data(), fp)) devices_of = devicesOfList(record->signed_device_list);
+    bool held_current = false;
+    for (const StreamSeq& stream : store->haveAll(meta->conversation_id)) {
+        if (stream.origin_device_id != self_id) continue;
+        uint64_t proven = 0;
+        for (const DeviceId& other : devices_of) proven = std::max(proven, store->peerHave(other, meta->conversation_id, self_id, stream.stream));
+        if (stream.seq <= proven) continue;
+        if (store->holdStream(meta->conversation_id, stream.stream).ok() && stream.stream == store->ownStream()) held_current = true;
+    }
+    if (held_current) {
+        if (Status rotated = store->rotateOwnStream(); !rotated.ok()) storeFailed("state", "io", false, rotated.message);
+        rotated_once = true;
+        last_rotation_ms = steadyMs();
+    }
+}
+
+void ChatService::Impl::onContactChanged(const Fingerprint& fp) {
+    const std::string key = fingerprintKey(fp);
+    const ContactRecord* record = findContact(pairing->data(), fp);
+    const ContactState   after = record != nullptr ? record->state : ContactState::Removed;
+    const auto           seen = contact_seen.find(key);
+    const bool           known = seen != contact_seen.end();
+    const ContactState   before = known ? seen->second : ContactState::PendingIn;
+    if (!known || before != after) {
+        log(LogEvent::ContactState, {{"from", known ? contactStateName(before) : "none"}, {"to", contactStateName(after)}});
+        if (before == ContactState::Active && after != ContactState::Active) holdUndelivered(fp);
+        if (after != ContactState::Active && after != ContactState::PendingOut) closeContactSessions(fp);
+        if (after == ContactState::Active) {
+            ensureConversations();
+            for (auto& [device_id, peer] : runtime) peer.synced = false;
+            if (record != nullptr) {
+                for (const DeviceId& other : devicesOfList(record->signed_device_list)) {
+                    runtime[other].retry_at = 0;
+                    runtime[other].backoff_ms = 0;
+                }
+            }
+        }
+        if (const std::optional<ConversationMeta> meta = contactMeta(fp)) {
+            if (store != nullptr && store->conversation(meta->conversation_id).has_value()) push(ConversationChanged{meta->conversation_id});
+        }
+        notifyStoreChanged();
+        woken = true;
+        scheduler_wake.notify_all();
+    }
+    if (record != nullptr && record->state != ContactState::PendingIn) {
+        contact_seen[key] = after;
+    } else {
+        contact_seen.erase(key);
+    }
+    push(ContactChanged{key});
+}
+
+void ChatService::Impl::onListUpdated(const device::ContactListUpdated& update) {
+    if (!pairing->updateList(update.user_id, update.signed_device_list)) return;
+    drain();
+    for (const ContactRecord& item : pairing->data().contacts) {
+        if (item.user_id != update.user_id || item.state != ContactState::Active) continue;
+        const std::vector<DeviceId> listed = devicesOfList(item.signed_device_list);
+        for (auto& [token, entry] : sessions) {
+            if (!entry->contact.has_value() || *entry->contact != item.user_fp || !entry->peer) continue;
+            if (std::find(listed.begin(), listed.end(), entry->peer_id) == listed.end()) {
+                // Seznam uz zarizeni protejsku neuvadi: relace konci (kap. 10).
+                if (entry->peer->state() != ChatPeer::State::Closed) entry->peer->close(ByeReason::Shutdown);
+            } else {
+                entry->peer->setContactDevices({{fingerprintKey(item.user_fp), listed}});
+            }
+        }
+    }
+}
+
+ReplacementStatus ChatService::Impl::computeReplacement() const {
+    ReplacementStatus status;
+    const device::DeviceRecord* replacement_record = nullptr;
+    for (const device::DeviceRecord& item : devices) {
+        if (item.replacement_expires_in.has_value()) replacement_record = &item;
+    }
+    if (replacement_record == nullptr) return status;
+    status.replacement = replacement_record->device_id;
+    status.expires_in = *replacement_record->replacement_expires_in;
+    if (replacement_record->this_device || replacement_record->device_id == self_id) {
+        status.state = ReplacementStatus::State::PendingHere;
+        status.contacts_locked = true;
+        return status;
+    }
+    status.state = status.expires_in == 0 ? ReplacementStatus::State::Expired : ReplacementStatus::State::PendingOther;
+    for (const device::DeviceRecord& item : devices) {
+        if (item.replacement_expires_in.has_value() || item.this_device || item.device_id == self_id) continue;
+        status.originals.push_back(item.device_id);
+    }
+    return status;
+}
+
+// Nahrada zarizeni na limitu (kap. 15, bod 8): kdyz nahrazujici zarizeni u relay vyprselo, toto zarizeni (puvodni) samo podepise jeho
+// vyrazeni; nahrazujici zarizeni ma kontakty zamcene, dokud se nahrada nedokonci.
+void ChatService::Impl::updateReplacement(uint64_t now) {
+    const ReplacementStatus status = computeReplacement();
+    if (status.state == ReplacementStatus::State::Expired && status.replacement.has_value()) {
+        const auto sent = revoke_sent_ms.find(*status.replacement);
+        if (sent == revoke_sent_ms.end() || now >= sent->second + kMinute) {
+            const Status revoked = device.revoke(*status.replacement);
+            revoke_sent_ms[*status.replacement] = now;
+            log(LogEvent::Replacement, {{"step", "revoke_expired"}, {"ok", revoked.ok()}});
+        }
+    }
+    if (status.state != replacement_state || status.contacts_locked != replacement_locked) {
+        log(LogEvent::Replacement, {{"step", replacementStateName(status.state)}, {"ok", true}});
+        replacement_state = status.state;
+        replacement_locked = status.contacts_locked;
+        if (replacement_locked) {
+            for (auto& [token, entry] : sessions) {
+                if (entry->contact.has_value() && entry->peer && entry->peer->state() != ChatPeer::State::Closed)
+                    entry->peer->close(ByeReason::Shutdown);
+            }
+        }
+        push(ReplacementChanged{});
+    }
+}
+
+Status ChatService::Impl::pairingGuard(bool inviter) {
+    if (store == nullptr) return makeError(ErrorCode::InvalidArgument, "chat has never been enabled on this device");
+    if (replacement_locked) {
+        push(PairingMessage{Msg::ReplacementLocked, inviter});
+        return makeError(ErrorCode::Busy, "contacts are locked until the device replacement is finished");
+    }
+    refreshOwn();
+    return okStatus();
 }
 
 namespace {
@@ -713,6 +1151,10 @@ Result<std::unique_ptr<ChatService>> ChatService::open(device::Device& device, O
         if (impl->store->report().quarantined) report = impl->store->report();
     }
     if (report.has_value()) impl->storeFailed(report->part, report->reason, true, "quarantined: " + report->quarantined_to);
+    ContactPairing::Options pairing_options;
+    impl->pairing = std::make_unique<ContactPairing>(device.contacts(), std::move(pairing_options));
+    impl->account_cache = device.account();
+    impl->loadContacts();
     return std::unique_ptr<ChatService>(new ChatService(std::move(impl)));
 }
 
@@ -778,7 +1220,7 @@ ChatSettings ChatService::settings() const {
     const StoredSettings stored = s.store->settings();
     result.enabled = stored.enabled;
     result.store_open = true;
-    result.visibility = stored.hidden ? Visibility::Hidden : Visibility::Devices;
+    result.visibility = stored.hidden ? Visibility::Hidden : (stored.contacts_visible ? Visibility::Contacts : Visibility::Devices);
     result.state = stored.state;
     result.note = stored.note;
     result.changed_at = stored.changed_at;
@@ -795,6 +1237,7 @@ Status ChatService::setEnabled(bool enabled) {
         Result<std::unique_ptr<ChatStore>> store = ChatStore::open({s.directory, true, false});
         if (!store.ok()) return makeError(ErrorCode::Io, "the chat folder cannot be created: " + store.error().message);
         s.store = store.take();
+        s.loadContacts();
     }
     StoredSettings settings = s.store->settings();
     if (settings.enabled == enabled) return okStatus();
@@ -824,13 +1267,15 @@ Status ChatService::setVisibility(Visibility visibility) {
     if (s.store == nullptr) return makeError(ErrorCode::InvalidArgument, "chat has never been enabled on this device");
     StoredSettings settings = s.store->settings();
     settings.hidden = visibility == Visibility::Hidden;
+    settings.contacts_visible = visibility == Visibility::Contacts;
     Status written = s.store->setSettings(settings);
     if (!written.ok()) return written;
     ++s.presence_version;
-    const std::optional<PresenceFrame> presence = s.ownPresence();
     for (auto& [token, entry] : s.sessions) {
-        if (entry->peer && presence.has_value()) entry->peer->setPresence(presence);
-        if (entry->peer && !presence.has_value()) entry->peer->setPresence(std::nullopt);
+        if (!entry->peer) continue;
+        const bool contact = entry->contact.has_value();
+        entry->peer->setPresence(s.presenceFor(contact));   // nullopt = nic neposilat
+        if (contact) entry->peer->setShareStatus(s.contactsVisible());
     }
     return okStatus();
 }
@@ -850,13 +1295,12 @@ Status ChatService::setPresence(PresenceState state, std::string_view note) {
     Status written = s.store->setSettings(settings);
     if (!written.ok()) return written;
     ++s.presence_version;
-    const std::optional<PresenceFrame> presence = s.ownPresence();
-    if (presence.has_value()) {
-        for (auto& [token, entry] : s.sessions) {
-            if (entry->peer) {
-                entry->peer->setPresence(presence);
-                s.runtime[entry->peer_id].presence_seen = s.presence_version;
-            }
+    for (auto& [token, entry] : s.sessions) {
+        if (!entry->peer) continue;
+        const std::optional<PresenceFrame> presence = s.presenceFor(entry->contact.has_value());
+        if (presence.has_value()) {
+            entry->peer->setPresence(presence);
+            s.runtime[entry->peer_id].presence_seen = s.presence_version;
         }
     }
     s.woken = true;
@@ -872,8 +1316,24 @@ bool ChatService::handleDeviceEvent(const device::Event& event) {
         (void)accept(incoming->session_id);
         return true;
     }
+    {
+        // Uvod do kontaktu a seznamy kontaktu patri automatu parovani (docs/contacts.md kap. 3).
+        const std::lock_guard<std::mutex> lock(s.mutex);
+        if (!s.closed && s.pairing != nullptr) {
+            if (s.pairing->handleEvent(event, s.clockMs())) {
+                s.drain();
+                s.woken = true;
+                s.scheduler_wake.notify_all();
+                return true;
+            }
+            if (const device::ContactListUpdated* updated = std::get_if<device::ContactListUpdated>(&event)) {
+                s.onListUpdated(*updated);
+                return true;
+            }
+            if (std::holds_alternative<device::Connected>(event)) s.retryRemoves();
+        }
+    }
     if (const device::OperationFailed* failed = std::get_if<device::OperationFailed>(&event)) {
-        (void)s;
         return failed->operation == "connect" && failed->application == kApplication;
     }
     if (std::holds_alternative<device::Connected>(event) || std::holds_alternative<device::ConnectionChanged>(event) ||
@@ -943,6 +1403,11 @@ std::vector<ConversationInfo> ChatService::conversations() const {
         info.conversation_id = meta.conversation_id;
         info.kind = meta.kind;
         info.peer_user_id = s.otherUser(meta);
+        if (meta.kind == ConversationKind::Contact && s.pairing != nullptr) {
+            if (const std::optional<Fingerprint> other = parseFingerprintKey(info.peer_user_id)) {
+                if (const ContactRecord* record = findContact(s.pairing->data(), *other)) info.title = record->alias;
+            }
+        }
         info.archived = s.archived(meta);
         info.message_count = s.store->count(meta.conversation_id);
         info.unread = s.store->unread(meta.conversation_id, s.self_id);
@@ -966,11 +1431,27 @@ Result<std::vector<HistoryEntry>> ChatService::history(const ConversationId& id,
     for (const device::DeviceRecord& item : s.devices) {
         if (item.device_id != s.self_id && !item.this_device && s.chatPeer(item, now)) others.push_back(item.device_id);
     }
+    // Konverzace contact: prijemci jsou zarizeni kontaktu (z jeho posledniho seznamu), stav doruceni podle prvniho potvrzeni.
+    std::vector<DeviceId> contact_devices;
+    bool                  contact_live = false;
+    if (meta->kind == ConversationKind::Contact && s.pairing != nullptr) {
+        if (const std::optional<Fingerprint> other = parseFingerprintKey(s.otherUser(*meta))) {
+            if (const ContactRecord* record = findContact(s.pairing->data(), *other)) contact_devices = devicesOfList(record->signed_device_list);
+            contact_live = s.contactLive(*other);
+        }
+    }
     std::vector<HistoryEntry> result;
     for (StoredMessage& message : s.store->history(id, limit, before)) {
         HistoryEntry entry;
         entry.own = message.origin_device_id == s.self_id;
-        if (entry.own) {
+        if (entry.own && meta->kind == ConversationKind::Contact) {
+            entry.recipients = static_cast<uint32_t>(contact_devices.size());
+            for (const DeviceId& other : contact_devices) {
+                if (s.store->peerHave(other, id, message.origin_device_id, message.stream) >= message.seq) entry.delivered_to.push_back(other);
+            }
+            entry.delivery = !entry.delivered_to.empty() ? Delivery::Delivered : (contact_live ? Delivery::Saved : Delivery::Waiting);
+            entry.held = entry.delivery != Delivery::Delivered && s.store->isHeld(id, message.stream);
+        } else if (entry.own) {
             entry.recipients = static_cast<uint32_t>(others.size());
             for (const DeviceId& other : others) {
                 if (s.store->peerHave(other, id, message.origin_device_id, message.stream) >= message.seq) entry.delivered_to.push_back(other);
@@ -1114,6 +1595,267 @@ std::vector<PeerInfo> ChatService::peers() const {
         result.push_back(std::move(info));
     }
     return result;
+}
+
+
+// ---- Kontakty: verejne metody ------------------------------------------------------------------------
+
+namespace {
+
+std::optional<Fingerprint> fingerprintArgument(std::string_view text) { return parseFingerprintKey(text); }
+
+}  // namespace
+
+Status ChatService::createInvitation() {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    if (Status guarded = s.pairingGuard(true); !guarded.ok()) return guarded;
+    Status created = s.pairing->createInvitation(s.clockMs());
+    s.drain();
+    s.woken = true;
+    s.scheduler_wake.notify_all();
+    return created;
+}
+
+Status ChatService::closeInvitation() {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    Status closed_status = s.pairing->closeInvitation(s.clockMs());
+    s.drain();
+    return closed_status;
+}
+
+InviterView ChatService::invitation() const {
+    const Impl&                       s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    return s.pairing->inviter(s.clockMs());
+}
+
+Status ChatService::approveInvitation(std::string_view alias, bool codes_match, bool confirm_key_change) {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    Status approved = s.pairing->approve(alias, codes_match, confirm_key_change, s.clockMs());
+    s.drain();
+    return approved;
+}
+
+Status ChatService::rejectInvitation() {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    Status rejected = s.pairing->reject(s.clockMs());
+    s.drain();
+    return rejected;
+}
+
+Status ChatService::enterInviteCode(std::string_view code) {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    if (Status guarded = s.pairingGuard(false); !guarded.ok()) return guarded;
+    Status entered = s.pairing->enterCode(code, s.clockMs());
+    s.drain();
+    s.woken = true;
+    s.scheduler_wake.notify_all();
+    return entered;
+}
+
+Status ChatService::confirmInvitee(std::string_view alias, bool confirm_key_change) {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    Status confirmed = s.pairing->confirmInvitation(alias, confirm_key_change, s.clockMs());
+    s.drain();
+    s.woken = true;
+    s.scheduler_wake.notify_all();
+    return confirmed;
+}
+
+Status ChatService::cancelInvitee() {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    Status cancelled = s.pairing->cancelEnter();
+    s.drain();
+    return cancelled;
+}
+
+InviteeView ChatService::invitee() const {
+    const Impl&                       s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    return s.pairing->invitee(s.clockMs());
+}
+
+std::vector<ContactInfo> ChatService::contacts() const {
+    const Impl&                       s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    std::vector<ContactInfo>          result;
+    for (const ContactRecord& item : s.pairing->contacts(s.clockMs())) {
+        ContactInfo info;
+        info.user_fp = fingerprintKey(item.user_fp);
+        info.user_id = item.user_id;
+        info.alias = item.alias;
+        info.suggested_name = item.suggested_name;
+        info.state = item.state;
+        info.verified = item.verified;
+        info.blocked = item.state == ContactState::Blocked || isBlocked(s.pairing->data(), item.user_fp, item.user_id);
+        info.devices = devicesOfList(item.signed_device_list).size();
+        if (s.have_fp && item.state != ContactState::PendingOut) info.security_code = securityCodeText(s.my_fp, item.user_fp);
+        if (s.have_fp && item.state == ContactState::PendingOut) info.security_code = securityCodeText(s.my_fp, item.user_fp);
+        info.live = s.contactLive(item.user_fp);
+        if (const std::optional<ConversationMeta> meta = s.contactMeta(item.user_fp)) {
+            if (s.store != nullptr && s.store->conversation(meta->conversation_id).has_value()) {
+                info.conversation_id = meta->conversation_id;
+                const std::vector<DeviceId> listed = devicesOfList(item.signed_device_list);
+                for (const StreamSeq& stream : s.store->haveAll(meta->conversation_id)) {
+                    if (stream.origin_device_id != s.self_id) continue;
+                    uint64_t proven = 0;
+                    for (const DeviceId& other : listed) proven = std::max(proven, s.store->peerHave(other, meta->conversation_id, s.self_id, stream.stream));
+                    if (item.state == ContactState::Active && stream.seq > proven) info.undelivered += stream.seq - proven;
+                }
+                info.held = !s.store->heldStreams(meta->conversation_id).empty();
+            }
+        }
+        result.push_back(std::move(info));
+    }
+    return result;
+}
+
+Status ChatService::removeContact(std::string_view user_fp) {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::optional<Fingerprint>  fp = fingerprintArgument(user_fp);
+    if (!fp.has_value()) return makeError(ErrorCode::InvalidArgument, "user_fp must be 64 lowercase hex characters");
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    Status removed = s.pairing->removeContact(*fp);
+    s.drain();
+    return removed;
+}
+
+Status ChatService::blockContact(std::string_view user_fp) {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::optional<Fingerprint>  fp = fingerprintArgument(user_fp);
+    if (!fp.has_value()) return makeError(ErrorCode::InvalidArgument, "user_fp must be 64 lowercase hex characters");
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    Status blocked = s.pairing->blockContact(*fp);
+    s.drain();
+    return blocked;
+}
+
+Status ChatService::unblockContact(std::string_view user_fp) {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::optional<Fingerprint>  fp = fingerprintArgument(user_fp);
+    if (!fp.has_value()) return makeError(ErrorCode::InvalidArgument, "user_fp must be 64 lowercase hex characters");
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    Status unblocked = s.pairing->unblockContact(*fp);
+    s.drain();
+    return unblocked;
+}
+
+Status ChatService::setContactAlias(std::string_view user_fp, std::string_view alias) {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::optional<Fingerprint>  fp = fingerprintArgument(user_fp);
+    if (!fp.has_value()) return makeError(ErrorCode::InvalidArgument, "user_fp must be 64 lowercase hex characters");
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    Status named = s.pairing->setAlias(*fp, alias);
+    s.drain();
+    return named;
+}
+
+Status ChatService::resendUndelivered(std::string_view user_fp) {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::optional<Fingerprint>  fp = fingerprintArgument(user_fp);
+    if (!fp.has_value()) return makeError(ErrorCode::InvalidArgument, "user_fp must be 64 lowercase hex characters");
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    if (s.store == nullptr) return makeError(ErrorCode::InvalidArgument, "chat has never been enabled on this device");
+    const ContactRecord* record = findContact(s.pairing->data(), *fp);
+    if (record == nullptr) return makeError(ErrorCode::NotFound, "no such contact");
+    if (record->state != ContactState::Active) return makeError(ErrorCode::InvalidArgument, "the contact is not active");
+    const std::optional<ConversationMeta> meta = s.contactMeta(*fp);
+    if (!meta.has_value() || !s.store->conversation(meta->conversation_id).has_value()) return makeError(ErrorCode::NotFound, "no such conversation");
+    Status released = s.store->releaseHeld(meta->conversation_id);
+    if (!released.ok()) return released;
+    for (const DeviceId& other : devicesOfList(record->signed_device_list)) {
+        s.runtime[other].synced = false;
+        s.runtime[other].retry_at = 0;
+    }
+    s.notifyStoreChanged();
+    s.push(ConversationChanged{meta->conversation_id});
+    s.woken = true;
+    s.scheduler_wake.notify_all();
+    return okStatus();
+}
+
+Status ChatService::wipeNotes() {
+    std::optional<ConversationId> id;
+    {
+        Impl&                             s = *impl_;
+        const CallGuard                   guard(*impl_);
+        const std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.closed) return closedError();
+        if (s.store == nullptr) return makeError(ErrorCode::InvalidArgument, "chat has never been enabled on this device");
+        id = s.selfConversation();
+        if (!id.has_value()) return makeError(ErrorCode::InvalidArgument, "the device has no account");
+        // Ostatni zarizeni uctu by poznamky poslala zpet; mistni smazani bez znovunaplneni je jen u jedineho zarizeni.
+        if (s.accountIds().size() > 1)
+            return makeError(ErrorCode::InvalidArgument, "the notes are also kept by the other devices of the account, which would send them back");
+    }
+    return deleteConversation(*id);
+}
+
+ReplacementStatus ChatService::replacement() const {
+    const Impl&                       s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    return s.computeReplacement();
+}
+
+Status ChatService::finishReplacement(const std::optional<DeviceId>& original) {
+    Impl&                             s = *impl_;
+    const CallGuard                   guard(*impl_);
+    const std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.closed) return closedError();
+    const ReplacementStatus status = s.computeReplacement();
+    if (status.state != ReplacementStatus::State::PendingOther) return makeError(ErrorCode::InvalidArgument, "no replacement waits for completion on this device");
+    DeviceId target{};
+    if (original.has_value()) {
+        if (std::find(status.originals.begin(), status.originals.end(), *original) == status.originals.end())
+            return makeError(ErrorCode::InvalidArgument, "the device cannot be removed by the replacement");
+        target = *original;
+    } else if (status.originals.size() == 1) {
+        target = status.originals.front();
+    } else {
+        return makeError(ErrorCode::InvalidArgument, "name the device that the replacement replaces");
+    }
+    Status revoked = s.device.revoke(target);
+    s.log(LogEvent::Replacement, {{"step", "finish"}, {"ok", revoked.ok()}});
+    return revoked;
+}
+
+std::string ChatService::messageText(Msg message) const {
+    return std::string(apchat::messageText(message, impl_->options.language));
 }
 
 Result<std::vector<ChatEvent>> ChatService::waitEvents(int timeout_ms) {

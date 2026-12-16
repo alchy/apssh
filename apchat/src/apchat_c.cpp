@@ -70,6 +70,32 @@ Json messageJson(const chat::StoredMessage& message, bool own) {
                 {"own", own}};
 }
 
+Json inviterJson(const chat::InviterView& view) {
+    Json value{{"phase", chat::inviterPhaseName(view.phase)},
+               {"code_text", view.code_text},
+               {"expires_in", view.expires_in},
+               {"suggested_name", view.suggested_name},
+               {"security_code", view.security_code},
+               {"key_change", view.key_change},
+               {"approve_expires_in", view.approve_expires_in},
+               {"can_approve", view.can_approve},
+               {"peer_user_fp", view.phase == chat::InviterPhase::RequestPending || view.phase == chat::InviterPhase::Approving ? chat::fingerprintKey(view.peer_fp) : std::string()}};
+    value["message"] = view.last_message.has_value() ? Json(chat::messageCode(*view.last_message)) : Json(nullptr);
+    return value;
+}
+
+Json inviteeJson(const chat::InviteeView& view) {
+    Json value{{"phase", chat::inviteePhaseName(view.phase)},
+               {"suggested_name", view.suggested_name},
+               {"security_code", view.security_code},
+               {"key_change", view.key_change},
+               {"expires_in", view.expires_in},
+               {"peer_user_fp", view.phase == chat::InviteePhase::Idle || view.phase == chat::InviteePhase::Fetching || view.phase == chat::InviteePhase::Ended
+                                    ? std::string() : chat::fingerprintKey(view.peer_fp)}};
+    value["message"] = view.last_message.has_value() ? Json(chat::messageCode(*view.last_message)) : Json(nullptr);
+    return value;
+}
+
 Json idList(const std::vector<chat::DeviceId>& ids) {
     Json list = Json::array();
     for (const chat::DeviceId& id : ids) list.push_back(hexOf(id));
@@ -101,6 +127,13 @@ Json eventJson(const chat::ChatEvent& event) {
             [](const chat::ConversationChanged& changed) { return Json{{"conversation_id", hexOf(changed.conversation_id)}}; },
             [](const chat::StorageFailed& failed) { return Json{{"what", failed.what}, {"detail", failed.detail}}; },
             [](const chat::EventsDropped& dropped) { return Json{{"count", dropped.count}}; },
+            [](const chat::ContactChanged& changed) { return Json{{"user_fp", changed.user_fp}}; },
+            [](const chat::PairingChanged& changed) { return Json{{"inviter", changed.inviter}}; },
+            [](const chat::PairingMessage& note) {
+                const chat::MessageTexts& texts = chat::messageTexts(note.message);
+                return Json{{"code", chat::messageCode(note.message)}, {"inviter", note.inviter}, {"en", std::string(texts.english)}, {"cs", std::string(texts.czech)}};
+            },
+            [](const chat::ReplacementChanged&) { return Json::object(); },
         },
         event);
     value["event"] = chat::chatEventName(event);
@@ -246,10 +279,16 @@ Result<std::optional<device::Event>> deviceEventFromJson(const Json& value) {
         std::memcpy(out, decoded.value().data(), size);
         return true;
     };
+    const auto number = [&](const char* key) { return value.contains(key) && value[key].is_number_unsigned() ? value[key].template get<uint32_t>() : 0U; };
+    const auto blob = [&](const char* key) {
+        const Result<std::vector<uint8_t>> decoded = codec::fromHex(text(key));
+        return decoded.ok() ? decoded.value() : std::vector<uint8_t>();
+    };
     if (name == "incoming_session") {
         device::IncomingSession incoming;
         if (!bytes("session_id", incoming.session_id.data(), incoming.session_id.size())) return invalid("event.session_id has a wrong value");
         (void)bytes("from_device_id", incoming.from_device_id.data(), incoming.from_device_id.size());
+        incoming.peer_user_id = text("peer_user_id");
         incoming.from_device_name = text("from_device_name");
         incoming.application = text("application");
         return std::optional<device::Event>(incoming);
@@ -260,7 +299,65 @@ Result<std::optional<device::Event>> deviceEventFromJson(const Json& value) {
         failed.error = text("error");
         if (value.contains("target_device_id")) (void)bytes("target_device_id", failed.target_device_id.data(), failed.target_device_id.size());
         failed.application = text("application");
+        failed.retry_after = number("retry_after");
+        failed.id = blob("id");
         return std::optional<device::Event>(failed);
+    }
+    const auto handle = [&](auto& event) -> bool { return bytes("handle", event.handle.data(), event.handle.size()); };
+    if (name == "invite_created") {
+        device::InviteCreated e;
+        if (!handle(e)) return invalid("event.handle has a wrong value");
+        e.expires_in = number("expires_in");
+        return std::optional<device::Event>(e);
+    }
+    if (name == "invite_cancel_done") { device::InviteCancelDone e; if (!handle(e)) return invalid("event.handle has a wrong value"); return std::optional<device::Event>(e); }
+    if (name == "invite_fetched") {
+        device::InviteFetched e;
+        if (!handle(e)) return invalid("event.handle has a wrong value");
+        e.box = blob("box");
+        return std::optional<device::Event>(e);
+    }
+    if (name == "invite_accepted") {
+        device::InviteAccepted e;
+        if (!handle(e)) return invalid("event.handle has a wrong value");
+        e.expires_in = number("expires_in");
+        return std::optional<device::Event>(e);
+    }
+    if (name == "invite_reject_done") { device::InviteRejectDone e; if (!handle(e)) return invalid("event.handle has a wrong value"); return std::optional<device::Event>(e); }
+    if (name == "invite_approved") { device::InviteApproved e; if (!handle(e)) return invalid("event.handle has a wrong value"); return std::optional<device::Event>(e); }
+    if (name == "invite_cancelled_by_relay") { device::InviteCancelledByRelay e; if (!handle(e)) return invalid("event.handle has a wrong value"); return std::optional<device::Event>(e); }
+    if (name == "invite_status_received") {
+        device::InviteStatusReceived e;
+        if (!handle(e)) return invalid("event.handle has a wrong value");
+        const std::string state = text("state");
+        e.state = state == "done" ? control::InviteState::Done : state == "rejected" ? control::InviteState::Rejected
+                  : state == "expired" ? control::InviteState::Expired : control::InviteState::Waiting;
+        e.expires_in = number("expires_in");
+        return std::optional<device::Event>(e);
+    }
+    if (name == "invite_requested") {
+        device::InviteRequested e;
+        if (!handle(e)) return invalid("event.handle has a wrong value");
+        e.box = blob("box");
+        e.expires_in = number("expires_in");
+        return std::optional<device::Event>(e);
+    }
+    if (name == "invite_result_received") {
+        device::InviteResultReceived e;
+        if (!handle(e)) return invalid("event.handle has a wrong value");
+        const std::string outcome = text("outcome");
+        e.outcome = outcome == "rejected" ? control::InviteOutcome::Rejected : outcome == "expired" ? control::InviteOutcome::Expired
+                                                                                                  : control::InviteOutcome::Done;
+        return std::optional<device::Event>(e);
+    }
+    if (name == "contact_removed") { device::ContactRemoved e; e.user_id = text("user_id"); return std::optional<device::Event>(e); }
+    if (name == "contact_list_received") return std::optional<device::Event>(device::ContactListReceived{});
+    if (name == "contact_list_updated") {
+        device::ContactListUpdated e;
+        e.user_id = text("user_id");
+        e.signed_device_list = blob("signed_device_list");
+        e.version = number("version");
+        return std::optional<device::Event>(e);
     }
     if (name == "connected") return std::optional<device::Event>(device::Connected{value.value("registered", false)});
     if (name == "connection_changed") return std::optional<device::Event>(device::ConnectionChanged{});
@@ -300,6 +397,10 @@ int32_t apchat_open(ap_device* device, const uint8_t* options_json, size_t optio
             options.max_queued_events = static_cast<size_t>(reader.numberOr("max_queued_events", 10000));
             options.store_directory = reader.textOr("store_directory", "");
             options.memory_store = reader.booleanOr("memory_store", false);
+            options.own_name = reader.textOr("own_name", "");
+            const std::optional<chat::Language> language = chat::parseLanguage(reader.textOr("language", "en"));
+            if (!language.has_value()) return invalid("options.language must be en or cs");
+            options.language = *language;
             const Status read = reader.finish();
             if (!read.ok()) return read;
             if (options.idle_close_ms < 1000 || options.poll_ms < 10 || options.connect_timeout_ms < 100 || options.retry_first_ms < 1 ||
@@ -372,7 +473,7 @@ int32_t apchat_set_enabled(apchat_service* chat, int32_t enabled) {
 int32_t apchat_set_visibility(apchat_service* chat, const char* visibility) {
     return onChat(chat, [&](chat::ChatService& service) -> Status {
         const std::optional<chat::Visibility> parsed = chat::parseVisibility(visibility == nullptr ? "" : visibility);
-        if (!parsed.has_value()) return invalid("visibility must be hidden or devices");
+        if (!parsed.has_value()) return invalid("visibility must be hidden, devices or contacts");
         return service.setVisibility(*parsed);
     });
 }
@@ -466,6 +567,8 @@ int32_t apchat_history(const apchat_service* chat, const uint8_t* conversation_i
             Json item = messageJson(entry.message, entry.own);
             item["delivered_to"] = idList(entry.delivered_to);
             item["recipients"] = entry.recipients;
+            item["delivery"] = chat::deliveryName(entry.delivery);
+            item["held"] = entry.held;
             list.push_back(std::move(item));
         }
         return ext::giveJson(out_json, list);
@@ -550,11 +653,130 @@ int32_t apchat_conversation_id(const char* kind, const char* user_id, const char
             if (other_user_id != nullptr) return invalid("kind self takes one user_id");
             id = chat::selfConversationId(user_id);
         } else if (name == "contact") {
-            if (other_user_id == nullptr) return invalid("kind contact takes two user ids");
+            // user_id a other_user_id jsou otisky uzivatelskych klicu (64 hex malymi), ne user_id uctu.
+            if (other_user_id == nullptr) return invalid("kind contact takes two key fingerprints");
             id = chat::contactConversationId(user_id, other_user_id);
         }
         if (!id.ok()) return id.error();
         return ext::giveBytes(out_id, id.value().data(), id.value().size());
+    });
+}
+
+// ---- Kontakty ----
+
+namespace {
+
+std::string argText(const char* value) { return value == nullptr ? std::string() : std::string(value); }
+
+Json contactJson(const chat::ContactInfo& info) {
+    Json item{{"user_fp", info.user_fp},
+              {"user_id", info.user_id},
+              {"alias", info.alias},
+              {"suggested_name", info.suggested_name},
+              {"state", chat::contactStateName(info.state)},
+              {"verified", info.verified},
+              {"security_code", info.security_code},
+              {"live", info.live},
+              {"blocked", info.blocked},
+              {"undelivered", info.undelivered},
+              {"held", info.held},
+              {"devices", info.devices}};
+    item["conversation_id"] = info.conversation_id.has_value() ? Json(hexOf(*info.conversation_id)) : Json(nullptr);
+    return item;
+}
+
+}  // namespace
+
+int32_t apchat_invitation(const apchat_service* chat, ap_buffer* out_json) {
+    ext::resetBuffer(out_json);
+    return onChat(chat, [&](chat::ChatService& service) { return ext::giveJson(out_json, inviterJson(service.invitation())); });
+}
+int32_t apchat_invitation_create(apchat_service* chat) {
+    return onChat(chat, [](chat::ChatService& service) { return service.createInvitation(); });
+}
+int32_t apchat_invitation_close(apchat_service* chat) {
+    return onChat(chat, [](chat::ChatService& service) { return service.closeInvitation(); });
+}
+int32_t apchat_invitation_approve(apchat_service* chat, const char* alias, int32_t codes_match, int32_t confirm_key_change) {
+    return onChat(chat, [&](chat::ChatService& service) { return service.approveInvitation(argText(alias), codes_match != 0, confirm_key_change != 0); });
+}
+int32_t apchat_invitation_reject(apchat_service* chat) {
+    return onChat(chat, [](chat::ChatService& service) { return service.rejectInvitation(); });
+}
+int32_t apchat_invitee(const apchat_service* chat, ap_buffer* out_json) {
+    ext::resetBuffer(out_json);
+    return onChat(chat, [&](chat::ChatService& service) { return ext::giveJson(out_json, inviteeJson(service.invitee())); });
+}
+int32_t apchat_invite_enter(apchat_service* chat, const char* code) {
+    return onChat(chat, [&](chat::ChatService& service) { return service.enterInviteCode(argText(code)); });
+}
+int32_t apchat_invite_confirm(apchat_service* chat, const char* alias, int32_t confirm_key_change) {
+    return onChat(chat, [&](chat::ChatService& service) { return service.confirmInvitee(argText(alias), confirm_key_change != 0); });
+}
+int32_t apchat_invite_cancel(apchat_service* chat) {
+    return onChat(chat, [](chat::ChatService& service) { return service.cancelInvitee(); });
+}
+int32_t apchat_contacts(const apchat_service* chat, ap_buffer* out_json) {
+    ext::resetBuffer(out_json);
+    return onChat(chat, [&](chat::ChatService& service) {
+        Json list = Json::array();
+        for (const chat::ContactInfo& info : service.contacts()) list.push_back(contactJson(info));
+        return ext::giveJson(out_json, list);
+    });
+}
+int32_t apchat_contact_remove(apchat_service* chat, const char* user_fp) {
+    return onChat(chat, [&](chat::ChatService& service) { return service.removeContact(argText(user_fp)); });
+}
+int32_t apchat_contact_block(apchat_service* chat, const char* user_fp) {
+    return onChat(chat, [&](chat::ChatService& service) { return service.blockContact(argText(user_fp)); });
+}
+int32_t apchat_contact_unblock(apchat_service* chat, const char* user_fp) {
+    return onChat(chat, [&](chat::ChatService& service) { return service.unblockContact(argText(user_fp)); });
+}
+int32_t apchat_contact_set_alias(apchat_service* chat, const char* user_fp, const char* alias) {
+    return onChat(chat, [&](chat::ChatService& service) { return service.setContactAlias(argText(user_fp), argText(alias)); });
+}
+int32_t apchat_contact_resend(apchat_service* chat, const char* user_fp) {
+    return onChat(chat, [&](chat::ChatService& service) { return service.resendUndelivered(argText(user_fp)); });
+}
+int32_t apchat_wipe_notes(apchat_service* chat) {
+    return onChat(chat, [](chat::ChatService& service) { return service.wipeNotes(); });
+}
+int32_t apchat_replacement(const apchat_service* chat, ap_buffer* out_json) {
+    ext::resetBuffer(out_json);
+    return onChat(chat, [&](chat::ChatService& service) {
+        const chat::ReplacementStatus status = service.replacement();
+        Json originals = Json::array();
+        for (const chat::DeviceId& id : status.originals) originals.push_back(hexOf(id));
+        Json value{{"state", chat::replacementStateName(status.state)},
+                   {"expires_in", status.expires_in},
+                   {"originals", originals},
+                   {"contacts_locked", status.contacts_locked}};
+        value["replacement"] = status.replacement.has_value() ? Json(hexOf(*status.replacement)) : Json(nullptr);
+        return ext::giveJson(out_json, value);
+    });
+}
+int32_t apchat_replacement_finish(apchat_service* chat, const uint8_t* original_device_id, size_t size) {
+    return onChat(chat, [&](chat::ChatService& service) -> Status {
+        std::optional<chat::DeviceId> original;
+        if (original_device_id != nullptr && size != 0) {
+            const Result<chat::DeviceId> id = fixedArray<32>(original_device_id, size, "original_device_id");
+            if (!id.ok()) return id.error();
+            original = id.value();
+        }
+        return service.finishReplacement(original);
+    });
+}
+int32_t apchat_message_catalog(ap_buffer* out_json) {
+    ext::resetBuffer(out_json);
+    return guardedCall([&]() -> Status {
+        Json list = Json::array();
+        for (size_t index = 0; index < chat::kMessageCount; ++index) {
+            const chat::Msg message = static_cast<chat::Msg>(index);
+            const chat::MessageTexts& texts = chat::messageTexts(message);
+            list.push_back(Json{{"code", chat::messageCode(message)}, {"en", std::string(texts.english)}, {"cs", std::string(texts.czech)}});
+        }
+        return ext::giveJson(out_json, list);
     });
 }
 

@@ -14,6 +14,10 @@ const char* logEventName(LogEvent event) noexcept {
         case LogEvent::FrameRefused: return "chat_frame_refused";
         case LogEvent::StoreFailed: return "chat_store_failed";
         case LogEvent::PeerNotChat: return "chat_peer_not_chat";
+        case LogEvent::Pairing: return "chat_pairing";
+        case LogEvent::ContactState: return "chat_contact_state";
+        case LogEvent::ContactRefused: return "chat_contact_refused";
+        case LogEvent::Replacement: return "chat_replacement";
     }
     return "chat_unknown";
 }
@@ -36,7 +40,7 @@ void writeLog(ithaca::log::Logger* logger, LogEvent event, std::initializer_list
         line["event"] = logEventName(event);
         for (const LogField& field : fields) line[std::string(field.first)] = field.second;
         const ithaca::log::Severity severity = event == LogEvent::StoreFailed    ? ithaca::log::Severity::Error
-                                               : event == LogEvent::FrameRefused ? ithaca::log::Severity::Warning
+                                               : event == LogEvent::FrameRefused || event == LogEvent::ContactRefused ? ithaca::log::Severity::Warning
                                                                                  : ithaca::log::Severity::Info;
         logger->logFull(kLogChannel, severity, line.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace));
     } catch (...) {

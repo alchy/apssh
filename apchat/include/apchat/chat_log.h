@@ -22,9 +22,11 @@ namespace apchat {
 
 inline constexpr const char* kLogChannel = "apchat";
 
-enum class LogEvent : uint8_t { SessionOpened, SessionClosed, SessionRefused, FrameRefused, StoreFailed, PeerNotChat };
+enum class LogEvent : uint8_t { SessionOpened, SessionClosed, SessionRefused, FrameRefused, StoreFailed, PeerNotChat, Pairing, ContactState, ContactRefused, Replacement };
 
-// "chat_session_opened", ...; uroven: INFO, INFO, INFO, WARNING, ERROR, INFO ("chat_peer_not_chat").
+// "chat_session_opened", ...; uroven: INFO, INFO, INFO, WARNING, ERROR, INFO ("chat_peer_not_chat"), INFO ("chat_pairing": role, step, reason),
+// INFO ("chat_contact_state": from, to), WARNING ("chat_contact_refused": reason), INFO ("chat_replacement": step).
+// Zadny uchyt, kod, otisk, alias ani text zpravy (docs/contacts.md kap. 12).
 const char* logEventName(LogEvent event) noexcept;
 
 using LogField = std::pair<std::string_view, nlohmann::ordered_json>;
