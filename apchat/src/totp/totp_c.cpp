@@ -26,6 +26,10 @@ struct apchat_totp_vault {
     std::unique_ptr<TotpVault> vault;
 };
 
+struct apchat_totp_multi_qr {
+    MultiQrAssembler assembler;
+};
+
 namespace {
 
 thread_local std::string t_last_error_totp;
@@ -136,6 +140,51 @@ Result<TotpEntryId> parseEntryIdHex(const char* hex) {
         out[i] = static_cast<uint8_t>((hi << 4) | lo);
     }
     return out;
+}
+
+Result<crypto::SecretBytes> parseQrKeyHex(const char* hex) {
+    if (hex == nullptr) return invalidArg("qr_key_hex is NULL");
+    const std::string_view sv(hex);
+    if (sv.size() != 64) return invalidArg("qr_key_hex must be 64 hex chars");
+    crypto::SecretBytes out(32);
+    auto dst = out.mutableView();
+    for (size_t i = 0; i < 32; ++i) {
+        const int hi = hexNibble(sv[i * 2]);
+        const int lo = hexNibble(sv[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return invalidArg("qr_key_hex contains non-hex char");
+        dst[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    return out;
+}
+
+Status finalizeMultiQrImportLocked(const MultiQrAssembler& assembler, apchat_totp_vault* vault,
+                                   const char* qr_key_hex, const char* pin6, size_t pin6_len,
+                                   ap_buffer* out_json) {
+    if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+    if (pin6 == nullptr && pin6_len > 0) return invalidArg("pin6 is NULL with non-zero length");
+    if (pin6 == nullptr || pin6_len == 0) return invalidArg("pin6 is empty");
+    if (!vault->vault->isUnlocked()) {
+        return makeError(ErrorCode::VerificationFailed, "TotpVault: vault is locked");
+    }
+
+    auto qr_key = parseQrKeyHex(qr_key_hex);
+    if (!qr_key.ok()) return qr_key.error();
+
+    auto imported = assembler.finalize(qr_key.value().view(), std::string_view(pin6, pin6_len));
+    if (!imported.ok()) return imported.error();
+
+    auto stats = mergeTotpEntries(*vault->vault, imported.value());
+    if (!stats.ok()) return stats.error();
+
+    if (const Status st = vault->vault->save(); !st.ok()) return st;
+
+    if (out_json != nullptr) {
+        return giveJson(out_json, Json{
+            {"added", stats.value().added},
+            {"skipped_duplicates", stats.value().skipped_duplicates},
+        });
+    }
+    return okStatus();
 }
 
 }  // namespace
@@ -393,6 +442,108 @@ int apchat_totp_export_multi_qr(const apchat_totp_vault* vault,
             auto& s = out["qr_key_hex"].get_ref<std::string&>();
             crypto::secureZero(s.data(), s.size());
         }
+        return st;
+    });
+}
+
+int apchat_totp_import_multi_qr(apchat_totp_vault* vault,
+                                const char* const* frames, size_t frame_count,
+                                const char* qr_key_hex,
+                                const char* pin6, size_t pin6_len,
+                                ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (frames == nullptr && frame_count > 0) return invalidArg("frames is NULL with non-zero frame_count");
+        if (frames == nullptr || frame_count == 0) return invalidArg("frames is empty");
+        if (frame_count > kMaxMultiQrFrames * 4) return invalidArg("frame_count exceeds limit");
+
+        MultiQrAssembler assembler;
+        for (size_t i = 0; i < frame_count; ++i) {
+            if (frames[i] == nullptr) return invalidArg("frames contains NULL element");
+            if (const Status st = assembler.addFrame(std::string_view(frames[i])); !st.ok()) {
+                return st;
+            }
+        }
+        return finalizeMultiQrImportLocked(assembler, vault, qr_key_hex, pin6, pin6_len, out_json);
+    });
+}
+
+int apchat_totp_multi_qr_create(apchat_totp_multi_qr** out) {
+    return guardedCall([&]() -> Status {
+        if (out == nullptr) return invalidArg("out is NULL");
+        *out = nullptr;
+        auto handle = std::make_unique<apchat_totp_multi_qr>();
+        *out = handle.release();
+        return okStatus();
+    });
+}
+
+void apchat_totp_multi_qr_destroy(apchat_totp_multi_qr* assembler) {
+    delete assembler;
+}
+
+int apchat_totp_multi_qr_feed(apchat_totp_multi_qr* assembler,
+                              const char* frame, size_t frame_len,
+                              ap_buffer* out_progress_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_progress_json);
+        if (assembler == nullptr) return invalidArg("assembler is NULL");
+        if (frame == nullptr && frame_len > 0) return invalidArg("frame is NULL with non-zero length");
+        if (frame == nullptr || frame_len == 0) return invalidArg("frame is empty");
+
+        if (const Status st = assembler->assembler.addFrame(std::string_view(frame, frame_len)); !st.ok()) {
+            return st;
+        }
+        if (out_progress_json != nullptr) {
+            return giveJson(out_progress_json, Json{
+                {"received", assembler->assembler.receivedCount()},
+                {"total", assembler->assembler.totalCount()},
+                {"complete", assembler->assembler.isComplete()},
+            });
+        }
+        return okStatus();
+    });
+}
+
+int apchat_totp_multi_qr_finalize_import(apchat_totp_multi_qr* assembler,
+                                         apchat_totp_vault* vault,
+                                         const char* qr_key_hex,
+                                         const char* pin6, size_t pin6_len,
+                                         ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (assembler == nullptr) return invalidArg("assembler is NULL");
+        return finalizeMultiQrImportLocked(assembler->assembler, vault, qr_key_hex, pin6, pin6_len, out_json);
+    });
+}
+
+int apchat_totp_generate_passphrase(ap_buffer* out_passphrase) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_passphrase);
+        if (out_passphrase == nullptr) return invalidArg("out_passphrase is NULL");
+        auto pass = generateExportPassphrase();
+        if (!pass.ok()) return pass.error();
+        const Status st = giveText(out_passphrase, pass.value());
+        crypto::secureZero(pass.value().data(), pass.value().size());
+        return st;
+    });
+}
+
+int apchat_totp_export_entry_uri(const apchat_totp_vault* vault,
+                                 const char* entry_id_hex,
+                                 ap_buffer* out_uri) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_uri);
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (out_uri == nullptr) return invalidArg("out_uri is NULL");
+        auto id = parseEntryIdHex(entry_id_hex);
+        if (!id.ok()) return id.error();
+
+        auto uri = vault->vault->exportEntryUri(id.value());
+        if (!uri.ok()) return uri.error();
+        const Status st = giveText(out_uri, uri.value());
+        crypto::secureZero(uri.value().data(), uri.value().size());
         return st;
     });
 }

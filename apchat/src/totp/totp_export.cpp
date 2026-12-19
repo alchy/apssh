@@ -4,6 +4,8 @@
 // @thread    any
 #include <apchat/totp/totp_export.h>
 
+#include "utf8_nfc_tables.h"
+
 #include <ithaca/crypto/aead.h>
 #include <ithaca/crypto/hash.h>
 #include <ithaca/crypto/random.h>
@@ -619,6 +621,153 @@ int base45CharVal(char ch) noexcept {
     }
 }
 
+// =================================================================================================
+// UTF-8 NFC normalizace pro prenosove fraze (cisty C++20 bez ICU, secureZero docasnych bufferu)
+// =================================================================================================
+
+template <typename T>
+struct VectorWiper {
+    std::vector<T>& vec;
+    ~VectorWiper() {
+        if (!vec.empty()) {
+            crypto::secureZero(vec.data(), vec.size() * sizeof(T));
+        }
+    }
+};
+
+constexpr char32_t kHangulSBase  = 0xAC00;
+constexpr char32_t kHangulLBase  = 0x1100;
+constexpr char32_t kHangulVBase  = 0x1161;
+constexpr char32_t kHangulTBase  = 0x11A7;
+constexpr char32_t kHangulLCount = 19;
+constexpr char32_t kHangulVCount = 21;
+constexpr char32_t kHangulTCount = 28;
+constexpr char32_t kHangulNCount = kHangulVCount * kHangulTCount;
+constexpr char32_t kHangulSCount = kHangulLCount * kHangulNCount;
+
+uint8_t combiningClass(char32_t cp) noexcept {
+    if (cp >= 0x0300 && cp <= 0x036F) {
+        return detail::kCombiningClass0300[static_cast<size_t>(cp - 0x0300)];
+    }
+    return 0;
+}
+
+bool decodeUtf8(std::string_view input, std::vector<char32_t>& out) {
+    out.clear();
+    out.reserve(input.size());
+    size_t i = 0;
+    const size_t n = input.size();
+    while (i < n) {
+        const uint8_t b0 = static_cast<uint8_t>(input[i]);
+        if (b0 < 0x80u) {
+            out.push_back(static_cast<char32_t>(b0));
+            ++i;
+        } else if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 1 >= n) return false;
+            const uint8_t b1 = static_cast<uint8_t>(input[i + 1]);
+            if ((b1 & 0xC0u) != 0x80u) return false;
+            out.push_back((static_cast<char32_t>(b0 & 0x1Fu) << 6) | static_cast<char32_t>(b1 & 0x3Fu));
+            i += 2;
+        } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            if (i + 2 >= n) return false;
+            const uint8_t b1 = static_cast<uint8_t>(input[i + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(input[i + 2]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) return false;
+            if (b0 == 0xE0u && b1 < 0xA0u) return false;   // overlong
+            if (b0 == 0xEDu && b1 >= 0xA0u) return false;  // UTF-16 surrogate
+            out.push_back((static_cast<char32_t>(b0 & 0x0Fu) << 12) |
+                          (static_cast<char32_t>(b1 & 0x3Fu) << 6) |
+                          static_cast<char32_t>(b2 & 0x3Fu));
+            i += 3;
+        } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            if (i + 3 >= n) return false;
+            const uint8_t b1 = static_cast<uint8_t>(input[i + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(input[i + 2]);
+            const uint8_t b3 = static_cast<uint8_t>(input[i + 3]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) return false;
+            if (b0 == 0xF0u && b1 < 0x90u) return false;   // overlong
+            if (b0 == 0xF4u && b1 > 0x8Fu) return false;   // > U+10FFFF
+            out.push_back((static_cast<char32_t>(b0 & 0x07u) << 18) |
+                          (static_cast<char32_t>(b1 & 0x3Fu) << 12) |
+                          (static_cast<char32_t>(b2 & 0x3Fu) << 6) |
+                          static_cast<char32_t>(b3 & 0x3Fu));
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+void appendUtf8(std::vector<uint8_t>& out, char32_t cp) {
+    if (cp < 0x80u) {
+        out.push_back(static_cast<uint8_t>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<uint8_t>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back(static_cast<uint8_t>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<uint8_t>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<uint8_t>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+void decomposeCanonical(char32_t cp, std::vector<char32_t>& out) {
+    if (cp >= kHangulSBase && cp < kHangulSBase + kHangulSCount) {
+        const char32_t s_idx = cp - kHangulSBase;
+        out.push_back(kHangulLBase + s_idx / kHangulNCount);
+        out.push_back(kHangulVBase + (s_idx % kHangulNCount) / kHangulTCount);
+        const char32_t t = kHangulTBase + s_idx % kHangulTCount;
+        if (t != kHangulTBase) out.push_back(t);
+        return;
+    }
+    if (cp <= 0xFFFFu) {
+        const uint16_t key = static_cast<uint16_t>(cp);
+        const auto& tbl = detail::kCanonicalDecomp;
+        const auto it = std::lower_bound(tbl.begin(), tbl.end(), key,
+                                         [](const detail::CanonicalPair& p, uint16_t k) { return p.composite < k; });
+        if (it != tbl.end() && it->composite == key) {
+            decomposeCanonical(it->first, out);
+            decomposeCanonical(it->second, out);
+            return;
+        }
+    }
+    out.push_back(cp);
+}
+
+char32_t composeCanonicalPair(char32_t first, char32_t second) noexcept {
+    // Hangul L + V -> LV
+    if (first >= kHangulLBase && first < kHangulLBase + kHangulLCount &&
+        second >= kHangulVBase && second < kHangulVBase + kHangulVCount) {
+        return kHangulSBase + ((first - kHangulLBase) * kHangulVCount + (second - kHangulVBase)) * kHangulTCount;
+    }
+    // Hangul LV + T -> LVT
+    if (first >= kHangulSBase && first < kHangulSBase + kHangulSCount &&
+        ((first - kHangulSBase) % kHangulTCount) == 0 &&
+        second > kHangulTBase && second < kHangulTBase + kHangulTCount) {
+        return first + (second - kHangulTBase);
+    }
+    if (first <= 0xFFFFu && second <= 0xFFFFu) {
+        const uint16_t f = static_cast<uint16_t>(first);
+        const uint16_t s = static_cast<uint16_t>(second);
+        const auto& tbl = detail::kCanonicalComp;
+        const auto it = std::lower_bound(
+            tbl.begin(), tbl.end(), std::pair<uint16_t, uint16_t>{f, s},
+            [](const detail::CanonicalPair& p, const std::pair<uint16_t, uint16_t>& k) {
+                return (p.first < k.first) || (p.first == k.first && p.second < k.second);
+            });
+        if (it != tbl.end() && it->first == f && it->second == s) {
+            return it->composite;
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 // =================================================================================================
@@ -807,9 +956,80 @@ Result<std::string> generateExportPassphrase() {
     return out;
 }
 
+Result<crypto::SecretBytes> normalizePassphraseNfc(std::string_view utf8_passphrase) {
+    std::vector<char32_t> codepoints;
+    VectorWiper<char32_t> cp_wiper{codepoints};
+    if (!decodeUtf8(utf8_passphrase, codepoints)) {
+        return makeError(ErrorCode::InvalidArgument, "aptotp: passphrase is not valid UTF-8");
+    }
+
+    // 1. Kanonicky rozklad (NFD).
+    std::vector<char32_t> decomposed;
+    VectorWiper<char32_t> dec_wiper{decomposed};
+    decomposed.reserve(codepoints.size());
+    for (const char32_t cp : codepoints) {
+        decomposeCanonical(cp, decomposed);
+    }
+
+    // 2. Kanonicke razeni kombinujicich znaku podle CCC (UAX #15).
+    size_t i = 0;
+    while (i < decomposed.size()) {
+        if (combiningClass(decomposed[i]) == 0) {
+            ++i;
+            continue;
+        }
+        size_t j = i + 1;
+        while (j < decomposed.size() && combiningClass(decomposed[j]) != 0) {
+            ++j;
+        }
+        std::stable_sort(decomposed.begin() + static_cast<std::ptrdiff_t>(i),
+                         decomposed.begin() + static_cast<std::ptrdiff_t>(j),
+                         [](char32_t a, char32_t b) { return combiningClass(a) < combiningClass(b); });
+        i = j;
+    }
+
+    // 3. Kanonicke slozeni (NFC).
+    std::vector<char32_t> composed;
+    VectorWiper<char32_t> comp_wiper{composed};
+    composed.reserve(decomposed.size());
+    constexpr size_t kNoStarter = static_cast<size_t>(-1);
+    size_t starter_idx = kNoStarter;
+    uint8_t last_ccc   = 0;
+
+    for (const char32_t ch : decomposed) {
+        const uint8_t ccc = combiningClass(ch);
+        if (starter_idx != kNoStarter && (last_ccc == 0 || last_ccc < ccc)) {
+            const char32_t combined = composeCanonicalPair(composed[starter_idx], ch);
+            if (combined != 0) {
+                composed[starter_idx] = combined;
+                continue;
+            }
+        }
+        if (ccc == 0) {
+            starter_idx = composed.size();
+            last_ccc    = 0;
+        } else {
+            last_ccc = ccc;
+        }
+        composed.push_back(ch);
+    }
+
+    // 4. Zakodovani zpet do UTF-8 uvnitr SecretBytes.
+    std::vector<uint8_t> utf8_out;
+    VectorWiper<uint8_t> utf8_wiper{utf8_out};
+    utf8_out.reserve(utf8_passphrase.size());
+    for (const char32_t cp : composed) {
+        appendUtf8(utf8_out, cp);
+    }
+
+    return crypto::SecretBytes(utf8_out);
+}
+
 Result<std::vector<uint8_t>> exportAptotp(const std::vector<TotpEntry>& entries, std::string_view passphrase,
                                           const AptotpExportOptions& options) {
-    if (passphrase.size() < kMinExportPassphraseLen) {
+    auto norm_pass = normalizePassphraseNfc(passphrase);
+    if (!norm_pass.ok()) return norm_pass.error();
+    if (norm_pass.value().size() < kMinExportPassphraseLen) {
         return makeError(ErrorCode::InvalidArgument, "aptotp: passphrase must be at least 12 characters");
     }
 
@@ -828,8 +1048,7 @@ Result<std::vector<uint8_t>> exportAptotp(const std::vector<TotpEntry>& entries,
         return st;
     }
 
-    const ByteView pass_bytes(reinterpret_cast<const uint8_t*>(passphrase.data()), passphrase.size());
-    auto key_res = argon2idDerive(pass_bytes, salt, options.kdf, crypto::kAeadKeySize);
+    auto key_res = argon2idDerive(norm_pass.value().view(), salt, options.kdf, crypto::kAeadKeySize);
     if (!key_res.ok()) {
         crypto::secureZero(cbor.data(), cbor.size());
         return key_res.error();
@@ -887,7 +1106,9 @@ Result<std::vector<uint8_t>> exportAptotp(const std::vector<TotpEntry>& entries,
 
 Result<std::vector<TotpEntry>> importAptotp(ByteView aptotp_bytes, std::string_view passphrase,
                                             const AptotpImportOptions& options) {
-    if (passphrase.size() < kMinExportPassphraseLen) {
+    auto norm_pass = normalizePassphraseNfc(passphrase);
+    if (!norm_pass.ok()) return norm_pass.error();
+    if (norm_pass.value().size() < kMinExportPassphraseLen) {
         return makeError(ErrorCode::InvalidArgument, "aptotp: passphrase must be at least 12 characters");
     }
     if (aptotp_bytes.size() < kAptotpHeaderSize + crypto::kAeadTagSize + 4) {
@@ -920,8 +1141,7 @@ Result<std::vector<TotpEntry>> importAptotp(ByteView aptotp_bytes, std::string_v
     const ByteView nonce = header.subspan(38, 12);
     const ByteView ct    = aptotp_bytes.subspan(kAptotpHeaderSize);
 
-    const ByteView pass_bytes(reinterpret_cast<const uint8_t*>(passphrase.data()), passphrase.size());
-    auto key_res = argon2idDerive(pass_bytes, salt, params, crypto::kAeadKeySize);
+    auto key_res = argon2idDerive(norm_pass.value().view(), salt, params, crypto::kAeadKeySize);
     if (!key_res.ok()) return key_res.error();
 
     auto pt_res = crypto::aeadOpen(crypto::AeadAlgorithm::Aes256Gcm, key_res.value().view(), nonce, header, ct);

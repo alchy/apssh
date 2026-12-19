@@ -211,3 +211,80 @@ TEST_CASE("totp_export: Base45 RFC 9285 vektory a multi-QR 25 uctu v prehazene p
         CHECK(crypto::constantTimeEqual(decoded.value()[i].secret.view(), entries[i].secret.view()));
     }
 }
+
+TEST_CASE("totp_export: UTF-8 NFC normalizace passphrase (macOS NFD == Android/Windows NFC)") {
+    // Ceska veta v NFC: "Příliš žluťoučký kůň úpěl ďábelské ódy"
+    const std::string czech_nfc =
+        "P\xC5\x99\xC3\xADli\xC5\xA1 \xC5\xBElu\xC5\xA5ou\xC4\x8Dk\xC3\xBD "
+        "k\xC5\xAF\xC5\x88 \xC3\xBAp\xC4\x9Bl \xC4\x8F\xC3\xA1""belsk\xC3\xA9 \xC3\xB3""dy";
+
+    // Identicka ceska veta v macOS NFD (zakladni znak + kombinujici diakritika U+0301/U+030C/U+030A):
+    // ř = r + U+030C (\xCC\x8C), í = i + U+0301 (\xCC\x81), š = s + U+030C,
+    // ž = z + U+030C, ť = t + U+030C, č = c + U+030C, ý = y + U+0301,
+    // ů = u + U+030A (\xCC\x8A), ň = n + U+030C, ú = u + U+0301, ě = e + U+030C,
+    // ď = d + U+030C, á = a + U+0301, é = e + U+0301, ó = o + U+0301.
+    const std::string czech_nfd =
+        "Pr\xCC\x8C""i\xCC\x81""lis\xCC\x8C z\xCC\x8C""lut\xCC\x8C""ouc\xCC\x8C""ky\xCC\x81 "
+        "ku\xCC\x8A""n\xCC\x8C u\xCC\x81""pe\xCC\x8C""l d\xCC\x8C""a\xCC\x81""belske\xCC\x81 o\xCC\x81""dy";
+
+    REQUIRE(czech_nfc != czech_nfd);
+
+    auto norm_nfc = normalizePassphraseNfc(czech_nfc);
+    auto norm_nfd = normalizePassphraseNfc(czech_nfd);
+    REQUIRE(norm_nfc.ok());
+    REQUIRE(norm_nfd.ok());
+    CHECK(norm_nfc.value().size() == czech_nfc.size());
+    CHECK(crypto::constantTimeEqual(norm_nfc.value().view(), norm_nfd.value().view()));
+
+    // Vice kombinujicich znaku v opacnem poradi (CCC 230 vs CCC 220): e + circumflex + dot-below == ệ (U+1EC7).
+    const std::string multi_a = "e\xCC\x82\xCC\xA3";   // e + U+0302 (230) + U+0323 (220)
+    const std::string multi_b = "e\xCC\xA3\xCC\x82";   // e + U+0323 (220) + U+0302 (230)
+    const std::string multi_nfc = "\xE1\xBB\x87";      // U+1EC7 (ệ)
+    auto nm_a = normalizePassphraseNfc(multi_a);
+    auto nm_b = normalizePassphraseNfc(multi_b);
+    REQUIRE(nm_a.ok());
+    REQUIRE(nm_b.ok());
+    CHECK(std::string_view(reinterpret_cast<const char*>(nm_a.value().data()), nm_a.value().size()) == multi_nfc);
+    CHECK(crypto::constantTimeEqual(nm_a.value().view(), nm_b.value().view()));
+
+    // Cyrillic Й (U+0419) a Hangul 한 (U+D55C = U+1112 + U+1161 + U+11AB).
+    const std::string cyr_nfd = "\xD0\x98\xCC\x86";            // И + U+0306
+    const std::string cyr_nfc = "\xD0\x99";                    // Й
+    auto nm_cyr = normalizePassphraseNfc(cyr_nfd);
+    REQUIRE(nm_cyr.ok());
+    CHECK(std::string_view(reinterpret_cast<const char*>(nm_cyr.value().data()), nm_cyr.value().size()) == cyr_nfc);
+
+    const std::string han_nfd = "\xE1\x84\x92\xE1\x85\xA1\xE1\x86\xAB";   // U+1112 U+1161 U+11AB
+    const std::string han_nfc = "\xED\x95\x9C";                           // U+D55C
+    auto nm_han = normalizePassphraseNfc(han_nfd);
+    REQUIRE(nm_han.ok());
+    CHECK(std::string_view(reinterpret_cast<const char*>(nm_han.value().data()), nm_han.value().size()) == han_nfc);
+
+    // Neplatna UTF-8 sekvence musi byt odmitnuta.
+    const std::string bad_utf8("\xFF\xFE\xC0\xAF", 4);
+    auto nm_bad = normalizePassphraseNfc(bad_utf8);
+    CHECK(!nm_bad.ok());
+    CHECK(nm_bad.error().code == ErrorCode::InvalidArgument);
+
+    // End-to-end .aptotp: export s macOS NFD heslem -> import s Android/Windows NFC heslem a naopak.
+    std::vector<TotpEntry> entries;
+    entries.push_back(makeEntry(1, TotpAlgorithm::Sha256));
+    AptotpExportOptions opts;
+    opts.kdf.mem_kib     = 64;
+    opts.kdf.iterations  = 2;
+    opts.kdf.parallelism = 1;
+
+    auto exp_nfd = exportAptotp(entries, czech_nfd, opts);
+    REQUIRE(exp_nfd.ok());
+    auto imp_nfc = importAptotp(exp_nfd.value(), czech_nfc);
+    REQUIRE(imp_nfc.ok());
+    REQUIRE(imp_nfc.value().size() == 1);
+    CHECK(crypto::constantTimeEqual(imp_nfc.value()[0].secret.view(), entries[0].secret.view()));
+
+    auto exp_nfc = exportAptotp(entries, czech_nfc, opts);
+    REQUIRE(exp_nfc.ok());
+    auto imp_nfd = importAptotp(exp_nfc.value(), czech_nfd);
+    REQUIRE(imp_nfd.ok());
+    REQUIRE(imp_nfd.value().size() == 1);
+    CHECK(crypto::constantTimeEqual(imp_nfd.value()[0].secret.view(), entries[0].secret.view()));
+}

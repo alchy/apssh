@@ -100,6 +100,26 @@ Result<std::string> percentDecode(std::string_view input) {
     return out;
 }
 
+std::string percentEncode(std::string_view input) {
+    static constexpr char kHexUpper[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(input.size() * 3 / 2 + 4);
+    for (const char ch : input) {
+        const auto c = static_cast<unsigned char>(ch);
+        const bool unreserved =
+            (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '.' || c == '_' || c == '~';
+        if (unreserved) {
+            out.push_back(ch);
+        } else {
+            out.push_back('%');
+            out.push_back(kHexUpper[(c >> 4) & 0x0Fu]);
+            out.push_back(kHexUpper[c & 0x0Fu]);
+        }
+    }
+    return out;
+}
+
 std::string toUpperAscii(std::string_view s) {
     std::string out(s);
     for (char& ch : out) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
@@ -406,6 +426,30 @@ Result<crypto::SecretBytes> decodeBase32Secret(std::string_view encoded) {
     return secret;
 }
 
+std::string encodeBase32Secret(ByteView secret) {
+    static constexpr char kBase32Alpha[33] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    if (secret.empty()) return {};
+
+    std::string out;
+    out.reserve(((secret.size() * 8) + 4) / 5);
+
+    uint32_t buffer = 0;
+    int bits_left = 0;
+    for (const uint8_t b : secret) {
+        buffer = (buffer << 8) | b;
+        bits_left += 8;
+        while (bits_left >= 5) {
+            bits_left -= 5;
+            out.push_back(kBase32Alpha[(buffer >> bits_left) & 0x1Fu]);
+        }
+    }
+    if (bits_left > 0) {
+        out.push_back(kBase32Alpha[(buffer << (5 - bits_left)) & 0x1Fu]);
+    }
+    buffer = 0;
+    return out;
+}
+
 // Minimalni FIPS 180-4 SHA-1 + RFC 2104 HMAC-SHA1 vyhradne pro RFC 6238 TOTP.
 // mbedTLS v ithaca-lib ma SHA-1 zamerne vypnuty kvuli TLS bezpecnosti.
 std::array<uint8_t, 20> sha1Compute(ByteView data) noexcept {
@@ -625,6 +669,59 @@ Result<TotpEntry> parseOtpAuthUri(std::string_view uri) {
         return makeError(ErrorCode::Format, "parseOtpAuthUri: missing secret");
     }
     return entry;
+}
+
+Result<std::string> formatOtpAuthUri(const TotpEntry& entry) {
+    if (entry.secret.empty()) {
+        return makeError(ErrorCode::InvalidArgument, "formatOtpAuthUri: empty secret");
+    }
+    if (entry.digits < 6 || entry.digits > 8) {
+        return makeError(ErrorCode::InvalidArgument, "formatOtpAuthUri: digits must be 6..8");
+    }
+    if (entry.period != 30 && entry.period != 60) {
+        return makeError(ErrorCode::InvalidArgument, "formatOtpAuthUri: period must be 30 or 60");
+    }
+    if (!isSafeLabelText(entry.issuer) || !isSafeLabelText(entry.account)) {
+        return makeError(ErrorCode::InvalidArgument, "formatOtpAuthUri: control char in issuer/account");
+    }
+    if (entry.issuer.empty() && entry.account.empty()) {
+        return makeError(ErrorCode::InvalidArgument, "formatOtpAuthUri: empty label");
+    }
+
+    std::string b32 = encodeBase32Secret(entry.secret.view());
+    std::string uri;
+    uri.reserve(64 + entry.issuer.size() * 3 + entry.account.size() * 3 + b32.size());
+    uri.append("otpauth://totp/");
+
+    if (!entry.issuer.empty()) {
+        const std::string enc_issuer = percentEncode(entry.issuer);
+        uri.append(enc_issuer);
+        uri.push_back(':');
+        uri.append(percentEncode(entry.account));
+        uri.append("?secret=");
+        uri.append(b32);
+        uri.append("&issuer=");
+        uri.append(enc_issuer);
+    } else {
+        uri.append(percentEncode(entry.account));
+        uri.append("?secret=");
+        uri.append(b32);
+    }
+
+    crypto::secureZero(b32.data(), b32.size());
+
+    uri.append("&algorithm=");
+    uri.append(totpAlgorithmName(entry.algorithm));
+    uri.append("&digits=");
+    uri.append(std::to_string(entry.digits));
+    uri.append("&period=");
+    uri.append(std::to_string(entry.period));
+
+    if (uri.size() > 2048) {
+        crypto::secureZero(uri.data(), uri.size());
+        return makeError(ErrorCode::InvalidArgument, "formatOtpAuthUri: URI exceeds 2048 bytes");
+    }
+    return uri;
 }
 
 TotpVault::TotpVault(std::string vault_path, VaultOptions options)
@@ -873,6 +970,14 @@ Result<std::vector<TotpEntry>> TotpVault::exportEntries() const {
         out.push_back(std::move(copy));
     }
     return out;
+}
+
+Result<std::string> TotpVault::exportEntryUri(const TotpEntryId& id) const {
+    if (!unlocked_) return makeError(ErrorCode::VerificationFailed, "TotpVault: vault is locked");
+    for (const auto& e : entries_) {
+        if (e.id == id) return formatOtpAuthUri(e);
+    }
+    return makeError(ErrorCode::NotFound, "TotpVault: entry not found");
 }
 
 Result<std::string> TotpVault::generateCode(const TotpEntryId& id, uint64_t unix_time_sec) const {

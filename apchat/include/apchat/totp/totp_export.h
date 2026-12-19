@@ -50,6 +50,10 @@ Result<crypto::SecretBytes> argon2idDerive(ByteView password, ByteView salt, con
 // Generuje silnou nahodnou prenosovou frazi (24 znaku Crockford Base32 po 4 znacich, 120 bitu entropie).
 Result<std::string> generateExportPassphrase();
 
+// Normalizuje UTF-8 heslo/frazi do kanonicke formy NFC (napr. macOS NFD ceska diakritika -> NFC)
+// do SecretBytes (automaticke secureZero pri zaniku). Odmita neplatne UTF-8 sekvence.
+Result<crypto::SecretBytes> normalizePassphraseNfc(std::string_view utf8_passphrase);
+
 struct AptotpExportOptions {
     Argon2idParams kdf{};
     bool           pad_to_4k = true;

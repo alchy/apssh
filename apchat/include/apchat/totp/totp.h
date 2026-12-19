@@ -58,6 +58,8 @@ struct TotpEntryInfo {
 
 // RFC 4648 Base32 dekoder primo do SecretBytes. Ignoruje mezery/pomlcky a volitelne '='.
 Result<crypto::SecretBytes> decodeBase32Secret(std::string_view encoded);
+// RFC 4648 Base32 koder (velka pismena bez paddingu '='). Volajici musi vystup vynulovat pres secureZero.
+std::string encodeBase32Secret(ByteView secret);
 
 // RFC 6238 TOTP generator (HMAC-SHA1 / HMAC-SHA256 / HMAC-SHA512, 6..8 cislic, perioda 30/60 s).
 Result<std::string> generateTotp(const TotpEntry& entry, uint64_t unix_time_sec);
@@ -66,6 +68,9 @@ Result<std::string> generateTotpRaw(ByteView secret, TotpAlgorithm algorithm, ui
 
 // Prisny parser `otpauth://totp/...` URI. Odmita hotp, neplatne/nebezpecne URI a ridici znaky.
 Result<TotpEntry> parseOtpAuthUri(std::string_view uri);
+// Formatuje polozku do standardniho `otpauth://totp/...` URI (s URL-enkodovanim).
+// Vystup obsahuje tajny secret - volajici musi retezec po pouziti vynulovat pres secureZero.
+Result<std::string> formatOtpAuthUri(const TotpEntry& entry);
 
 // Injektovany port pro HW-wrapped klic trezoru (Secure Enclave / StrongBox / TPM).
 class VaultKeyPort {
@@ -112,6 +117,7 @@ public:
     Status                                removeEntry(const TotpEntryId& id);
     Result<std::vector<TotpEntryInfo>>    listEntries() const;
     Result<std::vector<TotpEntry>>        exportEntries() const;
+    Result<std::string>                   exportEntryUri(const TotpEntryId& id) const;
     Result<std::string>                   generateCode(const TotpEntryId& id, uint64_t unix_time_sec) const;
 
     // Atomicky ulozi soucasny stav trezoru na disk.

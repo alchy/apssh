@@ -10,7 +10,10 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <set>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
@@ -210,4 +213,264 @@ TEST_CASE("totp_c_api: Faze A3 - export/import .aptotp, export_multi_qr a backof
     apchat_totp_buffer_free(&aptotp_buf);
     apchat_totp_free(v2);
     apchat_totp_free(v1);
+}
+
+TEST_CASE("totp_c_api: Vlna 2a - import_multi_qr (prehazene poradi, poskozeny chunk, inkrementalni API)") {
+    TempDir tmp;
+    const std::string v1_path = (tmp.path / "mqr_v1.totp").string();
+    const std::string v2_path = (tmp.path / "mqr_v2.totp").string();
+    const std::string v3_path = (tmp.path / "mqr_v3.totp").string();
+
+    apchat_totp_vault* v1 = nullptr;
+    REQUIRE(apchat_totp_open(v1_path.c_str(), 2000, &v1) == AP_OK);
+    const std::string pin = "246810";
+    REQUIRE(apchat_totp_create_pin(v1, pin.data(), pin.size()) == AP_OK);
+
+    // Pridame 8 polozek, aby multi-QR urcite vytvorilo vice ramcu (frames.size() >= 2).
+    for (int i = 0; i < 8; ++i) {
+        const std::string uri =
+            "otpauth://totp/Service" + std::to_string(i) + ":user" + std::to_string(i) +
+            "@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Service" + std::to_string(i) +
+            "&digits=8&period=30";
+        REQUIRE(apchat_totp_add_uri(v1, uri.data(), uri.size(), nullptr) == AP_OK);
+    }
+
+    const std::string qr_pin = "739104";
+    ap_buffer buf{nullptr, 0};
+    REQUIRE(apchat_totp_export_multi_qr(v1, qr_pin.data(), qr_pin.size(), &buf) == AP_OK);
+    const Json exported = parseBuf(buf);
+    apchat_totp_buffer_free(&buf);
+
+    const std::string qr_key_hex = exported["qr_key_hex"].get<std::string>();
+    REQUIRE(qr_key_hex.size() == 64);
+    REQUIRE(exported["frames"].is_array());
+    const size_t nframes = exported["frames"].size();
+    REQUIRE(nframes >= 2);
+
+    std::vector<std::string> frames;
+    frames.reserve(nframes);
+    for (const auto& f : exported["frames"]) frames.push_back(f.get<std::string>());
+
+    // Prehazene poradi + duplikat prvniho ramce.
+    std::vector<const char*> shuffled_ptrs;
+    for (size_t i = nframes; i > 0; --i) shuffled_ptrs.push_back(frames[i - 1].c_str());
+    shuffled_ptrs.push_back(frames[0].c_str());
+
+    apchat_totp_vault* v2 = nullptr;
+    REQUIRE(apchat_totp_open(v2_path.c_str(), 2000, &v2) == AP_OK);
+    REQUIRE(apchat_totp_create_pin(v2, pin.data(), pin.size()) == AP_OK);
+
+    // 1. Zamceny trezor musi import odmitnout.
+    REQUIRE(apchat_totp_lock(v2) == AP_OK);
+    CHECK(apchat_totp_import_multi_qr(v2, shuffled_ptrs.data(), shuffled_ptrs.size(),
+                                      qr_key_hex.c_str(), qr_pin.data(), qr_pin.size(), &buf) == AP_VERIFICATION_FAILED);
+    REQUIRE(apchat_totp_unlock_pin(v2, pin.data(), pin.size(), 1000) == AP_OK);
+
+    // 2. Poskozeny chunk musi selhat (CRC-16 / Base45) a nesmi zmenit trezor.
+    std::vector<std::string> corrupted = frames;
+    corrupted[0][corrupted[0].size() / 2] = (corrupted[0][corrupted[0].size() / 2] == 'A') ? 'B' : 'A';
+    std::vector<const char*> corrupted_ptrs;
+    for (const auto& s : corrupted) corrupted_ptrs.push_back(s.c_str());
+    CHECK(apchat_totp_import_multi_qr(v2, corrupted_ptrs.data(), corrupted_ptrs.size(),
+                                      qr_key_hex.c_str(), qr_pin.data(), qr_pin.size(), &buf) == AP_FORMAT);
+
+    // 3. Spatny 6mistny PIN musi selhat AEAD overenim.
+    const std::string bad_pin = "739105";
+    CHECK(apchat_totp_import_multi_qr(v2, shuffled_ptrs.data(), shuffled_ptrs.size(),
+                                      qr_key_hex.c_str(), bad_pin.data(), bad_pin.size(), &buf) == AP_VERIFICATION_FAILED);
+
+    // 4. Spravny import v prehazene poradi -> prida vsech 8 uctu.
+    REQUIRE(apchat_totp_import_multi_qr(v2, shuffled_ptrs.data(), shuffled_ptrs.size(),
+                                        qr_key_hex.c_str(), qr_pin.data(), qr_pin.size(), &buf) == AP_OK);
+    {
+        const Json st = parseBuf(buf);
+        apchat_totp_buffer_free(&buf);
+        CHECK(st["added"].get<size_t>() == 8);
+        CHECK(st["skipped_duplicates"].get<size_t>() == 0);
+    }
+
+    // 5. Opakovany import vse deduplikuje.
+    REQUIRE(apchat_totp_import_multi_qr(v2, shuffled_ptrs.data(), shuffled_ptrs.size(),
+                                        qr_key_hex.c_str(), qr_pin.data(), qr_pin.size(), &buf) == AP_OK);
+    {
+        const Json st = parseBuf(buf);
+        apchat_totp_buffer_free(&buf);
+        CHECK(st["added"].get<size_t>() == 0);
+        CHECK(st["skipped_duplicates"].get<size_t>() == 8);
+    }
+
+    // 6. Inkrementalni API (create / feed / finalize_import / destroy) do tretiho trezoru.
+    apchat_totp_vault* v3 = nullptr;
+    REQUIRE(apchat_totp_open(v3_path.c_str(), 2000, &v3) == AP_OK);
+    REQUIRE(apchat_totp_create_pin(v3, pin.data(), pin.size()) == AP_OK);
+
+    apchat_totp_multi_qr* mqr = nullptr;
+    REQUIRE(apchat_totp_multi_qr_create(&mqr) == AP_OK);
+    REQUIRE(mqr != nullptr);
+
+    // Feed v obracenem poradi.
+    for (size_t i = nframes; i > 0; --i) {
+        const std::string& f = frames[i - 1];
+        REQUIRE(apchat_totp_multi_qr_feed(mqr, f.data(), f.size(), &buf) == AP_OK);
+        const Json prog = parseBuf(buf);
+        apchat_totp_buffer_free(&buf);
+        CHECK(prog["total"].get<size_t>() == nframes);
+        CHECK(prog["received"].get<size_t>() == (nframes - i + 1));
+        CHECK(prog["complete"].get<bool>() == (i == 1));
+    }
+
+    REQUIRE(apchat_totp_multi_qr_finalize_import(mqr, v3, qr_key_hex.c_str(),
+                                                 qr_pin.data(), qr_pin.size(), &buf) == AP_OK);
+    {
+        const Json st = parseBuf(buf);
+        apchat_totp_buffer_free(&buf);
+        CHECK(st["added"].get<size_t>() == 8);
+        CHECK(st["skipped_duplicates"].get<size_t>() == 0);
+    }
+
+    apchat_totp_multi_qr_destroy(mqr);
+    apchat_totp_free(v3);
+    apchat_totp_free(v2);
+    apchat_totp_free(v1);
+}
+
+TEST_CASE("totp_c_api: Vlna 2a - generate_passphrase (entropie a rozdilnost)") {
+    CHECK(apchat_totp_generate_passphrase(nullptr) == AP_INVALID_ARGUMENT);
+
+    const std::string allowed = "0123456789ABCDEFGHJKMNPQRSTVWXYZ-";
+    std::set<std::string> unique_phrases;
+    for (int i = 0; i < 32; ++i) {
+        ap_buffer buf{nullptr, 0};
+        REQUIRE(apchat_totp_generate_passphrase(&buf) == AP_OK);
+        REQUIRE(buf.data != nullptr);
+        // 24 znaku Crockford Base32 (120 bitu entropie) + 5 pomlcek = 29 znaku.
+        REQUIRE(buf.size == 29);
+        const std::string phrase(reinterpret_cast<const char*>(buf.data), buf.size);
+        apchat_totp_buffer_free(&buf);
+
+        for (size_t pos = 0; pos < phrase.size(); ++pos) {
+            if ((pos + 1) % 5 == 0) {
+                CHECK(phrase[pos] == '-');
+            } else {
+                CHECK(allowed.find(phrase[pos]) != std::string::npos);
+                CHECK(phrase[pos] != '-');
+            }
+        }
+        unique_phrases.insert(phrase);
+    }
+    CHECK(unique_phrases.size() == 32);
+}
+
+TEST_CASE("totp_c_api: Vlna 2a - export_entry_uri (zamceny odmitne, odemceny vrati validni otpauth:// URI)") {
+    TempDir tmp;
+    const std::string v1_path = (tmp.path / "uri_v1.totp").string();
+    const std::string v2_path = (tmp.path / "uri_v2.totp").string();
+
+    apchat_totp_vault* v1 = nullptr;
+    REQUIRE(apchat_totp_open(v1_path.c_str(), 2000, &v1) == AP_OK);
+    const std::string pin = "112233";
+    REQUIRE(apchat_totp_create_pin(v1, pin.data(), pin.size()) == AP_OK);
+
+    // Polozka se specialnimi znaky v issuer/account (mezera, &, =, @).
+    const std::string orig_uri =
+        "otpauth://totp/My%20Corp%20%26%20Co:alice%2Btotp@example.com"
+        "?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=My%20Corp%20%26%20Co&algorithm=SHA256&digits=8&period=60";
+    ap_buffer buf{nullptr, 0};
+    REQUIRE(apchat_totp_add_uri(v1, orig_uri.data(), orig_uri.size(), &buf) == AP_OK);
+    const Json meta = parseBuf(buf);
+    apchat_totp_buffer_free(&buf);
+    const std::string entry_id = meta["id"].get<std::string>();
+
+    // 1. Zamceny trezor musi export odmitnout.
+    REQUIRE(apchat_totp_lock(v1) == AP_OK);
+    CHECK(apchat_totp_export_entry_uri(v1, entry_id.c_str(), &buf) == AP_VERIFICATION_FAILED);
+    CHECK(buf.data == nullptr);
+
+    // 2. Odemceny trezor vrati validni otpauth://totp/... URI.
+    REQUIRE(apchat_totp_unlock_pin(v1, pin.data(), pin.size(), 1000) == AP_OK);
+    CHECK(apchat_totp_export_entry_uri(v1, "00000000000000000000000000000000", &buf) == AP_NOT_FOUND);
+    REQUIRE(apchat_totp_export_entry_uri(v1, entry_id.c_str(), &buf) == AP_OK);
+    REQUIRE(buf.data != nullptr);
+    const std::string exported_uri(reinterpret_cast<const char*>(buf.data), buf.size);
+    apchat_totp_buffer_free(&buf);
+
+    CHECK(exported_uri.starts_with("otpauth://totp/"));
+    CHECK(exported_uri.find("secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ") != std::string::npos);
+    CHECK(exported_uri.find("algorithm=SHA256") != std::string::npos);
+    CHECK(exported_uri.find("digits=8") != std::string::npos);
+    CHECK(exported_uri.find("period=60") != std::string::npos);
+    CHECK(exported_uri.find("My%20Corp%20%26%20Co") != std::string::npos);
+
+    // 3. Re-import exportovaneho URI do druheho trezoru musi generovat stejny TOTP kod.
+    apchat_totp_vault* v2 = nullptr;
+    REQUIRE(apchat_totp_open(v2_path.c_str(), 2000, &v2) == AP_OK);
+    REQUIRE(apchat_totp_create_pin(v2, pin.data(), pin.size()) == AP_OK);
+    REQUIRE(apchat_totp_add_uri(v2, exported_uri.data(), exported_uri.size(), &buf) == AP_OK);
+    const Json meta2 = parseBuf(buf);
+    apchat_totp_buffer_free(&buf);
+    CHECK(meta2["issuer"].get<std::string>() == "My Corp & Co");
+    CHECK(meta2["account"].get<std::string>() == "alice+totp@example.com");
+
+    REQUIRE(apchat_totp_list_codes(v1, 1234567890, &buf) == AP_OK);
+    const Json codes1 = parseBuf(buf);
+    apchat_totp_buffer_free(&buf);
+    REQUIRE(apchat_totp_list_codes(v2, 1234567890, &buf) == AP_OK);
+    const Json codes2 = parseBuf(buf);
+    apchat_totp_buffer_free(&buf);
+    REQUIRE(codes1.size() == 1);
+    REQUIRE(codes2.size() == 1);
+    CHECK(codes1[0]["code"].get<std::string>() == codes2[0]["code"].get<std::string>());
+
+    apchat_totp_free(v2);
+    apchat_totp_free(v1);
+}
+
+TEST_CASE("totp_c_api: thread-safe cteni posledni chyby (apchat_totp_last_error)") {
+    std::atomic<bool> ok_a{true};
+    std::atomic<bool> ok_b{true};
+
+    std::thread ta([&] {
+        for (int i = 0; i < 50; ++i) {
+            if (apchat_totp_generate_passphrase(nullptr) != AP_INVALID_ARGUMENT) {
+                ok_a.store(false);
+                return;
+            }
+            ap_buffer err{nullptr, 0};
+            if (apchat_totp_last_error(&err) != AP_OK || err.data == nullptr) {
+                ok_a.store(false);
+                return;
+            }
+            const std::string msg(reinterpret_cast<const char*>(err.data), err.size);
+            apchat_totp_buffer_free(&err);
+            if (msg.find("out_passphrase") == std::string::npos) {
+                ok_a.store(false);
+                return;
+            }
+        }
+    });
+
+    std::thread tb([&] {
+        for (int i = 0; i < 50; ++i) {
+            if (apchat_totp_open("", 0, nullptr) != AP_INVALID_ARGUMENT) {
+                ok_b.store(false);
+                return;
+            }
+            ap_buffer err{nullptr, 0};
+            if (apchat_totp_last_error(&err) != AP_OK || err.data == nullptr) {
+                ok_b.store(false);
+                return;
+            }
+            const std::string msg(reinterpret_cast<const char*>(err.data), err.size);
+            apchat_totp_buffer_free(&err);
+            if (msg.find("out is NULL") == std::string::npos) {
+                ok_b.store(false);
+                return;
+            }
+        }
+    });
+
+    ta.join();
+    tb.join();
+    CHECK(ok_a.load());
+    CHECK(ok_b.load());
 }

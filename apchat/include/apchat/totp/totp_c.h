@@ -33,7 +33,8 @@ extern "C" {
 
 #define APCHAT_TOTP_API_VERSION 20000
 
-typedef struct apchat_totp_vault apchat_totp_vault;
+typedef struct apchat_totp_vault    apchat_totp_vault;
+typedef struct apchat_totp_multi_qr apchat_totp_multi_qr;
 
 APCHAT_TOTP_API uint32_t apchat_totp_api_version(void);
 APCHAT_TOTP_API void     apchat_totp_buffer_free(ap_buffer* buffer);
@@ -82,6 +83,45 @@ APCHAT_TOTP_API int apchat_totp_import_aptotp(apchat_totp_vault* vault,
 APCHAT_TOTP_API int apchat_totp_export_multi_qr(const apchat_totp_vault* vault,
                                                 const char* pin6, size_t pin6_len,
                                                 ap_buffer* out_json);
+
+// Jednorazovy atomicky import multi-QR ramcu do odemceneho trezoru (v libovolnem poradi, s deduplikaci).
+// `frames` je pole `frame_count` C-retezcu Base45 QR ramcu; `qr_key_hex` je 64 hex znaku (32 B K_qr);
+// `pin6` je 6mistny PIN. Desifrovani i zpracovani K_qr + pin6 probiha uvnitr TOTP enklavy bez uniku seedu.
+// out_json smi byt NULL; jinak vraci {"added": N, "skipped_duplicates": M}.
+APCHAT_TOTP_API int apchat_totp_import_multi_qr(apchat_totp_vault* vault,
+                                                const char* const* frames, size_t frame_count,
+                                                const char* qr_key_hex,
+                                                const char* pin6, size_t pin6_len,
+                                                ap_buffer* out_json);
+
+// Inkrementalni skladac multi-QR ramcu (pro postupne skenovani kamerou).
+APCHAT_TOTP_API int  apchat_totp_multi_qr_create(apchat_totp_multi_qr** out);
+APCHAT_TOTP_API void apchat_totp_multi_qr_destroy(apchat_totp_multi_qr* assembler);
+// Prida jeden Base45 QR ramec (overi hlavicku AQ1, transfer_id a CRC-16).
+// out_progress_json smi byt NULL; jinak vraci {"received": N, "total": M, "complete": true|false}.
+APCHAT_TOTP_API int  apchat_totp_multi_qr_feed(apchat_totp_multi_qr* assembler,
+                                               const char* frame, size_t frame_len,
+                                               ap_buffer* out_progress_json);
+// Po prijeti vsech ramcu overi AEAD pomoci `qr_key_hex` (64 hex znaku) + `pin6`,
+// slouci ucty do odemceneho trezoru s deduplikaci a atomicky trezor ulozi.
+// out_json smi byt NULL; jinak vraci {"added": N, "skipped_duplicates": M}.
+APCHAT_TOTP_API int  apchat_totp_multi_qr_finalize_import(apchat_totp_multi_qr* assembler,
+                                                          apchat_totp_vault* vault,
+                                                          const char* qr_key_hex,
+                                                          const char* pin6, size_t pin6_len,
+                                                          ap_buffer* out_json);
+
+// Generuje kryptograficky bezpecnou prenosovou/zalozni frazi (CSPRNG, 120 bitu entropie,
+// 24 znaku Crockford Base32 po 4 znacich oddelenych pomlckou).
+// Vystupni buffer je nutne uvolnit pres `apchat_totp_buffer_free` (nuluje pamet).
+APCHAT_TOTP_API int apchat_totp_generate_passphrase(ap_buffer* out_passphrase);
+
+// Exportuje jednu polozku odemceneho trezoru dle 32znakovych hex znaku `entry_id_hex`
+// jako standardni `otpauth://totp/...` URI (s URL-enkodovanim). Vyzaduje odemceny trezor!
+// Vystupni buffer obsahuje citlivy secret a musi byt uvolnen pres `apchat_totp_buffer_free`.
+APCHAT_TOTP_API int apchat_totp_export_entry_uri(const apchat_totp_vault* vault,
+                                                 const char* entry_id_hex,
+                                                 ap_buffer* out_uri);
 
 // Vraci aktualni stav exponencialniho backoffu trezoru:
 // {"failed_attempts": N, "lockout_until_ms": M}
