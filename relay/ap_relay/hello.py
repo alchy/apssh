@@ -56,29 +56,62 @@ async def build_pending(ctx: RelayContext, device_id: bytes, now: int) -> dict |
     return pending
 
 
+async def lookup_account_for_migration(ctx: RelayContext, realm: str, user_id: str) -> dict | None:
+    """Vyhledej ucet podle `(realm, user_id)` pro atomicky `hello` bootstrap pri migraci/recovery.
+
+    Povoleno jen pro aktivni ucet patrici primo do pozadovaneho `realm`; cizi realm vraci None.
+    Vraci `user_public_key`, `signed_device_list` a `device_list_hash` pro overeni v `ControlServer`.
+    """
+    if not realm or not user_id or ctx.config.realm(realm) is None:
+        return None
+    user = await ctx.store.get_user(user_id)
+    if user is None or user.get("realm") != realm or user.get("state") != "active":
+        return None
+    account = await ctx.store.get_account_list(user_id)
+    if account is None:
+        return None
+    return {
+        "user_id": user_id,
+        "user_public_key": user["user_public_key"],
+        "signed_device_list": account.signed_device_list,
+        "device_list_hash": account.list_hash,
+    }
+
+
 async def lookup_device(ctx: RelayContext, session, command) -> dict:
-    if ctx.config.realm(command["realm"]) is None:
+    realm = command["realm"]
+    if ctx.config.realm(realm) is None:
         return ctx.core.result("realm_unknown")
     device_id = session.device_id
     fields = {}
     record = await ctx.store.get_device(device_id)
-    user_id = record.get("user_id", "") if record.get("realm") == command["realm"] else ""
+    user_id = record.get("user_id", "") if record and record.get("realm") == realm else ""
     if user_id:
         user = await ctx.store.get_user(user_id)
         account = await ctx.store.get_account_list(user_id)
         if user is not None and user["state"] == "active" and account is not None:
             fields["account"] = {"user_id": user_id, "user_public_key": user["user_public_key"],
                                  "signed_device_list": account.signed_device_list}
+    elif command.get("user_id"):
+        migration_account = await lookup_account_for_migration(ctx, realm, command["user_id"])
+        if migration_account is not None:
+            fields["account"] = migration_account
     fields["pending"] = await build_pending(ctx, device_id, ctx.clock.now())
     return ctx.core.result("ok", **fields)
 
 
 async def store_device_list(ctx: RelayContext, session, command) -> dict:
     """Zarizeni prineslo novejsi seznam (jadro ho overilo): ulozit, drzi-li relay stale ten predchozi."""
+    realm = command["realm"]
+    user_id = command["user_id"]
+    user = await ctx.store.get_user(user_id)
+    if user is None or user.get("realm") != realm or user.get("state") != "active":
+        return ctx.core.result("not_allowed")
+    next_list = new_list(ctx, command["signed_device_list"], command["version"], command["list_hash"])
+    if len(next_list.devices) > ctx.config.max_devices_for(realm):
+        return ctx.core.result("not_allowed")
     removed = await ctx.store.store_account_list(
-        command["user_id"], command["realm"],
-        new_list(ctx, command["signed_device_list"], command["version"], command["list_hash"]),
-        held_list_hash=command["held_list_hash"])
+        user_id, realm, next_list, held_list_hash=command["held_list_hash"])
     if removed is None:
         return ctx.core.result("stale_list")
     broadcast.revoke(ctx, removed)

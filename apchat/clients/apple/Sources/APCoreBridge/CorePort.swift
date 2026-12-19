@@ -567,12 +567,44 @@ public enum APCoreEvent: Sendable, Equatable {
     case callUpdated(APActiveCall?)
 }
 
+public struct APDeviceRegistrationResult: Sendable, Equatable {
+    public let deviceIdSha256: String
+    public let deviceName: String
+    public let primaryRelayAddress: String
+    public let primaryServiceKeyX25519: String
+    public let secondaryRelayAddress: String?
+    public let secondaryServiceKeyX25519: String?
+    public let accountIdentifier: String
+    public let isHardwareBackedKey: Bool
+
+    public init(
+        deviceIdSha256: String,
+        deviceName: String = "",
+        primaryRelayAddress: String = "",
+        primaryServiceKeyX25519: String = "",
+        secondaryRelayAddress: String? = nil,
+        secondaryServiceKeyX25519: String? = nil,
+        accountIdentifier: String = "",
+        isHardwareBackedKey: Bool = false
+    ) {
+        self.deviceIdSha256 = deviceIdSha256
+        self.deviceName = deviceName
+        self.primaryRelayAddress = primaryRelayAddress
+        self.primaryServiceKeyX25519 = primaryServiceKeyX25519
+        self.secondaryRelayAddress = secondaryRelayAddress
+        self.secondaryServiceKeyX25519 = secondaryServiceKeyX25519
+        self.accountIdentifier = accountIdentifier
+        self.isHardwareBackedKey = isHardwareBackedKey
+    }
+}
+
 // MARK: - Core Port Protocol (Direct bridge target for apchat_c.h v2 XCFramework)
 
 /// Clean Swift port mirroring `apchat_c.h` v2.
 /// Event delivery is strictly wake-callback driven (`apchat_set_wake_callback`) with zero polling.
 /// NOTE: TOTP secrets MUST NEVER pass through `APChatCorePort`; they live exclusively in `TotpEnclavePort`.
 public protocol APChatCorePort: Sendable {
+    var isDeviceRegistered: Bool { get }
     func setWakeCallback(_ callback: (@Sendable () -> Void)?)
     func drainEvents() -> [APCoreEvent]
 
@@ -624,6 +656,7 @@ public protocol APChatCorePort: Sendable {
 }
 
 public extension APChatCorePort {
+    var isDeviceRegistered: Bool { true }
     func onForeground() {}
     func onBackground() {}
     func onNetworkChanged() {}
@@ -637,8 +670,11 @@ public extension APChatCorePort {
 
 public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
     private let lock = NSLock()
+    private let deviceRegistered: Bool
     private var wakeCallback: (@Sendable () -> Void)?
     private var eventQueue: [APCoreEvent] = []
+
+    public var isDeviceRegistered: Bool { deviceRegistered }
 
     private var currentGatewayState: APGatewayState = .connected(latencyMs: 18, relayName: "ap-relay.eu-central")
     private var currentPresence: APPresenceState = .available
@@ -651,7 +687,8 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
     private var notificationPreferences: APNotificationPreferences = .default
     private var currentCall: APActiveCall?
 
-    public init() {
+    public init(isRegistered: Bool = true) {
+        self.deviceRegistered = isRegistered
         let now = Date()
 
         self.conversations = [

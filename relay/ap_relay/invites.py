@@ -21,8 +21,8 @@ INVITE_TTL_SECONDS = 300
 APPROVAL_TTL_SECONDS = 300
 #: Jak dlouho relay drzi vysledek (`done` / `rejected` / `expired`) pro `invite_status` (15 minut).
 RESULT_TTL_SECONDS = 15 * 60
-#: Bezpecnostni strop velikosti sifrovaneho boxu (proti zahlceni pameti/Redisu).
-MAX_BOX_BYTES = 4096
+#: Bezpecnostni strop velikosti sifrovaneho boxu (16 KiB - vejde se i podepsany device_list vetsiho uctu).
+MAX_BOX_BYTES = 16384
 
 
 def _valid_handle(handle: object) -> bool:

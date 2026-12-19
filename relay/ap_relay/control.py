@@ -26,7 +26,7 @@ from collections import deque
 from aiohttp import WSMsgType, web
 from redis.exceptions import RedisError
 
-from . import broadcast, connect, device_add, hello, registration
+from . import broadcast, connect, device_add, hello, invites, registration
 from .context import CLIENT_ADDRESS, RELAY, RelayContext
 
 #: Kdyz Redis nebo jiny zdroj selze, zarizeni dostane `unavailable` s touto prodlevou.
@@ -38,6 +38,106 @@ TIMER_MAX_SLEEP_SECONDS = 60.0     # tick je idempotentni; delsi spanek nema smy
 async def _close_transport(ctx: RelayContext, session, command) -> None:
     """Automat spojeni skoncil; WebSocket zavre a rejstrik uklidi `_flush` / `_cleanup`."""
     return None
+
+
+def _require_registered(session, command: dict) -> tuple[str, str, bytes] | None:
+    """Over prihlasene registrovane zarizeni a shodu realmu/uctu; jinak None (`not_allowed`)."""
+    realm = session.realm
+    user_id = session.user_id
+    device_id = session.device_id
+    if not realm or not user_id or not device_id:
+        return None
+    command_realm = command.get("realm")
+    if command_realm is not None and command_realm != realm:
+        return None
+    command_user = command.get("user_id")
+    if command_user is not None and command_user != user_id:
+        return None
+    return realm, user_id, device_id
+
+
+async def _invite_create(ctx: RelayContext, session, command: dict) -> dict:
+    auth = _require_registered(session, command)
+    if auth is None:
+        return {"status": "not_allowed"}
+    realm, user_id, device_id = auth
+    box_a = command["box_a"] if "box_a" in command else command.get("box", b"")
+    return await invites.invite_create(
+        ctx, realm=realm, user_id=user_id, device_id=device_id,
+        handle=command.get("handle", b""), box_a=box_a,
+    )
+
+
+async def _invite_cancel(ctx: RelayContext, session, command: dict) -> dict:
+    auth = _require_registered(session, command)
+    if auth is None:
+        return {"status": "not_allowed"}
+    realm, user_id, _device_id = auth
+    return await invites.invite_cancel(
+        ctx, realm=realm, user_id=user_id, handle=command.get("handle", b""),
+    )
+
+
+async def _invite_fetch(ctx: RelayContext, session, command: dict) -> dict:
+    auth = _require_registered(session, command)
+    if auth is None:
+        return {"status": "not_allowed"}
+    realm, _user_id, device_id = auth
+    return await invites.invite_fetch(
+        ctx, realm=realm, device_id=device_id, handle=command.get("handle", b""),
+    )
+
+
+async def _invite_accept(ctx: RelayContext, session, command: dict) -> dict:
+    auth = _require_registered(session, command)
+    if auth is None:
+        return {"status": "not_allowed"}
+    realm, user_id, device_id = auth
+    box_b = command["box_b"] if "box_b" in command else command.get("box", b"")
+    return await invites.invite_accept(
+        ctx, realm=realm, user_id=user_id, device_id=device_id,
+        handle=command.get("handle", b""), box_b=box_b,
+    )
+
+
+async def _invite_done(ctx: RelayContext, session, command: dict) -> dict:
+    auth = _require_registered(session, command)
+    if auth is None:
+        return {"status": "not_allowed"}
+    realm, user_id, _device_id = auth
+    return await invites.invite_done(
+        ctx, realm=realm, user_id=user_id, handle=command.get("handle", b""),
+    )
+
+
+async def _invite_reject(ctx: RelayContext, session, command: dict) -> dict:
+    auth = _require_registered(session, command)
+    if auth is None:
+        return {"status": "not_allowed"}
+    realm, user_id, _device_id = auth
+    return await invites.invite_reject(
+        ctx, realm=realm, user_id=user_id, handle=command.get("handle", b""),
+    )
+
+
+async def _invite_status(ctx: RelayContext, session, command: dict) -> dict:
+    auth = _require_registered(session, command)
+    if auth is None:
+        return {"status": "not_allowed"}
+    realm, user_id, _device_id = auth
+    return await invites.invite_status(
+        ctx, realm=realm, user_id=user_id, handle=command.get("handle", b""),
+    )
+
+
+async def _contact_remove(ctx: RelayContext, session, command: dict) -> dict:
+    auth = _require_registered(session, command)
+    if auth is None:
+        return {"status": "not_allowed"}
+    realm, user_id, _device_id = auth
+    return await invites.contact_remove(
+        ctx, realm=realm, user_id=user_id, peer_user_id=command.get("peer_user_id", ""),
+    )
 
 
 #: Prikaz jadra -> vyrizovac `async (ctx, session, command) -> vysledek | None`.
@@ -55,6 +155,14 @@ HANDLERS = {
     "approve_device_add": device_add.approve_device_add,
     "reject_device_add": device_add.reject_device_add,
     "open_session": connect.open_session,
+    "invite_create": _invite_create,
+    "invite_cancel": _invite_cancel,
+    "invite_fetch": _invite_fetch,
+    "invite_accept": _invite_accept,
+    "invite_done": _invite_done,
+    "invite_reject": _invite_reject,
+    "invite_status": _invite_status,
+    "contact_remove": _contact_remove,
     "close_transport": _close_transport,
 }
 

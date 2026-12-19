@@ -7,14 +7,21 @@ import com.autumnpartials.apchat.design.APPresenceMark
 import com.autumnpartials.apchat.design.APThemeMode
 import com.autumnpartials.apchat.design.APThemeSpec
 import com.autumnpartials.apchat.design.APWallpaperKind
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Oddeleny stav globalni viditelnosti:
@@ -256,6 +263,7 @@ interface APChatCorePort {
     fun start(): Int
     fun setWakeCallback(callback: Runnable?): Int
     fun drainEvents(): ByteArray?
+    fun drainEvents(maxEvents: Int): ByteArray? = drainEvents()
     fun snapshot(kind: String, paramsJsonUtf8: ByteArray? = null): ByteArray?
     fun dispatchIntent(action: String, paramsJsonUtf8: ByteArray): ByteArray?
     fun onForeground(): Int
@@ -278,6 +286,7 @@ interface APChatCorePort {
 }
 
 data class APChatUiState(
+    val isRegistered: Boolean = false,
     val activeTab: APMainTab = APMainTab.Chats,
     val palette: APColorPalette = APColorPalette.Terracotta,
     val themeMode: APThemeMode = APThemeMode.Dark,
@@ -285,40 +294,91 @@ data class APChatUiState(
     val surfaceAlpha: Float = APThemeSpec.DEFAULT_SURFACE_ALPHA,
     val reducedMotion: Boolean = false,
     val visibility: VisibilityState = VisibilityState(),
-    val contacts: List<APContact> = defaultContacts(),
+    val contacts: List<APContact> = emptyList(),
     val customAttrSchema: List<String> = listOf("Oddělení", "Kancelář", "PGP otisk"),
-    val conversations: List<APConversation> = defaultConversations(),
-    val messages: List<APMessage> = defaultMessages(),
-    val notes: List<APNotePad> = defaultNotes(),
-    val alarms: List<APAlarmRecord> = defaultAlarms(),
-    val devices: List<APRegisteredDevice> = defaultDevices(),
+    val conversations: List<APConversation> = emptyList(),
+    val messages: List<APMessage> = emptyList(),
+    val notes: List<APNotePad> = emptyList(),
+    val alarms: List<APAlarmRecord> = emptyList(),
+    val devices: List<APRegisteredDevice> = emptyList(),
     val primaryRelay: APRelayEndpoint = APRelayEndpoint(
         roleLabel = "Primární",
-        hostPort = "relay-primary.example.invalid:443",
-        pinnedServiceKeyX25519Hex = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        hostPort = "",
+        pinnedServiceKeyX25519Hex = ""
     ),
     val secondaryRelay: APRelayEndpoint = APRelayEndpoint(
         roleLabel = "Sekundární (Active-Passive)",
-        hostPort = "relay-secondary.example.invalid:443",
-        pinnedServiceKeyX25519Hex = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+        hostPort = "",
+        pinnedServiceKeyX25519Hex = ""
     ),
     val ringingAlarmModal: APAlarmRecord? = null,
     val toastMessage: String? = null
 ) {
     val nextActiveAlarm: APAlarmRecord?
         get() = AlarmQueue.nextActiveAlarm(alarms)
+
+    companion object {
+        fun previewState(): APChatUiState = APChatUiState(
+            isRegistered = true,
+            contacts = defaultContacts(),
+            conversations = defaultConversations(),
+            messages = defaultMessages(),
+            notes = defaultNotes(),
+            alarms = defaultAlarms(),
+            devices = defaultDevices(),
+            primaryRelay = APRelayEndpoint(
+                roleLabel = "Primární",
+                hostPort = "relay-primary.example.invalid:443",
+                pinnedServiceKeyX25519Hex = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+            ),
+            secondaryRelay = APRelayEndpoint(
+                roleLabel = "Sekundární (Active-Passive)",
+                hostPort = "relay-secondary.example.invalid:443",
+                pinnedServiceKeyX25519Hex = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+            )
+        )
+    }
 }
 
 class APChatViewModel(
     private val corePort: APChatCorePort? = null,
-    private val totpPort: TotpEnclavePort? = null
+    private val totpPort: TotpEnclavePort? = null,
+    usePreviewData: Boolean = false,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
-    private val _state = MutableStateFlow(APChatUiState())
+    private val _state = MutableStateFlow(
+        if (usePreviewData) APChatUiState.previewState() else APChatUiState()
+    )
     val state: StateFlow<APChatUiState> = _state.asStateFlow()
+
+    private val wakeCoalescer = AtomicBoolean(false)
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     val totpAutoLock: TotpAutoLockController = TotpAutoLockController(
         onLockRequired = { totpPort?.lock() }
     )
+
+    fun onCoreWake() {
+        val port = corePort ?: return
+        if (!wakeCoalescer.compareAndSet(false, true)) return
+        scope.launch {
+            // Reset pred vyprazdnenim fronty zajisti, ze zadny wake prichazejici behem drainEvents nezanikne.
+            wakeCoalescer.set(false)
+            try {
+                port.drainEvents(64)
+            } catch (_: Throwable) {
+                // Nekriticka chyba drainu; dalsi wake provede opakovani.
+            }
+        }
+    }
+
+    fun onNetworkChanged() {
+        corePort?.onNetworkChanged()
+    }
+
+    fun close() {
+        scope.cancel()
+    }
 
     fun selectTab(tab: APMainTab) {
         val prev = _state.value.activeTab
@@ -508,6 +568,8 @@ class APChatViewModel(
     fun registerDevice(device: APRegisteredDevice, primary: APRelayEndpoint, secondary: APRelayEndpoint?) {
         _state.update { current ->
             current.copy(
+                isRegistered = true,
+                activeTab = APMainTab.Chats,
                 devices = listOf(device) + current.devices.filterNot { it.deviceIdHex == device.deviceIdHex },
                 primaryRelay = primary,
                 secondaryRelay = secondary ?: current.secondaryRelay

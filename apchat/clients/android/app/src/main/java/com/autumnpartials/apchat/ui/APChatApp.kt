@@ -9,10 +9,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.autumnpartials.apchat.bridge.APChatViewModel
@@ -53,6 +58,7 @@ fun APChatApp(
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     var dynamicSectionTitle by remember { mutableStateOf(state.activeTab.title) }
+    var showOnboardingWizard by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.activeTab) {
         dynamicSectionTitle = state.activeTab.title
@@ -82,7 +88,12 @@ fun APChatApp(
         val surfaceAlpha = LocalAPSurfaceAlpha.current
 
         APWallpaperLayer(wallpaperKind = state.wallpaperKind) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            if (!state.isRegistered) {
+                FirstRunOnboardingScreen(
+                    onStartRegistration = { showOnboardingWizard = true }
+                )
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
                 // 1. Pevna horni lista viditelnosti + chronologicky budicek
                 APGlobalVisibilityBar(
                     isInvisible = state.visibility.isInvisible,
@@ -209,6 +220,20 @@ fun APChatApp(
                     }
                 }
             }
+            }
+        }
+
+        if (showOnboardingWizard && !state.isRegistered) {
+            DeviceRegistrationWizard(
+                realm = "apchat",
+                totpEnclave = totpEnclave,
+                onSecureScreenChanged = onSecureScreenChanged,
+                onDismiss = { showOnboardingWizard = false },
+                onCompleted = { device, primary, secondary ->
+                    viewModel.registerDevice(device, primary, secondary)
+                    showOnboardingWizard = false
+                }
+            )
         }
 
         // Modal vyzvanejiciho / aktivniho budicku z horni listy
@@ -266,4 +291,84 @@ fun APChatApp(
 private fun copyPlainText(context: Context, value: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText("APChat", value))
+}
+
+@Composable
+private fun FirstRunOnboardingScreen(
+    onStartRegistration: () -> Unit
+) {
+    val colors = LocalAPColors.current
+    val surfaceAlpha = LocalAPSurfaceAlpha.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = colors.surfaceGlass(surfaceAlpha),
+            border = BorderStroke(1.dp, colors.borderStrong),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.accent,
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "AP",
+                            color = colors.onAccent,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+
+                Text(
+                    text = "APChat",
+                    color = colors.textPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Text(
+                    text = "End-to-end šifrovaná komunikace s hardwarovým klíčem ECDSA P-256, nezávislými X25519 relay piny a fyzicky oddělenou TOTP enklávou.",
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Button(
+                    onClick = onStartRegistration,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp)
+                ) {
+                    Text(
+                        text = "Spustit registraci zařízení",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
 }

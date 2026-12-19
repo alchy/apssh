@@ -63,32 +63,36 @@ public struct APChatRootView: View {
 
     public var body: some View {
         APWallpaperLayer(kind: activeWallpaper) {
-            ZStack(alignment: .bottom) {
-                VStack(spacing: 0) {
-                    APGlobalVisibilityBar(
-                        isInvisible: viewModel.isInvisible,
-                        isSleep: viewModel.isSleep,
-                        nextActiveAlarm: activeAlarmSummary,
-                        sectionTitle: liveSectionTitle,
-                        onToggleInvisible: { viewModel.toggleGlobalVisibility() },
-                        onOpenAlarm: { isShowingAlarmSheet = true },
-                        onToggleSleep: { viewModel.toggleSleepMode() }
-                    )
-                    Divider().overlay(theme.borderSubtle)
-                    adaptiveLayout
-                }
+            if !viewModel.isRegistered {
+                firstRunOnboardingView
+            } else {
+                ZStack(alignment: .bottom) {
+                    VStack(spacing: 0) {
+                        APGlobalVisibilityBar(
+                            isInvisible: viewModel.isInvisible,
+                            isSleep: viewModel.isSleep,
+                            nextActiveAlarm: activeAlarmSummary,
+                            sectionTitle: liveSectionTitle,
+                            onToggleInvisible: { viewModel.toggleGlobalVisibility() },
+                            onOpenAlarm: { isShowingAlarmSheet = true },
+                            onToggleSleep: { viewModel.toggleSleepMode() }
+                        )
+                        Divider().overlay(theme.borderSubtle)
+                        adaptiveLayout
+                    }
 
-                if let activeCall = viewModel.activeCall {
-                    CallOverlayView(
-                        call: activeCall,
-                        onToggleMusicMode: { viewModel.toggleMusicMode() },
-                        onToggleMute: { viewModel.toggleMute() },
-                        onToggleCamera: { viewModel.toggleCamera() },
-                        onEndCall: { viewModel.endCall() }
-                    )
-                    .padding(theme.spacing.lg)
-                    .frame(maxWidth: 680)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    if let activeCall = viewModel.activeCall {
+                        CallOverlayView(
+                            call: activeCall,
+                            onToggleMusicMode: { viewModel.toggleMusicMode() },
+                            onToggleMute: { viewModel.toggleMute() },
+                            onToggleCamera: { viewModel.toggleCamera() },
+                            onEndCall: { viewModel.endCall() }
+                        )
+                        .padding(theme.spacing.lg)
+                        .frame(maxWidth: 680)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
             }
         }
@@ -122,7 +126,18 @@ public struct APChatRootView: View {
                 APDeviceRegistrationWizardView(
                     model: model,
                     totpEnclave: totpViewModel.enclavePort,
-                    onComplete: { _ in
+                    onComplete: { deviceId in
+                        let result = APDeviceRegistrationResult(
+                            deviceIdSha256: deviceId,
+                            deviceName: model.deviceName,
+                            primaryRelayAddress: model.primaryRelayAddress,
+                            primaryServiceKeyX25519: model.primaryServiceKeyX25519,
+                            secondaryRelayAddress: model.secondaryRelayAddress.isEmpty ? nil : model.secondaryRelayAddress,
+                            secondaryServiceKeyX25519: model.secondaryServiceKeyX25519.isEmpty ? nil : model.secondaryServiceKeyX25519,
+                            accountIdentifier: model.accountIdentifier,
+                            isHardwareBackedKey: model.isHardwareBackedKey
+                        )
+                        viewModel.completeRegistration(result)
                         wizardModel = nil
                     },
                     onCancel: {
@@ -133,6 +148,55 @@ public struct APChatRootView: View {
                 .preferredColorScheme(viewModel.colorScheme)
             }
         }
+    }
+
+    @ViewBuilder
+    private var firstRunOnboardingView: some View {
+        VStack(spacing: theme.spacing.lg) {
+            ZStack {
+                RoundedRectangle(cornerRadius: theme.radii.lg, style: .continuous)
+                    .fill(theme.accent)
+                    .frame(width: 60, height: 60)
+                Text("AP")
+                    .font(.system(size: 24, weight: .heavy, design: .rounded))
+                    .foregroundStyle(theme.textInverse)
+            }
+
+            VStack(spacing: theme.spacing.xs) {
+                Text("APChat")
+                    .font(APTypography.title)
+                    .foregroundStyle(theme.textPrimary)
+                Text("End-to-end šifrovaná komunikace s hardwarovým klíčem ECDSA P-256, nezávislými X25519 relay piny a fyzicky oddělenou TOTP enklávou.")
+                    .font(APTypography.subheadline)
+                    .foregroundStyle(theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Button {
+                wizardModel = APDeviceRegistrationWizardModel(realm: "apchat")
+            } label: {
+                Text("Spustit registraci zařízení")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.bubbleOutText)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, theme.spacing.xs)
+        }
+        .padding(theme.spacing.xl)
+        .frame(maxWidth: 420)
+        .background(
+            theme.bgSurface.opacity(theme.surfaceAlpha),
+            in: RoundedRectangle(cornerRadius: theme.radii.lg, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.radii.lg, style: .continuous)
+                .strokeBorder(theme.borderStrong, lineWidth: 1)
+        )
+        .padding(theme.spacing.xl)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder

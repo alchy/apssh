@@ -35,8 +35,10 @@ ALL_SECRETS = (ENV_SERVICE_KEY, ENV_SMTP_PASSWORD, ENV_PROXY_SECRET, ENV_REDIS_P
 OPTIONAL_SECRETS = (ENV_SMTP_PASSWORD,)
 
 _REALM_KEY = re.compile(
-    r"realm\.([a-z][a-z0-9-]{0,31})\.(slots_total|locked|client_role_applications|contacts_enabled)"
+    r"realm\.([a-z][a-z0-9-]{0,31})\.(slots_total|locked|client_role_applications|contacts_enabled|max_devices)"
 )
+#: Vychozi strop poctu zarizeni na jeden ucet v realmu (CDDL devices_status: 1..64).
+DEFAULT_MAX_DEVICES = 64
 _REALM_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 _NODE = re.compile(r"[a-z0-9]{1,16}")
 _VERSION = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
@@ -98,6 +100,8 @@ class RealmSettings:
     client_role_applications: tuple[str, ...] | None = None
     #: Zda jsou v realmu povoleny kontakty (pozvanky, hrany kontaktu, skupiny).
     contacts_enabled: bool = False
+    #: Nejvetsi povoleny pocet zarizeni na jeden ucet v tomto realmu (1..64; vychozi 64).
+    max_devices: int = DEFAULT_MAX_DEVICES
 
 
 @dataclass(frozen=True)
@@ -163,6 +167,11 @@ class RelayConfig:
         """Jsou v danem realmu povoleny kontakty (`invite_*`, `contact_edges`, `group_edges`)?"""
         settings = self.realm(realm)
         return bool(settings.contacts_enabled) if settings is not None else False
+
+    def max_devices_for(self, realm: str) -> int:
+        """Nejvetsi povoleny pocet zarizeni na jeden ucet v realmu (vychozi 64)."""
+        settings = self.realm(realm)
+        return settings.max_devices if settings is not None else DEFAULT_MAX_DEVICES
 
     def realm(self, name: str) -> RealmSettings | None:
         for realm in self.realms:
@@ -268,9 +277,13 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
             contacts_enabled = (name == "apchat")
         elif not isinstance(contacts_enabled, bool):
             raise ConfigError(f"realm.{name}.contacts_enabled musi byt true/false")
+        max_devices = entry.get("max_devices", DEFAULT_MAX_DEVICES)
+        if isinstance(max_devices, bool) or not isinstance(max_devices, int) or not 1 <= max_devices <= DEFAULT_MAX_DEVICES:
+            raise ConfigError(f"realm.{name}.max_devices musi byt 1 ... {DEFAULT_MAX_DEVICES}")
         settings.append(RealmSettings(name=name, slots_total=slots, locked=locked,
                                       client_role_applications=applications,
-                                      contacts_enabled=contacts_enabled))
+                                      contacts_enabled=contacts_enabled,
+                                      max_devices=max_devices))
     if len(settings) > 64:
         raise ConfigError("nejvys 64 realmu (realms_response)")
     if values["admin.realm"] not in realms:

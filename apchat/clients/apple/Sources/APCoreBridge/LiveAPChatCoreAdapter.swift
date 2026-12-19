@@ -224,6 +224,12 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
 
     // MARK: - Lifecycle & Raw C-ABI Helpers
 
+    public var isDeviceRegistered: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !selfDeviceIdHex.isEmpty
+    }
+
     public func close() throws {
         lock.lock()
         guard let svc = service, !isClosed else {

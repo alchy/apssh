@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import fakeredis
 
-from ap_relay import connect, expiry, invites, keys
+from ap_relay import connect, control, expiry, invites, keys
 from ap_relay.config import Secrets, build_config
 from ap_relay.context import Hub, RelayContext
 from ap_relay.store import Store
@@ -340,3 +340,108 @@ async def test_rate_limits_for_invite_operations():
     assert (await invites.invite_accept(
         ctx, realm="apchat", user_id="u_bob", device_id=dev_b, handle=b"\xee" * 8, box_b=b"b",
     ))["status"] == "rate_limited"
+
+
+async def test_max_box_bytes_is_16kib():
+    """MAX_BOX_BYTES je 16 KiB (16384 B): presne 16 KiB projde, 16 KiB + 1 B vraci `invite_invalid`."""
+    assert invites.MAX_BOX_BYTES == 16384
+    ctx, _clock = _make_ctx()
+    dev_a, dev_b = b"\x01" * 32, b"\x02" * 32
+    sess_a = await _online(ctx, "u_alice", dev_a)
+    h_big, h_ok = b"\x71" * 8, b"\x72" * 8
+
+    # 16385 B odmitnuto
+    assert await invites.invite_create(
+        ctx, realm="apchat", user_id="u_alice", device_id=dev_a, handle=h_big, box_a=b"x" * 16385,
+    ) == {"status": "invite_invalid"}
+
+    # presne 16384 B projde (box_a i box_b)
+    payload_a = b"a" * 16384
+    payload_b = b"b" * 16384
+    assert (await invites.invite_create(
+        ctx, realm="apchat", user_id="u_alice", device_id=dev_a, handle=h_ok, box_a=payload_a,
+    ))["status"] == "ok"
+    fetched = await invites.invite_fetch(ctx, realm="apchat", device_id=dev_b, handle=h_ok)
+    assert fetched["status"] == "ok" and fetched["box"] == payload_a
+
+    # box_b 16385 B odmitnuto
+    assert await invites.invite_accept(
+        ctx, realm="apchat", user_id="u_bob", device_id=dev_b, handle=h_ok, box_b=b"y" * 16385,
+    ) == {"status": "invite_invalid"}
+    # box_b 16384 B projde
+    assert (await invites.invite_accept(
+        ctx, realm="apchat", user_id="u_bob", device_id=dev_b, handle=h_ok, box_b=payload_b,
+    ))["status"] == "ok"
+    assert sess_a.inbox[-1]["box"] == payload_b
+
+
+async def test_control_handlers_dispatch_invites_and_contact_remove():
+    """`control.HANDLERS` registruje vsechny `invite_*` a `contact_remove` s kontrolou prihlaseni a realmu."""
+    expected = (
+        "invite_create", "invite_cancel", "invite_fetch", "invite_accept",
+        "invite_done", "invite_reject", "invite_status", "contact_remove",
+    )
+    for name in expected:
+        assert name in control.HANDLERS
+
+    ctx, _clock = _make_ctx()
+    dev_a, dev_b = b"\x01" * 32, b"\x02" * 32
+    sess_a = await _online(ctx, "u_alice", dev_a, realm="apchat")
+    sess_b = await _online(ctx, "u_bob", dev_b, realm="apchat")
+    unauth = DummySession(user_id="", realm="apchat", device_id=b"\x09" * 32)
+    ssh_sess = await _online(ctx, "u_ssh", b"\x08" * 32, realm="apssh")
+
+    h1, h2, h3 = b"\x81" * 8, b"\x82" * 8, b"\x83" * 8
+
+    # Neprihlasene (neregistrovane) zarizeni -> not_allowed pro vsechny prikazy
+    for name in expected:
+        assert await control.HANDLERS[name](ctx, unauth, {"handle": h1, "box_a": b"a", "box_b": b"b", "peer_user_id": "u_bob"}) == {
+            "status": "not_allowed",
+        }
+
+    # Neshoda realmu v prikazu oproti relaci -> not_allowed
+    assert await control.HANDLERS["invite_create"](
+        ctx, sess_a, {"realm": "apssh", "handle": h1, "box_a": b"a"},
+    ) == {"status": "not_allowed"}
+
+    # Realm bez contacts_enabled (`apssh`) -> not_allowed
+    assert await control.HANDLERS["invite_create"](
+        ctx, ssh_sess, {"handle": h1, "box_a": b"a"},
+    ) == {"status": "not_allowed"}
+
+    # Plny pruchod: create -> fetch -> accept -> done -> status -> contact_remove
+    assert (await control.HANDLERS["invite_create"](
+        ctx, sess_a, {"realm": "apchat", "handle": h1, "box_a": b"box-a"},
+    ))["status"] == "ok"
+    fetched = await control.HANDLERS["invite_fetch"](ctx, sess_b, {"handle": h1})
+    assert fetched["status"] == "ok" and fetched["box"] == b"box-a"
+    assert (await control.HANDLERS["invite_accept"](
+        ctx, sess_b, {"handle": h1, "box_b": b"box-b"},
+    ))["status"] == "ok"
+    assert sess_a.inbox[-1]["type"] == "invite_request" and sess_a.inbox[-1]["box"] == b"box-b"
+    assert await control.HANDLERS["invite_done"](ctx, sess_a, {"handle": h1}) == {"status": "ok"}
+    assert await control.HANDLERS["invite_status"](ctx, sess_b, {"handle": h1}) == {
+        "status": "ok", "outcome": "done",
+    }
+    assert await ctx.store.has_contact_edge("apchat", "u_alice", "u_bob")
+    assert await control.HANDLERS["contact_remove"](
+        ctx, sess_a, {"peer_user_id": "u_bob"},
+    ) == {"status": "ok"}
+    assert not await ctx.store.has_contact_edge("apchat", "u_alice", "u_bob")
+
+    # Cancel a reject pres control.HANDLERS
+    assert (await control.HANDLERS["invite_create"](
+        ctx, sess_a, {"handle": h2, "box": b"box-a2"},
+    ))["status"] == "ok"
+    assert await control.HANDLERS["invite_cancel"](ctx, sess_a, {"handle": h2}) == {"status": "ok"}
+
+    assert (await control.HANDLERS["invite_create"](
+        ctx, sess_a, {"handle": h3, "box_a": b"box-a3"},
+    ))["status"] == "ok"
+    assert (await control.HANDLERS["invite_accept"](
+        ctx, sess_b, {"handle": h3, "box": b"box-b3"},
+    ))["status"] == "ok"
+    assert await control.HANDLERS["invite_reject"](ctx, sess_a, {"handle": h3}) == {"status": "ok"}
+    assert await control.HANDLERS["invite_status"](ctx, sess_b, {"handle": h3}) == {
+        "status": "ok", "outcome": "rejected",
+    }

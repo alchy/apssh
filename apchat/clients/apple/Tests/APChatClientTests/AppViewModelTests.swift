@@ -428,4 +428,40 @@ struct AppViewModelTests {
             #expect(wizard.deviceIdSha256.count == 64)
         }
     }
+
+    @Test("First-run onboarding gate: defaults true for PreviewCoreAdapter, false when core is unregistered, unlocks on completeRegistration")
+    func firstRunOnboardingGateAndCompleteRegistration() {
+        // PreviewCoreAdapter defaults to registered for existing unit tests / previews
+        let previewVM = AppViewModel(core: PreviewCoreAdapter())
+        #expect(previewVM.isRegistered == true)
+        #expect(previewVM.registrationResult == nil)
+
+        // Unregistered core starts behind the onboarding gate
+        let unregisteredVM = AppViewModel(core: PreviewCoreAdapter(isRegistered: false))
+        #expect(unregisteredVM.isRegistered == false)
+        unregisteredVM.selectTab(.settings)
+        #expect(unregisteredVM.selectedTab == .settings)
+
+        // Blank deviceIdSha256 is rejected (gate stays locked)
+        unregisteredVM.completeRegistration(APDeviceRegistrationResult(deviceIdSha256: "   "))
+        #expect(unregisteredVM.isRegistered == false)
+        #expect(unregisteredVM.registrationResult == nil)
+
+        // Valid registration result unlocks the gate, stores the result, and navigates to Chats
+        let validId = String(repeating: "a", count: 64)
+        let result = APDeviceRegistrationResult(
+            deviceIdSha256: validId,
+            deviceName: "MacBook Pro Studio",
+            primaryRelayAddress: "relay1.apchat.example:443",
+            primaryServiceKeyX25519: String(repeating: "1", count: 64),
+            secondaryRelayAddress: "relay2.apchat.example:443",
+            secondaryServiceKeyX25519: String(repeating: "2", count: 64),
+            accountIdentifier: "alice@apchat.example",
+            isHardwareBackedKey: true
+        )
+        unregisteredVM.completeRegistration(result)
+        #expect(unregisteredVM.isRegistered == true)
+        #expect(unregisteredVM.registrationResult == result)
+        #expect(unregisteredVM.selectedTab == .chats)
+    }
 }

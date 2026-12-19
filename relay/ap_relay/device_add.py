@@ -52,15 +52,31 @@ async def start_device_add(ctx: RelayContext, session, command) -> dict:
     return ctx.core.result("ok", id=pairing_id, expires_at=expires_at)
 
 
-async def _online_computers(ctx: RelayContext, user_id: str) -> list:
-    """Spojeni pocitacu uctu (trida podle drzeneho seznamu), ktera jsou online."""
+def _can_approve(ctx: RelayContext, realm: str, entry: dict) -> bool:
+    """Smi zarizeni ze seznamu uctu schvalovat pridani noveho zarizeni?
+
+    Vychozi politika (apssh): jen `device_class == "computer"`.
+    V realmu s `contacts_enabled` (napr. `apchat`), pri `max_devices == 1` nebo pri explicitnim
+    priznaku `can_approve` v zaznamu zarizeni smi schvalovat i jine zarizeni vlastnika uctu.
+    """
+    if entry.get("device_class") == "computer":
+        return True
+    if entry.get("can_approve"):
+        return True
+    if ctx.config.contacts_enabled_for(realm):
+        return True
+    return ctx.config.max_devices_for(realm) == 1
+
+
+async def _online_approvers(ctx: RelayContext, realm: str, user_id: str) -> list:
+    """Spojeni zarizeni uctu opravnenych schvalit pridani, ktera jsou online."""
     account = await ctx.store.get_account_list(user_id)
     if account is None:
         return []
-    computers = {entry["device_id"] for entry in account.devices if entry["device_class"] == "computer"}
+    approvers = {entry["device_id"] for entry in account.devices if _can_approve(ctx, realm, entry)}
     now = ctx.clock.now()
     return [session for session in broadcast.account_sessions(ctx, user_id)
-            if session.device_id in computers and await ctx.store.is_online(session.device_id, now)]
+            if session.device_id in approvers and await ctx.store.is_online(session.device_id, now)]
 
 
 async def verify_device_add_code(ctx: RelayContext, session, command) -> dict:
@@ -90,8 +106,8 @@ async def verify_device_add_code(ctx: RelayContext, session, command) -> dict:
         return ctx.core.result("bad_code", email=email)
     await limits.totp_succeeded(ctx.redis, scopes)
 
-    computers = await _online_computers(ctx, user_id)
-    if not computers:
+    approvers = await _online_approvers(ctx, record["realm"], user_id)
+    if not approvers:
         return ctx.core.result("peer_offline", email=email, user_id=user_id)
 
     account = await ctx.store.get_account_list(user_id)
@@ -101,7 +117,7 @@ async def verify_device_add_code(ctx: RelayContext, session, command) -> dict:
     await ctx.store.save_record(keys.pairing(pairing_id), {
         "state": "waiting_approval", "user_public_key": user["user_public_key"],
         "replaces_device_id": replaces or b"",
-        "notified": json.dumps([computer.device_id.hex() for computer in computers]),
+        "notified": json.dumps([approver.device_id.hex() for approver in approvers]),
     }, now)
     pending = {
         "type": "device_add_pending", "pairing_id": pairing_id, "device_name": record["device_name"],
@@ -111,8 +127,8 @@ async def verify_device_add_code(ctx: RelayContext, session, command) -> dict:
         "requested_at": record["requested_at"], "expires_at": record["expires_at"],
         "client_address": record["client_address"], "replaces_device_id": replaces,
     }
-    for computer in computers:
-        computer.post(pending)
+    for approver in approvers:
+        approver.post(pending)
     return ctx.core.result("ok", user_id=user_id, user_public_key=user["user_public_key"], email=email)
 
 
@@ -143,13 +159,14 @@ async def approve_device_add(ctx: RelayContext, session, command) -> dict:
     if record["device_id"] != command["new_device_id"]:
         return ctx.core.result("invalid", email=email)
     wrapped = command.get("wrapped_user_key") or b""
+    next_list = hello.new_list(ctx, command["signed_device_list"], command["version"], command["list_hash"])
+    if len(next_list.devices) > ctx.config.max_devices_for(command["realm"]):
+        return ctx.core.result("not_allowed", email=email)
     outcome, removed = await ctx.store.resolve_pairing(
         pairing_id, user_id,
         {"state": "approved", "signed_device_list": command["signed_device_list"], "wrapped_user_key": wrapped,
          "resolved_by_device_id": session.device_id},
-        list_change=(command["realm"],
-                     hello.new_list(ctx, command["signed_device_list"], command["version"], command["list_hash"]),
-                     command["held_list_hash"]))
+        list_change=(command["realm"], next_list, command["held_list_hash"]))
     if outcome != "ok":
         return ctx.core.result(outcome, email=email)
 

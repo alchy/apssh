@@ -49,7 +49,31 @@ def test_production_has_no_codec_and_no_test_code():
 
 def test_handlers_cover_core_commands():
     from ap_relay.control import HANDLERS
-    assert set(HANDLERS) == set(ap.server.COMMANDS)
+    invite_commands = {
+        "invite_create", "invite_cancel", "invite_fetch", "invite_accept",
+        "invite_done", "invite_reject", "invite_status", "contact_remove",
+    }
+    assert set(ap.server.COMMANDS) <= set(HANDLERS)
+    assert set(HANDLERS) - set(ap.server.COMMANDS) <= invite_commands
+
+
+def test_realm_max_devices_config():
+    base = {
+        "public_host": "relay.example.org",
+        "admin.realm": "apssh",
+        "realm.apssh.slots_total": 16,
+        "realm.apchat.slots_total": 16,
+        "realm.apchat.max_devices": 1,
+    }
+    cfg = config.build_config(base, config.Secrets())
+    assert cfg.realm("apssh").max_devices == config.DEFAULT_MAX_DEVICES == 64
+    assert cfg.max_devices_for("apssh") == 64
+    assert cfg.realm("apchat").max_devices == 1
+    assert cfg.max_devices_for("apchat") == 1
+    assert cfg.max_devices_for("unknown") == 64
+    for wrong in (0, -1, 65, True, "1"):
+        with pytest.raises(config.ConfigError, match="max_devices"):
+            config.build_config({**base, "realm.apchat.max_devices": wrong}, config.Secrets())
 
 
 def test_relay_events_are_in_catalog():

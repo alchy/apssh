@@ -124,6 +124,11 @@ public final class AppViewModel {
     public var activeCall: APActiveCall?
     public var notificationPreferences: APNotificationPreferences
 
+    /// First-run onboarding gate: `true` for registered devices / preview tests,
+    /// `false` when production core reports an unregistered device.
+    public var isRegistered: Bool
+    public private(set) var registrationResult: APDeviceRegistrationResult?
+
     public var selectedTab: APAppTab = .chats
     /// Variant 2 default is Dark Mode (Deep Graphite `#121316`).
     public var colorScheme: ColorScheme = .dark
@@ -138,8 +143,9 @@ public final class AppViewModel {
     /// allowing the isolated `TotpVaultViewModel` to lock without sharing state with `APChatCorePort`.
     public var onLeaveTotpTab: (() -> Void)?
 
-    public init(core: APChatCorePort) {
+    public init(core: APChatCorePort, isRegistered: Bool? = nil) {
         self.core = core
+        self.isRegistered = isRegistered ?? core.isDeviceRegistered
         self.gatewayState = core.gatewayState()
         let initialPresence = core.myPresence()
         self.myPresence = initialPresence
@@ -260,6 +266,22 @@ public final class AppViewModel {
 
     public func toggleColorScheme() {
         colorScheme = (colorScheme == .dark) ? .light : .dark
+    }
+
+    // MARK: - Device Registration / First-Run Onboarding
+
+    /// Stores the completed 4-step registration result, unlocks the first-run onboarding gate,
+    /// and navigates directly to the main Chats view.
+    public func completeRegistration(_ result: APDeviceRegistrationResult) {
+        let trimmedId = result.deviceIdSha256.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else { return }
+        registrationResult = result
+        isRegistered = true
+        selectedTab = .chats
+    }
+
+    public func completeRegistration(deviceIdSha256: String) {
+        completeRegistration(APDeviceRegistrationResult(deviceIdSha256: deviceIdSha256))
     }
 
     // MARK: - Core Event Wake & Lifecycle
