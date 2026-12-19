@@ -21,18 +21,30 @@ namespace ithaca::apssh::ssh {
 namespace {
 
 #if defined(_WIN32)
-// Je program k nalezeni v PATH?
-bool inPath(const wchar_t* program) {
-    wchar_t buffer[4];
-    return SearchPathW(nullptr, program, nullptr, 4, buffer, nullptr) != 0;
-}
-
 std::string narrow(const wchar_t* wide) {
     const int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
     if (size <= 1) return {};
     std::string text(static_cast<size_t>(size - 1), '\0');
     WideCharToMultiByte(CP_UTF8, 0, wide, -1, text.data(), size, nullptr, nullptr);
     return text;
+}
+
+// Plna absolutni cesta k programu v PATH (nebo prazdne, kdyz nenalezeno).
+std::string findInPath(const wchar_t* program) {
+    const DWORD needed = SearchPathW(nullptr, program, nullptr, 0, nullptr, nullptr);
+    if (needed == 0) return {};
+    std::wstring buffer(needed, L'\0');
+    const DWORD  written = SearchPathW(nullptr, program, nullptr, needed, buffer.data(), nullptr);
+    if (written == 0 || written >= needed) return {};
+    buffer.resize(written);
+    return narrow(buffer.c_str());
+}
+
+// Preferuje plnou absolutni cestu k pwsh.exe / powershell.exe ze SearchPathW.
+std::string findPowerShell() {
+    if (std::string pwsh = findInPath(L"pwsh.exe"); !pwsh.empty()) return pwsh;
+    if (std::string ps = findInPath(L"powershell.exe"); !ps.empty()) return ps;
+    return "powershell.exe";
 }
 
 // Base64 (RFC 4648, s vyplni) - text prikazu do obalu PowerShellu.
@@ -121,7 +133,7 @@ public:
         std::string home;
 #if defined(_WIN32)
         home = homeDirectory();
-        spec.args = {inPath(L"pwsh.exe") ? "pwsh.exe" : "powershell.exe", "-NoLogo"};
+        spec.args = {findPowerShell(), "-NoLogo"};
 #else
         std::string shell;
         accountEntry(shell, home);
@@ -182,7 +194,7 @@ std::vector<std::string> shellCommandLine(const std::string& command) {
         "$apsshError = $_.Exception; if ($apsshError.InnerException) { $apsshError = $apsshError.InnerException }; "
         "[Console]::Error.WriteLine($apsshError.Message); exit 1 }; "
         ". ([scriptblock]::Create($apsshCommand + [char]10 + 'if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }; exit 0'))";
-    return {inPath(L"pwsh.exe") ? "pwsh.exe" : "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script};
+    return {findPowerShell(), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script};
 #else
     std::string shell;
     std::string home;

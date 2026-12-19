@@ -7,7 +7,7 @@
 namespace ithaca::apssh::local_ui {
 
 namespace detail {
-// Generovany zdroj (cmake/ApLocalUiAssets.cmake) ze souboru src/local_ui/static/ (NAMESPACE ithaca::apssh::local_ui::detail).
+// Generovany zdroj (cmake/ApLocalUiAssets.cmake) ze souboru clients/web_local/static/ (NAMESPACE ithaca::apssh::local_ui::detail).
 extern const Asset  kAssets[];
 extern const size_t kAssetCount;
 }  // namespace detail

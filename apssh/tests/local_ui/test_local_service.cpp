@@ -139,8 +139,8 @@ TEST_CASE("local_ui: Host, Origin, Sec-Fetch-Site, token, metody a typ obsahu") 
     CHECK(fixture.send(request).status == 200);
     setHeader(request, "host", "[::1]:" + std::to_string(fixture.ui->port()));
     CHECK(fixture.send(request).status == 200);
-    for (const std::string host : {std::string("relay.example.org"), std::string("127.0.0.1"), std::string("127.0.0.1:1"),
-                                   "evil.example.org:" + std::to_string(fixture.ui->port())}) {
+    for (const std::string& host : {std::string("relay.example.org"), std::string("127.0.0.1"), std::string("127.0.0.1:1"),
+                                    "evil.example.org:" + std::to_string(fixture.ui->port())}) {
         CAPTURE(host);
         setHeader(request, "host", host);
         const HttpResponse refused = fixture.send(request);

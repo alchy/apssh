@@ -1,0 +1,12 @@
+{
+  "apchat_protocol_v2":  ["core", "crypto", "ap_codec", "ap_secure"],
+  "apchat_modules":      ["core", "crypto", "ap_codec", "ap_secure", "apchat_protocol_v2"],
+  "apchat_totp":         ["core", "crypto", "io"],
+  "apchat_totp-tests":   ["core", "crypto", "io", "apchat_totp"],
+  "apchat":              ["core", "log", "util", "io", "crypto", "ap_c", "ap_codec", "ap_events", "ap_secure", "ap_device", "apchat_protocol_v2", "apchat_modules"],
+  "apchat-app":          ["core", "util", "crypto", "ap_codec", "ap_control", "ap_device", "ap_identity", "ap_local_web", "ap_secure", "apchat"],
+  "apchat-tests":        ["core", "crypto", "io", "ap_codec", "ap_secure", "apchat", "apchat_protocol_v2", "apchat_modules"],
+  "apchat-python":       [],
+  "apchat-python-tests": ["apchat-python"],
+  "apchat-tools":        []
+}

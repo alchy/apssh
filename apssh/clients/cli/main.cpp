@@ -1,4 +1,4 @@
-// @component examples
+// @component apssh_cli
 // @purpose   Radkovy program apssh: cely prubeh zarizeni proti skutecnemu relay nad fasadou ap_device - stav, registrace, pridani a schvaleni zarizeni, seznam, prejmenovani, odvolani, spojeni s merenim, naslouchani (echo), prikaz na jinem zarizeni (exec) a webove rozhrani (gui).
 // @depends   core, util, crypto, ap_secure, ap_device, ap_identity, apssh_access, ap_local_web, apssh_local_ui, net, ap_transport
 // @thread    main

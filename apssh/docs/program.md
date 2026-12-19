@@ -1,6 +1,6 @@
 # Program `apssh`
 
-`app/` (cíl `apssh` v `apssh/CMakeLists.txt`, vzniká v kořeni složky sestavení) nad fasádou
+`clients/cli/` (cíl `apssh` v `apssh/CMakeLists.txt`, vzniká v kořeni složky sestavení) nad fasádou
 zařízení knihovny ithaca-lib (`deps/ithaca-lib/docs/api/ap_device.md`): celý průběh proti skutečnému
 relay z příkazové řádky. Texty **anglicky, česky volbou** (viz Jazyk níže); kódy z telefonu a
 potvrzení **jen z klávesnice** (standardní vstup), nikdy z argumentů.

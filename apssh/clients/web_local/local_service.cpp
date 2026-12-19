@@ -1504,6 +1504,7 @@ bool LocalService::setAccessPassword(std::string_view password) {
     if (!impl_->access_password->set(crypto::SecretBytes(crypto::ByteView(reinterpret_cast<const uint8_t*>(password.data()), password.size())))) {
         return false;
     }
+    (void)impl_->access->revokeAll();
     impl_->access->setAllowExec(true);
     impl_->changed();
     return true;

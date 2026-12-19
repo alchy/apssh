@@ -38,6 +38,40 @@ endif()
 
 option(APCHAT_BUILD_TESTS "Stavet testy apchat" ${PROJECT_IS_TOP_LEVEL})
 
+# --- apchat_protocol_v2: 100 % sans-I/O protokol v2 a MediaGuard -----------------------------------
+add_library(apchat_protocol_v2 STATIC
+    src/v2/frames.cpp
+    src/v2/media_guard.cpp)
+ithaca_target_defaults(apchat_protocol_v2)
+set_target_properties(apchat_protocol_v2 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(apchat_protocol_v2 PUBLIC cxx_std_20)
+target_include_directories(apchat_protocol_v2 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(apchat_protocol_v2
+    PUBLIC  ithaca::core ithaca::crypto ithaca::ap_secure
+    PRIVATE ithaca::ap_codec)
+
+# --- apchat_modules: 100 % sans-I/O funkcni moduly (scratchpad.1, group_roster.1) ------------------
+add_library(apchat_modules STATIC
+    src/v2/scratchpad.cpp
+    src/v2/group_roster.cpp)
+ithaca_target_defaults(apchat_modules)
+set_target_properties(apchat_modules PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(apchat_modules PUBLIC cxx_std_20)
+target_include_directories(apchat_modules PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(apchat_modules
+    PUBLIC  apchat_protocol_v2 ithaca::ap_codec)
+
+# --- apchat_totp: fyzicky oddelena enklava TOTP (NIKDY nelinkovat do apchat_core!) -----------------
+add_library(apchat_totp STATIC
+    src/totp/totp.cpp)
+ithaca_target_defaults(apchat_totp)
+set_target_properties(apchat_totp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(apchat_totp PUBLIC cxx_std_20)
+target_include_directories(apchat_totp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(apchat_totp
+    PUBLIC  ithaca::core ithaca::crypto
+    PRIVATE ithaca::io ithaca::3p_mbedtls)
+
 # --- apchat_core: ramce, uloziste, automat relace, sluzba, log ---------------------------------------
 add_library(apchat_core STATIC
     src/chat_frames.cpp
@@ -52,6 +86,18 @@ target_include_directories(apchat_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inclu
 target_link_libraries(apchat_core
     PUBLIC  ithaca::core ithaca::crypto ithaca::ap_secure ithaca::ap_control ithaca::ap_device ithaca::json
     PRIVATE ithaca::ap_codec ithaca::io)
+
+# Staticka pojistka izolace enklavy apchat_totp.
+get_target_property(_totp_links apchat_totp LINK_LIBRARIES)
+foreach(_forbidden IN ITEMS apchat_core apchat_protocol_v2 apchat_modules ithaca_ap_device ithaca::ap_device)
+    if(_forbidden IN_LIST _totp_links)
+        message(FATAL_ERROR "Bezpecnostni poruseni: apchat_totp nesmi linkovat ${_forbidden}!")
+    endif()
+endforeach()
+get_target_property(_core_links apchat_core LINK_LIBRARIES)
+if("apchat_totp" IN_LIST _core_links)
+    message(FATAL_ERROR "Bezpecnostni poruseni: apchat_core nesmi linkovat apchat_totp!")
+endif()
 
 # --- sdilena knihovna apchat ------------------------------------------------------------------------
 # Objekty C API knihovny + apchat_c.cpp; exportuje ap_* a apchat_*.
@@ -109,6 +155,30 @@ if(APCHAT_BUILD_TESTS)
     if(TARGET test_apchat_c_api)
         target_link_libraries(test_apchat_c_api PRIVATE apchat_shared)
     endif()
+
+    # Unit testy apchat v2 a izolovane enklavy apchat_totp.
+    ithaca_add_test(test_apchat_v2_frames
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_frames.cpp"
+        apchat_protocol_v2 ithaca::ap_codec ithaca::crypto)
+    ithaca_add_test(test_apchat_v2_media_guard
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_media_guard.cpp"
+        apchat_protocol_v2)
+    ithaca_add_test(test_apchat_v2_scratchpad
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_scratchpad.cpp"
+        apchat_modules ithaca::ap_codec)
+    ithaca_add_test(test_apchat_v2_group_roster
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_group_roster.cpp"
+        apchat_modules ithaca::ap_codec ithaca::crypto)
+    ithaca_add_test(test_apchat_totp
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/totp/test_totp.cpp"
+        apchat_totp ithaca::io)
+    # Overeni, ze test_apchat_totp nelinkuje apchat_core ani ithaca_ap_device.
+    get_target_property(_totp_test_links test_apchat_totp LINK_LIBRARIES)
+    foreach(_forbidden IN ITEMS apchat_core ithaca_ap_device ithaca::ap_device)
+        if(_forbidden IN_LIST _totp_test_links)
+            message(FATAL_ERROR "test_apchat_totp nesmi linkovat ${_forbidden}!")
+        endif()
+    endforeach()
     ithaca_find_python(APCHAT_PYTHON)
     if(APCHAT_PYTHON)
         add_test(NAME test_apchat_fixture_generated

@@ -14,7 +14,7 @@ nad fasádou `ap_device` (a volitelně [`apssh_access`](apssh_access.md)).
 Okno aplikace apssh bez Pythonu a bez souborů vedle programu: příkaz `apssh gui` spustí místní
 službu nad profilem, malý server HTTP **jen na 127.0.0.1** a otevře stránku v prohlížeči. Stránka
 (`index.html`, `app.css`, `app.js`) je **vložená do programu při překladu**; zdroj pravdy je
-`src/local_ui/static/`.
+`clients/web_local/static/` (zdroje `apssh_page.cpp` a `local_service.cpp` jsou v `clients/web_local/`).
 
 `LocalService` – služba nad `device::Device`: snímek stavu (JSON), akce rozhraní, čerpadlo
 událostí, zkouška spojení s ozvěnou, příchozí relace s mezí 30 s, příkaz na jiném zařízení.
@@ -60,7 +60,7 @@ ui.value()->stop();
 service.value()->close();
 ```
 
-Celé použití je příkaz `gui` v `app/main.cpp`.
+Celé použití je příkaz `gui` v `clients/cli/main.cpp`.
 
 ## Tajemství
 

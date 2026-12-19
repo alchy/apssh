@@ -84,7 +84,7 @@ public:
     void close();
 
     // Pristupove heslo tohoto pocitace (stranka i prikazy z mych zarizeni), jen v pameti. Nastaveni
-    // zaroven povoli prikazy. false = heslo je kratsi nez 6 znaku, sestaveni nema SSH, nebo sluzba bezi
+    // zaroven odvola dosavadni povoleni a povoli prikazy. false = heslo je kratsi nez 6 znaku, sestaveni nema SSH, nebo sluzba bezi
     // s testovacim overovacem. accessPasswordMatches: porovnani s aktualnim heslem. Libovolne vlakno.
     bool setAccessPassword(std::string_view password);
     bool accessPasswordMatches(std::string_view password);

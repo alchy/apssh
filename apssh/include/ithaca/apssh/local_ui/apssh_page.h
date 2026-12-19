@@ -1,5 +1,5 @@
 // @component apssh_local_ui
-// @purpose   Stranka `apssh gui` vlozena do programu (index.html, app.css, app.js ze src/local_ui/static) pro LocalUi::Options::assets.
+// @purpose   Stranka `apssh gui` vlozena do programu (index.html, app.css, app.js z clients/web_local/static) pro LocalUi::Options::assets.
 // @depends   ap_local_web
 // @thread    any
 #pragma once

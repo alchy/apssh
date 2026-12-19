@@ -133,9 +133,9 @@ endif()
 # --- apssh_local_ui (L6): webove rozhrani `apssh gui` ---------------------------------------------
 # Sluzba nad fasadou Device (snimek stavu, akce, zkouska spojeni) za obecnym webovym rozhranim
 # knihovny (apssh_local_web) a stranka vlozena do programu: index.html, app.css a app.js ze slozky
-# src/local_ui/static prevadi pri prekladu cmake/ApLocalUiAssets.cmake knihovny na zdroj C++.
+# clients/web_local/static prevadi pri prekladu cmake/ApLocalUiAssets.cmake knihovny na zdroj C++.
 # S APSSH_WITH_SSH umi i prikazy na jinem zarizeni (apssh_access); bez nej je hlasi jako nedostupne.
-set(_local_ui_static "${CMAKE_CURRENT_SOURCE_DIR}/src/local_ui/static")
+set(_local_ui_static "${CMAKE_CURRENT_SOURCE_DIR}/clients/web_local/static")
 set(_local_ui_assets "${CMAKE_CURRENT_BINARY_DIR}/local_ui_assets.cpp")
 add_custom_command(
     OUTPUT "${_local_ui_assets}"
@@ -147,8 +147,8 @@ add_custom_command(
     COMMENT "apssh_local_ui: vlozeni stranky (index.html, app.css, app.js)"
     VERBATIM)
 add_library(ithaca_apssh_local_ui STATIC
-    src/local_ui/apssh_page.cpp
-    src/local_ui/local_service.cpp
+    clients/web_local/apssh_page.cpp
+    clients/web_local/local_service.cpp
     "${_local_ui_assets}")
 add_library(ithaca::apssh_local_ui ALIAS ithaca_apssh_local_ui)
 ithaca_target_defaults(ithaca_apssh_local_ui)
@@ -207,9 +207,9 @@ endif()
 # --- program apssh -------------------------------------------------------------------------------------
 # Cely prubeh zarizeni proti skutecnemu relay nad fasadou ithaca::ap_device (profil na disku,
 # registrace, pridani zarizeni, seznam, spojeni s merenim, naslouchani), `apssh gui` a s SSH prikazy
-# na jinem zarizeni. Program vznikne v koreni slozky sestaveni. Pouziti: app/main.cpp, docs/program.md.
+# na jinem zarizeni. Program vznikne v koreni slozky sestaveni. Pouziti: clients/cli/main.cpp, docs/program.md.
 ithaca_add_executable(apssh
-    SOURCES app/main.cpp app/console.cpp
+    SOURCES clients/cli/main.cpp clients/cli/console.cpp
     DEPS ithaca::ap_device ithaca::apssh_local_ui ithaca::ap_transport ithaca::net
     OUTPUT_DIR "${PROJECT_BINARY_DIR}")
 if(WIN32)

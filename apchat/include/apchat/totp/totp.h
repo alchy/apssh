@@ -1,0 +1,145 @@
+// @component apchat_totp
+// @purpose   Izolovana enklava TOTP (RFC 6238): HMAC-SHA1/256/512, Base32, parser otpauth:// a sifrovany trezor TotpVault.
+// @depends   core, crypto
+// @thread    any
+//
+// Fyzicky oddelena knihovna: smi zaviset jen na core, crypto (a io v implementaci trezoru).
+// NIKDY nelinkovat do apchat_core, apchat_service ani sitovych vrstev!
+#pragma once
+
+#include <ithaca/core/result.h>
+#include <ithaca/crypto/secret_bytes.h>
+
+#include <array>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace apchat::totp {
+
+using namespace ::ithaca;
+
+using ByteView    = std::span<const uint8_t>;
+using TotpEntryId = std::array<uint8_t, 16>;
+
+inline constexpr size_t   kMinPinDigits            = 6;
+inline constexpr size_t   kMaxPinDigits            = 32;
+inline constexpr uint32_t kDefaultPinKdfIterations = 600000;          // OWASP PBKDF2-HMAC-SHA256
+inline constexpr uint32_t kMinPinKdfIterations     = 1000;
+inline constexpr size_t   kMaxVaultEntries         = 1024;
+inline constexpr size_t   kMaxEntryFieldBytes      = 65535;
+inline constexpr uint64_t kMaxBackoffMs            = 900ull * 1000;   // 15 minut
+
+enum class TotpAlgorithm : uint8_t { Sha1, Sha256, Sha512 };
+
+const char* totpAlgorithmName(TotpAlgorithm alg) noexcept;
+
+struct TotpEntry {
+    TotpEntryId         id{};
+    std::string         issuer;
+    std::string         account;
+    TotpAlgorithm       algorithm = TotpAlgorithm::Sha1;
+    uint8_t             digits = 6;       // 6..8
+    uint32_t            period = 30;      // 30 nebo 60 s
+    crypto::SecretBytes secret;           // surovy klic (nikdy v std::string)
+};
+
+// Verejny nahled polozky bez tajneho seedu (pro seznam v UI).
+struct TotpEntryInfo {
+    TotpEntryId   id{};
+    std::string   issuer;
+    std::string   account;
+    TotpAlgorithm algorithm = TotpAlgorithm::Sha1;
+    uint8_t       digits = 6;
+    uint32_t      period = 30;
+};
+
+// RFC 4648 Base32 dekoder primo do SecretBytes. Ignoruje mezery/pomlcky a volitelne '='.
+Result<crypto::SecretBytes> decodeBase32Secret(std::string_view encoded);
+
+// RFC 6238 TOTP generator (HMAC-SHA1 / HMAC-SHA256 / HMAC-SHA512, 6..8 cislic, perioda 30/60 s).
+Result<std::string> generateTotp(const TotpEntry& entry, uint64_t unix_time_sec);
+Result<std::string> generateTotpRaw(ByteView secret, TotpAlgorithm algorithm, uint8_t digits,
+                                    uint32_t period, uint64_t unix_time_sec);
+
+// Prisny parser `otpauth://totp/...` URI. Odmita hotp, neplatne/nebezpecne URI a ridici znaky.
+Result<TotpEntry> parseOtpAuthUri(std::string_view uri);
+
+// Injektovany port pro HW-wrapped klic trezoru (Secure Enclave / StrongBox / TPM).
+class VaultKeyPort {
+public:
+    virtual ~VaultKeyPort() = default;
+    // Zabali 32 B master klic trezoru v HW cipu.
+    virtual Result<std::vector<uint8_t>> wrapKey(ByteView raw_master_key) = 0;
+    // Rozbali master klic zpet do SecretBytes (po biometrickem overeni OS).
+    virtual Result<crypto::SecretBytes>  unwrapKey(ByteView wrapped_key) = 0;
+};
+
+// Nastaveni trezoru (vychozi hodnoty jsou produkcni OWASP parametry).
+struct VaultOptions {
+    uint32_t      pin_kdf_iterations = kDefaultPinKdfIterations;
+    VaultKeyPort* backoff_key_port   = nullptr;   // volitelny HW port pro autentizaci backoffu
+};
+
+// Oddeleny sifrovany trezor `apchat.totp.vault` (AES-256-GCM + atomicky writePrivateFile).
+// Nikdy nesdili stav ani klice s `apchat.store`.
+class TotpVault {
+public:
+    explicit TotpVault(std::string vault_path, VaultOptions options = {});
+    ~TotpVault();
+
+    TotpVault(const TotpVault&) = delete;
+    TotpVault& operator=(const TotpVault&) = delete;
+
+    // Vytvori novy prazdny trezor chraneny zaloznim PINem (>= 6 cislic) a ulozi ho na disk.
+    Status createWithPin(std::string_view pin);
+    // Vytvori novy prazdny trezor chraneny HW-wrapped klicem pres VaultKeyPort a ulozi ho na disk.
+    Status createWithHardwareKey(VaultKeyPort& key_port);
+
+    // Odemkne trezor ze souboru pomoci PINu (vynucuje exponencialni backoff pri chybnych pokusech).
+    Status unlockWithPin(std::string_view pin, uint64_t now_ms);
+    // Odemkne trezor ze souboru pomoci HW-wrapped klice.
+    Status unlockWithHardwareKey(VaultKeyPort& key_port);
+
+    // Okamzite vynuluje vsechny seedy i master klic v pameti a zamkne trezor.
+    void lock() noexcept;
+    bool isUnlocked() const noexcept { return unlocked_; }
+
+    // Sprava polozek (jen v odemcenem stavu).
+    Status                                addEntry(TotpEntry entry);
+    Status                                removeEntry(const TotpEntryId& id);
+    Result<std::vector<TotpEntryInfo>>    listEntries() const;
+    Result<std::string>                   generateCode(const TotpEntryId& id, uint64_t unix_time_sec) const;
+
+    // Atomicky ulozi soucasny stav trezoru na disk.
+    Status save();
+
+    // Stav backoffu z posledniho nacteni / pokusu o PIN.
+    uint32_t failedAttempts() const noexcept { return failed_attempts_; }
+    uint64_t lockoutUntilMs() const noexcept { return lockout_until_ms_; }
+
+    // Vypocet exponencialniho zpozdeni v ms podle poctu chybnych pokusu.
+    static uint64_t computeBackoffMs(uint32_t failed_attempts) noexcept;
+
+private:
+    enum class UnlockMode : uint8_t { None = 0, Pin = 1, Hardware = 2 };
+
+    Status serializeAndSaveLocked();
+
+    std::string            vault_path_;
+    VaultOptions           options_;
+    bool                   unlocked_ = false;
+    UnlockMode             mode_ = UnlockMode::None;
+    uint32_t               kdf_iterations_ = kDefaultPinKdfIterations;
+    std::array<uint8_t, 16> salt_{};
+    std::vector<uint8_t>   wrapped_key_;
+    std::vector<uint8_t>   backoff_wrapped_key_;
+    uint32_t               failed_attempts_ = 0;
+    uint64_t               lockout_until_ms_ = 0;
+    crypto::SecretBytes    master_key_;
+    std::vector<TotpEntry> entries_;
+};
+
+}  // namespace apchat::totp

@@ -142,7 +142,8 @@ build_container_remote() {
         --exclude='*.pyc' \
         --exclude='.env*' \
         --exclude='*.env' \
-        --exclude='*secret*' \
+        --exclude='secrets' \
+        --exclude='*secret*.conf' \
         --exclude='*.key' \
         --exclude='*.pem' \
         --exclude='.git' \

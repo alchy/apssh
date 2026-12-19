@@ -1,4 +1,4 @@
-// @component examples
+// @component apssh_cli
 // @purpose   Mistni terminal programu apssh: Windows konzole (VT vstup i vystup) a POSIX termios; u roury a souboru jen cteni a zapis.
 // @depends   process
 // @thread    main

@@ -1,0 +1,253 @@
+; apchat v2 - formalni CDDL specifikace (RFC 8610)
+; Deterministicke CBOR (RFC 8949, sekce 4.2.1):
+;   - zadne tagy, zaporna cisla, floaty, null ani neurcite delky
+;   - klice map jsou vyhradne UTF-8 tstr serazene podle bajtu zakodovaneho klice
+;   - zadne nezname ani opakovane klice
+; Ramec na drate: uint16_be(delka, 1..65519) || cbor_body
+
+frame = hello_frame
+      / sync_frame
+      / message_frame
+      / ack_frame
+      / bye_frame
+      / blob_request_frame
+      / blob_chunk_frame
+      / blob_cancel_frame
+      / presence_frame
+      / typing_frame
+      / read_frame
+      / call_invite_frame
+      / call_answer_frame
+      / call_reject_frame
+      / call_hangup_frame
+      / call_candidates_frame
+      / call_stats_frame
+
+conversation_id = bstr .size 16
+device_id       = bstr .size 32
+user_fp         = bstr .size 32
+stream_id       = bstr .size 8
+blob_id         = bstr .size 32
+call_id         = bstr .size 16
+pad_id          = bstr .size 16
+sha256_hash     = bstr .size 32
+p256_pub        = bstr .size 65
+p256_sig        = bstr .size 64
+
+seq_num         = 1..9007199254740991     ; 1 .. 2^53-1
+have_seq        = 0..9007199254740991
+time_ms         = 0..253402300799999      ; 0 .. 9999-12-31T23:59:59.999Z
+time_sec        = 0..253402300799
+
+conversation_kind = "self" / "contact" / "group"
+
+; --- P0: rizeni relace a signalizace hovoru ---
+
+hello_frame = {
+  "type": "hello",
+  "protocol_versions": [+ (1..65535)] .size (1..8), ; ostre vzestupne, v2 vyzaduje 2
+  "device_id": device_id,
+  "capabilities": [* ascii_token .size (1..32)] .size (0..32) ; ostre vzestupne, unikatni
+}
+
+; Tisknutelne ASCII bez mezer (0x21..0x7E)
+ascii_token = tstr .regexp "[\\x21-\\x7E]+"
+
+bye_reason = "idle" / "shutdown" / "disabled" / "duplicate" / "invalid"
+           / "version_incompatible" / "limit" / "timeout" / "storage"
+
+bye_frame = {
+  "type": "bye",
+  "reason": bye_reason
+}
+
+call_invite_frame = {
+  "type": "call_invite",
+  "call_id": call_id,
+  "conversation_id": conversation_id,
+  "video": bool,
+  "codecs": [+ ascii_token .size (1..16)] .size (1..8)
+}
+
+call_answer_frame = {
+  "type": "call_answer",
+  "call_id": call_id,
+  "video": bool,
+  "codec": ascii_token .size (1..16)
+}
+
+call_reject_reason = "busy" / "declined" / "unsupported" / "timeout"
+
+call_reject_frame = {
+  "type": "call_reject",
+  "call_id": call_id,
+  "reason": call_reject_reason
+}
+
+call_hangup_reason = "normal" / "error" / "network" / "timeout"
+
+call_hangup_frame = {
+  "type": "call_hangup",
+  "call_id": call_id,
+  "reason": call_hangup_reason
+}
+
+call_candidate = {
+  "addr": ascii_token .size (1..64),
+  "port": 1..65535,
+  "kind": "host" / "srflx" / "relay"
+}
+
+call_candidates_frame = {
+  "type": "call_candidates",
+  "call_id": call_id,
+  "candidates": [* call_candidate] .size (0..16)
+}
+
+call_stats_frame = {
+  "type": "call_stats",
+  "call_id": call_id,
+  "rtt_ms": 0..60000,
+  "loss_permille": 0..1000,
+  "bitrate_kbps": 0..100000,
+  "video_active": bool
+}
+
+; --- P1: spolehlive zpravy a synchronizace ---
+
+stream_seq = {
+  "origin_device_id": device_id,
+  "stream": stream_id,
+  "seq": seq_num
+}
+
+sync_frame = {
+  "type": "sync",
+  "conversation_id": conversation_id,
+  "kind": conversation_kind,
+  "have": [* stream_seq] .size (0..64), ; ostre vzestupne dle (origin_device_id, stream)
+  "more": bool
+}
+
+; Jednotna podepsana obalka zpravy.
+; sig = ECDSA-P256-SHA256(envelope_digest) nad surovym kanonickym CBOR vyrezem `payload`.
+message_frame = {
+  "type": "message",
+  "conversation_id": conversation_id,
+  "origin_device_id": device_id,
+  "stream": stream_id,
+  "seq": seq_num,
+  "sent_at_ms": time_ms,
+  "kind": ascii_token .size (1..32),    ; napr. "text.1", "scratchpad.1", "group_roster.1"
+  "roster_ver": 0..9007199254740991,    ; 0 pro self/contact, >= 1 pro group
+  "payload": { * tstr => any },         ; deterministicka CBOR mapa modulu
+  "sig": p256_sig
+}
+
+ack_frame = {
+  "type": "ack",
+  "conversation_id": conversation_id,
+  "origin_device_id": device_id,
+  "stream": stream_id,
+  "received": seq_num,
+  "have": have_seq
+}
+
+; --- P2: efemerni ramce ---
+
+presence_state = "available" / "away" / "busy" / "sleep" / "unavailable"
+
+presence_frame = {
+  "type": "presence",
+  "state": presence_state,
+  "note": tstr .size (0..128),
+  "changed_at": time_sec
+}
+
+typing_frame = {
+  "type": "typing",
+  "conversation_id": conversation_id,
+  "active": bool
+}
+
+read_frame = {
+  "type": "read",
+  "conversation_id": conversation_id,
+  "origin_device_id": device_id,
+  "stream": stream_id,
+  "seq": seq_num,
+  "read_at_ms": time_ms
+}
+
+; --- P3 (direct <= 8 MiB) / P4 (big > 8 MiB): pull-based BlobTransfer ---
+
+blob_request_frame = {
+  "type": "blob_request",
+  "conversation_id": conversation_id,
+  "blob_id": blob_id,
+  "offset": 0..104857600,               ; max 100 MiB
+  "max_bytes": 1..49152                 ; max 48 KiB
+}
+
+blob_chunk_frame = {
+  "type": "blob_chunk",
+  "blob_id": blob_id,
+  "offset": 0..104857600,
+  "data": bstr .size (0..49152),
+  "eof": bool
+}
+
+blob_cancel_reason = "user" / "not_found" / "limit" / "corrupt" / "timeout"
+
+blob_cancel_frame = {
+  "type": "blob_cancel",
+  "blob_id": blob_id,
+  "reason": blob_cancel_reason
+}
+
+; --- Payloady modulu (uvnitr message_frame.payload) ---
+
+; kind = "text.1"
+text_payload = {
+  "text": tstr .size (1..8192),
+  ? "attachment": attachment_descriptor
+}
+
+attachment_descriptor = {
+  "blob_id": blob_id,
+  "sha256": sha256_hash,
+  "size_bytes": 1..104857600,
+  "kind": "image" / "video" / "file",
+  "mime_type": tstr .size (1..64),
+  "filename": tstr .size (1..128),
+  "transfer_mode": "direct" / "big"
+}
+
+; kind = "scratchpad.1"
+scratchpad_payload = {
+  "op": "create" / "edit" / "rename" / "delete",
+  "pad_id": pad_id,
+  "counter": seq_num,
+  "parent_counter": 0..9007199254740991,
+  "title": tstr .size (0..128),
+  "text": tstr .size (0..49152)         ; max 48 KiB (vejde se do 1 ramce 65519 B)
+}
+
+; kind = "group_roster.1"
+group_member = {
+  "user_fp": user_fp,
+  "pub": p256_pub,
+  "role": "member" / "admin"
+}
+
+; prev_hash = SHA-256("apchat-roster-v2\0" || canonical_cbor_without_sig) predchozi verze
+; Kazdy clen musi splnovat user_fp == SHA-256(pub).
+group_roster_payload = {
+  "group_id": conversation_id,
+  "version": seq_num,
+  "prev_hash": sha256_hash,             ; 32 nulovych bajtu pro version == 1
+  "name": tstr .size (1..128),
+  "members": [+ group_member] .size (1..32), ; serazene podle user_fp
+  "admin_user_fp": user_fp,
+  "admin_sig": p256_sig
+}

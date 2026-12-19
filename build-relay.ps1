@@ -131,7 +131,7 @@ function Invoke-RemoteContainerBuild {
     Write-Info "Balim cisty kontext relay\ (bez tajemstvi)..."
     & tar.exe -C $SrcDir -czf $tmpTar `
         --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' `
-        --exclude='.env*' --exclude='*.env' --exclude='*secret*' --exclude='*.key' `
+        --exclude='.env*' --exclude='*.env' --exclude='secrets' --exclude='*secret*.conf' --exclude='*.key' `
         --exclude='*.pem' --exclude='.git' --exclude='tests' .
     if ($LASTEXITCODE -ne 0) { Stop-Build "tar selhal." }
 

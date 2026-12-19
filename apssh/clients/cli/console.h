@@ -1,4 +1,4 @@
-// @component examples
+// @component apssh_cli
 // @purpose   Mistni terminal programu apssh pro `shell`: primy rezim (bez radkovani a ozveny), neblokujici vstup, velikost, vystup, odpojeni `~.`.
 // @depends   process
 // @thread    main
