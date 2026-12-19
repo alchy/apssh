@@ -26,6 +26,16 @@ def deadline_pairing(pairing_id: bytes) -> str:
     return f"pairing:{pairing_id.hex()}"
 
 
+def deadline_invite(handle: bytes) -> str:
+    """Clen ZSET `deadlines` pro mez pozvanky nebo cekajiciho schvaleni."""
+    return f"invite:{handle.hex()}"
+
+
+def deadline_invite_result(handle: bytes) -> str:
+    """Clen ZSET `deadlines` pro smazani vysledku pozvanky (15 min po konci)."""
+    return f"invite_result:{handle.hex()}"
+
+
 def token_digest(token: bytes) -> str:
     """SHA-256 tokenu jako hex - jen tak smi token do klice."""
     return hashlib.sha256(token).hexdigest()
@@ -126,3 +136,31 @@ def audit(realm_name: str, day: str) -> str:
 
 def operations_log(node: str) -> str:
     return f"log:{node}"
+
+
+def invite(handle: bytes) -> str:
+    return f"invite:{handle.hex()}"
+
+
+def invite_live(realm_name: str, user_id: str) -> str:
+    return f"invite_live:{realm_name}:{user_id}"
+
+
+def contact_edges(realm_name: str, user_id: str) -> str:
+    return f"contact_edges:{realm_name}:{user_id}"
+
+
+def group_edges(realm_name: str, group_id: bytes) -> str:
+    return f"group_edges:{realm_name}:{group_id.hex()}"
+
+
+def user_groups(realm_name: str, user_id: str) -> str:
+    return f"user_groups:{realm_name}:{user_id}"
+
+
+def push_token(realm_name: str, device_id: bytes) -> str:
+    return f"push_token:{realm_name}:{device_id.hex()}"
+
+
+def push_cooldown(realm_name: str, device_id: bytes, urgency: str) -> str:
+    return f"push_cooldown:{realm_name}:{device_id.hex()}:{urgency}"

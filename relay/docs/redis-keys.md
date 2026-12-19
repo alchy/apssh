@@ -22,7 +22,7 @@ jen úklid (mez + 1 h rezerva), nikdy jediná kontrola platnosti.
 | `registration_email:<realm>:<e-mail>` | string | `registration_id` běžící registrace (nová registrace stejné adresy starou zruší). | 31 min |
 | `pairing:<pairing_id>` | hash | `pairing_id`, `state` (`waiting_code` → `waiting_approval` → `approved` / `rejected`), `realm`, `email`, `user_id` (prázdné, když účet neexistuje), `device_id`, `signing_key`, `device_name`, `device_class`, `key_agreement_key`, `key_agreement_signature`, `client_address`, `requested_at`, `expires_at`, `user_public_key`, `replaces_device_id`, `notified` (JSON id počítačů, které dostaly žádost – jim jde `device_add_resolved`, i při vypršení), po rozhodnutí `resolved_by_device_id`, `signed_device_list`, `wrapped_user_key`. Rozhodnutí je atomické (první platí); schválený záznam smaže `hello` nového zařízení s `finished_device_add`. | `expires_at` + 1 h |
 | `pending:<device_id>` | string | `registration:<hex>` nebo `device_add:<hex>` – rozpracovaná operace zařízení pro `hello.pending`. | do dokončení / vypršení |
-| `deadlines` | zset | člen `registration:<hex>` / `pairing:<hex>`, skóre = `expires_at`; sweeper každou sekundu vyřídí prošlé. | trvale |
+| `deadlines` | zset | člen `registration:<hex>` / `pairing:<hex>` / `invite:<hex>` / `invite_result:<hex>`, skóre = `expires_at`; sweeper každou sekundu vyřídí prošlé. | trvale |
 | `session:<session_id>` | hash | `realm`, `user_id`, `caller_device_id`, `target_device_id`, `application`, `caller_address`, `created_at`. | 24 h |
 | `leg_token:<sha256(token)>` | string | JSON `{session_id, side (caller/target), expires_at}`; spotřebuje se `GETDEL` (jednorázový). | 30 s + 60 s |
 | `presence:<device_id>` | hash | `node`, `connection`, `expires_at` – zařízení je online. Obnovuje se s provozem spojení. | 90 s |
@@ -35,6 +35,13 @@ jen úklid (mez + 1 h rezerva), nikdy jediná kontrola platnosti.
 | `traffic:<realm>:<user_id>:<den>` | string | bajty přelité datovými nohami účtu za den (UTC), oba směry dohromady; po směrech (`bytes_to_target`, `bytes_to_caller`) jsou v auditu `session_close`. | 31 dní |
 | `audit:<realm>:<RRRR-MM-DD>` | stream | auditní řádky (`line`) realmu za den UTC. | retence + 1 den (30 + 1) |
 | `log:<uzel>` | stream | provozní log uzlu (`line`), omezený na `log.stream_lines` řádků. | omezená délka |
+| `invite:<handle>` | hash | `handle` (8 B), `realm`, `creator_user_id`, `creator_device_id`, `box_a` (jen ve stavu `live`, pak smazán), `expires_at`, `state` (`live` \| `pending` \| `done` \| `rejected` \| `expired`), `acceptor_user_id`, `accepted_at`, `result_expires_at`. `box_b` se nikdy neukládá. | `expires_at` / `result_expires_at` + 1 h |
+| `invite_live:<realm>:<user_id>` | string | hex úchyt jediné živé pozvánky účtu (vytvoření nové starou zruší). | `expires_at` + 1 h |
+| `contact_edges:<realm>:<user_id>` | set | symetrická množina `peer_user_id` aktivních kontaktů (strop `contacts.max_edges`, výchozí 512). | trvale (do `contact_remove` / resetu) |
+| `group_edges:<realm>:<group_id>` | hash | `admin_user_id`, `members` (JSON seznam `user_id`, max 32), `updated_at` – čistě směrovací brána pro `chat` bez názvu a obsahu skupiny. | trvale |
+| `user_groups:<realm>:<user_id>` | set | hex `group_id` skupin, jichž je účet členem (max 128 na účet; rychlý průnik `SINTER` při `connect`). | trvale |
+| `push_token:<realm>:<device_id>` | hash | `platform` (`apns` \| `apns_voip` \| `fcm`), `token`, `updated_at`. | trvale (do odhlášení) |
+| `push_cooldown:<realm>:<device_id>:<urgency>` | string | čas konce coalescing okna (`normal`: 10 s, `call`: 30 s) proti záplavě wake-up pingů. | délka okna + 60 s |
 
 ## Uživatelé Redisu (ACL)
 

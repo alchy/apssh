@@ -124,6 +124,8 @@ PAIRING_BINARY = ("pairing_id", "device_id", "signing_key", "key_agreement_key",
                   "key_agreement_signature", "signed_device_list", "wrapped_user_key",
                   "replaces_device_id", "resolved_by_device_id", "user_public_key")
 PAIRING_INTEGERS = ("expires_at", "requested_at")
+INVITE_BINARY = ("handle", "creator_device_id", "box_a")
+INVITE_INTEGERS = ("expires_at", "accepted_at", "result_expires_at")
 
 
 class Store:
@@ -444,3 +446,492 @@ class Store:
         current = await self.redis.hget(keys.presence(device_id), "connection")
         if current is not None and current.decode() == connection_id:
             await self.redis.delete(keys.presence(device_id))
+
+    # == pozvanky kontaktu (`invite_*`) =====================================
+
+    async def load_invite(self, handle: bytes) -> dict | None:
+        raw = await self.redis.hgetall(keys.invite(handle))
+        if not raw:
+            return None
+        return decode_hash(raw, INVITE_BINARY, INVITE_INTEGERS)
+
+    async def create_invite(self, realm: str, creator_user_id: str, creator_device_id: bytes,
+                            handle: bytes, box_a: bytes, expires_at: int,
+                            now: int) -> tuple[bool, dict | None]:
+        """Zaloz novou zivou pozvanku; kolize uchytu vrati (False, None).
+
+        V ramci stejne transakce zrusi pripadnou predchozi zivou pozvanku uctu
+        (nejvys 1 ziva pozvanka na ucet) a vrati jeji zaznam pro oznameni.
+        """
+        invite_key = keys.invite(handle)
+        live_key = keys.invite_live(realm, creator_user_id)
+        ttl = max(1, expires_at - now) + TTL_SLACK
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(invite_key, live_key)
+                    if await pipe.exists(invite_key):
+                        await pipe.reset()
+                        return False, None
+                    old_hex = await pipe.get(live_key)
+                    old_record: dict | None = None
+                    if old_hex is not None:
+                        old_handle = bytes.fromhex(old_hex.decode())
+                        old_key = keys.invite(old_handle)
+                        await pipe.watch(old_key)
+                        old_raw = await pipe.hgetall(old_key)
+                        if old_raw:
+                            decoded = decode_hash(old_raw, INVITE_BINARY, INVITE_INTEGERS)
+                            if decoded.get("state") == "live":
+                                old_record = decoded
+                    pipe.multi()
+                    if old_record is not None:
+                        pipe.delete(keys.invite(old_record["handle"]))
+                        pipe.zrem(keys.DEADLINES, keys.deadline_invite(old_record["handle"]))
+                    pipe.hset(invite_key, mapping={
+                        "handle": handle,
+                        "realm": realm,
+                        "creator_user_id": creator_user_id,
+                        "creator_device_id": creator_device_id,
+                        "box_a": box_a,
+                        "expires_at": expires_at,
+                        "state": "live",
+                        "acceptor_user_id": "",
+                        "accepted_at": 0,
+                        "result_expires_at": 0,
+                    })
+                    pipe.expire(invite_key, ttl)
+                    pipe.set(live_key, handle.hex(), ex=ttl)
+                    pipe.zadd(keys.DEADLINES, {keys.deadline_invite(handle): expires_at})
+                    await pipe.execute()
+                    return True, old_record
+                except WatchError:
+                    continue
+
+    async def cancel_invite(self, realm: str, creator_user_id: str, handle: bytes) -> bool:
+        """Zrus zivou pozvanku (jen tvurce); hned smaze `box_a` i uchyt."""
+        invite_key = keys.invite(handle)
+        live_key = keys.invite_live(realm, creator_user_id)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(invite_key, live_key)
+                    raw = await pipe.hgetall(invite_key)
+                    if not raw:
+                        await pipe.reset()
+                        return False
+                    record = decode_hash(raw, INVITE_BINARY, INVITE_INTEGERS)
+                    if (record["realm"] != realm or record["creator_user_id"] != creator_user_id
+                            or record["state"] != "live"):
+                        await pipe.reset()
+                        return False
+                    live_hex = await pipe.get(live_key)
+                    pipe.multi()
+                    pipe.delete(invite_key)
+                    pipe.zrem(keys.DEADLINES, keys.deadline_invite(handle))
+                    if live_hex is not None and live_hex.decode() == handle.hex():
+                        pipe.delete(live_key)
+                    await pipe.execute()
+                    return True
+                except WatchError:
+                    continue
+
+    async def accept_invite(self, realm: str, handle: bytes, acceptor_user_id: str,
+                            now: int, approval_seconds: int, max_edges: int, *,
+                            is_creator_online=None) -> tuple[str, dict | None]:
+        """Atomicky spotrebuj zivou pozvanku (stav `live` -> `pending`), `box_b` se neuklada.
+
+        Kdyz je tvurce offline, vrati `peer_offline` a uchyt NESpotrebuje.
+        """
+        invite_key = keys.invite(handle)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(invite_key)
+                    raw = await pipe.hgetall(invite_key)
+                    if not raw:
+                        await pipe.reset()
+                        return "invite_invalid", None
+                    record = decode_hash(raw, INVITE_BINARY, INVITE_INTEGERS)
+                    if (record["realm"] != realm or record["state"] != "live"
+                            or record["expires_at"] <= now):
+                        await pipe.reset()
+                        return "invite_invalid", None
+                    creator_user_id = record["creator_user_id"]
+                    creator_device_id = record["creator_device_id"]
+                    if creator_user_id == acceptor_user_id:
+                        await pipe.reset()
+                        return "own_account", None
+                    live_key = keys.invite_live(realm, creator_user_id)
+                    creator_edges = keys.contact_edges(realm, creator_user_id)
+                    acceptor_edges = keys.contact_edges(realm, acceptor_user_id)
+                    presence_key = keys.presence(creator_device_id)
+                    await pipe.watch(live_key, creator_edges, acceptor_edges, presence_key)
+
+                    pres_expires = await pipe.hget(presence_key, "expires_at")
+                    redis_online = pres_expires is not None and int(pres_expires) > now
+                    hub_online = (True if is_creator_online is None
+                                  else bool(is_creator_online(creator_device_id, creator_user_id)))
+                    if not (redis_online and hub_online):
+                        await pipe.reset()
+                        return "peer_offline", None
+
+                    already_connected = await pipe.sismember(acceptor_edges, creator_user_id)
+                    if not already_connected:
+                        acceptor_count = await pipe.scard(acceptor_edges)
+                        creator_count = await pipe.scard(creator_edges)
+                        if acceptor_count >= max_edges or creator_count >= max_edges:
+                            await pipe.reset()
+                            return "contact_limit", None
+
+                    live_hex = await pipe.get(live_key)
+                    approval_deadline = now + approval_seconds
+                    pipe.multi()
+                    pipe.hdel(invite_key, "box_a")
+                    pipe.hset(invite_key, mapping={
+                        "state": "pending",
+                        "acceptor_user_id": acceptor_user_id,
+                        "accepted_at": now,
+                        "expires_at": approval_deadline,
+                    })
+                    pipe.expire(invite_key, max(1, approval_deadline - now) + TTL_SLACK)
+                    if live_hex is not None and live_hex.decode() == handle.hex():
+                        pipe.delete(live_key)
+                    pipe.zadd(keys.DEADLINES, {keys.deadline_invite(handle): approval_deadline + 1})
+                    await pipe.execute()
+                    updated = dict(record)
+                    updated.pop("box_a", None)
+                    updated.update({
+                        "state": "pending",
+                        "acceptor_user_id": acceptor_user_id,
+                        "accepted_at": now,
+                        "expires_at": approval_deadline,
+                    })
+                    return "ok", updated
+                except WatchError:
+                    continue
+
+    async def resolve_invite(self, realm: str, creator_user_id: str, handle: bytes, *,
+                             approve: bool, now: int, approval_seconds: int,
+                             result_ttl_seconds: int, max_edges: int) -> tuple[str, dict | None]:
+        """Rozhodni cekajici pozvanku (`invite_done` / `invite_reject`).
+
+        Schvaleni je platne jen kdyz `now <= accepted_at + approval_seconds` (300 s);
+        po lhute prejde na `expired` bez vytvoreni hrany.
+        """
+        invite_key = keys.invite(handle)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(invite_key)
+                    raw = await pipe.hgetall(invite_key)
+                    if not raw:
+                        await pipe.reset()
+                        return "invite_invalid", None
+                    record = decode_hash(raw, INVITE_BINARY, INVITE_INTEGERS)
+                    if record["realm"] != realm or record["creator_user_id"] != creator_user_id:
+                        await pipe.reset()
+                        return "invite_invalid", None
+                    if record["state"] == "expired":
+                        await pipe.reset()
+                        return "invite_expired", record
+                    if record["state"] != "pending":
+                        await pipe.reset()
+                        return "invite_invalid", None
+
+                    acceptor_user_id = record["acceptor_user_id"]
+                    result_expires_at = now + result_ttl_seconds
+                    if now > record["accepted_at"] + approval_seconds:
+                        pipe.multi()
+                        pipe.hdel(invite_key, "box_a")
+                        pipe.hset(invite_key, mapping={
+                            "state": "expired",
+                            "result_expires_at": result_expires_at,
+                        })
+                        pipe.expire(invite_key, result_ttl_seconds + TTL_SLACK)
+                        pipe.zrem(keys.DEADLINES, keys.deadline_invite(handle))
+                        pipe.zadd(keys.DEADLINES, {keys.deadline_invite_result(handle): result_expires_at})
+                        await pipe.execute()
+                        updated = dict(record)
+                        updated.update({"state": "expired", "result_expires_at": result_expires_at})
+                        return "invite_expired", updated
+
+                    creator_edges = keys.contact_edges(realm, creator_user_id)
+                    acceptor_edges = keys.contact_edges(realm, acceptor_user_id)
+                    if approve:
+                        await pipe.watch(creator_edges, acceptor_edges)
+                        already_connected = await pipe.sismember(creator_edges, acceptor_user_id)
+                        if not already_connected:
+                            creator_count = await pipe.scard(creator_edges)
+                            acceptor_count = await pipe.scard(acceptor_edges)
+                            if creator_count >= max_edges or acceptor_count >= max_edges:
+                                await pipe.reset()
+                                return "contact_limit", None
+
+                    new_state = "done" if approve else "rejected"
+                    pipe.multi()
+                    if approve:
+                        pipe.sadd(creator_edges, acceptor_user_id)
+                        pipe.sadd(acceptor_edges, creator_user_id)
+                    pipe.hdel(invite_key, "box_a")
+                    pipe.hset(invite_key, mapping={
+                        "state": new_state,
+                        "result_expires_at": result_expires_at,
+                    })
+                    pipe.expire(invite_key, result_ttl_seconds + TTL_SLACK)
+                    pipe.zrem(keys.DEADLINES, keys.deadline_invite(handle))
+                    pipe.zadd(keys.DEADLINES, {keys.deadline_invite_result(handle): result_expires_at})
+                    await pipe.execute()
+                    updated = dict(record)
+                    updated.update({"state": new_state, "result_expires_at": result_expires_at})
+                    return new_state, updated
+                except WatchError:
+                    continue
+
+    async def expire_invite(self, handle: bytes, now: int, result_ttl_seconds: int) -> dict | None:
+        """Vyprseni pozvanky (sweeper nebo opozdene `invite_status`)."""
+        invite_key = keys.invite(handle)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(invite_key)
+                    raw = await pipe.hgetall(invite_key)
+                    if not raw:
+                        await pipe.reset()
+                        await self.unschedule(keys.deadline_invite(handle))
+                        return None
+                    record = decode_hash(raw, INVITE_BINARY, INVITE_INTEGERS)
+                    state = record["state"]
+                    if state == "live":
+                        if record["expires_at"] > now:
+                            await pipe.reset()
+                            return None
+                        live_key = keys.invite_live(record["realm"], record["creator_user_id"])
+                        await pipe.watch(live_key)
+                        live_hex = await pipe.get(live_key)
+                        pipe.multi()
+                        pipe.delete(invite_key)
+                        pipe.zrem(keys.DEADLINES, keys.deadline_invite(handle))
+                        if live_hex is not None and live_hex.decode() == handle.hex():
+                            pipe.delete(live_key)
+                        await pipe.execute()
+                        return record
+                    if state == "pending":
+                        if record["expires_at"] >= now:
+                            await pipe.reset()
+                            return None
+                        result_expires_at = now + result_ttl_seconds
+                        pipe.multi()
+                        pipe.hdel(invite_key, "box_a")
+                        pipe.hset(invite_key, mapping={
+                            "state": "expired",
+                            "result_expires_at": result_expires_at,
+                        })
+                        pipe.expire(invite_key, result_ttl_seconds + TTL_SLACK)
+                        pipe.zrem(keys.DEADLINES, keys.deadline_invite(handle))
+                        pipe.zadd(keys.DEADLINES, {keys.deadline_invite_result(handle): result_expires_at})
+                        await pipe.execute()
+                        updated = dict(record)
+                        updated.update({"state": "expired", "result_expires_at": result_expires_at})
+                        return updated
+                    await pipe.reset()
+                    await self.unschedule(keys.deadline_invite(handle))
+                    return None
+                except WatchError:
+                    continue
+
+    async def delete_invite_result(self, handle: bytes, now: int) -> None:
+        """Smaz drzeny vysledek pozvanky po 15 minutach (bez boxu)."""
+        invite_key = keys.invite(handle)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(invite_key)
+                    raw = await pipe.hgetall(invite_key)
+                    if not raw:
+                        await pipe.reset()
+                        await self.unschedule(keys.deadline_invite_result(handle))
+                        return
+                    record = decode_hash(raw, INVITE_BINARY, INVITE_INTEGERS)
+                    if (record["state"] in ("done", "rejected", "expired")
+                            and record["result_expires_at"] <= now):
+                        pipe.multi()
+                        pipe.delete(invite_key)
+                        pipe.zrem(keys.DEADLINES, keys.deadline_invite_result(handle))
+                        await pipe.execute()
+                        return
+                    await pipe.reset()
+                    return
+                except WatchError:
+                    continue
+
+    # == hrany kontaktu (`contact_edges`) ===================================
+
+    async def has_contact_edge(self, realm: str, user_a: str, user_b: str) -> bool:
+        return bool(await self.redis.sismember(keys.contact_edges(realm, user_a), user_b))
+
+    async def add_contact_edge(self, realm: str, user_a: str, user_b: str,
+                               max_edges: int) -> str | None:
+        """Pridej symetrickou hranu kontaktu se stropem `max_edges` na obou uctech."""
+        key_a = keys.contact_edges(realm, user_a)
+        key_b = keys.contact_edges(realm, user_b)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(key_a, key_b)
+                    if not await pipe.sismember(key_a, user_b):
+                        if await pipe.scard(key_a) >= max_edges or await pipe.scard(key_b) >= max_edges:
+                            await pipe.reset()
+                            return "contact_limit"
+                    pipe.multi()
+                    pipe.sadd(key_a, user_b)
+                    pipe.sadd(key_b, user_a)
+                    await pipe.execute()
+                    return None
+                except WatchError:
+                    continue
+
+    async def remove_contact_edge(self, realm: str, user_a: str, user_b: str) -> bool:
+        """Smaz spolecnou hranu obema stranam."""
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.srem(keys.contact_edges(realm, user_a), user_b)
+            pipe.srem(keys.contact_edges(realm, user_b), user_a)
+            removed_a, removed_b = await pipe.execute()
+        return bool(removed_a or removed_b)
+
+    async def contact_edges_of(self, realm: str, user_id: str) -> set[str]:
+        return {item.decode() for item in await self.redis.smembers(keys.contact_edges(realm, user_id))}
+
+    async def remove_all_contact_edges(self, realm: str, user_id: str) -> None:
+        """Reset uctu: smaz vsechny hrany kontaktu i pripadnou zivou pozvanku uctu."""
+        peers = await self.contact_edges_of(realm, user_id)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.delete(keys.contact_edges(realm, user_id))
+            for peer in peers:
+                pipe.srem(keys.contact_edges(realm, peer), user_id)
+            await pipe.execute()
+        live_hex = await self.redis.get(keys.invite_live(realm, user_id))
+        if live_hex is not None:
+            await self.cancel_invite(realm, user_id, bytes.fromhex(live_hex.decode()))
+
+    # == smerovaci hrany skupin (`group_edges`) =============================
+
+    async def get_group_edges(self, realm: str, group_id: bytes) -> dict | None:
+        raw = await self.redis.hgetall(keys.group_edges(realm, group_id))
+        if not raw:
+            return None
+        data = decode_hash(raw, integers=("updated_at",))
+        return {
+            "admin_user_id": data["admin_user_id"],
+            "members": set(json.loads(data["members"])),
+            "updated_at": data["updated_at"],
+        }
+
+    async def sync_group_edges(self, realm: str, group_id: bytes, actor_user_id: str,
+                               members: set[str], now: int, *,
+                               max_members: int = 32, max_groups_per_user: int = 128) -> str | None:
+        """Atomicky synchronizuj cleny skupiny (ciste smerovaci brana, max 32 clenu).
+
+        Novou skupinu zaklada `actor_user_id` jako admin. Existujici skupinu smi menit
+        jeji admin, nebo bezny clen pouze odebranim sama sebe (odchod ze skupiny).
+        """
+        if len(members) > max_members:
+            return "group_member_limit"
+        group_key = keys.group_edges(realm, group_id)
+        group_hex = group_id.hex()
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(group_key)
+                    raw = await pipe.hgetall(group_key)
+                    if raw:
+                        data = decode_hash(raw, integers=("updated_at",))
+                        admin_user_id = data["admin_user_id"]
+                        old_members = set(json.loads(data["members"]))
+                        is_admin = (actor_user_id == admin_user_id)
+                        is_self_leave = (actor_user_id in old_members
+                                         and members == old_members - {actor_user_id})
+                        if not (is_admin or is_self_leave):
+                            await pipe.reset()
+                            return "not_allowed"
+                    else:
+                        admin_user_id = actor_user_id
+                        old_members = set()
+                        if members and actor_user_id not in members:
+                            await pipe.reset()
+                            return "not_allowed"
+
+                    added = members - old_members
+                    removed = old_members - members
+                    if added:
+                        await pipe.watch(*(keys.user_groups(realm, user_id) for user_id in added))
+                        for user_id in added:
+                            if await pipe.scard(keys.user_groups(realm, user_id)) >= max_groups_per_user:
+                                await pipe.reset()
+                                return "group_limit"
+
+                    pipe.multi()
+                    if not members:
+                        pipe.delete(group_key)
+                    else:
+                        pipe.hset(group_key, mapping={
+                            "admin_user_id": admin_user_id,
+                            "members": json.dumps(sorted(members)),
+                            "updated_at": now,
+                        })
+                    for user_id in added:
+                        pipe.sadd(keys.user_groups(realm, user_id), group_hex)
+                    for user_id in removed:
+                        pipe.srem(keys.user_groups(realm, user_id), group_hex)
+                    await pipe.execute()
+                    return None
+                except WatchError:
+                    continue
+
+    async def share_group(self, realm: str, user_a: str, user_b: str) -> bool:
+        """Sdili oba ucty aspon jednu skupinu v danem realmu?"""
+        if not user_a or not user_b or user_a == user_b:
+            return False
+        common = await self.redis.sinter(
+            keys.user_groups(realm, user_a),
+            keys.user_groups(realm, user_b),
+        )
+        return bool(common)
+
+    # == push registrace a coalescing (`push_tokens`) =======================
+
+    async def save_push_token(self, realm: str, device_id: bytes, platform: str,
+                              token: str, now: int) -> None:
+        await self.redis.hset(keys.push_token(realm, device_id), mapping={
+            "platform": platform,
+            "token": token,
+            "updated_at": now,
+        })
+
+    async def get_push_token(self, realm: str, device_id: bytes) -> dict | None:
+        raw = await self.redis.hgetall(keys.push_token(realm, device_id))
+        if not raw:
+            return None
+        return decode_hash(raw, integers=("updated_at",))
+
+    async def delete_push_token(self, realm: str, device_id: bytes) -> bool:
+        return bool(await self.redis.delete(keys.push_token(realm, device_id)))
+
+    async def acquire_push_cooldown(self, realm: str, device_id: bytes, urgency: str,
+                                    now: int, cooldown_seconds: int) -> bool:
+        """Atomicky over a nastav coalescing okno pro wake-up ping; False = sloucit (neposilat)."""
+        key = keys.push_cooldown(realm, device_id, urgency)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(key)
+                    until = await pipe.get(key)
+                    if until is not None and int(until) > now:
+                        await pipe.reset()
+                        return False
+                    pipe.multi()
+                    pipe.set(key, now + cooldown_seconds, ex=cooldown_seconds + 60)
+                    await pipe.execute()
+                    return True
+                except WatchError:
+                    continue

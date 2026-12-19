@@ -66,10 +66,12 @@ else()
     endif()
 endif()
 
-# --- apchat_modules: 100 % sans-I/O funkcni moduly (scratchpad.1, group_roster.1) ------------------
+# --- apchat_modules: 100 % sans-I/O funkcni moduly (scratchpad.1, group_roster.1, invite, reminder.1) ---
 add_library(apchat_modules STATIC
     src/v2/scratchpad.cpp
-    src/v2/group_roster.cpp)
+    src/v2/group_roster.cpp
+    src/v2/invite.cpp
+    src/v2/reminder.cpp)
 ithaca_target_defaults(apchat_modules)
 set_target_properties(apchat_modules PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(apchat_modules PUBLIC cxx_std_20)
@@ -138,7 +140,8 @@ endif()
 
 # --- apchat_totp: fyzicky oddelena enklava TOTP (NIKDY nelinkovat do apchat_core/service_v2!) ------
 add_library(apchat_totp STATIC
-    src/totp/totp.cpp)
+    src/totp/totp.cpp
+    src/totp/totp_export.cpp)
 ithaca_target_defaults(apchat_totp)
 set_target_properties(apchat_totp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(apchat_totp PUBLIC cxx_std_20)
@@ -280,6 +283,12 @@ if(APCHAT_BUILD_TESTS)
     ithaca_add_test(test_apchat_v2_group_roster
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_group_roster.cpp"
         apchat_modules ithaca::ap_codec ithaca::crypto)
+    ithaca_add_test(test_apchat_v2_invite
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_invite.cpp"
+        apchat_modules ithaca::ap_codec ithaca::crypto)
+    ithaca_add_test(test_apchat_v2_reminder
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_reminder.cpp"
+        apchat_modules ithaca::ap_codec)
     ithaca_add_test(test_apchat_v2_store
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_store.cpp"
         apchat_store_v2 ithaca::ap_codec ithaca::crypto ithaca::io)
@@ -294,13 +303,16 @@ if(APCHAT_BUILD_TESTS)
     ithaca_add_test(test_apchat_totp
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/totp/test_totp.cpp"
         apchat_totp ithaca::io)
+    ithaca_add_test(test_apchat_totp_export
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/totp/test_totp_export.cpp"
+        apchat_totp ithaca::io)
     ithaca_add_test(test_apchat_totp_c_api
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/totp/test_totp_c_api.cpp"
         apchat_totp_shared ithaca::json)
     target_include_directories(test_apchat_totp_c_api PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include")
     # Overeni, ze apchat_totp testy nelinkuji apchat_core, apchat_service_v2 ani ithaca_ap_device.
-    foreach(_totp_test IN ITEMS test_apchat_totp test_apchat_totp_c_api)
+    foreach(_totp_test IN ITEMS test_apchat_totp test_apchat_totp_export test_apchat_totp_c_api)
         get_target_property(_totp_test_links ${_totp_test} LINK_LIBRARIES)
         foreach(_forbidden IN ITEMS apchat_core apchat_shared apchat_service_v2 apchat_v2_shared
                                     ithaca_ap_device ithaca::ap_device)

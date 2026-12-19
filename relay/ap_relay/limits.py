@@ -35,6 +35,10 @@ DEVICE_ADD_ADDRESS = Limit("device_add_address", 5, 3600)
 #: proto se zasah techto limitu neloguje (odpoved 429 s Retry-After ano).
 HOME_PAGE = Limit("home", 60, 60)
 DOWNLOAD = Limit("download", 30, 3600)
+#: Limity pozvanek kontaktu (contacts.md kap. 4).
+INVITE_CREATE = Limit("invite_create", 20, 86400)
+INVITE_FETCH = Limit("invite_fetch", 30, 3600)
+INVITE_ACCEPT = Limit("invite_accept", 10, 3600)
 
 #: Spatne kody TOTP do blokace a jeji delka (A7).
 TOTP_ATTEMPTS = 3

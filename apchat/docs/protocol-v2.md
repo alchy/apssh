@@ -22,7 +22,7 @@ První rámec z obou stran po navázání `DeviceChannel` musí být `hello`:
 
 - `protocol_versions`: přísně vzestupný seznam 1..8 čísel verzí (`[2]` pro v2).
 - `device_id`: 32 B identifikátor odesílajícího zařízení (musí odpovídat ověřené identitě kanálu).
-- `capabilities`: přísně vzestupný, unikátní seznam 0..32 ASCII tokenů (`0x21..0x7E`, 1..32 B, např. `["blob.1", "call.1", "group.1", "presence.1", "scratchpad.1", "text.1"]`). Stejné ASCII omezení (`0x21..0x7E`) platí pro `message.kind`, `call_*.codecs`/`codec` a `call_candidate.addr`.
+- `capabilities`: přísně vzestupný, unikátní seznam 0..32 ASCII tokenů (`0x21..0x7E`, 1..32 B, např. `["blob.1", "call.1", "group.1", "presence.1", "reminder.1", "scratchpad.1", "text.1"]`). Stejné ASCII omezení (`0x21..0x7E`) platí pro `message.kind`, `call_*.codecs`/`codec` a `call_candidate.addr`.
 
 ---
 
@@ -107,6 +107,7 @@ Dekodér `decodeFrameV2` extrahuje `payload_raw_cbor` přímo z příchozího ba
 1. **`text.1`:** textové zprávy (`1..8192 B` UTF-8 bez zakázaných řídicích znaků) s volitelným deskriptorem přílohy.
 2. **`scratchpad.1`:** až **32** sdílených poznámkových bloků na konverzaci, max **48 KiB** (`49152 B`) textu na pad (zaručí, že se celý pad vždy vejde do jednoho `65519 B` rámce v2), přejmenování oběma stranami, commit na hranici slov, oddělené per-field Lamportovy LWW registry (`title`, `text`, `deleted`) s deterministickým řešením souběžných konfliktů a kruhovým bufferem až **32 revizí** na pad.
 3. **`group_roster.1`:** verzovaný seznam členů skupiny (max **32** členů, min. 1 admin, každý člen má ověřenou vazbu `user_fp == SHA-256(pub)` a unikátní klíč), řetězený přes `prev_hash = SHA-256("apchat-roster-v2\0" ‖ canonical_cbor_without_sig)`, podepsaný adminem předchozí verze (`admin_sig`). Skupinové zprávy nesou `roster_ver` a při přijímání gossipu se vyžaduje `roster_ver == latest_version` a aktivní členství autora v aktuálním rosteru (ochrana proti downgrade útoku odvolaného člena).
+4. **`reminder.1`:** časová připomínka / budík (`reminder_id` 16 B, `op: "offer" | "accept" | "decline" | "ack" | "cancel"`, `fire_at_ms` UTC ms, `text` 1..256 B UTF-8 bez řídicích znaků). Striktní stavový automat: `offer` vytvoří vždy stav `pending` (nikdy rovnou `accepted`), pouze příjemce smí `accept` / `decline` / `ack`, pouze odesílatel smí `cancel`; strop proti spamu je max. **16** aktivních (`pending` + `accepted`) připomínek na konverzaci.
 
 ---
 

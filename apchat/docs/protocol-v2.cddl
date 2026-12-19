@@ -30,6 +30,7 @@ stream_id       = bstr .size 8
 blob_id         = bstr .size 32
 call_id         = bstr .size 16
 pad_id          = bstr .size 16
+reminder_id     = bstr .size 16
 sha256_hash     = bstr .size 32
 p256_pub        = bstr .size 65
 p256_sig        = bstr .size 64
@@ -138,7 +139,7 @@ message_frame = {
   "stream": stream_id,
   "seq": seq_num,
   "sent_at_ms": time_ms,
-  "kind": ascii_token .size (1..32),    ; napr. "text.1", "scratchpad.1", "group_roster.1"
+  "kind": ascii_token .size (1..32),    ; napr. "text.1", "scratchpad.1", "group_roster.1", "reminder.1"
   "roster_ver": 0..9007199254740991,    ; 0 pro self/contact, >= 1 pro group
   "payload": { * tstr => any },         ; deterministicka CBOR mapa modulu
   "sig": p256_sig
@@ -250,4 +251,15 @@ group_roster_payload = {
   "members": [+ group_member] .size (1..32), ; serazene podle user_fp
   "admin_user_fp": user_fp,
   "admin_sig": p256_sig
+}
+
+; kind = "reminder.1"
+; Max. 16 aktivnich (pending + accepted) pripominek na konverzaci.
+reminder_op = "offer" / "accept" / "decline" / "ack" / "cancel"
+
+reminder_payload = {
+  "reminder_id": reminder_id,
+  "op": reminder_op,
+  "fire_at_ms": time_ms,
+  "text": tstr .size (1..256)           ; UTF-8 bez ridicich znaku
 }
