@@ -213,21 +213,18 @@ public sealed partial class ContactsPage : Page
 
     private async void OnAddContactClick(object sender, RoutedEventArgs e)
     {
-        var input = new TextBox { PlaceholderText = "Jméno nebo 41zn. Crockford Base32 kód" };
-        var dialog = new ContentDialog
+        if (_core is null)
         {
-            Title = "Přidat nový kontakt",
-            Content = input,
-            PrimaryButtonText = "Přidat",
-            CloseButtonText = "Zrušit",
+            return;
+        }
+
+        var pairingDialog = new QrPairingDialog(_core)
+        {
             XamlRoot = XamlRoot
         };
-
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(input.Text))
+        await pairingDialog.ShowAsync();
+        if (pairingDialog.ContactAdded)
         {
-            _core?.Contacts.Add(new ContactModel(
-                Guid.NewGuid().ToString("N"), input.Text.Trim(), "@novy", null, null, null,
-                PresenceKind.Offline, "Čeká na QR ověření", false, true, new Dictionary<string, string>()));
             ApplyFilter();
         }
     }

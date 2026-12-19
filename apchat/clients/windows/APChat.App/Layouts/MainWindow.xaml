@@ -7,16 +7,16 @@
     xmlns:layouts="using:APChat.App.Layouts"
     Title="APChat">
 
-    <ds:APWallpaperLayer x:Name="RootWallpaper">
+    <ds:APWallpaperLayer x:Name="RootWallpaper" Loaded="OnRootLoaded">
         <ds:APWallpaperLayer.InnerContent>
-            <!-- Clean 2-column desktop split: Navigation Rail (left) + Active Section (right). No 4-column collision. -->
+            <!-- Cisty 2sloupcovy desktopovy split: Navigacni lista (vlevo) + Aktivni sekce (vpravo) -->
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="188" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <!-- Left Navigation Rail in exact DRY order: Kontakty · Chaty · Nastavení · TOTP -->
+                <!-- Leva navigacni lista v DRY poradi: Kontakty · Chaty · Nastaveni · TOTP -->
                 <Border
                     Grid.Column="0"
                     Background="{ThemeResource APActiveSurfaceGlassBrush}"
@@ -37,6 +37,7 @@
                                 FontWeight="Bold"
                                 Foreground="{ThemeResource APActiveTextPrimaryBrush}" />
                             <TextBlock
+                                x:Name="CoreModeLabel"
                                 Text="realm: apchat"
                                 FontSize="11"
                                 FontFamily="{ThemeResource APMonoFont}"
@@ -90,15 +91,113 @@
                     </Grid>
                 </Border>
 
-                <!-- Right Content Area: GlobalVisibilityBar + Active Section Frame -->
+                <!-- Prava oblast: GlobalVisibilityBar + 6stavovy diagnosticky banner + Aktivni sekce -->
                 <Grid Grid.Column="1">
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
                     <layouts:GlobalVisibilityBar x:Name="TopVisibilityBar" Grid.Row="0" />
-                    <Frame x:Name="ContentFrame" Grid.Row="1" />
+
+                    <!-- 6stavovy diagnosticky banner (DNS/offline, MITM bez tlacitka Ignorovat, TOTP lockout, failover, TPM 2.0, DB/disk) -->
+                    <Border
+                        x:Name="DiagnosticBanner"
+                        Grid.Row="1"
+                        Visibility="Collapsed"
+                        Padding="14,10"
+                        BorderThickness="0,0,0,1"
+                        Background="{ThemeResource APActiveStatusDangerBgBrush}"
+                        BorderBrush="{ThemeResource APActiveStatusDangerBrush}">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock
+                                    x:Name="DiagnosticTitleText"
+                                    FontWeight="Bold"
+                                    FontSize="13"
+                                    Foreground="{ThemeResource APActiveStatusDangerBrush}" />
+                                <TextBlock
+                                    x:Name="DiagnosticDetailText"
+                                    FontSize="12"
+                                    TextWrapping="Wrap"
+                                    Foreground="{ThemeResource APActiveTextPrimaryBrush}" />
+                                <TextBlock
+                                    x:Name="DiagnosticCountdownText"
+                                    Visibility="Collapsed"
+                                    FontSize="12"
+                                    FontFamily="{ThemeResource APMonoFont}"
+                                    Foreground="{ThemeResource APActiveStatusDangerBrush}" />
+                            </StackPanel>
+                            <Button
+                                x:Name="DiagnosticActionButton"
+                                Grid.Column="1"
+                                Visibility="Collapsed"
+                                VerticalAlignment="Center"
+                                MinHeight="36"
+                                CornerRadius="8"
+                                Content="Otevřít Nastavení"
+                                Click="OnDiagnosticActionClick" />
+                            <Button
+                                x:Name="DiagnosticDismissButton"
+                                Grid.Column="2"
+                                VerticalAlignment="Center"
+                                MinHeight="36"
+                                CornerRadius="8"
+                                Content="Zavřít"
+                                Click="OnDiagnosticDismissClick" />
+                        </Grid>
+                    </Border>
+
+                    <Frame x:Name="ContentFrame" Grid.Row="2" />
+                </Grid>
+
+                <!-- First-Run onboarding brana pred hlavnim UI pri prvnim spusteni bez registrovaneho uctu -->
+                <Grid
+                    x:Name="FirstRunGateOverlay"
+                    Grid.ColumnSpan="2"
+                    Visibility="Collapsed"
+                    Background="{ThemeResource APActiveCanvasBrush}">
+                    <Border
+                        MaxWidth="480"
+                        Padding="28"
+                        CornerRadius="16"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Background="{ThemeResource APActiveSurfaceBrush}"
+                        BorderBrush="{ThemeResource APActiveBorderStrongBrush}"
+                        BorderThickness="1">
+                        <StackPanel Spacing="14">
+                            <TextBlock Text="Vítejte v APChat (realm: apchat)" FontSize="22" FontWeight="Bold" Foreground="{ThemeResource APActiveTextPrimaryBrush}" />
+                            <TextBlock
+                                Text="Toto zařízení zatím není registrováno. Pro šifrovanou komunikaci a uzamčení hardwarového klíče v TPM 2.0 dokončete průvodce registrací (R1 / R2)."
+                                TextWrapping="Wrap"
+                                Foreground="{ThemeResource APActiveTextSecondaryBrush}" />
+                            <Button
+                                HorizontalAlignment="Stretch"
+                                MinHeight="44"
+                                CornerRadius="10"
+                                Content="Spustit průvodce registrací zařízení (R1 / R2)"
+                                Background="{ThemeResource APActiveAccentBrush}"
+                                Foreground="{ThemeResource APActiveOnAccentBrush}"
+                                FontWeight="SemiBold"
+                                Click="OnFirstRunLaunchWizardClick" />
+                            <Button
+                                HorizontalAlignment="Stretch"
+                                MinHeight="40"
+                                CornerRadius="10"
+                                Content="Pokračovat do lokálního náhledu"
+                                Background="{ThemeResource APActiveSubtleBrush}"
+                                BorderBrush="{ThemeResource APActiveBorderSubtleBrush}"
+                                BorderThickness="1"
+                                Click="OnFirstRunEnterPreviewClick" />
+                        </StackPanel>
+                    </Border>
                 </Grid>
             </Grid>
         </ds:APWallpaperLayer.InnerContent>

@@ -40,6 +40,18 @@ public sealed class NamedPipeTotpClient : ITotpEnclavePort
         return resp.Status ?? new TotpStatusResponse(false, 20000, TotpPipeConstants.AutoLockSeconds);
     }
 
+    public async Task<TotpOperationResult> TouchAsync(CancellationToken cancellationToken = default)
+    {
+        TotpIpcResponse resp = await SendAsync(new TotpIpcRequest("touch"), cancellationToken).ConfigureAwait(false);
+        return new TotpOperationResult(resp.Ok, resp.Error);
+    }
+
+    public async Task<TotpBackoffStatus> GetBackoffStatusAsync(CancellationToken cancellationToken = default)
+    {
+        TotpIpcResponse resp = await SendAsync(new TotpIpcRequest("backoff_status"), cancellationToken).ConfigureAwait(false);
+        return resp.Backoff ?? new TotpBackoffStatus(0, 0);
+    }
+
     public async Task<TotpOperationResult> CreatePinAsync(string pin, CancellationToken cancellationToken = default)
     {
         TotpIpcResponse resp = await SendAsync(new TotpIpcRequest("create_pin", Pin: pin), cancellationToken).ConfigureAwait(false);
@@ -89,6 +101,87 @@ public sealed class NamedPipeTotpClient : ITotpEnclavePort
             throw new InvalidOperationException(resp.Error ?? "TOTP trezor je zamčený.");
         }
         return resp.Codes ?? Array.Empty<TotpCodeItem>();
+    }
+
+    public async Task<byte[]> ExportAptotpAsync(string passphrase, CancellationToken cancellationToken = default)
+    {
+        TotpIpcResponse resp = await SendAsync(
+            new TotpIpcRequest("export_aptotp", Passphrase: passphrase),
+            cancellationToken).ConfigureAwait(false);
+        if (!resp.Ok || string.IsNullOrWhiteSpace(resp.AptotpBase64))
+        {
+            throw new InvalidOperationException(resp.Error ?? "Export archivu .aptotp selhal.");
+        }
+
+        return Convert.FromBase64String(resp.AptotpBase64);
+    }
+
+    public async Task<TotpImportResult> ImportAptotpAsync(byte[] data, string passphrase, CancellationToken cancellationToken = default)
+    {
+        string b64 = Convert.ToBase64String(data);
+        TotpIpcResponse resp = await SendAsync(
+            new TotpIpcRequest("import_aptotp", Passphrase: passphrase, AptotpBase64: b64),
+            cancellationToken).ConfigureAwait(false);
+        if (!resp.Ok || resp.ImportResult is null)
+        {
+            throw new InvalidOperationException(resp.Error ?? "Import archivu .aptotp selhal.");
+        }
+
+        return resp.ImportResult;
+    }
+
+    public async Task<TotpMultiQrExportResult> ExportMultiQrAsync(string pin6, CancellationToken cancellationToken = default)
+    {
+        TotpIpcResponse resp = await SendAsync(
+            new TotpIpcRequest("export_multi_qr", Pin: pin6),
+            cancellationToken).ConfigureAwait(false);
+        if (!resp.Ok || resp.MultiQr is null)
+        {
+            throw new InvalidOperationException(resp.Error ?? "Export multi-QR selhal.");
+        }
+
+        return resp.MultiQr;
+    }
+
+    public async Task<TotpImportResult> ImportMultiQrAsync(
+        IReadOnlyList<string> frames,
+        string qrKeyHex,
+        string pin6,
+        CancellationToken cancellationToken = default)
+    {
+        TotpIpcResponse resp = await SendAsync(
+            new TotpIpcRequest("import_multi_qr", Pin: pin6, Frames: frames, QrKeyHex: qrKeyHex),
+            cancellationToken).ConfigureAwait(false);
+        if (!resp.Ok || resp.ImportResult is null)
+        {
+            throw new InvalidOperationException(resp.Error ?? "Import multi-QR selhal.");
+        }
+
+        return resp.ImportResult;
+    }
+
+    public async Task<string> GeneratePassphraseAsync(CancellationToken cancellationToken = default)
+    {
+        TotpIpcResponse resp = await SendAsync(new TotpIpcRequest("generate_passphrase"), cancellationToken).ConfigureAwait(false);
+        if (!resp.Ok || string.IsNullOrWhiteSpace(resp.Passphrase))
+        {
+            throw new InvalidOperationException(resp.Error ?? "Nepodařilo se vygenerovat přenosovou frázi.");
+        }
+
+        return resp.Passphrase;
+    }
+
+    public async Task<string> ExportEntryUriAsync(string entryIdHex, CancellationToken cancellationToken = default)
+    {
+        TotpIpcResponse resp = await SendAsync(
+            new TotpIpcRequest("export_entry_uri", EntryId: entryIdHex),
+            cancellationToken).ConfigureAwait(false);
+        if (!resp.Ok || string.IsNullOrWhiteSpace(resp.Uri))
+        {
+            throw new InvalidOperationException(resp.Error ?? "Export otpauth:// URI selhal.");
+        }
+
+        return resp.Uri;
     }
 
     private async Task<TotpIpcResponse> SendAsync(TotpIpcRequest request, CancellationToken ct)

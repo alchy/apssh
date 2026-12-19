@@ -186,15 +186,25 @@
                     BorderThickness="0,1,0,0">
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
+                        <Button
+                            x:Name="AttachFileButton"
+                            Grid.Column="0"
+                            Content="📎"
+                            MinWidth="44"
+                            MinHeight="44"
+                            CornerRadius="10"
+                            ToolTipService.ToolTip="Připojit přílohu (streamovaný Win32 HANDLE import)"
+                            Click="OnAttachFileClick" />
                         <TextBox
                             x:Name="MessageInputBox"
-                            Grid.Column="0"
+                            Grid.Column="1"
                             PlaceholderText="Napište zprávu (E2EE, přílohy ≤ 8 MB direct / > 8 MB BlobTransfer)..." />
                         <Button
-                            Grid.Column="1"
+                            Grid.Column="2"
                             Content="Odeslat"
                             MinHeight="44"
                             Padding="18,0"

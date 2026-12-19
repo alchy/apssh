@@ -11,20 +11,67 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
     private const string Realm = "apchat";
     private readonly ITotpEnclavePort _totpEnclave;
     private readonly WindowsTpmKeyAdapter _tpmKeys;
+    private readonly LiveAPChatCoreAdapter? _core;
     private int _step = 1;
 
-    public DeviceRegistrationWizardDialog(ITotpEnclavePort totpEnclave, WindowsTpmKeyAdapter tpmKeys)
+    public bool RegistrationCompleted { get; private set; }
+
+    public DeviceRegistrationWizardDialog(
+        ITotpEnclavePort totpEnclave,
+        WindowsTpmKeyAdapter tpmKeys,
+        LiveAPChatCoreAdapter? core = null)
     {
         _totpEnclave = totpEnclave;
         _tpmKeys = tpmKeys;
+        _core = core;
         InitializeComponent();
+
+        if (_core is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(_core.Settings.PrimaryRelay))
+            {
+                PrimaryRelayBox.Text = _core.Settings.PrimaryRelay;
+            }
+            if (!string.IsNullOrWhiteSpace(_core.Settings.PrimaryServiceKeyHex))
+            {
+                PrimaryKeyBox.Text = _core.Settings.PrimaryServiceKeyHex;
+            }
+            if (!string.IsNullOrWhiteSpace(_core.Settings.SecondaryRelay))
+            {
+                SecondaryRelayBox.Text = _core.Settings.SecondaryRelay;
+            }
+            if (!string.IsNullOrWhiteSpace(_core.Settings.SecondaryServiceKeyHex))
+            {
+                SecondaryKeyBox.Text = _core.Settings.SecondaryServiceKeyHex;
+            }
+        }
+
         UpdateStepVisuals();
+    }
+
+    private bool IsR2Mode => RegistrationModeCombo.SelectedIndex == 1;
+
+    private void OnRegistrationModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateStep2ModePanels();
+    }
+
+    private void UpdateStep2ModePanels()
+    {
+        if (R1TotpPanel is null || R2TotpPanel is null)
+        {
+            return;
+        }
+
+        R1TotpPanel.Visibility = IsR2Mode ? Visibility.Collapsed : Visibility.Visible;
+        R2TotpPanel.Visibility = IsR2Mode ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ClearSensitiveInputs()
     {
         TotpUriBox.Password = string.Empty;
         EnclavePinBox.Password = string.Empty;
+        R2TotpCodeBox.Text = string.Empty;
     }
 
     private async Task RefreshEnclaveStatusAsync()
@@ -150,11 +197,13 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
                 }
 
                 _step = 2;
+                UpdateStep2ModePanels();
                 await RefreshEnclaveStatusAsync().ConfigureAwait(true);
             }
             else if (_step == 2)
             {
                 string totpUri = TotpUriBox.Password.Trim();
+                string r2Code = R2TotpCodeBox.Text.Trim();
                 try
                 {
                     if (string.IsNullOrWhiteSpace(AccountEmailBox.Text))
@@ -163,7 +212,15 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
                         return;
                     }
 
-                    if (!string.IsNullOrWhiteSpace(totpUri))
+                    if (IsR2Mode)
+                    {
+                        if (r2Code.Length != 6 || !r2Code.All(char.IsDigit))
+                        {
+                            ShowError("V režimu R2 zadejte platný 6místný jednorázový TOTP kód.");
+                            return;
+                        }
+                    }
+                    else if (!string.IsNullOrWhiteSpace(totpUri))
                     {
                         if (!TryValidateOtpAuthIssuerForRealm(totpUri, Realm, out string? parsedIssuer))
                         {
@@ -171,13 +228,12 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
                             return;
                         }
 
-                        // Delegate 1st TOTP entry creation directly to isolated TOTP enclave process.
+                        // Delegace zalozeni 1. TOTP zaznamu primo do izolovaneho procesu APChat.TotpHelper.
                         await _totpEnclave.AddOtpAuthUriAsync(totpUri).ConfigureAwait(true);
                     }
                 }
                 finally
                 {
-                    // Immediately clear secret URI & PIN from PasswordBox controls on both success and error.
                     ClearSensitiveInputs();
                 }
                 _step = 3;
@@ -190,7 +246,31 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
                     return;
                 }
 
-                string fp = _tpmKeys.EnsureHardwareKeyAndGetFingerprintHex();
+                string fp;
+                try
+                {
+                    fp = _tpmKeys.EnsureHardwareKeyAndGetFingerprintHex();
+                }
+                catch (CryptographicException ex)
+                {
+                    _core?.ReportTpmError(ex.Message);
+                    ShowError(ex.Message);
+                    return;
+                }
+
+                _core?.MarkAccountRegistered(
+                    AccountEmailBox.Text.Trim(),
+                    DeviceNameBox.Text.Trim(),
+                    fp,
+                    PrimaryRelayBox.Text.Trim(),
+                    PrimaryKeyBox.Text.Trim(),
+                    string.IsNullOrWhiteSpace(SecondaryRelayBox.Text) ? null : SecondaryRelayBox.Text.Trim(),
+                    string.IsNullOrWhiteSpace(SecondaryKeyBox.Text) ? null : SecondaryKeyBox.Text.Trim());
+
+                RegistrationCompleted = true;
+                CompletionTitleText.Text = IsR2Mode
+                    ? "Zařízení bylo přidáno k existujícímu účtu (R2 · realm: apchat)."
+                    : "Registrace nového účtu a zařízení dokončena (R1 · realm: apchat).";
                 DeviceFingerprintText.Text = fp;
                 _step = 4;
             }
@@ -355,8 +435,8 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
 
         StepIndicatorText.Text = _step switch
         {
-            1 => "Krok 1 / 4 — Gateway & Relay",
-            2 => "Krok 2 / 4 — Účet & TOTP enkláva",
+            1 => "Krok 1 / 4 — Režim R1/R2 & Relay",
+            2 => IsR2Mode ? "Krok 2 / 4 — Účet & R2 ověření TOTP kódem" : "Krok 2 / 4 — Účet & R1 založení TOTP enklávy",
             3 => "Krok 3 / 4 — TPM 2.0 ECDSA P-256 & Název zařízení",
             _ => "Krok 4 / 4 — Hotovo"
         };

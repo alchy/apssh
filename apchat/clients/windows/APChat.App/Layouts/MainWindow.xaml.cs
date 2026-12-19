@@ -13,8 +13,11 @@ public sealed partial class MainWindow : Window
     private readonly ITotpEnclavePort _totp;
     private readonly WindowsTpmKeyAdapter _tpm;
     private readonly APThemeManager _theme;
+    private readonly DispatcherTimer _lockoutTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private string _activeSection = "chats";
     private bool _isForeground = true;
+    private bool _firstRunPrompted;
+    private int _lockoutRemainingSec;
 
     public MainWindow(
         LiveAPChatCoreAdapter core,
@@ -31,14 +34,179 @@ public sealed partial class MainWindow : Window
         _core.AttachDispatcherQueue(DispatcherQueue);
         TopVisibilityBar.Bind(_core);
         TopVisibilityBar.AlarmBadgeClicked += OnAlarmBadgeClicked;
+        _core.CoreEventsDrained += OnCoreEventsDrained;
+        _core.DiagnosticChanged += OnDiagnosticChanged;
+        _core.AccountRegistrationChanged += OnAccountRegistrationChanged;
+        _lockoutTimer.Tick += OnLockoutTimerTick;
         Activated += OnWindowActivated;
 
+        CoreModeLabel.Text = _core.IsNativeConnected ? "realm: apchat · živé jádro" : "realm: apchat · náhled";
+        RenderDiagnostic(_core.ActiveDiagnostic);
         NavigateTo("chats");
+    }
+
+    private async void OnRootLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_firstRunPrompted)
+        {
+            return;
+        }
+
+        _firstRunPrompted = true;
+        if (!_core.IsAccountRegistered)
+        {
+            FirstRunGateOverlay.Visibility = Visibility.Visible;
+            await ShowFirstRunWizardAsync().ConfigureAwait(true);
+        }
+    }
+
+    private async Task ShowFirstRunWizardAsync()
+    {
+        var wizard = new DeviceRegistrationWizardDialog(_totp, _tpm, _core)
+        {
+            XamlRoot = Content.XamlRoot
+        };
+        await wizard.ShowAsync();
+        if (_core.IsAccountRegistered || wizard.RegistrationCompleted)
+        {
+            FirstRunGateOverlay.Visibility = Visibility.Collapsed;
+            _core.RefreshAllSnapshots();
+        }
+    }
+
+    private async void OnFirstRunLaunchWizardClick(object sender, RoutedEventArgs e)
+    {
+        await ShowFirstRunWizardAsync().ConfigureAwait(true);
+    }
+
+    private void OnFirstRunEnterPreviewClick(object sender, RoutedEventArgs e)
+    {
+        FirstRunGateOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnAccountRegistrationChanged(object? sender, EventArgs e)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            FirstRunGateOverlay.Visibility = _core.IsAccountRegistered ? Visibility.Collapsed : Visibility.Visible;
+        });
+    }
+
+    private void OnCoreEventsDrained(object? sender, string eventsJson)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            CoreModeLabel.Text = _core.IsNativeConnected ? "realm: apchat · živé jádro" : "realm: apchat · náhled";
+            TopVisibilityBar.RefreshVisualState();
+        });
+    }
+
+    private void OnDiagnosticChanged(object? sender, DiagnosticBannerState state)
+    {
+        DispatcherQueue.TryEnqueue(() => RenderDiagnostic(state));
+    }
+
+    private void RenderDiagnostic(DiagnosticBannerState state)
+    {
+        _lockoutTimer.Stop();
+        DiagnosticCountdownText.Visibility = Visibility.Collapsed;
+
+        if (state.Kind == DiagnosticKind.None)
+        {
+            DiagnosticBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        DiagnosticBanner.Visibility = Visibility.Visible;
+        DiagnosticTitleText.Text = state.Title;
+        DiagnosticDetailText.Text = state.Detail;
+
+        Brush dangerBg = (Brush)Application.Current.Resources["APActiveStatusDangerBgBrush"];
+        Brush dangerFg = (Brush)Application.Current.Resources["APActiveStatusDangerBrush"];
+        Brush sleepFg = (Brush)Application.Current.Resources["APActiveStatusSleepBrush"];
+        Brush subtleBg = (Brush)Application.Current.Resources["APActiveSubtleBrush"];
+        Brush borderStrong = (Brush)Application.Current.Resources["APActiveBorderStrongBrush"];
+
+        switch (state.Kind)
+        {
+            case DiagnosticKind.MitmPinMismatch:
+                // Bezpecnostni invariant: cerveny MITM banner NESMI mit tlacitko "Ignorovat" / "Zavrit"!
+                DiagnosticBanner.Background = dangerBg;
+                DiagnosticBanner.BorderBrush = dangerFg;
+                DiagnosticTitleText.Foreground = dangerFg;
+                DiagnosticDismissButton.Visibility = Visibility.Collapsed;
+                DiagnosticActionButton.Visibility = Visibility.Visible;
+                DiagnosticActionButton.Content = "Zkontrolovat X25519 piny";
+                break;
+
+            case DiagnosticKind.TotpLockout:
+                DiagnosticBanner.Background = dangerBg;
+                DiagnosticBanner.BorderBrush = dangerFg;
+                DiagnosticTitleText.Foreground = dangerFg;
+                DiagnosticDismissButton.Visibility = Visibility.Collapsed;
+                DiagnosticActionButton.Visibility = Visibility.Collapsed;
+                _lockoutRemainingSec = Math.Max(1, state.RetryAfterSeconds);
+                DiagnosticCountdownText.Text = $"Další pokus povolen za: {_lockoutRemainingSec} s";
+                DiagnosticCountdownText.Visibility = Visibility.Visible;
+                _lockoutTimer.Start();
+                break;
+
+            case DiagnosticKind.SecondaryFailover:
+                DiagnosticBanner.Background = subtleBg;
+                DiagnosticBanner.BorderBrush = sleepFg;
+                DiagnosticTitleText.Foreground = sleepFg;
+                DiagnosticDismissButton.Visibility = Visibility.Visible;
+                DiagnosticActionButton.Visibility = Visibility.Visible;
+                DiagnosticActionButton.Content = "Stav Relay";
+                break;
+
+            case DiagnosticKind.OfflineDns:
+                DiagnosticBanner.Background = subtleBg;
+                DiagnosticBanner.BorderBrush = borderStrong;
+                DiagnosticTitleText.Foreground = sleepFg;
+                DiagnosticDismissButton.Visibility = Visibility.Visible;
+                DiagnosticActionButton.Visibility = Visibility.Collapsed;
+                break;
+
+            case DiagnosticKind.TpmKeystoreError:
+            case DiagnosticKind.StorageCorruptedOrFull:
+            default:
+                DiagnosticBanner.Background = dangerBg;
+                DiagnosticBanner.BorderBrush = dangerFg;
+                DiagnosticTitleText.Foreground = dangerFg;
+                DiagnosticDismissButton.Visibility = state.CanDismiss ? Visibility.Visible : Visibility.Collapsed;
+                DiagnosticActionButton.Visibility = Visibility.Visible;
+                DiagnosticActionButton.Content = "Otevřít Nastavení";
+                break;
+        }
+    }
+
+    private void OnLockoutTimerTick(object? sender, object e)
+    {
+        _lockoutRemainingSec--;
+        if (_lockoutRemainingSec <= 0)
+        {
+            _lockoutTimer.Stop();
+            _core.ClearDiagnostic();
+            return;
+        }
+
+        DiagnosticCountdownText.Text = $"Další pokus povolen za: {_lockoutRemainingSec} s";
+    }
+
+    private void OnDiagnosticActionClick(object sender, RoutedEventArgs e)
+    {
+        NavigateTo("settings");
+    }
+
+    private void OnDiagnosticDismissClick(object sender, RoutedEventArgs e)
+    {
+        _core.ClearDiagnostic();
     }
 
     public async void NavigateTo(string section)
     {
-        // Security invariant: leaving the TOTP tab immediately locks the isolated TOTP enclave.
+        // Bezpecnostni invariant: opusteni zalozky TOTP okamzite zamkne izolovanou TOTP enklavu.
         if (_activeSection == "totp" && section != "totp")
         {
             await _totp.LockAsync().ConfigureAwait(true);
@@ -66,7 +234,7 @@ public sealed partial class MainWindow : Window
 
             case "totp":
                 TopVisibilityBar.SetSectionTitle("TOTP");
-                ContentFrame.Navigate(typeof(TotpVaultPage), _totp);
+                ContentFrame.Navigate(typeof(TotpVaultPage), new TotpVaultNavigationArgs(_totp, _core));
                 break;
         }
     }
@@ -93,11 +261,9 @@ public sealed partial class MainWindow : Window
 
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
-        // Serialize lifecycle state transitions synchronously WITHOUT any await before the transition
-        // so rapid Deactivated -> Activated events can never invert OnBackground() / OnForeground().
+        // Serializace prechodu zivotniho cyklu synchronne BEZ await pred zmenou stavu.
         if (args.WindowActivationState == WindowActivationState.Deactivated)
         {
-            // Lock TOTP UI immediately on minimize/background/deactivation.
             if (ContentFrame.Content is TotpVaultPage totpPage)
             {
                 totpPage.ForceLockUi();
@@ -129,7 +295,7 @@ public sealed partial class MainWindow : Window
         }
         catch
         {
-            // Enclave disconnect also locks the vault server-side.
+            // Odpojeni enklavy rovnez zamkne trezor na strane serveru.
         }
     }
 

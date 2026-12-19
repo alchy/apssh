@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -364,7 +365,7 @@ internal static class Program
 
                 case "list_codes":
                 {
-                    // Security invariant: periodic list_codes polling MUST NOT reset _lastActivityUtc (90s idle auto-lock).
+                    // Bezpecnostni invariant: periodicke list_codes NESMI resetovat _lastActivityUtc (90s auto-lock).
                     ulong nowSec = (ulong)(req.NowSec ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds());
                     int rc = TotpNativeInterop.apchat_totp_list_codes(_vaultHandle, nowSec, out TotpNativeInterop.ApBuffer outBuf);
                     if (rc != TotpNativeInterop.ApOk)
@@ -378,6 +379,206 @@ internal static class Program
                         ? Array.Empty<TotpCodeItem>()
                         : JsonSerializer.Deserialize<List<TotpCodeItem>>(json, JsonOpts) ?? new List<TotpCodeItem>();
                     return new TotpIpcResponse(true, Codes: codes);
+                }
+
+                case "backoff_status":
+                {
+                    int rc = TotpNativeInterop.apchat_totp_backoff_status(_vaultHandle, out TotpNativeInterop.ApBuffer outBuf);
+                    if (rc != TotpNativeInterop.ApOk)
+                    {
+                        TotpNativeInterop.apchat_totp_buffer_free(ref outBuf);
+                        return new TotpIpcResponse(false, TotpNativeInterop.ReadLastError());
+                    }
+
+                    string json = TotpNativeInterop.ConsumeUtf8Buffer(ref outBuf);
+                    TotpBackoffStatus? status = string.IsNullOrWhiteSpace(json)
+                        ? new TotpBackoffStatus(0, 0)
+                        : JsonSerializer.Deserialize<TotpBackoffStatus>(json, JsonOpts) ?? new TotpBackoffStatus(0, 0);
+                    return new TotpIpcResponse(true, Backoff: status);
+                }
+
+                case "export_aptotp":
+                {
+                    if (string.IsNullOrWhiteSpace(req.Passphrase))
+                    {
+                        return new TotpIpcResponse(false, "Passphrase is required");
+                    }
+
+                    TotpNativeInterop.ApBuffer outBuf = default;
+                    int rc = TotpNativeInterop.WithSensitiveUtf8(req.Passphrase, passBytes =>
+                        TotpNativeInterop.apchat_totp_export_aptotp(_vaultHandle, passBytes, (nuint)passBytes.Length, out outBuf));
+                    if (rc != TotpNativeInterop.ApOk)
+                    {
+                        TotpNativeInterop.apchat_totp_buffer_free(ref outBuf);
+                        return new TotpIpcResponse(false, TotpNativeInterop.ReadLastError());
+                    }
+
+                    byte[] raw = TotpNativeInterop.ConsumeBinaryBuffer(ref outBuf);
+                    try
+                    {
+                        string b64 = Convert.ToBase64String(raw);
+                        if (b64.Length > TotpPipeConstants.MaxMessageBytes - 1024)
+                        {
+                            return new TotpIpcResponse(false, "Exportovany archiv .aptotp prekracuje 64 KiB IPC limit.");
+                        }
+
+                        _lastActivityUtc = DateTimeOffset.UtcNow;
+                        return new TotpIpcResponse(true, AptotpBase64: b64);
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(raw);
+                    }
+                }
+
+                case "import_aptotp":
+                {
+                    if (string.IsNullOrWhiteSpace(req.AptotpBase64) || string.IsNullOrWhiteSpace(req.Passphrase))
+                    {
+                        return new TotpIpcResponse(false, "aptotp_b64 and passphrase are required");
+                    }
+
+                    byte[] raw;
+                    try
+                    {
+                        raw = Convert.FromBase64String(req.AptotpBase64);
+                    }
+                    catch (FormatException)
+                    {
+                        return new TotpIpcResponse(false, "Neplatny base64 obsah .aptotp souboru");
+                    }
+
+                    try
+                    {
+                        TotpNativeInterop.ApBuffer outBuf = default;
+                        int rc = TotpNativeInterop.WithSensitiveUtf8(req.Passphrase, passBytes =>
+                            TotpNativeInterop.apchat_totp_import_aptotp(
+                                _vaultHandle, raw, (nuint)raw.Length, passBytes, (nuint)passBytes.Length, out outBuf));
+                        if (rc != TotpNativeInterop.ApOk)
+                        {
+                            TotpNativeInterop.apchat_totp_buffer_free(ref outBuf);
+                            return new TotpIpcResponse(false, TotpNativeInterop.ReadLastError());
+                        }
+
+                        _lastActivityUtc = DateTimeOffset.UtcNow;
+                        string json = TotpNativeInterop.ConsumeUtf8Buffer(ref outBuf);
+                        TotpImportResult? result = string.IsNullOrWhiteSpace(json)
+                            ? new TotpImportResult(0, 0)
+                            : JsonSerializer.Deserialize<TotpImportResult>(json, JsonOpts) ?? new TotpImportResult(0, 0);
+                        return new TotpIpcResponse(true, ImportResult: result);
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(raw);
+                    }
+                }
+
+                case "export_multi_qr":
+                {
+                    if (string.IsNullOrWhiteSpace(req.Pin))
+                    {
+                        return new TotpIpcResponse(false, "6mistny PIN je povinny");
+                    }
+
+                    TotpNativeInterop.ApBuffer outBuf = default;
+                    int rc = TotpNativeInterop.WithSensitiveUtf8(req.Pin, pinBytes =>
+                        TotpNativeInterop.apchat_totp_export_multi_qr(_vaultHandle, pinBytes, (nuint)pinBytes.Length, out outBuf));
+                    if (rc != TotpNativeInterop.ApOk)
+                    {
+                        TotpNativeInterop.apchat_totp_buffer_free(ref outBuf);
+                        return new TotpIpcResponse(false, TotpNativeInterop.ReadLastError());
+                    }
+
+                    _lastActivityUtc = DateTimeOffset.UtcNow;
+                    string json = TotpNativeInterop.ConsumeUtf8Buffer(ref outBuf);
+                    TotpMultiQrExportResult? result = string.IsNullOrWhiteSpace(json)
+                        ? null
+                        : JsonSerializer.Deserialize<TotpMultiQrExportResult>(json, JsonOpts);
+                    return new TotpIpcResponse(true, MultiQr: result);
+                }
+
+                case "import_multi_qr":
+                {
+                    if (req.Frames is null || req.Frames.Count == 0
+                        || string.IsNullOrWhiteSpace(req.QrKeyHex)
+                        || string.IsNullOrWhiteSpace(req.Pin))
+                    {
+                        return new TotpIpcResponse(false, "frames, qr_key_hex and pin are required");
+                    }
+
+                    IntPtr[] framePtrs = new IntPtr[req.Frames.Count];
+                    try
+                    {
+                        for (int i = 0; i < req.Frames.Count; i++)
+                        {
+                            framePtrs[i] = Marshal.StringToCoTaskMemUTF8(req.Frames[i]);
+                        }
+
+                        TotpNativeInterop.ApBuffer outBuf = default;
+                        int rc = TotpNativeInterop.WithSensitiveUtf8(req.Pin, pinBytes =>
+                            TotpNativeInterop.apchat_totp_import_multi_qr(
+                                _vaultHandle,
+                                framePtrs,
+                                (nuint)framePtrs.Length,
+                                req.QrKeyHex.Trim(),
+                                pinBytes,
+                                (nuint)pinBytes.Length,
+                                out outBuf));
+                        if (rc != TotpNativeInterop.ApOk)
+                        {
+                            TotpNativeInterop.apchat_totp_buffer_free(ref outBuf);
+                            return new TotpIpcResponse(false, TotpNativeInterop.ReadLastError());
+                        }
+
+                        _lastActivityUtc = DateTimeOffset.UtcNow;
+                        string json = TotpNativeInterop.ConsumeUtf8Buffer(ref outBuf);
+                        TotpImportResult? result = string.IsNullOrWhiteSpace(json)
+                            ? new TotpImportResult(0, 0)
+                            : JsonSerializer.Deserialize<TotpImportResult>(json, JsonOpts) ?? new TotpImportResult(0, 0);
+                        return new TotpIpcResponse(true, ImportResult: result);
+                    }
+                    finally
+                    {
+                        for (int i = 0; i < framePtrs.Length; i++)
+                        {
+                            if (framePtrs[i] != IntPtr.Zero)
+                            {
+                                Marshal.ZeroFreeCoTaskMemUTF8(framePtrs[i]);
+                            }
+                        }
+                    }
+                }
+
+                case "generate_passphrase":
+                {
+                    int rc = TotpNativeInterop.apchat_totp_generate_passphrase(out TotpNativeInterop.ApBuffer outBuf);
+                    if (rc != TotpNativeInterop.ApOk)
+                    {
+                        TotpNativeInterop.apchat_totp_buffer_free(ref outBuf);
+                        return new TotpIpcResponse(false, TotpNativeInterop.ReadLastError());
+                    }
+
+                    string passphrase = TotpNativeInterop.ConsumeUtf8Buffer(ref outBuf);
+                    return new TotpIpcResponse(true, Passphrase: passphrase);
+                }
+
+                case "export_entry_uri":
+                {
+                    if (string.IsNullOrWhiteSpace(req.EntryId))
+                    {
+                        return new TotpIpcResponse(false, "entry_id is required");
+                    }
+
+                    int rc = TotpNativeInterop.apchat_totp_export_entry_uri(_vaultHandle, req.EntryId, out TotpNativeInterop.ApBuffer outBuf);
+                    if (rc != TotpNativeInterop.ApOk)
+                    {
+                        TotpNativeInterop.apchat_totp_buffer_free(ref outBuf);
+                        return new TotpIpcResponse(false, TotpNativeInterop.ReadLastError());
+                    }
+
+                    _lastActivityUtc = DateTimeOffset.UtcNow;
+                    string uri = TotpNativeInterop.ConsumeUtf8Buffer(ref outBuf);
+                    return new TotpIpcResponse(true, Uri: uri);
                 }
 
                 default:

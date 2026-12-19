@@ -5,8 +5,8 @@ using System.Text;
 namespace APChat.TotpHelper;
 
 /// <summary>
-/// P/Invoke wrapper exclusively targeting apchat_totp.dll (include/apchat/totp/totp_c.h).
-/// This process NEVER loads apchat_v2.dll or any networking library.
+/// P/Invoke obalka vyhradne pro apchat_totp.dll (include/apchat/totp/totp_c.h).
+/// Tento proces NIKDY nenacita apchat_v2.dll ani zadnou sitovou knihovnu.
 /// </summary>
 internal static class TotpNativeInterop
 {
@@ -69,6 +69,75 @@ internal static class TotpNativeInterop
         ulong nowSec,
         out ApBuffer outJson);
 
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int apchat_totp_export_aptotp(
+        IntPtr vault,
+        byte[] passphrase,
+        nuint passphraseLen,
+        out ApBuffer outBuf);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int apchat_totp_import_aptotp(
+        IntPtr vault,
+        byte[] data,
+        nuint dataLen,
+        byte[] passphrase,
+        nuint passphraseLen,
+        out ApBuffer outJson);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int apchat_totp_export_multi_qr(
+        IntPtr vault,
+        byte[] pin6,
+        nuint pin6Len,
+        out ApBuffer outJson);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int apchat_totp_import_multi_qr(
+        IntPtr vault,
+        IntPtr[] frames,
+        nuint frameCount,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string qrKeyHex,
+        byte[] pin6,
+        nuint pin6Len,
+        out ApBuffer outJson);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int apchat_totp_multi_qr_create(out IntPtr outAssembler);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void apchat_totp_multi_qr_destroy(IntPtr assembler);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int apchat_totp_multi_qr_feed(
+        IntPtr assembler,
+        byte[] frame,
+        nuint frameLen,
+        out ApBuffer outProgressJson);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int apchat_totp_multi_qr_finalize_import(
+        IntPtr assembler,
+        IntPtr vault,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string qrKeyHex,
+        byte[] pin6,
+        nuint pin6Len,
+        out ApBuffer outJson);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int apchat_totp_generate_passphrase(out ApBuffer outPassphrase);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int apchat_totp_export_entry_uri(
+        IntPtr vault,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string entryIdHex,
+        out ApBuffer outUri);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int apchat_totp_backoff_status(
+        IntPtr vault,
+        out ApBuffer outJson);
+
     internal static string ConsumeUtf8Buffer(ref ApBuffer buffer)
     {
         try
@@ -96,6 +165,26 @@ internal static class TotpNativeInterop
         }
     }
 
+    internal static byte[] ConsumeBinaryBuffer(ref ApBuffer buffer)
+    {
+        try
+        {
+            if (buffer.Data == IntPtr.Zero || buffer.Size == 0)
+            {
+                return Array.Empty<byte>();
+            }
+
+            int length = checked((int)buffer.Size);
+            byte[] managed = new byte[length];
+            Marshal.Copy(buffer.Data, managed, 0, length);
+            return managed;
+        }
+        finally
+        {
+            apchat_totp_buffer_free(ref buffer);
+        }
+    }
+
     internal static string ReadLastError()
     {
         ApBuffer errBuf = default;
@@ -103,11 +192,11 @@ internal static class TotpNativeInterop
         {
             if (apchat_totp_last_error(out errBuf) != ApOk)
             {
-                return "Unknown TOTP native error";
+                return "Neznama nativni chyba TOTP";
             }
 
             string text = ConsumeUtf8Buffer(ref errBuf);
-            return string.IsNullOrWhiteSpace(text) ? "TOTP operation failed" : text;
+            return string.IsNullOrWhiteSpace(text) ? "Operace TOTP selhala" : text;
         }
         finally
         {

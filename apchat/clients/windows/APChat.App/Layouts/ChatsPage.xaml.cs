@@ -2,6 +2,9 @@ using APChat.App.CoreBridge;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
+using Windows.Storage;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
 
 namespace APChat.App.Layouts;
 
@@ -85,6 +88,14 @@ public sealed partial class ChatsPage : Page
             ActiveChatMeta.Text = _activeChat.IsGroup
                 ? $"Skupina · {_activeChat.MemberCount} členů (max 32)"
                 : (_activeChat.IsMuted ? "Notifikace ztlumeny" : "E2EE · ověřená relace");
+
+            // Vzdy vycistit a nacist zpravy vybrane konverzace ze ziveho jadra (nebo lokalni cache).
+            _core?.LoadConversationHistory(_activeChat.ConversationId);
+            _core?.MarkConversationRead(_activeChat.ConversationId);
+        }
+        else
+        {
+            _core?.ActiveMessages.Clear();
         }
     }
 
@@ -97,6 +108,44 @@ public sealed partial class ChatsPage : Page
 
         _core.SendText(_activeChat.ConversationId, MessageInputBox.Text);
         MessageInputBox.Text = string.Empty;
+    }
+
+    private async void OnAttachFileClick(object sender, RoutedEventArgs e)
+    {
+        if (_core is null || _activeChat is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add("*");
+            if (App.MainWindowHandle != IntPtr.Zero)
+            {
+                InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
+            }
+
+            StorageFile? file = await picker.PickSingleFileAsync();
+            if (file is null || string.IsNullOrWhiteSpace(file.Path))
+            {
+                return;
+            }
+
+            string mime = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType;
+            string? caption = string.IsNullOrWhiteSpace(MessageInputBox.Text) ? null : MessageInputBox.Text.Trim();
+            if (_core.ImportBlobFromFile(file.Path, _activeChat.ConversationId, mime, caption, out _))
+            {
+                MessageInputBox.Text = string.Empty;
+            }
+        }
+        catch (Exception ex)
+        {
+            _core.ReportDiagnostic(new DiagnosticBannerState(
+                DiagnosticKind.StorageCorruptedOrFull,
+                "Nepodařilo se připojit přílohu",
+                ex.Message));
+        }
     }
 
     private void OnToggleMuteClick(object sender, RoutedEventArgs e)
@@ -113,6 +162,7 @@ public sealed partial class ChatsPage : Page
             _core.Chats[idx] = updated;
         }
         _activeChat = updated;
+        _core.SetConversationMuted(updated.ConversationId, updated.IsMuted);
         ActiveChatMeta.Text = updated.IsMuted ? "Notifikace ztlumeny" : "E2EE · ověřená relace";
     }
 

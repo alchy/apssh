@@ -47,6 +47,11 @@ public sealed partial class MainWindow : Window
         catch (DllNotFoundException)
         {
             NativeStatusText.Text = "Režim náhledu (apssh_c.dll nebyla nalezena vedle binárky) · realm: apssh";
+            ShowDiagnostic(
+                "Offline / nativní knihovna apssh_c.dll nenalezena",
+                "Aplikace běží v režimu lokálního náhledu. Pro živé SSH/Relay připojení přiložte apssh_c.dll.",
+                isMitm: false,
+                canDismiss: true);
         }
 
         _devices.Add(new ApsshDeviceItem(
@@ -102,6 +107,20 @@ public sealed partial class MainWindow : Window
     private void OnNavDevicesClick(object sender, RoutedEventArgs e) => ShowSection("devices");
     private void OnNavRoutesClick(object sender, RoutedEventArgs e) => ShowSection("routes");
     private void OnNavSettingsClick(object sender, RoutedEventArgs e) => ShowSection("settings");
+
+    public void ShowDiagnostic(string title, string detail, bool isMitm, bool canDismiss)
+    {
+        DiagnosticTitleText.Text = title;
+        DiagnosticDetailText.Text = detail;
+        // Bezpecnostni invariant: cerveny MITM banner NESMI mit tlacitko Ignorovat / Zavrit.
+        DiagnosticDismissButton.Visibility = (!isMitm && canDismiss) ? Visibility.Visible : Visibility.Collapsed;
+        DiagnosticBanner.Visibility = Visibility.Visible;
+    }
+
+    private void OnDiagnosticDismissClick(object sender, RoutedEventArgs e)
+    {
+        DiagnosticBanner.Visibility = Visibility.Collapsed;
+    }
 
     private void ShowSection(string section)
     {

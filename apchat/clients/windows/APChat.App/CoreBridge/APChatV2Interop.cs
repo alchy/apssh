@@ -1,8 +1,16 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace APChat.App.CoreBridge;
+
+public sealed record APChatStructuredError(
+    [property: JsonPropertyName("code")] string Code,
+    [property: JsonPropertyName("category")] string Category,
+    [property: JsonPropertyName("relay_error")] string RelayError,
+    [property: JsonPropertyName("retry_after_sec")] int RetryAfterSec);
 
 /// <summary>
 /// P/Invoke bindings exclusively for apchat_v2.dll (include/apchat/v2/apchat_c_v2.h).
@@ -35,6 +43,9 @@ public static class APChatV2Interop
     public static extern int apchat_v2_last_error(out ApBuffer outText);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int apchat_v2_last_error_json(out ApBuffer outJson);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int apchat_v2_open(byte[] configJson, nuint configSize, out IntPtr outService);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
@@ -45,6 +56,9 @@ public static class APChatV2Interop
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int apchat_v2_close(IntPtr service);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int apchat_v2_wipe_device(IntPtr service);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int apchat_v2_set_wake_callback(IntPtr service, WakeCallback? cb, IntPtr ctx);
@@ -87,6 +101,16 @@ public static class APChatV2Interop
     public static extern int apchat_v2_blob_import_fd(
         IntPtr service,
         int fd,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string convIdHex,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string mimeHint,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string filename,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? caption,
+        out ApBuffer outJson);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int apchat_v2_blob_import_handle(
+        IntPtr service,
+        IntPtr win32Handle,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string convIdHex,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string mimeHint,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string filename,
@@ -154,6 +178,35 @@ public static class APChatV2Interop
 
             string msg = ConsumeUtf8Buffer(ref errBuf);
             return string.IsNullOrWhiteSpace(msg) ? "Native apchat_v2 operation failed" : msg;
+        }
+        finally
+        {
+            apchat_v2_buffer_free(ref errBuf);
+        }
+    }
+
+    public static APChatStructuredError? ReadLastErrorJson()
+    {
+        ApBuffer errBuf = default;
+        try
+        {
+            int rc = apchat_v2_last_error_json(out errBuf);
+            if (rc != ApOk)
+            {
+                return null;
+            }
+
+            string json = ConsumeUtf8Buffer(ref errBuf);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<APChatStructuredError>(json);
+        }
+        catch
+        {
+            return null;
         }
         finally
         {

@@ -52,8 +52,43 @@
                     </Grid>
                 </Border>
 
-                <!-- Right Content Pane -->
-                <ScrollViewer Grid.Column="1" Padding="24">
+                <!-- Pravy obsahovy panel -->
+                <Grid Grid.Column="1">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Diagnosticky banner (MITM bez tlacitka Ignorovat, failover, offline, TPM 2.0, DB/disk) -->
+                    <Border
+                        x:Name="DiagnosticBanner"
+                        Grid.Row="0"
+                        Visibility="Collapsed"
+                        Padding="14,10"
+                        BorderThickness="0,0,0,1"
+                        Background="{ThemeResource APActiveStatusDangerBgBrush}"
+                        BorderBrush="{ThemeResource APActiveStatusDangerBrush}">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock x:Name="DiagnosticTitleText" FontWeight="Bold" FontSize="13" Foreground="{ThemeResource APActiveStatusDangerBrush}" />
+                                <TextBlock x:Name="DiagnosticDetailText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource APActiveTextPrimaryBrush}" />
+                            </StackPanel>
+                            <Button
+                                x:Name="DiagnosticDismissButton"
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                MinHeight="36"
+                                CornerRadius="8"
+                                Content="Zavřít"
+                                Click="OnDiagnosticDismissClick" />
+                        </Grid>
+                    </Border>
+
+                    <ScrollViewer Grid.Row="1" Padding="24">
                     <StackPanel Spacing="18" MaxWidth="760">
                         <!-- Devices View (device_list with Odvolat strictly on the LEFT) -->
                         <StackPanel x:Name="DevicesSection" Spacing="12">
@@ -152,6 +187,7 @@
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
+                </Grid>
             </Grid>
         </ds:APWallpaperLayer.InnerContent>
     </ds:APWallpaperLayer>
