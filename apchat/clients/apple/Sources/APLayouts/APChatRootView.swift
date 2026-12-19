@@ -94,8 +94,18 @@ public struct APChatRootView: View {
         }
         .environment(\.apTheme, theme)
         .preferredColorScheme(viewModel.colorScheme)
-        .onChange(of: scenePhase) { _, newPhase in
-            if newPhase != .active {
+        .onChange(of: scenePhase) { oldPhase, newPhase in
+            switch newPhase {
+            case .active:
+                if oldPhase != .active {
+                    viewModel.onForeground()
+                }
+            case .inactive:
+                totpViewModel.lockImmediately()
+            case .background:
+                totpViewModel.lockImmediately()
+                viewModel.onBackground()
+            @unknown default:
                 totpViewModel.lockImmediately()
             }
         }

@@ -210,11 +210,68 @@ Json contactJson(const ContactRecord& c, const std::vector<ContactAttrValue>& at
         {"display_name", c.display_name},
         {"visibility", contactVisibilityName(c.visibility)},
         {"notify_online", c.notify_online},
+        {"blocked", c.blocked},
         {"last_seen_ms", c.last_seen_ms},
         {"created_at_ms", c.created_at_ms},
         {"updated_at_ms", c.updated_at_ms},
         {"custom_attrs", std::move(a)},
     };
+}
+
+Json customAttrDefJson(const ContactAttrDef& d) {
+    return Json{
+        {"attr_key", d.attr_key},
+        {"label", d.label},
+        {"value_type", d.value_type},
+        {"sort_order", d.sort_order},
+    };
+}
+
+Json scratchpadRevisionJson(const ScratchpadRevisionRecord& r) {
+    return Json{
+        {"rev_id", r.rev_id},
+        {"conversation_id", hexOf(r.conv_id)},
+        {"pad_id", hexOf(r.pad_id)},
+        {"counter", r.version.counter},
+        {"parent_counter", r.version.parent_counter},
+        {"origin_device_id", hexOf(r.version.origin_device_id)},
+        {"title", r.title},
+        {"text", r.text},
+        {"updated_at_ms", r.updated_at_ms},
+        {"is_conflict_backup", r.is_conflict_backup},
+    };
+}
+
+Json reminderJson(const ReminderRecord& r) {
+    return Json{
+        {"reminder_id", hexOf(r.reminder_id)},
+        {"proposer_user_fp", hexOf(r.proposer_user_fp)},
+        {"fire_at_ms", r.fire_at_ms},
+        {"text", r.text},
+        {"state", reminderStateName(r.state)},
+        {"created_at_ms", r.created_at_ms},
+        {"updated_at_ms", r.updated_at_ms},
+        {"repeat_weekdays_mask", r.repeat_weekdays_mask},
+        {"base_time_of_day_ms", r.base_time_of_day_ms},
+    };
+}
+
+Json callStateJson(const CallStateSnapshot& s) {
+    Json out{
+        {"state", callStateName(s.state)},
+        {"conversation_id", hexOf(s.conv_id)},
+        {"audio_profile", audioProfileName(s.audio_profile)},
+        {"video_enabled", s.video_enabled},
+        {"relay_fallback_allowed", s.relay_fallback_allowed},
+        {"has_media_keys", s.has_media_keys},
+        {"video_resolution", videoResolutionName(s.decision.video_resolution)},
+    };
+    if (s.call_id.has_value()) {
+        out["call_id"] = hexOf(*s.call_id);
+    } else {
+        out["call_id"] = nullptr;
+    }
+    return out;
 }
 
 Json scratchpadJson(const ScratchpadRecord& p) {
@@ -425,6 +482,9 @@ int apchat_v2_open(const char* config_json, size_t config_size, apchat_v2_servic
         if (j.contains("big_blob_burst_bytes") && j["big_blob_burst_bytes"].is_number_unsigned()) {
             cfg.big_blob_burst_bytes = j["big_blob_burst_bytes"].get<uint64_t>();
         }
+        if (j.contains("max_queued_events") && j["max_queued_events"].is_number_unsigned()) {
+            cfg.max_queued_events = j["max_queued_events"].get<size_t>();
+        }
 
         auto svc = ChatServiceV2::open(std::move(cfg));
         if (!svc.ok()) return svc.error();
@@ -603,6 +663,16 @@ int apchat_v2_snapshot(apchat_v2_service* svc, const char* kind,
             return giveJson(out_json, arr);
         }
 
+        if (k == "custom_attr_defs") {
+            auto defs = svc->service->listCustomAttrDefs();
+            if (!defs.ok()) return defs.error();
+            Json arr = Json::array();
+            for (const auto& d : defs.value()) {
+                arr.push_back(customAttrDefJson(d));
+            }
+            return giveJson(out_json, arr);
+        }
+
         if (k == "scratchpads") {
             if (!p.contains("conversation_id") || !p["conversation_id"].is_string()) {
                 return invalidArg("scratchpads: missing conversation_id");
@@ -616,6 +686,72 @@ int apchat_v2_snapshot(apchat_v2_service* svc, const char* kind,
                 arr.push_back(scratchpadJson(pad));
             }
             return giveJson(out_json, arr);
+        }
+
+        if (k == "scratchpad_revisions") {
+            if (!p.contains("conversation_id") || !p["conversation_id"].is_string() ||
+                !p.contains("pad_id") || !p["pad_id"].is_string()) {
+                return invalidArg("scratchpad_revisions: missing conversation_id or pad_id");
+            }
+            auto conv_id = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+            if (!conv_id.ok()) return conv_id.error();
+            auto pad_id = parseHexFixed<16>(p["pad_id"].get<std::string>(), "pad_id");
+            if (!pad_id.ok()) return pad_id.error();
+            auto revs = svc->service->listScratchpadRevisions(conv_id.value(), pad_id.value());
+            if (!revs.ok()) return revs.error();
+            Json arr = Json::array();
+            for (const auto& rev : revs.value()) {
+                arr.push_back(scratchpadRevisionJson(rev));
+            }
+            return giveJson(out_json, arr);
+        }
+
+        if (k == "blob_progress") {
+            if (!p.contains("blob_id") || !p["blob_id"].is_string()) {
+                return invalidArg("blob_progress: missing blob_id");
+            }
+            auto bid = parseHexFixed<32>(p["blob_id"].get<std::string>(), "blob_id");
+            if (!bid.ok()) return bid.error();
+            const auto prog = svc->service->blobProgress(bid.value());
+            if (!prog.has_value()) {
+                return giveJson(out_json, Json{{"found", false}, {"blob_id", hexOf(bid.value())}});
+            }
+            return giveJson(out_json, Json{
+                {"found", true},
+                {"blob_id", hexOf(prog->blob_id)},
+                {"bytes_done", prog->bytes_done},
+                {"total_bytes", prog->total_bytes},
+                {"ewma_bytes_per_sec", prog->ewma_bytes_per_sec},
+                {"eta_ms", prog->eta_ms},
+                {"is_big", prog->is_big},
+            });
+        }
+
+        if (k == "reminders") {
+            std::optional<ConversationId> conv_opt;
+            if (p.contains("conversation_id") && !p["conversation_id"].is_null()) {
+                if (!p["conversation_id"].is_string()) {
+                    return invalidArg("reminders: conversation_id must be string");
+                }
+                auto cid = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+                if (!cid.ok()) return cid.error();
+                conv_opt = cid.value();
+            }
+            const auto list = svc->service->listReminders(conv_opt);
+            const auto next = svc->service->nextActiveReminder(conv_opt);
+            Json arr = Json::array();
+            for (const auto& r : list) {
+                arr.push_back(reminderJson(r));
+            }
+            Json out{
+                {"reminders", std::move(arr)},
+                {"next_active_reminder", next.has_value() ? reminderJson(*next) : Json(nullptr)},
+            };
+            return giveJson(out_json, out);
+        }
+
+        if (k == "call_state") {
+            return giveJson(out_json, callStateJson(svc->service->callState()));
         }
 
         if (k == "groups") {
@@ -634,12 +770,16 @@ int apchat_v2_snapshot(apchat_v2_service* svc, const char* kind,
                 {"device_id", hexOf(svc->service->deviceId())},
                 {"user_fp", hexOf(svc->service->selfUserFp())},
                 {"store_open", svc->service->isStoreOpen()},
+                {"dropped_events", svc->service->droppedEvents()},
                 {"presence", Json{
                     {"state", presenceStateV2Name(pres.state)},
                     {"note", pres.note},
                     {"changed_at", pres.changed_at},
                 }},
             };
+            if (auto self_conv = selfConversationIdV2(svc->service->selfUserFp()); self_conv.ok()) {
+                out["self_conversation_id"] = hexOf(self_conv.value());
+            }
             return giveJson(out_json, out);
         }
 
@@ -654,10 +794,12 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
         if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
         if (action == nullptr) return invalidArg("action is NULL");
 
-        auto params_res = parseJsonObjectParam(params_json, params_size, false, "params_json");
+        const std::string_view act(action);
+        const bool allow_empty_params =
+            (act == "reminder_tick" || act == "invite_create" || act == "call_hangup");
+        auto params_res = parseJsonObjectParam(params_json, params_size, allow_empty_params, "params_json");
         if (!params_res.ok()) return params_res.error();
         const Json& p = params_res.value();
-        const std::string_view act(action);
 
         if (act == "send_text") {
             if (!p.contains("conversation_id") || !p["conversation_id"].is_string() ||
@@ -703,6 +845,7 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             rec.user_fp       = fp.value();
             rec.display_name  = p.value("display_name", std::string{});
             rec.notify_online = p.value("notify_online", false);
+            rec.blocked       = p.value("blocked", false);
             if (p.contains("visibility") && p["visibility"].is_string()) {
                 auto vis = parseContactVisibility(p["visibility"].get<std::string>());
                 if (!vis.has_value()) return invalidArg("upsert_contact: invalid visibility");
@@ -719,6 +862,25 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             auto fp = parseHexFixed<32>(p["user_fp"].get<std::string>(), "user_fp");
             if (!fp.ok()) return fp.error();
             return svc->service->setContactVisibility(fp.value(), p["visible"].get<bool>());
+        }
+
+        if (act == "block_contact") {
+            if (!p.contains("user_fp") || !p["user_fp"].is_string() ||
+                !p.contains("blocked") || !p["blocked"].is_boolean()) {
+                return invalidArg("block_contact: missing user_fp or blocked");
+            }
+            auto fp = parseHexFixed<32>(p["user_fp"].get<std::string>(), "user_fp");
+            if (!fp.ok()) return fp.error();
+            return svc->service->blockContact(fp.value(), p["blocked"].get<bool>());
+        }
+
+        if (act == "delete_contact") {
+            if (!p.contains("user_fp") || !p["user_fp"].is_string()) {
+                return invalidArg("delete_contact: missing user_fp");
+            }
+            auto fp = parseHexFixed<32>(p["user_fp"].get<std::string>(), "user_fp");
+            if (!fp.ok()) return fp.error();
+            return svc->service->deleteContact(fp.value());
         }
 
         if (act == "define_custom_attr") {
@@ -803,6 +965,272 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             return okStatus();
         }
 
+        if (act == "reminder_offer") {
+            if (!p.contains("conversation_id") || !p["conversation_id"].is_string() ||
+                !p.contains("fire_at_ms") || !p["fire_at_ms"].is_number_unsigned() ||
+                !p.contains("text") || !p["text"].is_string()) {
+                return invalidArg("reminder_offer: missing conversation_id, fire_at_ms or text");
+            }
+            auto conv_id = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+            if (!conv_id.ok()) return conv_id.error();
+            const uint64_t fire_at_ms = p["fire_at_ms"].get<uint64_t>();
+            const uint64_t mask_u64   = p.value("repeat_weekdays_mask", uint64_t{0});
+            if (mask_u64 > kWeekdayMaskMax) {
+                return invalidArg("reminder_offer: repeat_weekdays_mask out of range");
+            }
+            std::optional<ReminderId> rid;
+            if (p.contains("reminder_id") && !p["reminder_id"].is_null()) {
+                if (!p["reminder_id"].is_string()) return invalidArg("reminder_offer: reminder_id must be string");
+                auto parsed_rid = parseHexFixed<16>(p["reminder_id"].get<std::string>(), "reminder_id");
+                if (!parsed_rid.ok()) return parsed_rid.error();
+                rid = parsed_rid.value();
+            }
+            const uint64_t now_ms = p.value("now_ms", uint64_t{0});
+            auto rec = svc->service->offerReminder(conv_id.value(), fire_at_ms, p["text"].get<std::string>(),
+                                                   static_cast<uint8_t>(mask_u64), rid, now_ms);
+            if (!rec.ok()) return rec.error();
+            if (out_json != nullptr) {
+                return giveJson(out_json, reminderJson(rec.value()));
+            }
+            return okStatus();
+        }
+
+        if (act == "reminder_accept" || act == "reminder_decline" ||
+            act == "reminder_ack" || act == "reminder_cancel") {
+            if (!p.contains("conversation_id") || !p["conversation_id"].is_string() ||
+                !p.contains("reminder_id") || !p["reminder_id"].is_string()) {
+                return invalidArg(std::string(act) + ": missing conversation_id or reminder_id");
+            }
+            auto conv_id = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+            if (!conv_id.ok()) return conv_id.error();
+            auto rid = parseHexFixed<16>(p["reminder_id"].get<std::string>(), "reminder_id");
+            if (!rid.ok()) return rid.error();
+            const uint64_t now_ms = p.value("now_ms", uint64_t{0});
+
+            ReminderOp op = ReminderOp::Accept;
+            if (act == "reminder_decline") op = ReminderOp::Decline;
+            else if (act == "reminder_ack") op = ReminderOp::Ack;
+            else if (act == "reminder_cancel") op = ReminderOp::Cancel;
+
+            auto rec = svc->service->applyReminderOp(conv_id.value(), rid.value(), op, now_ms);
+            if (!rec.ok()) return rec.error();
+            if (out_json != nullptr) {
+                return giveJson(out_json, reminderJson(rec.value()));
+            }
+            return okStatus();
+        }
+
+        if (act == "reminder_snooze") {
+            if (!p.contains("reminder_id") || !p["reminder_id"].is_string()) {
+                return invalidArg("reminder_snooze: missing reminder_id");
+            }
+            auto rid = parseHexFixed<16>(p["reminder_id"].get<std::string>(), "reminder_id");
+            if (!rid.ok()) return rid.error();
+            std::optional<ConversationId> conv_opt;
+            if (p.contains("conversation_id") && !p["conversation_id"].is_null()) {
+                if (!p["conversation_id"].is_string()) return invalidArg("reminder_snooze: conversation_id must be string");
+                auto cid = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+                if (!cid.ok()) return cid.error();
+                conv_opt = cid.value();
+            }
+            const uint64_t now_ms    = p.value("now_ms", uint64_t{0});
+            const uint64_t snooze_ms = p.value("snooze_ms", kDefaultReminderSnoozeMs);
+            if (const Status st = svc->service->snoozeReminder(rid.value(), now_ms, snooze_ms, conv_opt); !st.ok()) {
+                return st;
+            }
+            if (out_json != nullptr) {
+                const auto next = svc->service->nextActiveReminder(conv_opt);
+                return giveJson(out_json, Json{
+                    {"snoozed", true},
+                    {"reminder_id", hexOf(rid.value())},
+                    {"next_active_reminder", next.has_value() ? reminderJson(*next) : Json(nullptr)},
+                });
+            }
+            return okStatus();
+        }
+
+        if (act == "reminder_tick") {
+            const uint64_t now_ms = p.value("now_ms", uint64_t{0});
+            const size_t ringing  = svc->service->tickReminders(now_ms);
+            if (out_json != nullptr) {
+                const auto next = svc->service->nextActiveReminder();
+                return giveJson(out_json, Json{
+                    {"ringing_count", ringing},
+                    {"next_active_reminder", next.has_value() ? reminderJson(*next) : Json(nullptr)},
+                });
+            }
+            return okStatus();
+        }
+
+        if (act == "invite_create") {
+            const std::string name = p.value("name", std::string{});
+            std::vector<uint8_t> sdl;
+            if (p.contains("signed_device_list_hex") && !p["signed_device_list_hex"].is_null()) {
+                if (!p["signed_device_list_hex"].is_string()) {
+                    return invalidArg("invite_create: signed_device_list_hex must be string");
+                }
+                auto decoded = ithaca::ap::codec::fromHex(p["signed_device_list_hex"].get<std::string>());
+                if (!decoded.ok()) return invalidArg("invite_create: invalid signed_device_list_hex");
+                sdl = decoded.take();
+            }
+            auto created = svc->service->createInvite(name, sdl);
+            if (!created.ok()) return created.error();
+            if (out_json != nullptr) {
+                Json out{
+                    {"code", created.value().code},
+                    {"handle_hex", hexOf(created.value().handle)},
+                    {"box_a_hex", hexOf(created.value().box_a)},
+                };
+                return giveJson(out_json, out);
+            }
+            return okStatus();
+        }
+
+        if (act == "invite_verify") {
+            if (!p.contains("code") || !p["code"].is_string()) {
+                return invalidArg("invite_verify: missing code");
+            }
+            std::vector<uint8_t> box_a;
+            if (p.contains("box_a_hex") && !p["box_a_hex"].is_null()) {
+                if (!p["box_a_hex"].is_string()) return invalidArg("invite_verify: box_a_hex must be string");
+                auto decoded = ithaca::ap::codec::fromHex(p["box_a_hex"].get<std::string>());
+                if (!decoded.ok()) return invalidArg("invite_verify: invalid box_a_hex");
+                box_a = decoded.take();
+            }
+            std::optional<UserFp> peer_fp;
+            if (p.contains("peer_user_fp") && !p["peer_user_fp"].is_null()) {
+                if (!p["peer_user_fp"].is_string()) return invalidArg("invite_verify: peer_user_fp must be string");
+                auto parsed_fp = parseHexFixed<32>(p["peer_user_fp"].get<std::string>(), "peer_user_fp");
+                if (!parsed_fp.ok()) return parsed_fp.error();
+                peer_fp = parsed_fp.value();
+            }
+            auto verified = svc->service->parseInvite(p["code"].get<std::string>(), box_a, peer_fp);
+            if (!verified.ok()) return verified.error();
+            if (out_json != nullptr) {
+                const auto& v = verified.value();
+                Json out{
+                    {"valid", true},
+                    {"handle_hex", hexOf(v.handle)},
+                };
+                if (v.peer_user_fp.has_value()) {
+                    out["peer_user_fp"] = hexOf(*v.peer_user_fp);
+                }
+                if (v.safety_code.has_value()) {
+                    out["safety_code_hex"]       = hexOf(*v.safety_code);
+                    out["safety_code_formatted"] = v.safety_code_formatted;
+                }
+                if (v.bundle.has_value()) {
+                    out["name"]                   = v.bundle->name;
+                    out["user_public_key_hex"]    = hexOf(v.bundle->user_public_key);
+                    out["signed_device_list_hex"] = hexOf(v.bundle->signed_device_list);
+                }
+                return giveJson(out_json, out);
+            }
+            return okStatus();
+        }
+
+        if (act == "call_start") {
+            if (!p.contains("conversation_id") || !p["conversation_id"].is_string()) {
+                return invalidArg("call_start: missing conversation_id");
+            }
+            auto conv_id = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+            if (!conv_id.ok()) return conv_id.error();
+
+            AudioProfile profile = AudioProfile::VoiceOpus;
+            if (p.contains("audio_profile") && p["audio_profile"].is_string()) {
+                auto parsed_prof = parseAudioProfile(p["audio_profile"].get<std::string>());
+                if (!parsed_prof.has_value()) return invalidArg("call_start: invalid audio_profile");
+                profile = *parsed_prof;
+            }
+            const bool    video_enabled          = p.value("video_enabled", false);
+            const bool    relay_fallback_allowed = p.value("relay_fallback_allowed", true);
+            const uint8_t music_channels         = static_cast<uint8_t>(p.value("music_channels", 1));
+            std::optional<CallId> cid;
+            if (p.contains("call_id") && !p["call_id"].is_null()) {
+                if (!p["call_id"].is_string()) return invalidArg("call_start: call_id must be string");
+                auto parsed_cid = parseHexFixed<16>(p["call_id"].get<std::string>(), "call_id");
+                if (!parsed_cid.ok()) return parsed_cid.error();
+                cid = parsed_cid.value();
+            }
+            auto sig = svc->service->startCall(conv_id.value(), profile, video_enabled,
+                                               relay_fallback_allowed, music_channels, cid);
+            if (!sig.ok()) return sig.error();
+            if (out_json != nullptr) {
+                return giveJson(out_json, callStateJson(svc->service->callState()));
+            }
+            return okStatus();
+        }
+
+        if (act == "call_accept") {
+            if (!p.contains("call_id") || !p["call_id"].is_string()) {
+                return invalidArg("call_accept: missing call_id");
+            }
+            auto cid = parseHexFixed<16>(p["call_id"].get<std::string>(), "call_id");
+            if (!cid.ok()) return cid.error();
+            AudioProfile profile = AudioProfile::VoiceOpus;
+            if (p.contains("audio_profile") && p["audio_profile"].is_string()) {
+                auto parsed_prof = parseAudioProfile(p["audio_profile"].get<std::string>());
+                if (!parsed_prof.has_value()) return invalidArg("call_accept: invalid audio_profile");
+                profile = *parsed_prof;
+            }
+            const bool    video_enabled  = p.value("video_enabled", false);
+            const uint8_t music_channels = static_cast<uint8_t>(p.value("music_channels", 1));
+            auto sig = svc->service->acceptCall(cid.value(), profile, video_enabled, music_channels);
+            if (!sig.ok()) return sig.error();
+            if (out_json != nullptr) {
+                return giveJson(out_json, callStateJson(svc->service->callState()));
+            }
+            return okStatus();
+        }
+
+        if (act == "call_mode") {
+            CallId cid{};
+            if (p.contains("call_id") && !p["call_id"].is_null()) {
+                if (!p["call_id"].is_string()) return invalidArg("call_mode: call_id must be string");
+                auto parsed_cid = parseHexFixed<16>(p["call_id"].get<std::string>(), "call_id");
+                if (!parsed_cid.ok()) return parsed_cid.error();
+                cid = parsed_cid.value();
+            } else {
+                const auto st = svc->service->callState();
+                if (!st.call_id.has_value()) return invalidArg("call_mode: no active call");
+                cid = *st.call_id;
+            }
+            if (!p.contains("audio_profile") || !p["audio_profile"].is_string()) {
+                return invalidArg("call_mode: missing audio_profile");
+            }
+            auto parsed_prof = parseAudioProfile(p["audio_profile"].get<std::string>());
+            if (!parsed_prof.has_value()) return invalidArg("call_mode: invalid audio_profile");
+            const bool    video_enabled  = p.value("video_enabled", false);
+            const uint8_t music_channels = static_cast<uint8_t>(p.value("music_channels", 1));
+            auto sig = svc->service->changeCallMode(cid, *parsed_prof, video_enabled, music_channels);
+            if (!sig.ok()) return sig.error();
+            if (out_json != nullptr) {
+                return giveJson(out_json, callStateJson(svc->service->callState()));
+            }
+            return okStatus();
+        }
+
+        if (act == "call_hangup") {
+            CallId cid{};
+            if (p.contains("call_id") && !p["call_id"].is_null()) {
+                if (!p["call_id"].is_string()) return invalidArg("call_hangup: call_id must be string");
+                auto parsed_cid = parseHexFixed<16>(p["call_id"].get<std::string>(), "call_id");
+                if (!parsed_cid.ok()) return parsed_cid.error();
+                cid = parsed_cid.value();
+            } else {
+                const auto st = svc->service->callState();
+                if (!st.call_id.has_value()) return invalidArg("call_hangup: no active call");
+                cid = *st.call_id;
+            }
+            const std::string reason = p.value("reason", std::string{});
+            auto sig = svc->service->hangupCall(cid, reason);
+            if (!sig.ok()) return sig.error();
+            if (out_json != nullptr) {
+                return giveJson(out_json, callStateJson(svc->service->callState()));
+            }
+            return okStatus();
+        }
+
         return invalidArg("unknown intent action");
     });
 }
@@ -837,6 +1265,36 @@ int apchat_v2_blob_import_fd(apchat_v2_service* svc, int fd, const char* conv_id
     });
 }
 
+int apchat_v2_blob_import_handle(apchat_v2_service* svc, void* win32_handle, const char* conv_id_hex,
+                                 const char* mime_hint, const char* filename, const char* caption,
+                                 ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (conv_id_hex == nullptr) return invalidArg("conv_id_hex is NULL");
+
+        auto conv_id = parseHexFixed<16>(conv_id_hex, "conv_id_hex");
+        if (!conv_id.ok()) return conv_id.error();
+
+        const std::string_view mime_sv = mime_hint != nullptr ? std::string_view(mime_hint) : std::string_view{};
+        const std::string_view file_sv = filename != nullptr ? std::string_view(filename) : std::string_view{};
+        const std::string_view cap_sv  = caption != nullptr ? std::string_view(caption) : std::string_view{};
+
+        auto res = svc->service->importAndSendAttachmentHandle(conv_id.value(), win32_handle,
+                                                               mime_sv, file_sv, cap_sv);
+        if (!res.ok()) return res.error();
+
+        if (out_json != nullptr) {
+            Json out{
+                {"message", storedMessageJson(res.value().message)},
+                {"blob", blobMetaJson(res.value().blob)},
+            };
+            return giveJson(out_json, out);
+        }
+        return okStatus();
+    });
+}
+
 int apchat_v2_blob_reader_open(apchat_v2_service* svc, const char* blob_id_hex,
                                apchat_v2_blob_reader** out) {
     return guardedCall([&]() -> Status {
@@ -844,9 +1302,18 @@ int apchat_v2_blob_reader_open(apchat_v2_service* svc, const char* blob_id_hex,
         *out = nullptr;
         if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
         if (blob_id_hex == nullptr) return invalidArg("blob_id_hex is NULL");
+        if (svc->service->isClosed()) {
+            return makeError(ErrorCode::Io, "apchat_v2_blob_reader_open: service is closed");
+        }
 
         auto bid = parseHexFixed<32>(blob_id_hex, "blob_id_hex");
         if (!bid.ok()) return bid.error();
+
+        auto exists = svc->service->hasBlob(bid.value());
+        if (!exists.ok()) return exists.error();
+        if (!exists.value()) {
+            return makeError(ErrorCode::NotFound, "apchat_v2_blob_reader_open: blob not found");
+        }
 
         auto reader = std::make_unique<apchat_v2_blob_reader>();
         reader->service = svc->service;

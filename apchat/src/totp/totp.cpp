@@ -857,6 +857,24 @@ Result<std::vector<TotpEntryInfo>> TotpVault::listEntries() const {
     return out;
 }
 
+Result<std::vector<TotpEntry>> TotpVault::exportEntries() const {
+    if (!unlocked_) return makeError(ErrorCode::VerificationFailed, "TotpVault: vault is locked");
+    std::vector<TotpEntry> out;
+    out.reserve(entries_.size());
+    for (const auto& e : entries_) {
+        TotpEntry copy;
+        copy.id        = e.id;
+        copy.issuer    = e.issuer;
+        copy.account   = e.account;
+        copy.algorithm = e.algorithm;
+        copy.digits    = e.digits;
+        copy.period    = e.period;
+        copy.secret    = e.secret.clone();
+        out.push_back(std::move(copy));
+    }
+    return out;
+}
+
 Result<std::string> TotpVault::generateCode(const TotpEntryId& id, uint64_t unix_time_sec) const {
     if (!unlocked_) return makeError(ErrorCode::VerificationFailed, "TotpVault: vault is locked");
     for (const auto& e : entries_) {

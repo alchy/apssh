@@ -269,6 +269,9 @@ interface APChatCorePort {
         filename: String,
         caption: String
     ): ByteArray?
+    fun blobReaderOpen(blobIdHex: String): Long = 0L
+    fun blobReaderReadAt(readerHandle: Long, offset: Long, maxLen: Int): ByteArray? = null
+    fun blobReaderClose(readerHandle: Long) {}
     fun close(): Int
     fun free()
     fun lastError(): String

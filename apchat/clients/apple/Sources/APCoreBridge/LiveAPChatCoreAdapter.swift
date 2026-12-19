@@ -241,7 +241,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         }
     }
 
-    public func onForeground() throws {
+    public func onForegroundOrThrow() throws {
         let svc = try requireService()
         let rc = apchat_v2_on_foreground(svc)
         guard rc == AP_OK else {
@@ -249,7 +249,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         }
     }
 
-    public func onBackground() throws {
+    public func onBackgroundOrThrow() throws {
         let svc = try requireService()
         let rc = apchat_v2_on_background(svc)
         guard rc == AP_OK else {
@@ -257,11 +257,44 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         }
     }
 
-    public func onNetworkChanged() throws {
+    public func onNetworkChangedOrThrow() throws {
         let svc = try requireService()
         let rc = apchat_v2_on_network_changed(svc)
         guard rc == AP_OK else {
             throw Self.makeLastError(code: rc)
+        }
+    }
+
+    public func onForeground() {
+        do {
+            try onForegroundOrThrow()
+            recordError(nil)
+        } catch let err as LiveAPChatCoreError {
+            recordError(err)
+        } catch {
+            recordError(LiveAPChatCoreError(code: AP_INTERNAL, message: error.localizedDescription))
+        }
+    }
+
+    public func onBackground() {
+        do {
+            try onBackgroundOrThrow()
+            recordError(nil)
+        } catch let err as LiveAPChatCoreError {
+            recordError(err)
+        } catch {
+            recordError(LiveAPChatCoreError(code: AP_INTERNAL, message: error.localizedDescription))
+        }
+    }
+
+    public func onNetworkChanged() {
+        do {
+            try onNetworkChangedOrThrow()
+            recordError(nil)
+        } catch let err as LiveAPChatCoreError {
+            recordError(err)
+        } catch {
+            recordError(LiveAPChatCoreError(code: AP_INTERNAL, message: error.localizedDescription))
         }
     }
 
@@ -426,6 +459,22 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
                     parentCounter: max(0, counter - 1),
                     hasConcurrentEditConflict: conflict
                 )))
+            case "contact_updated":
+                result.append(.contactsUpdated)
+            case "group_updated":
+                let groupId = (item["group_id"] as? String) ?? ""
+                let version = (item["version"] as? Int) ?? 0
+                result.append(.groupsUpdated(groupId: groupId, version: version))
+            case "blob_progress":
+                let blobId = (item["blob_id"] as? String) ?? ""
+                let bytesDone = (item["bytes_done"] as? NSNumber)?.uint64Value ?? 0
+                let totalBytes = (item["total_bytes"] as? NSNumber)?.uint64Value ?? 0
+                let etaMs = (item["eta_ms"] as? NSNumber)?.uint64Value ?? 0
+                result.append(.blobProgress(blobId: blobId, bytesDone: bytesDone, totalBytes: totalBytes, etaMs: etaMs))
+            case "lifecycle_changed":
+                let state = (item["state"] as? String) ?? ""
+                let budgetMs = (item["budget_ms"] as? NSNumber)?.uint32Value ?? 0
+                result.append(.lifecycleChanged(state: state, budgetMs: budgetMs))
             default:
                 break
             }
@@ -725,18 +774,61 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         )
     }
 
-    public func createGroupConversation(title: String, memberCount: Int) -> APConversation {
-        let convId = Self.randomHex(byteCount: 16)
+    public func createGroupConversationOrThrow(title: String, members: [[String: Any]] = []) throws -> APConversation {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = cleanTitle.isEmpty ? "Nová skupina" : cleanTitle
+        guard let outData = try dispatchIntentJSON(
+            action: "create_group",
+            params: ["name": effectiveTitle, "members": members],
+            expectOutput: true
+        ),
+              let obj = try JSONSerialization.jsonObject(with: outData) as? [String: Any],
+              let groupId = obj["group_id"] as? String else {
+            throw LiveAPChatCoreError(code: AP_FORMAT, message: "create_group returned invalid JSON payload")
+        }
+        let returnedName = (obj["name"] as? String) ?? effectiveTitle
+        let returnedMembers = (obj["members"] as? [[String: Any]])?.count ?? max(1, members.count)
+        recordError(nil)
         return APConversation(
-            id: convId,
-            title: title.isEmpty ? "Nová skupina" : title,
-            subtitle: "\(max(2, memberCount)) členů · Podepsaný gossip v2",
-            kind: .group(memberCount: max(2, memberCount)),
+            id: groupId,
+            title: returnedName,
+            subtitle: "\(max(1, returnedMembers)) členů · Podepsaný gossip v2",
+            kind: .group(memberCount: max(1, returnedMembers)),
             presence: .available,
             unreadCount: 0,
             lastMessagePreview: "",
             lastActivity: Date()
         )
+    }
+
+    public func createGroupConversation(title: String, memberCount: Int) -> APConversation {
+        do {
+            return try createGroupConversationOrThrow(title: title)
+        } catch let err as LiveAPChatCoreError {
+            recordError(err)
+            return APConversation(
+                id: "",
+                title: title.isEmpty ? "Nová skupina" : title,
+                subtitle: "\(max(1, memberCount)) členů · Podepsaný gossip v2",
+                kind: .group(memberCount: max(1, memberCount)),
+                presence: .available,
+                unreadCount: 0,
+                lastMessagePreview: "",
+                lastActivity: Date()
+            )
+        } catch {
+            recordError(LiveAPChatCoreError(code: AP_INTERNAL, message: error.localizedDescription))
+            return APConversation(
+                id: "",
+                title: title.isEmpty ? "Nová skupina" : title,
+                subtitle: "\(max(1, memberCount)) členů · Podepsaný gossip v2",
+                kind: .group(memberCount: max(1, memberCount)),
+                presence: .available,
+                unreadCount: 0,
+                lastMessagePreview: "",
+                lastActivity: Date()
+            )
+        }
     }
 
     public func updateContactVisibility(contactId: String, visibility: APContactVisibility) {

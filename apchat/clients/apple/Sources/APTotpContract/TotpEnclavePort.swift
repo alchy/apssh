@@ -50,12 +50,19 @@ public enum APTotpUnlockError: Error, Sendable, Equatable {
 public protocol TotpEnclavePort: Sendable {
     var isUnlocked: Bool { get }
     var failedPinAttempts: Int { get }
+    func createPin(_ pin: String) throws
     func unlockWithBiometrics() throws
     func unlockWithPin(_ pin: String) throws
     func lock()
     func currentCodes(at date: Date) -> [APTotpAccount]
     func addAccount(issuer: String, label: String, secretBase32: String) throws
     func removeEntry(id: String) throws
+}
+
+public extension TotpEnclavePort {
+    func createPin(_ pin: String) throws {
+        try unlockWithPin(pin)
+    }
 }
 
 // MARK: - Preview / Local Test Enclave Adapter
@@ -70,7 +77,7 @@ public final class PreviewTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendab
     }
 
     private let lockObj = NSLock()
-    private let expectedPin: String
+    private var expectedPin: String
     private let maxAttempts: Int
     private var unlocked: Bool = false
     private var attempts: Int = 0
@@ -84,6 +91,17 @@ public final class PreviewTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendab
             StoredSeed(id: "totp-git", issuer: "Ithaca Forge", label: "j@ithaca.dev", seedHash: 0x91D0_5F11_2C7A_4412, period: 30),
             StoredSeed(id: "totp-vault", issuer: "Studio Backup", label: "archive-key", seedHash: 0x2F08_BE44_71C3_99A0, period: 30)
         ]
+    }
+
+    public func createPin(_ pin: String) throws {
+        lockObj.lock()
+        defer { lockObj.unlock() }
+        guard pin.count >= 6 else {
+            throw APTotpUnlockError.invalidPin(remainingAttempts: maxAttempts)
+        }
+        expectedPin = pin
+        unlocked = true
+        attempts = 0
     }
 
     public var isUnlocked: Bool {

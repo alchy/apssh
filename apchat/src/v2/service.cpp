@@ -28,9 +28,16 @@
 #include <utility>
 
 #if defined(_WIN32)
-#include <io.h>
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <io.h>
+#  include <windows.h>
 #else
-#include <unistd.h>
+#  include <unistd.h>
 #endif
 
 namespace apchat::v2 {
@@ -55,6 +62,39 @@ bool isAllZero(ByteView bytes) noexcept {
     }
     return true;
 }
+
+struct ScopedZeroVec {
+    std::vector<uint8_t>& vec;
+    explicit ScopedZeroVec(std::vector<uint8_t>& v) noexcept : vec(v) {}
+    ~ScopedZeroVec() noexcept {
+        if (!vec.empty()) {
+            crypto::secureZero(vec.data(), vec.size());
+        }
+    }
+    ScopedZeroVec(const ScopedZeroVec&) = delete;
+    ScopedZeroVec& operator=(const ScopedZeroVec&) = delete;
+};
+
+#if defined(_WIN32)
+Result<size_t> readWin32HandleChunk(void* win32_handle, std::span<uint8_t> dst) {
+    HANDLE h = static_cast<HANDLE>(win32_handle);
+    size_t total = 0;
+    while (total < dst.size()) {
+        const DWORD want = static_cast<DWORD>(std::min<size_t>(dst.size() - total, 0x7FFFFFFFu));
+        DWORD got = 0;
+        if (!::ReadFile(h, dst.data() + total, want, &got, nullptr)) {
+            const DWORD err = ::GetLastError();
+            if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) {
+                break;
+            }
+            return makeError(ErrorCode::Io, "ChatServiceV2: ReadFile(handle) failed");
+        }
+        if (got == 0) break;
+        total += static_cast<size_t>(got);
+    }
+    return total;
+}
+#endif
 
 Result<size_t> readFdChunk(int fd, std::span<uint8_t> dst) {
     size_t total = 0;
@@ -141,6 +181,9 @@ struct ChatServiceV2::Impl {
     ScratchpadEngine                    scratchpads;
     GroupRosterKeeper                   groups;
     std::set<ConversationId>            known_groups;
+    ReminderEngine                      reminders;
+    std::set<ConversationId>            known_reminder_convs;
+    CallEngine                          calls;
     std::map<ConversationId, uint64_t>  next_seq;
     PresenceFrameV2                     my_presence{};
     bool                                started       = false;
@@ -599,6 +642,159 @@ struct ChatServiceV2::Impl {
         return finalizeAttachmentMessageLocked(conv_id, blob_id, digest.value(), total_size,
                                                media_kind, mime_hint, raw_filename, caption);
     }
+
+    template <typename ReadChunkFn>
+    Result<AttachmentResult> importAndSendAttachmentStreamLocked(const ConversationId& conv_id,
+                                                                 ReadChunkFn&& read_chunk,
+                                                                 std::string_view mime_hint,
+                                                                 std::string_view filename,
+                                                                 std::string_view caption) {
+        if (const Status st = requireStoreOpen(); !st.ok()) return st;
+
+        std::vector<uint8_t> cur_buf(kBlobChunkPlainBytes);
+        ScopedZeroVec zero_cur{cur_buf};
+        auto first_n = read_chunk(std::span<uint8_t>(cur_buf));
+        if (!first_n.ok()) return first_n.error();
+        if (first_n.value() == 0) {
+            return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: empty attachment stream");
+        }
+        cur_buf.resize(first_n.value());
+
+        const MediaKind kind = classifyMedia(cur_buf);
+
+        // Pro JPEG/PNG je nutny EXIF/GPS strip pres media_guard (omezeno na 8 MiB v RAM proti OOM).
+        if (kind == MediaKind::Jpeg || kind == MediaKind::Png) {
+            std::vector<uint8_t> all = std::move(cur_buf);
+            ScopedZeroVec zero_all{all};
+            std::vector<uint8_t> tmp(kBlobChunkPlainBytes);
+            ScopedZeroVec zero_tmp{tmp};
+            for (;;) {
+                auto n = read_chunk(std::span<uint8_t>(tmp));
+                if (!n.ok()) return n.error();
+                if (n.value() == 0) break;
+                if (all.size() + n.value() > kDirectBlobThresholdBytes) {
+                    return makeError(ErrorCode::InvalidArgument,
+                                     "ChatServiceV2: JPEG/PNG exceeds 8 MiB in-memory EXIF strip limit");
+                }
+                all.insert(all.end(), tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(n.value()));
+            }
+            std::vector<uint8_t> clean;
+            ScopedZeroVec zero_clean{clean};
+            if (kind == MediaKind::Jpeg) {
+                auto stripped = stripJpegMetadata(all);
+                if (!stripped.ok()) return stripped.error();
+                clean = stripped.take();
+            } else {
+                auto stripped = stripPngMetadata(all);
+                if (!stripped.ok()) return stripped.error();
+                clean = stripped.take();
+            }
+            // Bezpecne vynulovani a uvolneni vstupniho bufferu pred zapisem do BlobStoreV2.
+            if (!all.empty()) crypto::secureZero(all.data(), all.size());
+            all.clear();
+            all.shrink_to_fit();
+            return storeSanitizedAttachmentLocked(conv_id, clean, kind, mime_hint, filename, caption);
+        }
+
+        // Ostatni soubory a velka media: prime streamovani po 48 KiB blocich bez nacteni celeho souboru do RAM.
+        BlobId blob_id{};
+        if (const Status st = crypto::randomBytes(blob_id); !st.ok()) return st;
+
+        ScopedSha256 sha;
+        if (const Status st = sha.start(); !st.ok()) return st;
+
+        std::vector<uint8_t> next_buf(kBlobChunkPlainBytes);
+        ScopedZeroVec zero_next{next_buf};
+        uint64_t offset = 0;
+
+        for (;;) {
+            const uint64_t t0 = nowSteadyMs();
+            next_buf.resize(kBlobChunkPlainBytes);
+            auto next_n = read_chunk(std::span<uint8_t>(next_buf));
+            if (!next_n.ok()) {
+                (void)blob_store->removePart(blob_id);
+                return next_n.error();
+            }
+            next_buf.resize(next_n.value());
+
+            const bool is_final = next_buf.empty();
+            if (offset + cur_buf.size() > kMaxBlobSizeBytes) {
+                (void)blob_store->removePart(blob_id);
+                return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: attachment exceeds 100 MiB");
+            }
+            if (!is_final && cur_buf.size() != kBlobChunkPlainBytes) {
+                (void)blob_store->removePart(blob_id);
+                return makeError(ErrorCode::Io, "ChatServiceV2: short non-final chunk");
+            }
+
+            if (const Status st = sha.update(cur_buf); !st.ok()) {
+                (void)blob_store->removePart(blob_id);
+                return st;
+            }
+            if (const Status st = blob_store->writeChunk(blob_id, offset, cur_buf, is_final); !st.ok()) {
+                (void)blob_store->removePart(blob_id);
+                return st;
+            }
+
+            offset += cur_buf.size();
+            const uint64_t elapsed = nowSteadyMs() - t0;
+            updateEwmaProgressLocked(blob_id, offset, is_final ? offset : offset + next_buf.size(),
+                                     cur_buf.size(), elapsed, offset > kDirectBlobThresholdBytes);
+
+            if (is_final) break;
+            cur_buf.swap(next_buf);
+        }
+
+        auto digest = sha.finish();
+        if (!digest.ok()) {
+            (void)blob_store->removePart(blob_id);
+            return digest.error();
+        }
+        if (const Status st = blob_store->finalizeBlob(blob_id, digest.value()); !st.ok()) {
+            (void)blob_store->removePart(blob_id);
+            return st;
+        }
+
+        return finalizeAttachmentMessageLocked(conv_id, blob_id, digest.value(), offset,
+                                               kind, mime_hint, filename, caption);
+    }
+
+    Status emitModuleMessageLocked(const ConversationId& conv_id, std::string_view kind,
+                                   const CborValue& payload_val, uint64_t now_ms) {
+        if (!store || !store->isOpen()) return okStatus();
+        auto seq = allocateSeqLocked(conv_id);
+        if (!seq.ok()) return seq.error();
+
+        MessageFrameV2 msg;
+        msg.conversation_id  = conv_id;
+        msg.origin_device_id = device_id;
+        msg.stream           = self_stream;
+        msg.seq              = seq.value();
+        msg.sent_at_ms       = now_ms;
+        msg.kind             = std::string(kind);
+        if (const auto* roster = groups.currentRoster(conv_id)) {
+            msg.roster_ver = roster->version;
+        }
+        msg.payload_cbor = ithaca::ap::codec::encodeCbor(payload_val);
+
+        if (const Status st = signEnvelope(msg, *config.device_keys); !st.ok()) return st;
+        if (const Status st = ensureConversationLocked(conv_id, now_ms); !st.ok()) return st;
+        if (auto app = store->appendMessage(msg, now_ms); !app.ok()) return app.error();
+        return enqueueOutboundLocked(msg, false);
+    }
+
+    CallStateSnapshot snapshotCallLocked() const {
+        CallStateSnapshot snap;
+        snap.state                  = calls.state();
+        snap.call_id                = calls.activeCallId();
+        snap.conv_id                = calls.activeConversationId();
+        snap.audio_profile          = calls.activeAudioProfile();
+        snap.video_enabled          = calls.videoEnabled();
+        snap.relay_fallback_allowed = calls.relayFallbackAllowed();
+        snap.has_media_keys         = calls.hasMediaKeys();
+        snap.decision               = calls.lastDecision();
+        return snap;
+    }
 };
 
 ChatServiceV2::ChatServiceV2(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
@@ -756,6 +952,11 @@ std::vector<ServiceEventV2> ChatServiceV2::waitEvents(int timeout_ms) {
     return out;
 }
 
+uint64_t ChatServiceV2::droppedEvents() const noexcept {
+    std::lock_guard<std::mutex> lock(impl_->event_mutex);
+    return impl_->dropped_events;
+}
+
 Status ChatServiceV2::onForeground() {
     return impl_->invokeStatus([this]() -> Status {
         if (impl_->store && !impl_->store->isOpen()) {
@@ -877,7 +1078,8 @@ Result<AttachmentResult> ChatServiceV2::importAndSendAttachment(const Conversati
     return impl_->invokeResult<AttachmentResult>(
         [this, conv_id, clean_bytes = std::move(clean_bytes), kind,
          mime_copy = std::move(mime_copy), file_copy = std::move(file_copy),
-         cap_copy = std::move(cap_copy)]() -> Result<AttachmentResult> {
+         cap_copy = std::move(cap_copy)]() mutable -> Result<AttachmentResult> {
+            ScopedZeroVec zero_clean{clean_bytes};
             if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
             return impl_->storeSanitizedAttachmentLocked(conv_id, clean_bytes, kind, mime_copy, file_copy, cap_copy);
         });
@@ -901,109 +1103,52 @@ Result<AttachmentResult> ChatServiceV2::importAndSendAttachmentFd(const Conversa
     return impl_->invokeResult<AttachmentResult>(
         [this, conv_id, fd, mime_copy = std::move(mime_copy),
          file_copy = std::move(file_copy), cap_copy = std::move(cap_copy)]() -> Result<AttachmentResult> {
-            if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
-
-            std::vector<uint8_t> cur_buf(kBlobChunkPlainBytes);
-            auto first_n = readFdChunk(fd, cur_buf);
-            if (!first_n.ok()) return first_n.error();
-            if (first_n.value() == 0) {
-                return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: empty attachment stream");
-            }
-            cur_buf.resize(first_n.value());
-
-            const MediaKind kind = classifyMedia(cur_buf);
-
-            // Pro JPEG/PNG je nutny EXIF/GPS strip pres media_guard (omezeno na 8 MiB v RAM proti OOM).
-            if (kind == MediaKind::Jpeg || kind == MediaKind::Png) {
-                std::vector<uint8_t> all = std::move(cur_buf);
-                std::vector<uint8_t> tmp(kBlobChunkPlainBytes);
-                for (;;) {
-                    auto n = readFdChunk(fd, tmp);
-                    if (!n.ok()) return n.error();
-                    if (n.value() == 0) break;
-                    if (all.size() + n.value() > kDirectBlobThresholdBytes) {
-                        return makeError(ErrorCode::InvalidArgument,
-                                         "ChatServiceV2: JPEG/PNG exceeds 8 MiB in-memory EXIF strip limit");
-                    }
-                    all.insert(all.end(), tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(n.value()));
-                }
-                std::vector<uint8_t> clean;
-                if (kind == MediaKind::Jpeg) {
-                    auto stripped = stripJpegMetadata(all);
-                    if (!stripped.ok()) return stripped.error();
-                    clean = stripped.take();
-                } else {
-                    auto stripped = stripPngMetadata(all);
-                    if (!stripped.ok()) return stripped.error();
-                    clean = stripped.take();
-                }
-                // Okamzite uvolneni vstupniho bufferu pred zapisem do BlobStoreV2.
-                all.clear();
-                all.shrink_to_fit();
-                return impl_->storeSanitizedAttachmentLocked(conv_id, clean, kind, mime_copy, file_copy, cap_copy);
-            }
-
-            // Ostatni soubory a velka media: prime streamovani po 48 KiB blocich bez nacteni celeho souboru do RAM.
-            BlobId blob_id{};
-            if (const Status st = crypto::randomBytes(blob_id); !st.ok()) return st;
-
-            ScopedSha256 sha;
-            if (const Status st = sha.start(); !st.ok()) return st;
-
-            std::vector<uint8_t> next_buf(kBlobChunkPlainBytes);
-            uint64_t offset = 0;
-
-            for (;;) {
-                const uint64_t t0 = nowSteadyMs();
-                next_buf.resize(kBlobChunkPlainBytes);
-                auto next_n = readFdChunk(fd, next_buf);
-                if (!next_n.ok()) {
-                    (void)impl_->blob_store->removePart(blob_id);
-                    return next_n.error();
-                }
-                next_buf.resize(next_n.value());
-
-                const bool is_final = next_buf.empty();
-                if (offset + cur_buf.size() > kMaxBlobSizeBytes) {
-                    (void)impl_->blob_store->removePart(blob_id);
-                    return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: attachment exceeds 100 MiB");
-                }
-                if (!is_final && cur_buf.size() != kBlobChunkPlainBytes) {
-                    (void)impl_->blob_store->removePart(blob_id);
-                    return makeError(ErrorCode::Io, "ChatServiceV2: short non-final chunk");
-                }
-
-                if (const Status st = sha.update(cur_buf); !st.ok()) {
-                    (void)impl_->blob_store->removePart(blob_id);
-                    return st;
-                }
-                if (const Status st = impl_->blob_store->writeChunk(blob_id, offset, cur_buf, is_final); !st.ok()) {
-                    (void)impl_->blob_store->removePart(blob_id);
-                    return st;
-                }
-
-                offset += cur_buf.size();
-                const uint64_t elapsed = nowSteadyMs() - t0;
-                impl_->updateEwmaProgressLocked(blob_id, offset, is_final ? offset : offset + next_buf.size(),
-                                                cur_buf.size(), elapsed, offset > kDirectBlobThresholdBytes);
-
-                if (is_final) break;
-                cur_buf.swap(next_buf);
-            }
-
-            auto digest = sha.finish();
-            if (!digest.ok()) {
-                (void)impl_->blob_store->removePart(blob_id);
-                return digest.error();
-            }
-            if (const Status st = impl_->blob_store->finalizeBlob(blob_id, digest.value()); !st.ok()) {
-                (void)impl_->blob_store->removePart(blob_id);
-                return st;
-            }
-
-            return impl_->finalizeAttachmentMessageLocked(conv_id, blob_id, digest.value(), offset,
-                                                          kind, mime_copy, file_copy, cap_copy);
+            return impl_->importAndSendAttachmentStreamLocked(
+                conv_id,
+                [fd](std::span<uint8_t> dst) { return readFdChunk(fd, dst); },
+                mime_copy, file_copy, cap_copy);
         });
+}
+
+Result<AttachmentResult> ChatServiceV2::importAndSendAttachmentHandle(const ConversationId& conv_id,
+                                                                      void* win32_handle,
+                                                                      std::string_view mime_hint,
+                                                                      std::string_view filename,
+                                                                      std::string_view caption) {
+#if !defined(_WIN32)
+    (void)conv_id;
+    (void)win32_handle;
+    (void)mime_hint;
+    (void)filename;
+    (void)caption;
+    return makeError(ErrorCode::Unsupported, "ChatServiceV2: win32 handle import is only supported on Windows");
+#else
+    if (win32_handle == nullptr || win32_handle == INVALID_HANDLE_VALUE) {
+        return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid Win32 HANDLE");
+    }
+    if (!caption.empty() && (caption.size() > kMaxTextMessageBytesV2 || !isAllowedTextV2(caption, false))) {
+        return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid attachment caption");
+    }
+
+    std::string mime_copy(mime_hint);
+    std::string file_copy(filename);
+    std::string cap_copy(caption);
+
+    return impl_->invokeResult<AttachmentResult>(
+        [this, conv_id, win32_handle, mime_copy = std::move(mime_copy),
+         file_copy = std::move(file_copy), cap_copy = std::move(cap_copy)]() -> Result<AttachmentResult> {
+            return impl_->importAndSendAttachmentStreamLocked(
+                conv_id,
+                [win32_handle](std::span<uint8_t> dst) { return readWin32HandleChunk(win32_handle, dst); },
+                mime_copy, file_copy, cap_copy);
+        });
+#endif
+}
+
+Result<bool> ChatServiceV2::hasBlob(const BlobId& blob_id) {
+    return impl_->invokeResult<bool>([this, blob_id]() -> Result<bool> {
+        return impl_->blob_store != nullptr && impl_->blob_store->hasBlob(blob_id);
+    });
 }
 
 Result<size_t> ChatServiceV2::readBlobAt(const BlobId& blob_id, uint64_t offset, std::span<uint8_t> out) {
@@ -1105,6 +1250,24 @@ Status ChatServiceV2::setContactVisibility(const UserFp& user_fp, bool visible) 
         if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
         const ContactVisibility vis = visible ? ContactVisibility::Visible : ContactVisibility::Invisible;
         if (const Status st = impl_->store->setContactVisibility(user_fp, vis); !st.ok()) return st;
+        impl_->emitEvent(ContactUpdatedEvent{user_fp});
+        return okStatus();
+    });
+}
+
+Status ChatServiceV2::blockContact(const UserFp& user_fp, bool blocked) {
+    return impl_->invokeStatus([this, user_fp, blocked]() -> Status {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        if (const Status st = impl_->store->blockContact(user_fp, blocked); !st.ok()) return st;
+        impl_->emitEvent(ContactUpdatedEvent{user_fp});
+        return okStatus();
+    });
+}
+
+Status ChatServiceV2::deleteContact(const UserFp& user_fp) {
+    return impl_->invokeStatus([this, user_fp]() -> Status {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        if (const Status st = impl_->store->deleteContact(user_fp); !st.ok()) return st;
         impl_->emitEvent(ContactUpdatedEvent{user_fp});
         return okStatus();
     });
@@ -1392,6 +1555,304 @@ Result<std::vector<GroupRosterPayload>> ChatServiceV2::listGroups() {
             }
         }
         return out;
+    });
+}
+
+// ---- Pripominky / budiky (ReminderEngine) -------------------------------------------------------
+
+Result<ReminderRecord> ChatServiceV2::offerReminder(const ConversationId& conv_id, uint64_t fire_at_ms,
+                                                    std::string_view text, uint8_t repeat_weekdays_mask,
+                                                    std::optional<ReminderId> reminder_id, uint64_t now_ms) {
+    std::string text_copy(text);
+    return impl_->invokeResult<ReminderRecord>(
+        [this, conv_id, fire_at_ms, text_copy = std::move(text_copy),
+         repeat_weekdays_mask, reminder_id, now_ms]() -> Result<ReminderRecord> {
+            ReminderId rid{};
+            if (reminder_id.has_value()) {
+                rid = *reminder_id;
+            } else if (const Status st = crypto::randomBytes(rid); !st.ok()) {
+                return st;
+            }
+            const uint64_t ts = (now_ms != 0) ? now_ms : nowUnixMs();
+
+            ReminderPayload payload;
+            payload.reminder_id          = rid;
+            payload.op                   = ReminderOp::Offer;
+            payload.fire_at_ms           = fire_at_ms;
+            payload.text                 = text_copy;
+            payload.repeat_weekdays_mask = repeat_weekdays_mask;
+
+            if (const Status st = impl_->reminders.applyEvent(conv_id, impl_->self_user_fp, payload, ts); !st.ok()) {
+                return st;
+            }
+            impl_->known_reminder_convs.insert(conv_id);
+
+            auto cbor_val = encodeReminderPayload(payload);
+            if (!cbor_val.ok()) return cbor_val.error();
+            if (const Status st = impl_->emitModuleMessageLocked(conv_id, "reminder.1", cbor_val.value(), ts); !st.ok()) {
+                return st;
+            }
+
+            const ReminderRecord* rec = impl_->reminders.findReminder(conv_id, rid);
+            if (rec == nullptr) return makeError(ErrorCode::Internal, "ChatServiceV2: reminder missing after offer");
+            impl_->emitEvent(ConversationUpdatedEvent{conv_id});
+            return *rec;
+        });
+}
+
+Result<ReminderRecord> ChatServiceV2::applyReminderOp(const ConversationId& conv_id, const ReminderId& reminder_id,
+                                                      ReminderOp op, uint64_t now_ms) {
+    if (op == ReminderOp::Offer) {
+        return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: use offerReminder for Offer");
+    }
+    return impl_->invokeResult<ReminderRecord>(
+        [this, conv_id, reminder_id, op, now_ms]() -> Result<ReminderRecord> {
+            const ReminderRecord* existing = impl_->reminders.findReminder(conv_id, reminder_id);
+            if (existing == nullptr) {
+                return makeError(ErrorCode::NotFound, "ChatServiceV2: reminder not found");
+            }
+            const uint64_t ts = (now_ms != 0) ? now_ms : nowUnixMs();
+
+            ReminderPayload payload;
+            payload.reminder_id          = reminder_id;
+            payload.op                   = op;
+            payload.fire_at_ms           = existing->fire_at_ms;
+            payload.text                 = existing->text;
+            payload.repeat_weekdays_mask = existing->repeat_weekdays_mask;
+
+            if (const Status st = impl_->reminders.applyEvent(conv_id, impl_->self_user_fp, payload, ts); !st.ok()) {
+                return st;
+            }
+
+            auto cbor_val = encodeReminderPayload(payload);
+            if (!cbor_val.ok()) return cbor_val.error();
+            if (const Status st = impl_->emitModuleMessageLocked(conv_id, "reminder.1", cbor_val.value(), ts); !st.ok()) {
+                return st;
+            }
+
+            const ReminderRecord* updated = impl_->reminders.findReminder(conv_id, reminder_id);
+            if (updated == nullptr) return makeError(ErrorCode::Internal, "ChatServiceV2: reminder missing after op");
+            impl_->emitEvent(ConversationUpdatedEvent{conv_id});
+            return *updated;
+        });
+}
+
+Status ChatServiceV2::snoozeReminder(const ReminderId& reminder_id, uint64_t now_ms, uint64_t snooze_ms,
+                                     std::optional<ConversationId> conv_id) {
+    return impl_->invokeStatus([this, reminder_id, now_ms, snooze_ms, conv_id]() -> Status {
+        const uint64_t ts = (now_ms != 0) ? now_ms : nowUnixMs();
+        if (conv_id.has_value()) {
+            return impl_->reminders.snooze(*conv_id, reminder_id, ts, snooze_ms);
+        }
+        return impl_->reminders.snooze(reminder_id, ts, snooze_ms);
+    });
+}
+
+size_t ChatServiceV2::tickReminders(uint64_t now_ms) {
+    return impl_->invokeValue<size_t>(0, [this, now_ms]() {
+        const uint64_t ts = (now_ms != 0) ? now_ms : nowUnixMs();
+        return impl_->reminders.tick(ts);
+    });
+}
+
+std::vector<ReminderRecord> ChatServiceV2::listReminders(std::optional<ConversationId> conv_id) {
+    return impl_->invokeValue<std::vector<ReminderRecord>>({}, [this, conv_id]() {
+        if (conv_id.has_value()) {
+            return impl_->reminders.listReminders(*conv_id);
+        }
+        std::vector<ReminderRecord> all;
+        for (const auto& cid : impl_->known_reminder_convs) {
+            auto part = impl_->reminders.listReminders(cid);
+            all.insert(all.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
+        }
+        return all;
+    });
+}
+
+std::optional<ReminderRecord> ChatServiceV2::nextActiveReminder(std::optional<ConversationId> conv_id) {
+    return impl_->invokeValue<std::optional<ReminderRecord>>(std::nullopt, [this, conv_id]() {
+        if (conv_id.has_value()) {
+            return impl_->reminders.nextActiveReminder(*conv_id);
+        }
+        return impl_->reminders.nextActiveReminder();
+    });
+}
+
+// ---- QR pozvanky (invite.h) ---------------------------------------------------------------------
+
+Result<CreatedInvite> ChatServiceV2::createInvite(std::string_view display_name, ByteView signed_device_list) {
+    std::string name_copy(display_name);
+    std::vector<uint8_t> sdl_copy(signed_device_list.begin(), signed_device_list.end());
+    return impl_->invokeResult<CreatedInvite>(
+        [this, name_copy = std::move(name_copy), sdl_copy = std::move(sdl_copy)]() mutable -> Result<CreatedInvite> {
+            auto ic_res = generateInviteCode();
+            if (!ic_res.ok()) return ic_res.error();
+            InviteCode ic = ic_res.take();
+
+            auto formatted = formatInviteCode(ic.handle, ic.secret_k.view());
+            if (!formatted.ok()) return formatted.error();
+
+            InviteBundle bundle;
+            bundle.version         = 1;
+            bundle.user_public_key = impl_->config.device_keys->signingPublicKey();
+            bundle.name            = std::move(name_copy);
+            if (!sdl_copy.empty()) {
+                bundle.signed_device_list = std::move(sdl_copy);
+            } else {
+                // Minimalni seznam zarizeni podepsany klicem tohoto zarizeni.
+                CborValue dev = CborValue::map();
+                dev.set("device_id", CborValue::bytes(impl_->device_id));
+                dev.set("user_fp", CborValue::bytes(impl_->self_user_fp));
+                std::vector<uint8_t> body = ithaca::ap::codec::encodeCbor(dev);
+                auto sig = impl_->config.device_keys->sign(body);
+                if (!sig.ok()) return sig.error();
+                CborValue signed_list = CborValue::map();
+                signed_list.set("body", CborValue::bytes(std::move(body)));
+                signed_list.set("sig", CborValue::bytes(sig.value()));
+                bundle.signed_device_list = ithaca::ap::codec::encodeCbor(signed_list);
+            }
+
+            auto box_a = sealInviteBoxA(ic.handle, ic.secret_k.view(), bundle);
+            if (!box_a.ok()) return box_a.error();
+
+            CreatedInvite out;
+            out.code   = formatted.take();
+            out.handle = ic.handle;
+            out.box_a  = box_a.take();
+            return out;
+        });
+}
+
+Result<VerifiedInvite> ChatServiceV2::parseInvite(std::string_view code, ByteView box_a,
+                                                  std::optional<UserFp> peer_user_fp) {
+    std::string code_copy(code);
+    std::vector<uint8_t> box_copy(box_a.begin(), box_a.end());
+    return impl_->invokeResult<VerifiedInvite>(
+        [this, code_copy = std::move(code_copy), box_copy = std::move(box_copy),
+         peer_user_fp]() mutable -> Result<VerifiedInvite> {
+            auto parsed = parseInviteCode(code_copy);
+            crypto::secureZero(code_copy.data(), code_copy.size());
+            if (!parsed.ok()) return parsed.error();
+            InviteCode ic = parsed.take();
+
+            VerifiedInvite out;
+            out.handle       = ic.handle;
+            out.peer_user_fp = peer_user_fp;
+
+            if (!box_copy.empty()) {
+                auto bundle = openInviteBoxA(ic.handle, ic.secret_k.view(), box_copy);
+                if (!bundle.ok()) return bundle.error();
+                auto fp_hash = crypto::sha256(bundle.value().user_public_key);
+                if (!fp_hash.ok()) return fp_hash.error();
+                if (!out.peer_user_fp.has_value()) {
+                    out.peer_user_fp = fp_hash.value();
+                }
+                out.bundle = bundle.take();
+            }
+
+            if (out.peer_user_fp.has_value()) {
+                const SafetyCode sc       = safetyCode(impl_->self_user_fp, *out.peer_user_fp);
+                out.safety_code           = sc;
+                out.safety_code_formatted = formatSafetyCode(sc);
+            }
+            return out;
+        });
+}
+
+// ---- Hovory (CallEngine, call.1) ----------------------------------------------------------------
+
+Result<CallSignalPayload> ChatServiceV2::startCall(const ConversationId& conv_id, AudioProfile profile,
+                                                   bool video_enabled, bool relay_fallback_allowed,
+                                                   uint8_t music_channels, std::optional<CallId> call_id) {
+    return impl_->invokeResult<CallSignalPayload>(
+        [this, conv_id, profile, video_enabled, relay_fallback_allowed, music_channels, call_id]()
+            -> Result<CallSignalPayload> {
+            CallId cid{};
+            if (call_id.has_value()) {
+                cid = *call_id;
+            } else if (const Status st = crypto::randomBytes(cid); !st.ok()) {
+                return st;
+            }
+            MediaSalt salt{};
+            if (const Status st = crypto::randomBytes(salt); !st.ok()) return st;
+
+            const uint64_t ts = nowUnixMs();
+            auto sig = impl_->calls.startOutgoingCall(conv_id, cid, profile, video_enabled,
+                                                      relay_fallback_allowed, salt, ts, music_channels);
+            crypto::secureZero(salt.data(), salt.size());
+            if (!sig.ok()) return sig.error();
+
+            auto cbor_val = encodeCallSignalPayload(sig.value());
+            if (!cbor_val.ok()) return cbor_val.error();
+            if (const Status st = impl_->emitModuleMessageLocked(conv_id, "call.1", cbor_val.value(), ts); !st.ok()) {
+                return st;
+            }
+            return sig.take();
+        });
+}
+
+Result<CallSignalPayload> ChatServiceV2::acceptCall(const CallId& call_id, AudioProfile accepted_profile,
+                                                    bool video_enabled, uint8_t music_channels) {
+    return impl_->invokeResult<CallSignalPayload>(
+        [this, call_id, accepted_profile, video_enabled, music_channels]() -> Result<CallSignalPayload> {
+            MediaSalt salt{};
+            if (const Status st = crypto::randomBytes(salt); !st.ok()) return st;
+
+            const uint64_t ts = nowUnixMs();
+            const ConversationId conv_id = impl_->calls.activeConversationId();
+            auto sig = impl_->calls.acceptIncomingCall(call_id, accepted_profile, video_enabled,
+                                                       salt, ts, music_channels);
+            crypto::secureZero(salt.data(), salt.size());
+            if (!sig.ok()) return sig.error();
+
+            auto cbor_val = encodeCallSignalPayload(sig.value());
+            if (!cbor_val.ok()) return cbor_val.error();
+            if (const Status st = impl_->emitModuleMessageLocked(conv_id, "call.1", cbor_val.value(), ts); !st.ok()) {
+                return st;
+            }
+            return sig.take();
+        });
+}
+
+Result<CallSignalPayload> ChatServiceV2::changeCallMode(const CallId& call_id, AudioProfile profile,
+                                                        bool video_enabled, uint8_t music_channels) {
+    return impl_->invokeResult<CallSignalPayload>(
+        [this, call_id, profile, video_enabled, music_channels]() -> Result<CallSignalPayload> {
+            const uint64_t ts = nowUnixMs();
+            const ConversationId conv_id = impl_->calls.activeConversationId();
+            auto sig = impl_->calls.changeMode(call_id, profile, video_enabled, ts, music_channels);
+            if (!sig.ok()) return sig.error();
+
+            auto cbor_val = encodeCallSignalPayload(sig.value());
+            if (!cbor_val.ok()) return cbor_val.error();
+            if (const Status st = impl_->emitModuleMessageLocked(conv_id, "call.1", cbor_val.value(), ts); !st.ok()) {
+                return st;
+            }
+            return sig.take();
+        });
+}
+
+Result<CallSignalPayload> ChatServiceV2::hangupCall(const CallId& call_id, std::string_view reason) {
+    std::string reason_copy(reason);
+    return impl_->invokeResult<CallSignalPayload>(
+        [this, call_id, reason_copy = std::move(reason_copy)]() mutable -> Result<CallSignalPayload> {
+            const uint64_t ts = nowUnixMs();
+            const ConversationId conv_id = impl_->calls.activeConversationId();
+            auto sig = impl_->calls.hangup(call_id, std::move(reason_copy), ts);
+            if (!sig.ok()) return sig.error();
+
+            auto cbor_val = encodeCallSignalPayload(sig.value());
+            if (!cbor_val.ok()) return cbor_val.error();
+            if (const Status st = impl_->emitModuleMessageLocked(conv_id, "call.1", cbor_val.value(), ts); !st.ok()) {
+                return st;
+            }
+            return sig.take();
+        });
+}
+
+CallStateSnapshot ChatServiceV2::callState() {
+    return impl_->invokeValue<CallStateSnapshot>(CallStateSnapshot{}, [this]() {
+        return impl_->snapshotCallLocked();
     });
 }
 

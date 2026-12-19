@@ -96,6 +96,7 @@ struct ContactRecord {
     std::string       display_name;
     ContactVisibility visibility    = ContactVisibility::Visible;
     bool              notify_online = false;
+    bool              blocked       = false;
     uint64_t          last_seen_ms  = 0;
     uint64_t          created_at_ms = 0;
     uint64_t          updated_at_ms = 0;
@@ -200,6 +201,8 @@ public:
     Result<std::vector<ContactRecord>>     listContacts();
     Status                                 setContactVisibility(const UserFp& user_fp, ContactVisibility visibility);
     Status                                 setContactNotifyOnline(const UserFp& user_fp, bool notify_online);
+    Status                                 blockContact(const UserFp& user_fp, bool blocked);
+    Status                                 deleteContact(const UserFp& user_fp);
     Status                                 updateContactLastSeen(const UserFp& user_fp, uint64_t last_seen_ms);
     Status                                 defineContactAttr(const ContactAttrDef& def);
     Result<std::vector<ContactAttrDef>>    listContactAttrDefs();

@@ -66,12 +66,35 @@ public enum APComposerAction: Sendable, Equatable {
     }
 }
 
+// MARK: - Thread-Safe Wake Coalescer
+
+private final class WakeCoalescer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var scheduled: Bool = false
+
+    func trySchedule() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if scheduled { return false }
+        scheduled = true
+        return true
+    }
+
+    func reset() {
+        lock.lock()
+        scheduled = false
+        lock.unlock()
+    }
+}
+
 // MARK: - Main App ViewModel (Layer 1 — Zero UI layout logic, Zero TOTP secrets)
 
 @MainActor
 @Observable
 public final class AppViewModel {
     private let core: APChatCorePort
+    @ObservationIgnored private let wakeCoalescer = WakeCoalescer()
+    @ObservationIgnored private var wakeScheduled: Bool = false
 
     public var gatewayState: APGatewayState
     /// Effective presence reported to core (`.unavailable` whenever `isInvisible == true`).
@@ -138,10 +161,17 @@ public final class AppViewModel {
             self.selectedScratchpadId = scratchpads.first?.id
         }
 
-        // Zero-polling wake callback registration (maps directly to apchat_set_wake_callback).
+        // Zero-polling wake callback registration with coalescing (maps directly to apchat_set_wake_callback).
+        let coalescer = self.wakeCoalescer
         core.setWakeCallback { [weak self] in
+            guard coalescer.trySchedule() else { return }
             Task { @MainActor [weak self] in
-                self?.handleCoreWake()
+                guard let self else {
+                    coalescer.reset()
+                    return
+                }
+                self.wakeScheduled = true
+                self.handleCoreWake()
             }
         }
     }
@@ -232,18 +262,37 @@ public final class AppViewModel {
         colorScheme = (colorScheme == .dark) ? .light : .dark
     }
 
-    // MARK: - Core Event Wake
+    // MARK: - Core Event Wake & Lifecycle
 
     public func handleCoreWake() {
+        // Reset coalescing flag BEFORE draining so any wake arriving during drain schedules a follow-up pass.
+        wakeScheduled = false
+        wakeCoalescer.reset()
+
         let events = core.drainEvents()
         guard !events.isEmpty else { return }
         conversations = core.fetchConversations()
+        contacts = core.fetchContacts()
         allReminders = core.fetchAllReminders()
+        gatewayState = core.gatewayState()
         if let convId = selectedConversationId {
             messages = core.fetchMessages(conversationId: convId)
             reminders = core.fetchReminders(conversationId: convId)
             scratchpads = core.fetchScratchpads(conversationId: convId)
         }
+    }
+
+    public func onForeground() {
+        core.onForeground()
+        gatewayState = core.gatewayState()
+    }
+
+    public func onBackground() {
+        core.onBackground()
+    }
+
+    public func onNetworkChanged() {
+        core.onNetworkChanged()
     }
 
     // MARK: - Presence & Conversations

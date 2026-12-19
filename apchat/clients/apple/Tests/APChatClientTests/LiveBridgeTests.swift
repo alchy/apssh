@@ -107,8 +107,14 @@ struct LiveBridgeTests {
         #expect(loaded2.email.isEmpty)
 
         // Mobile lifecycle hooks (background closes/suspends store cleanly, foreground reopens)
-        try adapter.onBackground()
-        try adapter.onForeground()
+        try adapter.onBackgroundOrThrow()
+        try adapter.onForegroundOrThrow()
+
+        // Create group via real C ABI intent "create_group"
+        let groupConv = adapter.createGroupConversation(title: "Studio Tým", memberCount: 2)
+        #expect(!groupConv.id.isEmpty)
+        #expect(groupConv.title == "Studio Tým")
+        #expect(adapter.lastError == nil)
 
         // Verify persistence survived background -> foreground cycle
         let historyAfterResume = adapter.fetchMessages(conversationId: convIdHex)

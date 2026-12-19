@@ -50,13 +50,22 @@ target_link_libraries(apchat_protocol_v2
     PUBLIC  ithaca::core ithaca::crypto ithaca::ap_secure
     PRIVATE ithaca::ap_codec)
 
-# --- SQLite 3 (budouci vendored 3rd-party/sqlite3/sqlite3.c nebo systemovy SQLite3) ----------------
+# --- SQLite 3 (budouci vendored 3rd-party/sqlite3/sqlite3.c, Android NDK amalgamation nebo systemovy SQLite3) ---
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rd-party/sqlite3/sqlite3.c")
     add_library(apchat_sqlite3 STATIC "${CMAKE_CURRENT_SOURCE_DIR}/3rd-party/sqlite3/sqlite3.c")
     set_target_properties(apchat_sqlite3 PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(apchat_sqlite3 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/3rd-party/sqlite3")
     target_compile_definitions(apchat_sqlite3 PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION=1)
     set(APCHAT_SQLITE3_TARGET apchat_sqlite3)
+elseif(ANDROID AND APCHAT_SQLITE3_DIR AND EXISTS "${APCHAT_SQLITE3_DIR}/sqlite3.c")
+    add_library(apchat_sqlite3 STATIC "${APCHAT_SQLITE3_DIR}/sqlite3.c")
+    set_target_properties(apchat_sqlite3 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(apchat_sqlite3 PUBLIC "${APCHAT_SQLITE3_DIR}")
+    target_compile_definitions(apchat_sqlite3 PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION=1)
+    if(NOT TARGET SQLite::SQLite3)
+        add_library(SQLite::SQLite3 ALIAS apchat_sqlite3)
+    endif()
+    set(APCHAT_SQLITE3_TARGET SQLite::SQLite3)
 else()
     find_package(SQLite3 REQUIRED)
     if(TARGET SQLite3::SQLite3)

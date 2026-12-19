@@ -111,6 +111,7 @@ public:
     Status                                addEntry(TotpEntry entry);
     Status                                removeEntry(const TotpEntryId& id);
     Result<std::vector<TotpEntryInfo>>    listEntries() const;
+    Result<std::vector<TotpEntry>>        exportEntries() const;
     Result<std::string>                   generateCode(const TotpEntryId& id, uint64_t unix_time_sec) const;
 
     // Atomicky ulozi soucasny stav trezoru na disk.

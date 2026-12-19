@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -51,11 +53,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
+import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 
 /**
@@ -78,41 +83,83 @@ data class ApsshNode(
     val deviceIdPrefix: String
 )
 
+private val APSSH_HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+private fun isValidApsshHostPort(value: String): Boolean {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
+    val colonIdx = trimmed.lastIndexOf(':')
+    if (colonIdx <= 0 || colonIdx == trimmed.lastIndex) return false
+    val host = trimmed.substring(0, colonIdx)
+    val portStr = trimmed.substring(colonIdx + 1)
+    if (host.startsWith("[") && host.endsWith("]")) {
+        if (host.length <= 2) return false
+    } else if (host.contains(':') || host.isEmpty()) {
+        return false
+    }
+    val port = portStr.toIntOrNull() ?: return false
+    return port in 1..65535
+}
+
+private fun isValidApsshNonZeroX25519PinHex(value: String): Boolean {
+    val trimmed = value.trim()
+    if (!APSSH_HEX_64_REGEX.matches(trimmed)) return false
+    return trimmed.any { it != '0' }
+}
+
 /**
  * Hardwarovy Android Keystore adapter pro realm `apssh` (StrongBox -> TEE, fail-closed).
+ * Pouziva stabilni alias `ap.apssh.device.ecdsa_p256.primary` a kanonicke `device_id`:
+ * `SHA-256("ap-device/1\0" || 0x04 || X(32) || Y(32))` dle `ithaca-lib/src/ap/secure/fingerprint.cpp`.
  */
 private object ApsshKeystoreAdapter {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val REALM = "apssh"
+    private const val PRIMARY_ALIAS = "ap.$REALM.device.ecdsa_p256.primary"
+    private val DEVICE_ID_DOMAIN = "ap-device/1".toByteArray(Charsets.US_ASCII)
 
-    fun aliasFor(deviceLabel: String): String {
-        val sanitized = deviceLabel
-            .lowercase()
-            .replace(Regex("[^a-z0-9._-]"), "_")
-            .trim('_')
-            .take(32)
-            .ifEmpty { "default" }
-        return "ap.$REALM.device.ecdsa_p256.$sanitized"
+    fun canonicalDeviceId(ecPublicKey: ECPublicKey): ByteArray {
+        val sec1 = ByteArray(65)
+        sec1[0] = 0x04
+        writeUnsigned32(ecPublicKey.w.affineX, sec1, 1)
+        writeUnsigned32(ecPublicKey.w.affineY, sec1, 33)
+
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(DEVICE_ID_DOMAIN)
+        md.update(0x00)
+        md.update(sec1)
+        return md.digest()
     }
 
-    fun generateOrLoadPublicKeyDer(deviceLabel: String): Pair<ByteArray, String> {
-        val alias = aliasFor(deviceLabel)
+    private fun writeUnsigned32(value: BigInteger, dst: ByteArray, dstOffset: Int) {
+        require(value.signum() >= 0) { "Záporná hodnota není povolena" }
+        val raw = value.toByteArray()
+        val srcOffset = if (raw.size > 32 && raw[0].toInt() == 0) raw.size - 32 else 0
+        val copyLen = raw.size - srcOffset
+        require(copyLen <= 32) { "Hodnota přesahuje 32 bajtů" }
+        val pad = 32 - copyLen
+        System.arraycopy(raw, srcOffset, dst, dstOffset + pad, copyLen)
+    }
+
+    fun generateOrLoadCanonicalDeviceId(): Pair<ByteArray, String> {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        if (!ks.containsAlias(alias)) {
+        if (!ks.containsAlias(PRIMARY_ALIAS)) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 try {
-                    generateWithSpec(alias, useStrongBox = true)
+                    generateWithSpec(PRIMARY_ALIAS, useStrongBox = true)
                 } catch (_: StrongBoxUnavailableException) {
-                    generateWithSpec(alias, useStrongBox = false)
+                    generateWithSpec(PRIMARY_ALIAS, useStrongBox = false)
                 }
             } else {
-                generateWithSpec(alias, useStrongBox = false)
+                generateWithSpec(PRIMARY_ALIAS, useStrongBox = false)
             }
         }
-        val entry = ks.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
-            ?: throw SecurityException("Alias $alias není PrivateKeyEntry")
-        val levelLabel = verifyHardwareFailClosed(ks, alias, entry.privateKey)
-        return entry.certificate.publicKey.encoded to levelLabel
+        val entry = ks.getEntry(PRIMARY_ALIAS, null) as? KeyStore.PrivateKeyEntry
+            ?: throw SecurityException("Alias $PRIMARY_ALIAS není PrivateKeyEntry")
+        val levelLabel = verifyHardwareFailClosed(ks, PRIMARY_ALIAS, entry.privateKey)
+        val ecPub = entry.certificate.publicKey as? ECPublicKey
+            ?: throw SecurityException("Veřejný klíč pro alias $PRIMARY_ALIAS není ECPublicKey")
+        return canonicalDeviceId(ecPub) to levelLabel
     }
 
     private fun generateWithSpec(alias: String, useStrongBox: Boolean) {
@@ -388,9 +435,10 @@ fun ApsshApp(onSecureScreenChanged: (Boolean) -> Unit = {}) {
 
 /**
  * Sdilena 4krokova struktura `APDeviceRegistrationWizard` se striktne oddelenym realmem `apssh`:
- * - FLAG_SECURE aktivni po dobu otevreni pruvodce
- * - Nezávislé X25519 piny primárního a sekundárního relay (žádné TOFU)
- * - M6: Realny ECDSA P-256 klíč v Android Keystore pod prefixem `ap.apssh.*` (fail-closed)
+ * - FLAG_SECURE aktivni po dobu otevreni pruvodce + `SecureFlagPolicy.SecureOn` na Dialogu
+ * - Nezávislé 32B nenulové X25519 piny primárního a sekundárního relay (žádné TOFU)
+ * - M6: Realny ECDSA P-256 klíč v Android Keystore pod stabilním aliasem `ap.apssh.device.ecdsa_p256.primary` (fail-closed)
+ * - Kanonický `device_id = SHA-256("ap-device/1\0" || sec1_65B)`
  * - Žádné sdílení s realmem `apchat`.
  */
 @Composable
@@ -413,17 +461,49 @@ private fun ApsshDeviceRegistrationWizard(
     }
 
     var step by remember { mutableIntStateOf(1) }
-    var primaryRelay by remember { mutableStateOf("ssh-relay-primary.example.invalid:443") }
-    var primaryPin by remember { mutableStateOf("11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff") }
-    var account by remember { mutableStateOf("ops@example.invalid") }
-    var deviceName by remember { mutableStateOf("Android Terminal ($realm)") }
+    var primaryRelay by remember { mutableStateOf("") }
+    var primaryPin by remember { mutableStateOf("") }
+    var secondaryRelay by remember { mutableStateOf("") }
+    var secondaryPin by remember { mutableStateOf("") }
+    var step1Error by remember { mutableStateOf<String?>(null) }
+    var account by remember { mutableStateOf("") }
+    var deviceName by remember { mutableStateOf("") }
     var deviceIdHex by remember { mutableStateOf("") }
     var hwLevel by remember { mutableStateOf("Android Keystore") }
     var keystoreError by remember { mutableStateOf<String?>(null) }
 
+    fun validateStep1(): String? {
+        if (!isValidApsshHostPort(primaryRelay)) {
+            return "Zadejte platný primární APSSH relay ve formátu host:port (port 1–65535)."
+        }
+        if (!isValidApsshNonZeroX25519PinHex(primaryPin)) {
+            return "Primární X25519 service_key musí mít 64 hex znaků a nesmí být nulový."
+        }
+        val hasSecRelay = secondaryRelay.isNotBlank()
+        val hasSecPin = secondaryPin.isNotBlank()
+        if (hasSecRelay || hasSecPin) {
+            if (!isValidApsshHostPort(secondaryRelay)) {
+                return "Sekundární APSSH relay musí být ve formátu host:port (port 1–65535)."
+            }
+            if (!isValidApsshNonZeroX25519PinHex(secondaryPin)) {
+                return "Sekundární X25519 service_key musí mít 64 hex znaků a nesmí být nulový."
+            }
+            if (secondaryRelay.trim().equals(primaryRelay.trim(), ignoreCase = true)) {
+                return "Sekundární relay nesmí být shodný s primárním."
+            }
+            if (secondaryPin.trim().equals(primaryPin.trim(), ignoreCase = true)) {
+                return "Sekundární relay musí mít nezávislý X25519 klíč odlišný od primárního."
+            }
+        }
+        return null
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = SecureFlagPolicy.SecureOn
+        )
     ) {
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -435,7 +515,9 @@ private fun ApsshDeviceRegistrationWizard(
                 .fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
@@ -461,21 +543,54 @@ private fun ApsshDeviceRegistrationWizard(
 
                 when (step) {
                     1 -> {
-                        Text("1/4 · Relay & nezávislý X25519 pin", color = textSecondary, fontSize = 12.sp)
+                        Text("1/4 · Primární & sekundární relay (nezávislé X25519 piny)", color = textSecondary, fontSize = 12.sp)
                         OutlinedTextField(
                             value = primaryRelay,
-                            onValueChange = { primaryRelay = it },
-                            label = { Text("Primární APSSH relay") },
+                            onValueChange = {
+                                primaryRelay = it
+                                step1Error = null
+                            },
+                            label = { Text("Primární APSSH relay (host:port)") },
+                            placeholder = { Text("ssh-relay-primary.example.invalid:443") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = primaryPin,
-                            onValueChange = { primaryPin = it },
-                            label = { Text("X25519 service_key (64 hex)") },
+                            onValueChange = {
+                                primaryPin = it
+                                step1Error = null
+                            },
+                            label = { Text("Primární X25519 service_key (64 hex)") },
+                            placeholder = { Text("64 hex znaků (32 B nenulový klíč)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        OutlinedTextField(
+                            value = secondaryRelay,
+                            onValueChange = {
+                                secondaryRelay = it
+                                step1Error = null
+                            },
+                            label = { Text("Sekundární failover relay (volitelné)") },
+                            placeholder = { Text("ssh-relay-secondary.example.invalid:443") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = secondaryPin,
+                            onValueChange = {
+                                secondaryPin = it
+                                step1Error = null
+                            },
+                            label = { Text("Sekundární nezávislý X25519 pin") },
+                            placeholder = { Text("64 hex znaků (nezávislý od primárního)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (!step1Error.isNullOrBlank()) {
+                            Text(step1Error!!, color = danger, fontSize = 12.sp)
+                        }
                     }
                     2 -> {
                         Text("2/4 · Účet & TOTP (delegace do :totp enklávy)", color = textSecondary, fontSize = 12.sp)
@@ -483,16 +598,18 @@ private fun ApsshDeviceRegistrationWizard(
                             value = account,
                             onValueChange = { account = it },
                             label = { Text("Účet Gateway (realm apssh)") },
+                            placeholder = { Text("ops@example.invalid") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                     3 -> {
-                        Text("3/4 · HW klíč ECDSA P-256 (ap.apssh.*, fail-closed)", color = textSecondary, fontSize = 12.sp)
+                        Text("3/4 · HW klíč ECDSA P-256 (ap.apssh.device.ecdsa_p256.primary)", color = textSecondary, fontSize = 12.sp)
                         OutlinedTextField(
                             value = deviceName,
                             onValueChange = { deviceName = it },
                             label = { Text("Název zařízení") },
+                            placeholder = { Text("Android Terminal ($realm)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -503,7 +620,7 @@ private fun ApsshDeviceRegistrationWizard(
                     4 -> {
                         Text("4/4 · Hotovo (realm apssh · $hwLevel)", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "SHA-256 device_id:\n$deviceIdHex",
+                            text = "Kanonický device_id:\n$deviceIdHex",
                             color = textPrimary,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp
@@ -524,14 +641,20 @@ private fun ApsshDeviceRegistrationWizard(
                     Button(
                         onClick = {
                             when (step) {
-                                1, 2 -> step += 1
+                                1 -> {
+                                    val err = validateStep1()
+                                    if (err != null) {
+                                        step1Error = err
+                                    } else {
+                                        step1Error = null
+                                        step = 2
+                                    }
+                                }
+                                2 -> step = 3
                                 3 -> {
                                     try {
-                                        val (pubDer, level) = ApsshKeystoreAdapter.generateOrLoadPublicKeyDer(
-                                            deviceName.ifBlank { "android_$realm" }
-                                        )
-                                        val hash = MessageDigest.getInstance("SHA-256").digest(pubDer)
-                                        deviceIdHex = hash.joinToString("") { "%02x".format(it) }
+                                        val (canonicalId, level) = ApsshKeystoreAdapter.generateOrLoadCanonicalDeviceId()
+                                        deviceIdHex = canonicalId.joinToString("") { "%02x".format(it) }
                                         hwLevel = level
                                         keystoreError = null
                                         step = 4
@@ -541,14 +664,21 @@ private fun ApsshDeviceRegistrationWizard(
                                         keystoreError = "Chyba Android Keystore: ${e.message}"
                                     }
                                 }
-                                4 -> onRegistered(
-                                    ApsshNode(
-                                        id = "n-${System.currentTimeMillis()}",
-                                        label = deviceName,
-                                        route = "Relay: $primaryRelay · $hwLevel",
-                                        deviceIdPrefix = "apssh:${deviceIdHex.take(10)}…"
+                                4 -> {
+                                    val routeSummary = if (secondaryRelay.isNotBlank()) {
+                                        "Relay: ${primaryRelay.trim()} (+ failover) · $hwLevel"
+                                    } else {
+                                        "Relay: ${primaryRelay.trim()} · $hwLevel"
+                                    }
+                                    onRegistered(
+                                        ApsshNode(
+                                            id = "n-${System.currentTimeMillis()}",
+                                            label = deviceName.trim().ifBlank { "Android Terminal ($realm)" },
+                                            route = routeSummary,
+                                            deviceIdPrefix = "apssh:${deviceIdHex.take(10)}…"
+                                        )
                                     )
-                                )
+                                }
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),

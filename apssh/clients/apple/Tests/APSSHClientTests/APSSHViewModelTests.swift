@@ -128,7 +128,9 @@ struct APSSHViewModelTests {
     func gatewayWizardSecurityInvariants() {
         let wizard = APSSHGatewayWizardModel(realm: "apssh")
 
-        // No prefilled dummy service_key or TOTP code
+        // No prefilled dummy addresses, device name, service_key or TOTP code
+        #expect(wizard.primaryRelayAddress.isEmpty)
+        #expect(wizard.deviceName.isEmpty)
         #expect(wizard.primaryServiceKeyX25519.isEmpty)
         #expect(wizard.totpCode.isEmpty)
 
@@ -139,7 +141,18 @@ struct APSSHViewModelTests {
         let keyBH = "x25519:" + keyB.map { String(format: "%02x", $0) }.joined()
         let zeroHex = String(repeating: "00", count: 32)
 
+        // Rejects invalid host:port (missing port, port 0, port 65536)
+        wizard.primaryServiceKeyX25519 = keyAHex
+        wizard.primaryRelayAddress = "eu-central.ap.local"
+        #expect(!wizard.advanceFromStep1())
+        wizard.primaryRelayAddress = "eu-central.ap.local:0"
+        #expect(!wizard.advanceFromStep1())
+        wizard.primaryRelayAddress = "eu-central.ap.local:65536"
+        #expect(!wizard.advanceFromStep1())
+
         // Rejects missing, short, and all-zero keys
+        wizard.primaryRelayAddress = "eu-central.ap.local:443"
+        wizard.primaryServiceKeyX25519 = ""
         #expect(!wizard.advanceFromStep1())
         wizard.primaryServiceKeyX25519 = "x25519:8f9c22a14d0e77b319c0aa41" // too short (< 32 bytes)
         #expect(!wizard.advanceFromStep1())
@@ -157,28 +170,36 @@ struct APSSHViewModelTests {
         #expect(wizard.advanceFromStep1())
         #expect(wizard.currentStep == 2)
 
-        // Fail-closed TOTP enclave handoff when callback is nil: must NOT pretend success or drop seed
+        // Rejects mismatched issuer (apchat != apssh) and wipes sensitive input even on error
         wizard.accountIdentifier = "ops@apssh.local"
+        wizard.totpUriOrSeed = "otpauth://totp/APChat:ops@apssh.local?secret=JBSWY3DPEHPK3PXP&issuer=APChat"
+        #expect(!wizard.provisionTotpInEnclave { _, _, _ in true })
+        #expect(!wizard.totpProvisionedInEnclave)
+        #expect(wizard.totpUriOrSeed.isEmpty)
+
+        // Fail-closed TOTP enclave handoff when callback is nil: must NOT pretend success and MUST wipe seed
         let seedUri = "otpauth://totp/APSSH:ops@apssh.local?secret=JBSWY3DPEHPK3PXP&issuer=APSSH"
         wizard.totpUriOrSeed = seedUri
         #expect(!wizard.provisionTotpInEnclave(using: nil))
         #expect(!wizard.totpProvisionedInEnclave)
-        #expect(wizard.totpUriOrSeed == seedUri) // Not discarded on failure
+        #expect(wizard.totpUriOrSeed.isEmpty) // Wiped even on error
         #expect(wizard.stepError != nil)
 
         // Confirmed handoff succeeds and wipes seed input
+        wizard.totpUriOrSeed = seedUri
         var capturedIssuer = ""
         let ok = wizard.provisionTotpInEnclave { issuer, _, _ in
             capturedIssuer = issuer
             return true
         }
         #expect(ok)
-        #expect(capturedIssuer == "AP APSSH")
+        #expect(capturedIssuer == "apssh")
         #expect(wizard.totpProvisionedInEnclave)
         #expect(wizard.totpUriOrSeed.isEmpty)
 
-        // Step 3: Realm-isolated Keychain tag + fail-closed default Secure Enclave policy
+        // Step 3: Realm-isolated Keychain tag + canonical device_id + fail-closed default Secure Enclave policy
         #expect(APSSHDeviceKeyStore.keychainTag(forRealm: "apssh") == "com.ithaca.apssh.realm.apssh.device.p256")
+        wizard.deviceName = "MacBook Pro 16\""
         wizard.currentStep = 3
         let strictOk = wizard.generateDeviceKeyAndFinish()
         if strictOk {

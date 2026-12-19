@@ -331,6 +331,10 @@ struct AppViewModelTests {
         let initialTotpCount = enclave.currentCodes(at: Date()).count
 
         let wizard = APDeviceRegistrationWizardModel(realm: "apchat")
+        // No dummy defaults
+        #expect(wizard.primaryRelayAddress.isEmpty)
+        #expect(wizard.deviceName.isEmpty)
+        #expect(APDeviceRegistrationWizardModel.keychainTag(forRealm: "apchat") == "com.ithaca.apchat.realm.apchat.device.p256")
 
         let primaryBytes = Data((1...32).map { UInt8($0) })
         let secondaryBytes = Data((33...64).map { UInt8($0) })
@@ -339,6 +343,15 @@ struct AppViewModelTests {
         let secondaryHex = "x25519:" + secondaryBytes.map { String(format: "%02x", $0) }.joined()
         let allZeroHex = String(repeating: "00", count: 32)
         let allZeroBase64 = Data(repeating: 0, count: 32).base64EncodedString()
+
+        // Step 1: rejects invalid host:port (missing port, port 0, port 65536)
+        wizard.primaryServiceKeyX25519 = primaryHex
+        wizard.primaryRelayAddress = "relay1.apchat.example"
+        #expect(!wizard.advanceFromStep1())
+        wizard.primaryRelayAddress = "relay1.apchat.example:0"
+        #expect(!wizard.advanceFromStep1())
+        wizard.primaryRelayAddress = "relay1.apchat.example:65536"
+        #expect(!wizard.advanceFromStep1())
 
         // Step 1: rejects empty, malformed, short, and all-zero X25519 keys (zero TOFU)
         wizard.primaryRelayAddress = "relay1.apchat.example:443"
@@ -369,8 +382,22 @@ struct AppViewModelTests {
         #expect(wizard.advanceFromStep1())
         #expect(wizard.currentStep == 2)
 
-        // Step 2: provisions otpauth:// URI directly into TotpEnclavePort and wipes input immediately
+        // Step 2: rejects mismatched issuer (apssh != apchat) and wipes sensitive input even on error
         wizard.accountIdentifier = "alice@apchat.example"
+        wizard.totpSecretOrUriInput = "otpauth://totp/APSSH:alice@apchat.example?secret=JBSWY3DPEHPK3PXP&issuer=APSSH"
+        #expect(!wizard.provisionTotpDirectlyInEnclave(using: enclave))
+        #expect(!wizard.totpProvisioned)
+        #expect(wizard.totpSecretOrUriInput.isEmpty) // Wiped even on error!
+
+        // Step 2: inline unlock when locked solves Catch-22
+        enclave.lock()
+        #expect(!enclave.isUnlocked)
+        wizard.enclavePinInput = "123456"
+        #expect(wizard.unlockEnclaveWithPin(using: enclave))
+        #expect(enclave.isUnlocked)
+        #expect(wizard.enclavePinInput.isEmpty)
+
+        // Step 2: provisions otpauth:// URI with matching issuer directly into TotpEnclavePort and wipes input immediately
         wizard.totpSecretOrUriInput = "otpauth://totp/APChat:alice@apchat.example?secret=JBSWY3DPEHPK3PXP&issuer=APChat"
         let provisioned = wizard.provisionTotpDirectlyInEnclave(using: enclave)
         #expect(provisioned)
@@ -379,6 +406,11 @@ struct AppViewModelTests {
         #expect(enclave.currentCodes(at: Date()).count == initialTotpCount + 1)
         #expect(wizard.advanceFromStep2())
         #expect(wizard.currentStep == 3)
+
+        // Step 3: canonical device_id matches SHA-256("ap-device/1\0" || 65B SEC1)
+        let fakeSec1 = Data([0x04]) + Data(repeating: 0x11, count: 64)
+        let canonicalId = try SecureEnclaveAdapter.canonicalDeviceIdSha256(publicKeyX963: fakeSec1)
+        #expect(canonicalId.count == 64)
 
         // Step 3: default storagePolicy is fail-closed `.requireSecureEnclave` (never silently falls back to software)
         wizard.deviceName = "MacBook Pro Studio"

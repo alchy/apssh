@@ -17,11 +17,17 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
         UpdateVisuals();
     }
 
+    private void ClearSensitiveInputs()
+    {
+        TotpCodeBox.Text = string.Empty;
+    }
+
     private void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         ErrorText.Visibility = Visibility.Collapsed;
         if (_step == 4)
         {
+            ClearSensitiveInputs();
             return;
         }
 
@@ -31,9 +37,9 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
         {
             if (_step == 1)
             {
-                if (string.IsNullOrWhiteSpace(PrimaryRelayBox.Text))
+                if (!TryValidateHostPort(PrimaryRelayBox.Text))
                 {
-                    ShowError("Zadejte adresu primárního relay.");
+                    ShowError("Zadejte platnou adresu primárního relay ve formátu host:port (port 1–65535).");
                     return;
                 }
 
@@ -45,6 +51,12 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
 
                 if (!string.IsNullOrWhiteSpace(SecondaryRelayBox.Text))
                 {
+                    if (!TryValidateHostPort(SecondaryRelayBox.Text))
+                    {
+                        ShowError("Zadejte platnou adresu sekundárního relay ve formátu host:port (port 1–65535).");
+                        return;
+                    }
+
                     if (!TryParseValidX25519Key(SecondaryKeyBox.Text, out byte[] secondaryKey))
                     {
                         ShowError("Při zadaném sekundárním relay je povinný platný 32B nenulový X25519 service_key (64 hex).");
@@ -64,9 +76,11 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
             {
                 if (string.IsNullOrWhiteSpace(AccountEmailBox.Text))
                 {
+                    ClearSensitiveInputs();
                     ShowError("Zadejte účet v realmu apssh.");
                     return;
                 }
+                ClearSensitiveInputs();
                 _step = 3;
             }
             else if (_step == 3)
@@ -87,8 +101,54 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
         }
         catch (Exception ex)
         {
+            ClearSensitiveInputs();
             ShowError(ex.Message);
         }
+    }
+
+    public static bool TryValidateHostPort(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        string trimmed = raw.Trim();
+        if (trimmed.Any(char.IsWhiteSpace))
+        {
+            return false;
+        }
+
+        string host;
+        string portText;
+        if (trimmed.StartsWith('['))
+        {
+            int closeIdx = trimmed.IndexOf(']');
+            if (closeIdx <= 1 || closeIdx + 2 >= trimmed.Length || trimmed[closeIdx + 1] != ':')
+            {
+                return false;
+            }
+            host = trimmed.Substring(1, closeIdx - 1);
+            portText = trimmed.Substring(closeIdx + 2);
+        }
+        else
+        {
+            int colonIdx = trimmed.LastIndexOf(':');
+            if (colonIdx <= 0 || colonIdx + 1 >= trimmed.Length)
+            {
+                return false;
+            }
+            host = trimmed.Substring(0, colonIdx);
+            portText = trimmed.Substring(colonIdx + 1);
+            if (host.Contains(':'))
+            {
+                return false;
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(host)
+            && int.TryParse(portText, out int port)
+            && port >= 1 && port <= 65535;
     }
 
     private static bool TryParseValidX25519Key(string? hexText, out byte[] keyBytes)
@@ -125,12 +185,23 @@ public sealed partial class DeviceRegistrationWizardDialog : ContentDialog
     private void OnSecondaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true;
+        ClearSensitiveInputs();
         if (_step > 1)
         {
             _step--;
             ErrorText.Visibility = Visibility.Collapsed;
             UpdateVisuals();
         }
+    }
+
+    private void OnCloseButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
+    {
+        ClearSensitiveInputs();
+    }
+
+    private void OnDialogClosing(ContentDialog sender, ContentDialogClosingEventArgs args)
+    {
+        ClearSensitiveInputs();
     }
 
     private void UpdateVisuals()

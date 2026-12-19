@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -83,6 +84,69 @@ public final class SecureEnclaveAdapter: @unchecked Sendable {
         }
         self.privateKey = key
         self.isHardwareBacked = false
+    }
+
+    private init(privateKey: SecKey, isHardwareBacked: Bool) {
+        self.privateKey = privateKey
+        self.isHardwareBacked = isHardwareBacked
+    }
+
+    /// Loads an existing persistent Secure Enclave P-256 key identified by `applicationTag` via `SecItemCopyMatching`,
+    /// or creates a new one ONLY on `errSecItemNotFound` (no duplicates, no ephemeral discarded keys).
+    public static func loadOrCreate(
+        applicationTag: String,
+        storagePolicy: KeyStoragePolicy = .requireSecureEnclave
+    ) throws -> SecureEnclaveAdapter {
+        guard !applicationTag.isEmpty, let tagData = applicationTag.data(using: .utf8) else {
+            throw APSecureEnclaveError.keyGenerationFailed("applicationTag must be non-empty UTF-8")
+        }
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+            kSecAttrApplicationTag as String: tagData,
+            kSecReturnRef as String: true
+        ]
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess, let existingRef = item, CFGetTypeID(existingRef) == SecKeyGetTypeID() {
+            // swiftlint:disable:next force_cast
+            let existingKey = existingRef as! SecKey
+            return SecureEnclaveAdapter(privateKey: existingKey, isHardwareBacked: true)
+        }
+
+        if status != errSecItemNotFound && storagePolicy == .requireSecureEnclave {
+            throw APSecureEnclaveError.keyGenerationFailed(
+                "SecItemCopyMatching failed for tag '\(applicationTag)' (OSStatus \(status)); refusing to create duplicate key"
+            )
+        }
+
+        return try SecureEnclaveAdapter(applicationTag: applicationTag, storagePolicy: storagePolicy)
+    }
+
+    /// Computes canonical `device_id` matching `ithaca::ap::secure::deviceIdOf`:
+    /// `SHA-256("ap-device/1\0" || 65B uncompressed SEC1 0x04||X||Y)` as 64-char lowercase hex.
+    public static func canonicalDeviceIdSha256(publicKeyX963: Data) throws -> String {
+        guard publicKeyX963.count == 65, publicKeyX963.first == 0x04 else {
+            throw APSecureEnclaveError.publicKeyExportFailed(
+                "Expected 65-byte uncompressed SEC1 public key (0x04||X||Y), got \(publicKeyX963.count) bytes"
+            )
+        }
+        var preimage = Data(capacity: 12 + 65)
+        preimage.append(contentsOf: "ap-device/1".utf8)
+        preimage.append(0x00)
+        preimage.append(publicKeyX963)
+        let digest = SHA256.hash(data: preimage)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Exports the public key and computes the canonical `device_id` (`SHA-256("ap-device/1\0" || 65B SEC1)`).
+    public func canonicalDeviceIdSha256() throws -> String {
+        let pubX963 = try publicKeyX963()
+        return try Self.canonicalDeviceIdSha256(publicKeyX963: pubX963)
     }
 
     private static func tryGenerateSecureEnclaveKey(

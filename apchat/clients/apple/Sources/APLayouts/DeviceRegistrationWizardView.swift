@@ -20,8 +20,8 @@ public final class APDeviceRegistrationWizardModel {
     public let realm: String
     public var currentStep: Int = 1
 
-    // Step 1: Primary + optional Secondary Relay with independent X25519 service_key pins
-    public var primaryRelayAddress: String = "relay-eu-1.apchat.example:443"
+    // Step 1: Primary + optional Secondary Relay with independent X25519 service_key pins (no dummy defaults)
+    public var primaryRelayAddress: String = ""
     public var primaryServiceKeyX25519: String = ""
     public var secondaryRelayAddress: String = ""
     public var secondaryServiceKeyX25519: String = ""
@@ -30,18 +30,62 @@ public final class APDeviceRegistrationWizardModel {
     public var accountIdentifier: String = ""
     public var totpSecretOrUriInput: String = ""
     public var oneTimeTotpCode: String = ""
+    public var enclavePinInput: String = ""
     public private(set) var totpProvisioned: Bool = false
     public private(set) var totpProvisionedIssuer: String = ""
     public private(set) var totpProvisionedLabel: String = ""
     public var stepError: String?
 
-    // Step 3 & 4: Device Name + ECDSA P-256 Secure Enclave key + SHA-256 device_id
-    public var deviceName: String = "Apple Studio"
+    // Step 3 & 4: Device Name + ECDSA P-256 Secure Enclave key + canonical SHA-256 device_id (no dummy defaults)
+    public var deviceName: String = ""
     public private(set) var deviceIdSha256: String = ""
     public private(set) var isHardwareBackedKey: Bool = false
 
     public init(realm: String = "apchat") {
         self.realm = realm
+    }
+
+    /// Deterministic realm-scoped Keychain / Secure Enclave application tag.
+    public static func keychainTag(forRealm realm: String) -> String {
+        "com.ithaca.apchat.realm.\(realm).device.p256"
+    }
+
+    /// Immediately wipes all sensitive TOTP & PIN fields from memory.
+    public func clearSensitiveInputs() {
+        totpSecretOrUriInput = ""
+        oneTimeTotpCode = ""
+        enclavePinInput = ""
+    }
+
+    /// Validates `host:port` (or `[ipv6]:port`) with a valid TCP/UDP port in `1...65535`.
+    public static func isValidHostPort(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(where: { $0.isWhitespace }) else { return false }
+
+        let host: Substring
+        let portStr: Substring
+        if trimmed.hasPrefix("[") {
+            guard let closeIdx = trimmed.firstIndex(of: "]") else { return false }
+            host = trimmed[trimmed.index(after: trimmed.startIndex)..<closeIdx]
+            let afterBracket = trimmed.index(after: closeIdx)
+            guard afterBracket < trimmed.endIndex, trimmed[afterBracket] == ":" else { return false }
+            portStr = trimmed[trimmed.index(after: afterBracket)...]
+        } else {
+            guard let colonIdx = trimmed.lastIndex(of: ":") else { return false }
+            host = trimmed[..<colonIdx]
+            portStr = trimmed[trimmed.index(after: colonIdx)...]
+            // Reject unbracketed IPv6 or extra colons
+            guard !host.contains(":") else { return false }
+        }
+
+        guard !host.isEmpty,
+              !portStr.isEmpty,
+              portStr.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let port = Int(portStr),
+              (1...65535).contains(port) else {
+            return false
+        }
+        return true
     }
 
     // MARK: - Strict X25519 Service Key Decoder (32 bytes, non-zero)
@@ -92,19 +136,20 @@ public final class APDeviceRegistrationWizardModel {
         return data
     }
 
-    // MARK: - Step 1 Validation (Zero TOFU, Independent 32B Non-Zero X25519 Pins)
+    // MARK: - Step 1 Validation (Zero TOFU, Valid host:port, Independent 32B Non-Zero X25519 Pins)
 
     public var canProceedFromStep1: Bool {
         let pAddr = primaryRelayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !pAddr.isEmpty,
+        guard Self.isValidHostPort(pAddr),
               let primaryBytes = Self.decodeX25519ServiceKey(primaryServiceKeyX25519) else {
             return false
         }
 
         let sAddr = secondaryRelayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sAddr.isEmpty {
-            // Secondary relay MUST have its own independent, valid non-zero 32B X25519 service_key.
-            guard let secondaryBytes = Self.decodeX25519ServiceKey(secondaryServiceKeyX25519),
+            // Secondary relay MUST have a valid host:port and its own independent, valid non-zero 32B X25519 service_key.
+            guard Self.isValidHostPort(sAddr),
+                  let secondaryBytes = Self.decodeX25519ServiceKey(secondaryServiceKeyX25519),
                   secondaryBytes != primaryBytes else {
                 return false
             }
@@ -117,8 +162,12 @@ public final class APDeviceRegistrationWizardModel {
             let pAddr = primaryRelayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
             let primaryBytes = Self.decodeX25519ServiceKey(primaryServiceKeyX25519)
             let sAddr = secondaryRelayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-            if pAddr.isEmpty || primaryBytes == nil {
-                stepError = "Vyplňte adresu i platný nenulový 32B X25519 service_key (64 hex nebo Base64) primárního relay (žádné TOFU)."
+            if !Self.isValidHostPort(pAddr) {
+                stepError = "Zadejte platnou adresu primárního relay ve formátu host:port (port 1–65535)."
+            } else if primaryBytes == nil {
+                stepError = "Vyplňte platný nenulový 32B X25519 service_key (64 hex nebo Base64) primárního relay (žádné TOFU)."
+            } else if !sAddr.isEmpty && !Self.isValidHostPort(sAddr) {
+                stepError = "Zadejte platnou adresu sekundárního relay ve formátu host:port (port 1–65535)."
             } else if !sAddr.isEmpty {
                 stepError = "Sekundární relay musí mít vlastní platný, nenulový a nezávislý 32B X25519 service_key (odlišný od primárního)."
             } else {
@@ -131,14 +180,68 @@ public final class APDeviceRegistrationWizardModel {
         return true
     }
 
-    // MARK: - Step 2: Direct TOTP Enclave Delegation (Zero Leakage into APCoreBridge)
+    // MARK: - Step 2: Inline TOTP Enclave Unlock/Setup & Direct Delegation (Zero Leakage into APCoreBridge)
+
+    @discardableResult
+    public func unlockEnclaveWithPin(using enclave: TotpEnclavePort) -> Bool {
+        let pin = enclavePinInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        enclavePinInput = ""
+        guard pin.count >= 6 else {
+            stepError = "Zadejte alespoň 6místný PIN TOTP enklávy."
+            return false
+        }
+        do {
+            try enclave.unlockWithPin(pin)
+            stepError = nil
+            return true
+        } catch {
+            stepError = "Odemčení TOTP enklávy selhalo. Pokud trezor ještě neexistuje, založte nový PIN."
+            return false
+        }
+    }
+
+    @discardableResult
+    public func createEnclavePin(using enclave: TotpEnclavePort) -> Bool {
+        let pin = enclavePinInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        enclavePinInput = ""
+        guard pin.count >= 6 else {
+            stepError = "Nový PIN TOTP enklávy musí mít alespoň 6 znaků."
+            return false
+        }
+        do {
+            try enclave.createPin(pin)
+            stepError = nil
+            return true
+        } catch {
+            stepError = "Nepodařilo se založit PIN TOTP enklávy."
+            return false
+        }
+    }
+
+    @discardableResult
+    public func unlockEnclaveWithBiometrics(using enclave: TotpEnclavePort) -> Bool {
+        enclavePinInput = ""
+        do {
+            try enclave.unlockWithBiometrics()
+            stepError = nil
+            return true
+        } catch {
+            stepError = "Biometrické odemčení není k dispozici; použijte PIN."
+            return false
+        }
+    }
 
     /// Parses an `otpauth://totp/...` URI or raw Base32 seed and provisions the first TOTP entry
     /// for `realm` directly into the isolated `TotpEnclavePort`.
-    /// The secret seed is cleared from `totpSecretOrUriInput` immediately and NEVER passed to `APCoreBridge`.
+    /// Validates `issuer.lowercased() == realm.lowercased()` and wipes sensitive input on BOTH success and error.
     @discardableResult
     public func provisionTotpDirectlyInEnclave(using enclave: TotpEnclavePort) -> Bool {
         let rawInput = totpSecretOrUriInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        defer {
+            // Wipe sensitive seed input on both success AND error.
+            totpSecretOrUriInput = ""
+        }
+
         guard !rawInput.isEmpty else {
             stepError = "Vložte otpauth:// URI nebo Base32 TOTP seed."
             return false
@@ -146,11 +249,16 @@ public final class APDeviceRegistrationWizardModel {
 
         let parsed = Self.parseTotpInput(
             rawInput,
-            defaultIssuer: "AP \(realm.uppercased())",
+            defaultIssuer: realm,
             defaultLabel: accountIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         guard let parsed else {
             stepError = "Neplatný formát otpauth:// URI nebo Base32 seedu."
+            return false
+        }
+
+        guard parsed.issuer.lowercased() == realm.lowercased() else {
+            stepError = "Issuer '\(parsed.issuer)' neodpovídá realmu '\(realm)' (vyžadováno issuer == \(realm))."
             return false
         }
 
@@ -163,12 +271,10 @@ public final class APDeviceRegistrationWizardModel {
             totpProvisioned = true
             totpProvisionedIssuer = parsed.issuer
             totpProvisionedLabel = parsed.label
-            // Wipe sensitive seed input immediately after handoff to isolated TOTP enclave.
-            totpSecretOrUriInput = ""
             stepError = nil
             return true
         } catch {
-            stepError = "TOTP enkláva odmítla zápis (odemkněte nejprve TOTP trezor)."
+            stepError = "TOTP enkláva odmítla zápis (odemkněte nebo založte PIN enklávy výše)."
             return false
         }
     }
@@ -180,15 +286,17 @@ public final class APDeviceRegistrationWizardModel {
 
     public func advanceFromStep2() -> Bool {
         guard canProceedFromStep2 else {
+            clearSensitiveInputs()
             stepError = "Zadejte účet a založte TOTP záznam v enklávě nebo vložte 6místný kód."
             return false
         }
+        clearSensitiveInputs()
         stepError = nil
         currentStep = 3
         return true
     }
 
-    // MARK: - Step 3: Device Name + ECDSA P-256 Key Generation in Secure Enclave (Fail-Closed Default)
+    // MARK: - Step 3: Device Name + Persistent Realm-Scoped ECDSA P-256 Key & Canonical SHA-256 device_id
 
     @discardableResult
     public func generateDeviceKeyAndFinish(
@@ -201,16 +309,19 @@ public final class APDeviceRegistrationWizardModel {
         }
 
         do {
-            let enclaveKey = try SecureEnclaveAdapter(storagePolicy: storagePolicy)
+            let tag = Self.keychainTag(forRealm: realm)
+            let enclaveKey = try SecureEnclaveAdapter.loadOrCreate(
+                applicationTag: tag,
+                storagePolicy: storagePolicy
+            )
             let pubX963 = try enclaveKey.publicKeyX963()
-            let digest = SHA256.hash(data: pubX963)
-            self.deviceIdSha256 = digest.map { String(format: "%02x", $0) }.joined()
+            self.deviceIdSha256 = try SecureEnclaveAdapter.canonicalDeviceIdSha256(publicKeyX963: pubX963)
             self.isHardwareBackedKey = enclaveKey.isHardwareBacked
             self.stepError = nil
             self.currentStep = 4
             return true
         } catch {
-            stepError = "Nepodařilo se vygenerovat ECDSA P-256 klíč zařízení."
+            stepError = "Nepodařilo se načíst nebo vygenerovat ECDSA P-256 klíč zařízení."
             return false
         }
     }
@@ -285,6 +396,7 @@ public struct APDeviceRegistrationWizardView: View {
     private let totpEnclave: TotpEnclavePort
     private let onComplete: (String) -> Void
     private let onCancel: () -> Void
+    @State private var isEnclaveUnlocked: Bool = false
 
     private let stepLabels = [
         "1. Relay",
@@ -303,22 +415,27 @@ public struct APDeviceRegistrationWizardView: View {
         self.totpEnclave = totpEnclave
         self.onComplete = onComplete
         self.onCancel = onCancel
+        self._isEnclaveUnlocked = State(initialValue: totpEnclave.isUnlocked)
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: theme.spacing.lg) {
-            // Header
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Registrace zařízení · realm \(model.realm)")
-                        .font(APTypography.title)
-                        .foregroundStyle(theme.textPrimary)
-                    Text("Oddělený realm · ECDSA P-256 v Secure Enclave · nezávislé X25519 piny")
-                        .font(APTypography.caption)
-                        .foregroundStyle(theme.textMuted)
-                }
-                Spacer()
-                Button("Zrušit", action: onCancel)
+        ScrollView {
+            VStack(alignment: .leading, spacing: theme.spacing.lg) {
+                // Header
+                HStack(alignment: .top, spacing: theme.spacing.sm) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Registrace zařízení · realm \(model.realm)")
+                            .font(APTypography.title)
+                            .foregroundStyle(theme.textPrimary)
+                        Text("Oddělený realm · ECDSA P-256 v Secure Enclave · nezávislé X25519 piny")
+                            .font(APTypography.caption)
+                            .foregroundStyle(theme.textMuted)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Zrušit") {
+                        model.clearSensitiveInputs()
+                        onCancel()
+                    }
                     .buttonStyle(.plain)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(theme.textSecondary)
@@ -329,51 +446,60 @@ public struct APDeviceRegistrationWizardView: View {
                         RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous)
                             .strokeBorder(theme.borderStrong, lineWidth: 1)
                     )
-            }
-
-            // 4-segment stepper
-            HStack(spacing: 6) {
-                ForEach(Array(stepLabels.enumerated()), id: \.offset) { idx, label in
-                    let step = idx + 1
-                    let isActive = model.currentStep == step
-                    let isDone = model.currentStep > step
-                    VStack(spacing: 4) {
-                        Capsule()
-                            .fill(isDone ? theme.statusOnline : (isActive ? theme.accent : theme.borderSubtle))
-                            .frame(height: 3)
-                        Text(label)
-                            .font(.system(size: 11, weight: isActive ? .semibold : .medium))
-                            .foregroundStyle(isActive ? theme.accent : (isDone ? theme.statusOnline : theme.textMuted))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
                 }
-            }
 
-            if let error = model.stepError {
+                // 4-segment stepper
                 HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(theme.statusDanger)
-                    Text(error)
-                        .font(APTypography.caption)
-                        .foregroundStyle(theme.statusDanger)
+                    ForEach(Array(stepLabels.enumerated()), id: \.offset) { idx, label in
+                        let step = idx + 1
+                        let isActive = model.currentStep == step
+                        let isDone = model.currentStep > step
+                        VStack(spacing: 4) {
+                            Capsule()
+                                .fill(isDone ? theme.statusOnline : (isActive ? theme.accent : theme.borderSubtle))
+                                .frame(height: 3)
+                            Text(label)
+                                .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                                .foregroundStyle(isActive ? theme.accent : (isDone ? theme.statusOnline : theme.textMuted))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
                 }
-                .padding(theme.spacing.sm)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+
+                if let error = model.stepError {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(theme.statusDanger)
+                        Text(error)
+                            .font(APTypography.caption)
+                            .foregroundStyle(theme.statusDanger)
+                    }
+                    .padding(theme.spacing.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                }
+
+                // Step content
+                stepBody
+                    .padding(theme.spacing.md)
+                    .apCard(subtle: true)
+
+                // Footer buttons (minHeight 44pt)
+                footerButtons
             }
-
-            // Step content
-            stepBody
-                .padding(theme.spacing.md)
-                .apCard(subtle: true)
-
-            // Footer buttons (minHeight 44pt)
-            footerButtons
+            .padding(theme.spacing.lg)
+            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
-        .padding(theme.spacing.xl)
-        .frame(minWidth: 480, maxWidth: 560)
         .background(theme.bgSurface)
+        .onAppear {
+            isEnclaveUnlocked = totpEnclave.isUnlocked
+        }
+        .onDisappear {
+            model.clearSensitiveInputs()
+        }
     }
 
     @ViewBuilder
@@ -409,7 +535,53 @@ public struct APDeviceRegistrationWizardView: View {
             SectionHeader("Účet na Gateway & TOTP enkláva")
             wizardTextField("Účet (např. alice@apchat.example)", text: $model.accountIdentifier)
 
-            Text("Vložte otpauth:// URI nebo Base32 seed. Průvodce založí první TOTP záznam přímo v izolované TOTP enklávě — tajný seed NIKDY nevstoupí do jádra \(model.realm).")
+            if !isEnclaveUnlocked {
+                VStack(alignment: .leading, spacing: theme.spacing.sm) {
+                    Text("TOTP enkláva je uzamčena — odemkněte ji nebo založte nový PIN přímo zde:")
+                        .font(APTypography.caption)
+                        .foregroundStyle(theme.textSecondary)
+                    wizardSecureField("6+ místný PIN TOTP enklávy", text: $model.enclavePinInput, mono: true)
+                    HStack(spacing: theme.spacing.sm) {
+                        Button {
+                            if model.unlockEnclaveWithPin(using: totpEnclave) {
+                                isEnclaveUnlocked = totpEnclave.isUnlocked
+                            }
+                        } label: {
+                            Text("Odemknout PINem")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.bubbleOutText)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 36)
+                                .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            if model.createEnclavePin(using: totpEnclave) {
+                                isEnclaveUnlocked = totpEnclave.isUnlocked
+                            }
+                        } label: {
+                            Text("Založit nový PIN")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(theme.textPrimary)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 36)
+                                .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                        .strokeBorder(theme.borderStrong, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(theme.spacing.sm)
+                .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+            } else {
+                StatusPill("TOTP enkláva odemčena", tone: .online, systemImage: "lock.open.fill")
+            }
+
+            Text("Vložte otpauth:// URI (issuer == \(model.realm)) nebo Base32 seed. Průvodce založí první TOTP záznam přímo v izolované TOTP enklávě — tajný seed NIKDY nevstoupí do jádra \(model.realm).")
                 .font(APTypography.caption)
                 .foregroundStyle(theme.textMuted)
 
@@ -418,6 +590,7 @@ public struct APDeviceRegistrationWizardView: View {
             HStack {
                 Button {
                     model.provisionTotpDirectlyInEnclave(using: totpEnclave)
+                    isEnclaveUnlocked = totpEnclave.isUnlocked
                 } label: {
                     Label("Založit v TOTP enklávě", systemImage: "key.viewfinder")
                         .font(.system(size: 12.5, weight: .semibold))
@@ -466,6 +639,7 @@ public struct APDeviceRegistrationWizardView: View {
         HStack(spacing: theme.spacing.sm) {
             if model.currentStep > 1 && model.currentStep < 4 {
                 Button {
+                    model.clearSensitiveInputs()
                     model.stepError = nil
                     model.currentStep -= 1
                 } label: {

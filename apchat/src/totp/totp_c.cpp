@@ -5,6 +5,7 @@
 #include <apchat/totp/totp_c.h>
 
 #include <apchat/totp/totp.h>
+#include <apchat/totp/totp_export.h>
 #include <ithaca/crypto/secret_bytes.h>
 
 #include <nlohmann/json.hpp>
@@ -83,6 +84,18 @@ Status giveText(ap_buffer* out, std::string_view text) {
     std::memcpy(mem, text.data(), text.size());
     out->data = mem;
     out->size = text.size();
+    return okStatus();
+}
+
+Status giveBytes(ap_buffer* out, ByteView bytes) {
+    if (out == nullptr) return invalidArg("out_buf is NULL");
+    resetBuffer(out);
+    if (bytes.empty()) return okStatus();
+    uint8_t* mem = static_cast<uint8_t*>(std::malloc(bytes.size()));
+    if (mem == nullptr) return makeError(ErrorCode::Internal, "out of memory");
+    std::memcpy(mem, bytes.data(), bytes.size());
+    out->data = mem;
+    out->size = bytes.size();
     return okStatus();
 }
 
@@ -292,6 +305,107 @@ int apchat_totp_list_codes(const apchat_totp_vault* vault, uint64_t now_sec, ap_
             crypto::secureZero(code.value().data(), code.value().size());
         }
         return giveJson(out_json, arr);
+    });
+}
+
+int apchat_totp_export_aptotp(const apchat_totp_vault* vault,
+                              const char* passphrase, size_t passphrase_len,
+                              ap_buffer* out_buf) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_buf);
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (passphrase == nullptr && passphrase_len > 0) return invalidArg("passphrase is NULL with non-zero length");
+        if (passphrase == nullptr || passphrase_len == 0) return invalidArg("passphrase is empty");
+        if (out_buf == nullptr) return invalidArg("out_buf is NULL");
+
+        auto entries = vault->vault->exportEntries();
+        if (!entries.ok()) return entries.error();
+
+        auto blob = exportAptotp(entries.value(), std::string_view(passphrase, passphrase_len));
+        if (!blob.ok()) return blob.error();
+
+        return giveBytes(out_buf, blob.value());
+    });
+}
+
+int apchat_totp_import_aptotp(apchat_totp_vault* vault,
+                              const uint8_t* data, size_t data_len,
+                              const char* passphrase, size_t passphrase_len,
+                              ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (data == nullptr && data_len > 0) return invalidArg("data is NULL with non-zero length");
+        if (data == nullptr || data_len == 0) return invalidArg("data is empty");
+        if (passphrase == nullptr && passphrase_len > 0) return invalidArg("passphrase is NULL with non-zero length");
+        if (passphrase == nullptr || passphrase_len == 0) return invalidArg("passphrase is empty");
+        if (!vault->vault->isUnlocked()) {
+            return makeError(ErrorCode::VerificationFailed, "TotpVault: vault is locked");
+        }
+
+        auto imported = importAptotp(ByteView(data, data_len), std::string_view(passphrase, passphrase_len));
+        if (!imported.ok()) return imported.error();
+
+        auto stats = mergeTotpEntries(*vault->vault, imported.value());
+        if (!stats.ok()) return stats.error();
+
+        if (const Status st = vault->vault->save(); !st.ok()) return st;
+
+        if (out_json != nullptr) {
+            return giveJson(out_json, Json{
+                {"added", stats.value().added},
+                {"skipped_duplicates", stats.value().skipped_duplicates},
+            });
+        }
+        return okStatus();
+    });
+}
+
+int apchat_totp_export_multi_qr(const apchat_totp_vault* vault,
+                                const char* pin6, size_t pin6_len,
+                                ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (pin6 == nullptr && pin6_len > 0) return invalidArg("pin6 is NULL with non-zero length");
+        if (pin6 == nullptr || pin6_len == 0) return invalidArg("pin6 is empty");
+        if (out_json == nullptr) return invalidArg("out_json is NULL");
+
+        auto entries = vault->vault->exportEntries();
+        if (!entries.ok()) return entries.error();
+
+        auto exported = exportMultiQr(entries.value(), std::string_view(pin6, pin6_len));
+        if (!exported.ok()) return exported.error();
+
+        std::string qr_key_hex = toHexLower(exported.value().qr_key.view());
+        Json frames = Json::array();
+        for (const auto& f : exported.value().qr_frames) {
+            frames.push_back(f);
+        }
+        Json out{
+            {"transfer_id", toHexLower(exported.value().transfer_id)},
+            {"qr_key_hex", qr_key_hex},
+            {"frames", std::move(frames)},
+        };
+        const Status st = giveJson(out_json, out);
+        crypto::secureZero(qr_key_hex.data(), qr_key_hex.size());
+        if (out.contains("qr_key_hex") && out["qr_key_hex"].is_string()) {
+            auto& s = out["qr_key_hex"].get_ref<std::string&>();
+            crypto::secureZero(s.data(), s.size());
+        }
+        return st;
+    });
+}
+
+int apchat_totp_backoff_status(const apchat_totp_vault* vault, ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (out_json == nullptr) return invalidArg("out_json is NULL");
+        return giveJson(out_json, Json{
+            {"failed_attempts", vault->vault->failedAttempts()},
+            {"lockout_until_ms", vault->vault->lockoutUntilMs()},
+        });
     });
 }
 

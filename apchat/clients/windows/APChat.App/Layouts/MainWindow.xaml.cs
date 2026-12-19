@@ -14,6 +14,7 @@ public sealed partial class MainWindow : Window
     private readonly WindowsTpmKeyAdapter _tpm;
     private readonly APThemeManager _theme;
     private string _activeSection = "chats";
+    private bool _isForeground = true;
 
     public MainWindow(
         LiveAPChatCoreAdapter core,
@@ -27,6 +28,7 @@ public sealed partial class MainWindow : Window
         _theme = theme;
 
         InitializeComponent();
+        _core.AttachDispatcherQueue(DispatcherQueue);
         TopVisibilityBar.Bind(_core);
         TopVisibilityBar.AlarmBadgeClicked += OnAlarmBadgeClicked;
         Activated += OnWindowActivated;
@@ -89,30 +91,45 @@ public sealed partial class MainWindow : Window
         button.BorderThickness = new Thickness(1);
     }
 
-    private async void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
+        // Serialize lifecycle state transitions synchronously WITHOUT any await before the transition
+        // so rapid Deactivated -> Activated events can never invert OnBackground() / OnForeground().
         if (args.WindowActivationState == WindowActivationState.Deactivated)
         {
-            // Lock TOTP UI and isolated enclave immediately on minimize/background/deactivation.
+            // Lock TOTP UI immediately on minimize/background/deactivation.
             if (ContentFrame.Content is TotpVaultPage totpPage)
             {
                 totpPage.ForceLockUi();
             }
 
-            try
+            if (_isForeground)
             {
-                await _totp.LockAsync().ConfigureAwait(true);
-            }
-            catch
-            {
-                // Enclave disconnect also locks the vault server-side.
+                _isForeground = false;
+                _core.OnBackground();
             }
 
-            _core.OnBackground();
+            _ = LockTotpEnclaveSafelyAsync();
         }
         else
         {
-            _core.OnForeground();
+            if (!_isForeground)
+            {
+                _isForeground = true;
+                _core.OnForeground();
+            }
+        }
+    }
+
+    private async Task LockTotpEnclaveSafelyAsync()
+    {
+        try
+        {
+            await _totp.LockAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Enclave disconnect also locks the vault server-side.
         }
     }
 

@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace APChat.App.CoreBridge;
@@ -82,14 +84,53 @@ public sealed class WindowsTpmKeyAdapter
                 byte[] publicBlob = ExportPublicKeyBlob(key);
                 try
                 {
-                    byte[] digest = SHA256.HashData(publicBlob);
-                    return Convert.ToHexString(digest).ToLowerInvariant();
+                    return ComputeCanonicalDeviceIdFromEccPublicBlob(publicBlob);
                 }
                 finally
                 {
                     CryptographicOperations.ZeroMemory(publicBlob);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Converts a Windows CNG BCRYPT_ECCKEY_BLOB (8 B header + 64 B X||Y) into a 65 B uncompressed SEC1
+    /// public key (0x04 || X(32) || Y(32)) and computes canonical device_id = SHA-256("ap-device/1\0" || sec1_65B),
+    /// matching ithaca::ap::secure::deviceIdOf.
+    /// </summary>
+    public static string ComputeCanonicalDeviceIdFromEccPublicBlob(ReadOnlySpan<byte> bcryptEccPublicBlob)
+    {
+        const uint BcryptEcdsaPublicP256Magic = 0x31534345; // "ECS1"
+        if (bcryptEccPublicBlob.Length != 72)
+        {
+            throw new CryptographicException(
+                $"Fail-closed: Unexpected BCRYPT_ECCKEY_BLOB size ({bcryptEccPublicBlob.Length} B; expected 72 B).");
+        }
+
+        uint magic = BinaryPrimitives.ReadUInt32LittleEndian(bcryptEccPublicBlob.Slice(0, 4));
+        uint cbKey = BinaryPrimitives.ReadUInt32LittleEndian(bcryptEccPublicBlob.Slice(4, 4));
+        if (magic != BcryptEcdsaPublicP256Magic || cbKey != 32)
+        {
+            throw new CryptographicException(
+                $"Fail-closed: Invalid BCRYPT_ECCKEY_BLOB header (magic=0x{magic:X8}, cbKey={cbKey}).");
+        }
+
+        byte[] preimage = new byte[12 + 65];
+        try
+        {
+            // "ap-device/1\0" (12 bytes) || 0x04 (1 byte) || X(32) || Y(32)
+            Encoding.ASCII.GetBytes("ap-device/1", preimage.AsSpan(0, 11));
+            preimage[11] = 0x00;
+            preimage[12] = 0x04;
+            bcryptEccPublicBlob.Slice(8, 64).CopyTo(preimage.AsSpan(13, 64));
+
+            byte[] digest = SHA256.HashData(preimage);
+            return Convert.ToHexString(digest).ToLowerInvariant();
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(preimage);
         }
     }
 

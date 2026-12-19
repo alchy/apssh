@@ -560,6 +560,10 @@ public enum APCoreEvent: Sendable, Equatable {
     case messageReceived(APMessage)
     case scratchpadUpdated(APScratchpad)
     case presenceChanged(contactId: String, state: APPresenceState)
+    case contactsUpdated
+    case groupsUpdated(groupId: String, version: Int)
+    case blobProgress(blobId: String, bytesDone: UInt64, totalBytes: UInt64, etaMs: UInt64)
+    case lifecycleChanged(state: String, budgetMs: UInt32)
     case callUpdated(APActiveCall?)
 }
 
@@ -571,6 +575,10 @@ public enum APCoreEvent: Sendable, Equatable {
 public protocol APChatCorePort: Sendable {
     func setWakeCallback(_ callback: (@Sendable () -> Void)?)
     func drainEvents() -> [APCoreEvent]
+
+    func onForeground()
+    func onBackground()
+    func onNetworkChanged()
 
     func gatewayState() -> APGatewayState
     func myPresence() -> APPresenceState
@@ -616,6 +624,10 @@ public protocol APChatCorePort: Sendable {
 }
 
 public extension APChatCorePort {
+    func onForeground() {}
+    func onBackground() {}
+    func onNetworkChanged() {}
+
     func sendReminder(conversationId: String, fireAt: Date, text: String) -> APReminder {
         sendReminder(conversationId: conversationId, fireAt: fireAt, text: text, repeatWeekdaysMask: 0)
     }

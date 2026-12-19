@@ -14,6 +14,47 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    val ksPath = System.getenv("AP_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    val ksPass = System.getenv("AP_KEYSTORE_PASS")?.takeIf { it.isNotBlank() }
+    val keyAliasEnv = System.getenv("AP_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    val keyPassEnv = System.getenv("AP_KEY_PASS")?.takeIf { it.isNotBlank() }
+    val hasReleaseSigning = ksPath != null && ksPass != null && keyAliasEnv != null && keyPassEnv != null && file(ksPath).exists()
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                storeFile = file(ksPath!!)
+                storePassword = ksPass
+                keyAlias = keyAliasEnv
+                keyPassword = keyPassEnv
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+        debug {
+            isMinifyEnabled = false
+        }
     }
 
     compileOptions {

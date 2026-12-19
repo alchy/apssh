@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.UI.Dispatching;
 
 namespace APChat.App.CoreBridge;
 
@@ -100,10 +101,38 @@ public sealed class LiveAPChatCoreAdapter : IDisposable
 {
     private IntPtr _serviceHandle = IntPtr.Zero;
     private APChatV2Interop.WakeCallback? _pinnedWakeCallback;
-    private readonly object _gate = new();
+    private readonly ReaderWriterLockSlim _handleLock = new(LockRecursionPolicy.NoRecursion);
+    private DispatcherQueue? _dispatcherQueue;
+    private int _wakeScheduled;
     private bool _disposed;
 
-    public bool IsNativeConnected => _serviceHandle != IntPtr.Zero;
+    public bool IsNativeConnected
+    {
+        get
+        {
+            if (_disposed)
+            {
+                return false;
+            }
+
+            try
+            {
+                _handleLock.EnterReadLock();
+                try
+                {
+                    return !_disposed && _serviceHandle != IntPtr.Zero;
+                }
+                finally
+                {
+                    _handleLock.ExitReadLock();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+        }
+    }
 
     /// <summary>
     /// Independent global invisible state. Toggling IsSleep NEVER clears IsInvisible.
@@ -127,7 +156,13 @@ public sealed class LiveAPChatCoreAdapter : IDisposable
 
     public LiveAPChatCoreAdapter()
     {
+        _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
         SeedInitialViewState();
+    }
+
+    public void AttachDispatcherQueue(DispatcherQueue? dispatcherQueue)
+    {
+        _dispatcherQueue = dispatcherQueue;
     }
 
     public bool TryOpenNative(string storeDir, byte[] masterKey32)
@@ -139,11 +174,12 @@ public sealed class LiveAPChatCoreAdapter : IDisposable
 
         byte[] hexAscii = new byte[64];
         byte[]? configBytes = null;
+        MemoryStream? ms = null;
         try
         {
             EncodeLowerHexAscii(masterKey32, hexAscii);
 
-            using var ms = new MemoryStream(256);
+            ms = new MemoryStream(256);
             using (var writer = new Utf8JsonWriter(ms))
             {
                 writer.WriteStartObject();
@@ -154,10 +190,6 @@ public sealed class LiveAPChatCoreAdapter : IDisposable
             }
 
             configBytes = ms.ToArray();
-            if (ms.TryGetBuffer(out ArraySegment<byte> seg) && seg.Array is not null)
-            {
-                CryptographicOperations.ZeroMemory(seg.Array.AsSpan(seg.Offset, seg.Count));
-            }
 
             uint apiVer = APChatV2Interop.apchat_v2_api_version();
             if (apiVer != APChatV2Interop.ExpectedApiVersion)
@@ -165,31 +197,78 @@ public sealed class LiveAPChatCoreAdapter : IDisposable
                 return false;
             }
 
-            lock (_gate)
+            IntPtr openedHandle = IntPtr.Zero;
+            _handleLock.EnterWriteLock();
+            try
             {
-                if (_disposed)
+                if (_disposed || _serviceHandle != IntPtr.Zero)
                 {
                     return false;
                 }
 
-                int rc = APChatV2Interop.apchat_v2_open(configBytes, (nuint)configBytes.Length, out _serviceHandle);
-                if (rc != APChatV2Interop.ApOk || _serviceHandle == IntPtr.Zero)
+                int rc = APChatV2Interop.apchat_v2_open(configBytes, (nuint)configBytes.Length, out openedHandle);
+                if (rc != APChatV2Interop.ApOk || openedHandle == IntPtr.Zero)
                 {
                     return false;
                 }
 
                 _pinnedWakeCallback = OnNativeWake;
-                APChatV2Interop.apchat_v2_set_wake_callback(_serviceHandle, _pinnedWakeCallback, IntPtr.Zero);
-                APChatV2Interop.apchat_v2_start(_serviceHandle);
-                return true;
+                APChatV2Interop.apchat_v2_set_wake_callback(openedHandle, _pinnedWakeCallback, IntPtr.Zero);
+                _serviceHandle = openedHandle;
             }
+            finally
+            {
+                _handleLock.ExitWriteLock();
+            }
+
+            // NEVER hold _handleLock across apchat_v2_start (prevents deadlock with C++ worker wake callback).
+            int startRc = APChatV2Interop.apchat_v2_start(openedHandle);
+            if (startRc != APChatV2Interop.ApOk)
+            {
+                IntPtr failedHandle = IntPtr.Zero;
+                _handleLock.EnterWriteLock();
+                try
+                {
+                    if (_serviceHandle == openedHandle)
+                    {
+                        APChatV2Interop.apchat_v2_set_wake_callback(openedHandle, null, IntPtr.Zero);
+                        _serviceHandle = IntPtr.Zero;
+                        failedHandle = openedHandle;
+                    }
+                }
+                finally
+                {
+                    _handleLock.ExitWriteLock();
+                }
+
+                if (failedHandle != IntPtr.Zero)
+                {
+                    APChatV2Interop.apchat_v2_close(failedHandle);
+                    APChatV2Interop.apchat_v2_free(failedHandle);
+                }
+                return false;
+            }
+
+            return true;
         }
         catch (DllNotFoundException)
         {
             return false;
         }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
         finally
         {
+            if (ms is not null)
+            {
+                if (ms.TryGetBuffer(out ArraySegment<byte> seg) && seg.Array is not null)
+                {
+                    CryptographicOperations.ZeroMemory(seg.Array.AsSpan(seg.Offset, seg.Count));
+                }
+                ms.Dispose();
+            }
             CryptographicOperations.ZeroMemory(masterKey32);
             CryptographicOperations.ZeroMemory(hexAscii);
             if (configBytes is not null)
@@ -211,27 +290,60 @@ public sealed class LiveAPChatCoreAdapter : IDisposable
 
     private void OnNativeWake(IntPtr _)
     {
-        string? eventsJson = null;
-        lock (_gate)
+        // NEVER acquire _handleLock or drain synchronously on the C++ Core Worker thread!
+        // Coalesce bursts into a single asynchronous drain on the UI DispatcherQueue (or ThreadPool fallback).
+        if (Interlocked.Exchange(ref _wakeScheduled, 1) != 0)
         {
-            if (_disposed || _serviceHandle == IntPtr.Zero)
-            {
-                return;
-            }
+            return;
+        }
 
-            APChatV2Interop.ApBuffer outBuf = default;
+        DispatcherQueue? queue = _dispatcherQueue;
+        if (queue is not null && queue.TryEnqueue(DrainEventsAsyncCore))
+        {
+            return;
+        }
+
+        _ = Task.Run(DrainEventsAsyncCore);
+    }
+
+    private void DrainEventsAsyncCore()
+    {
+        // Reset coalescing flag BEFORE draining so a concurrent wake schedules a follow-up drain.
+        Interlocked.Exchange(ref _wakeScheduled, 0);
+
+        string? eventsJson = null;
+        try
+        {
+            _handleLock.EnterReadLock();
             try
             {
-                int rc = APChatV2Interop.apchat_v2_drain_events(_serviceHandle, out outBuf);
-                if (rc == APChatV2Interop.ApOk)
+                if (_disposed || _serviceHandle == IntPtr.Zero)
                 {
-                    eventsJson = APChatV2Interop.ConsumeUtf8Buffer(ref outBuf);
+                    return;
+                }
+
+                APChatV2Interop.ApBuffer outBuf = default;
+                try
+                {
+                    int rc = APChatV2Interop.apchat_v2_drain_events(_serviceHandle, out outBuf);
+                    if (rc == APChatV2Interop.ApOk)
+                    {
+                        eventsJson = APChatV2Interop.ConsumeUtf8Buffer(ref outBuf);
+                    }
+                }
+                finally
+                {
+                    APChatV2Interop.apchat_v2_buffer_free(ref outBuf);
                 }
             }
             finally
             {
-                APChatV2Interop.apchat_v2_buffer_free(ref outBuf);
+                _handleLock.ExitReadLock();
             }
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
         }
 
         if (!string.IsNullOrWhiteSpace(eventsJson))
@@ -315,11 +427,20 @@ public sealed class LiveAPChatCoreAdapter : IDisposable
         PresenceOrAlarmChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public void SendText(string conversationId, string text)
+    public bool SendText(string conversationId, string text)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
-            return;
+            return false;
+        }
+
+        string trimmed = text.Trim();
+        bool delivered = false;
+        if (IsNativeConnected)
+        {
+            string payload = JsonSerializer.Serialize(new { conversation_id = conversationId, text = trimmed });
+            int rc = DispatchIntentInternal("send_text", payload);
+            delivered = rc == APChatV2Interop.ApOk;
         }
 
         ActiveMessages.Add(new ChatMessageModel(
@@ -327,15 +448,11 @@ public sealed class LiveAPChatCoreAdapter : IDisposable
             conversationId,
             "Já",
             IsOutgoing: true,
-            text.Trim(),
+            trimmed,
             DateTimeOffset.Now.ToString("HH:mm"),
-            IsDelivered: IsNativeConnected));
+            IsDelivered: delivered));
 
-        if (_serviceHandle != IntPtr.Zero)
-        {
-            string payload = JsonSerializer.Serialize(new { conv_id = conversationId, text = text.Trim() });
-            DispatchIntentInternal("send_text", payload);
-        }
+        return delivered;
     }
 
     public void RevokeDevice(string deviceIdHex)
@@ -349,48 +466,93 @@ public sealed class LiveAPChatCoreAdapter : IDisposable
 
     public void OnBackground()
     {
-        if (_serviceHandle != IntPtr.Zero)
-        {
-            APChatV2Interop.apchat_v2_on_background(_serviceHandle);
-        }
+        WithReadLockedService(handle => APChatV2Interop.apchat_v2_on_background(handle));
     }
 
     public void OnForeground()
     {
-        if (_serviceHandle != IntPtr.Zero)
+        WithReadLockedService(handle => APChatV2Interop.apchat_v2_on_foreground(handle));
+    }
+
+    public void OnNetworkChanged()
+    {
+        WithReadLockedService(handle => APChatV2Interop.apchat_v2_on_network_changed(handle));
+    }
+
+    public void OnPushWake(uint budgetMs)
+    {
+        WithReadLockedService(handle => APChatV2Interop.apchat_v2_on_push_wake(handle, budgetMs));
+    }
+
+    private void WithReadLockedService(Action<IntPtr> action)
+    {
+        try
         {
-            APChatV2Interop.apchat_v2_on_foreground(_serviceHandle);
+            _handleLock.EnterReadLock();
+            try
+            {
+                if (!_disposed && _serviceHandle != IntPtr.Zero)
+                {
+                    action(_serviceHandle);
+                }
+            }
+            finally
+            {
+                _handleLock.ExitReadLock();
+            }
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 
     private void DispatchPresenceIntent()
     {
-        if (_serviceHandle == IntPtr.Zero)
+        if (!IsNativeConnected)
         {
             return;
         }
 
-        string status = IsInvisible ? "invisible" : (IsSleep ? "sleep" : "online");
+        string state = IsInvisible ? "unavailable" : (IsSleep ? "sleep" : "available");
         string payload = JsonSerializer.Serialize(new
         {
-            invisible = IsInvisible,
-            sleep = IsSleep,
-            status
+            state,
+            note = string.Empty
         });
-        DispatchIntentInternal("set_presence", payload);
+        _ = DispatchIntentInternal("set_presence", payload);
     }
 
-    private void DispatchIntentInternal(string action, string paramsJson)
+    private int DispatchIntentInternal(string action, string paramsJson)
     {
-        APChatV2Interop.ApBuffer outBuf = default;
         try
         {
-            APChatV2Interop.WithZeroedUtf8(paramsJson, bytes =>
-                APChatV2Interop.apchat_v2_dispatch_intent(_serviceHandle, action, bytes, (nuint)bytes.Length, out outBuf));
+            _handleLock.EnterReadLock();
+            try
+            {
+                if (_disposed || _serviceHandle == IntPtr.Zero)
+                {
+                    return -1;
+                }
+
+                APChatV2Interop.ApBuffer outBuf = default;
+                try
+                {
+                    return APChatV2Interop.WithZeroedUtf8(paramsJson, bytes =>
+                        APChatV2Interop.apchat_v2_dispatch_intent(_serviceHandle, action, bytes, (nuint)bytes.Length, out outBuf));
+                }
+                finally
+                {
+                    APChatV2Interop.apchat_v2_buffer_free(ref outBuf);
+                }
+            }
+            finally
+            {
+                _handleLock.ExitReadLock();
+            }
         }
-        finally
+        catch (ObjectDisposedException)
         {
-            APChatV2Interop.apchat_v2_buffer_free(ref outBuf);
+            return -1;
         }
     }
 
@@ -452,21 +614,33 @@ public sealed class LiveAPChatCoreAdapter : IDisposable
 
     public void Dispose()
     {
-        IntPtr handleToClose;
-        lock (_gate)
+        IntPtr handleToClose = IntPtr.Zero;
+        try
         {
-            if (_disposed)
+            _handleLock.EnterWriteLock();
+            try
             {
-                return;
+                if (_disposed)
+                {
+                    return;
+                }
+                _disposed = true;
+                handleToClose = _serviceHandle;
+                if (handleToClose != IntPtr.Zero)
+                {
+                    // Unregister wake callback under write lock before closing/freeing.
+                    APChatV2Interop.apchat_v2_set_wake_callback(handleToClose, null, IntPtr.Zero);
+                }
+                _serviceHandle = IntPtr.Zero;
             }
-            _disposed = true;
-            handleToClose = _serviceHandle;
-            if (handleToClose != IntPtr.Zero)
+            finally
             {
-                // Unregister wake callback while still holding _gate before closing/freeing.
-                APChatV2Interop.apchat_v2_set_wake_callback(handleToClose, null, IntPtr.Zero);
+                _handleLock.ExitWriteLock();
             }
-            _serviceHandle = IntPtr.Zero;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
         }
 
         if (handleToClose != IntPtr.Zero)
@@ -475,5 +649,6 @@ public sealed class LiveAPChatCoreAdapter : IDisposable
             APChatV2Interop.apchat_v2_free(handleToClose);
         }
         _pinnedWakeCallback = null;
+        _handleLock.Dispose();
     }
 }

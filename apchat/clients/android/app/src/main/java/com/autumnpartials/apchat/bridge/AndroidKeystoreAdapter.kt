@@ -9,8 +9,10 @@ import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.Signature
+import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 
 enum class HardwareSecurityLevel {
@@ -23,7 +25,8 @@ data class HardwareKeyResult(
     val alias: String,
     val realm: String,
     val securityLevel: HardwareSecurityLevel,
-    val publicKeySpkiDer: ByteArray
+    val publicKeySpkiDer: ByteArray,
+    val deviceId: ByteArray
 )
 
 /**
@@ -92,7 +95,8 @@ object EcDsaDerCodec {
         return BigInteger(1, slice) to (start + 2 + len)
     }
 
-    private fun writeUnsigned32(value: BigInteger, dst: ByteArray, dstOffset: Int) {
+    internal fun writeUnsigned32(value: BigInteger, dst: ByteArray, dstOffset: Int) {
+        require(value.signum() >= 0) { "Záporná hodnota není povolena" }
         val raw = value.toByteArray()
         val srcOffset = if (raw.size > 32 && raw[0].toInt() == 0) raw.size - 32 else 0
         val copyLen = raw.size - srcOffset
@@ -108,7 +112,9 @@ object EcDsaDerCodec {
  * - Pri StrongBoxUnavailableException zkusi TEE (Trusted Execution Environment).
  * - Pokud vysledny klic NENI hardwarove chraneny (`isInsideSecureHardware == false`),
  *   FAIL-CLOSED: klic ihned smaze z Keystore a vyhodi SecurityException!
- * - Realmy `apchat` a `apssh` pouzivaji striktne oddelene prefixy aliasu.
+ * - Realmy `apchat` a `apssh` pouzivaji striktne oddeleny stabilni alias `ap.<realm>.device.ecdsa_p256.primary`.
+ * - Kanonicke `device_id` odpovida `ithaca-lib` (`src/ap/secure/fingerprint.cpp`):
+ *   `SHA-256("ap-device/1\0" || 0x04 || X(32) || Y(32))`.
  */
 class AndroidKeystoreAdapter(
     private val realm: String
@@ -119,29 +125,38 @@ class AndroidKeystoreAdapter(
         }
     }
 
-    fun aliasFor(deviceLabel: String): String {
-        val sanitized = deviceLabel
-            .lowercase()
-            .replace(Regex("[^a-z0-9._-]"), "_")
-            .trim('_')
-            .take(32)
-            .ifEmpty { "default" }
-        return "ap.$realm.device.ecdsa_p256.$sanitized"
-    }
+    /** Stabilni per-realm alias hardwaroveho klice zarizeni. */
+    fun primaryAlias(): String = "ap.$realm.device.ecdsa_p256.primary"
 
-    fun generateOrLoadHardwareKey(deviceLabel: String): HardwareKeyResult {
-        val alias = aliasFor(deviceLabel)
+    fun generateOrLoadHardwareKey(): HardwareKeyResult {
+        val alias = primaryAlias()
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         if (!ks.containsAlias(alias)) {
             val level = generateKeyFailClosed(alias)
             val cert = ks.getCertificate(alias)
                 ?: throw SecurityException("Chybí veřejný klíč pro alias $alias")
-            return HardwareKeyResult(alias, realm, level, cert.publicKey.encoded)
+            val ecPub = cert.publicKey as? ECPublicKey
+                ?: throw SecurityException("Veřejný klíč pro alias $alias není ECPublicKey")
+            return HardwareKeyResult(
+                alias = alias,
+                realm = realm,
+                securityLevel = level,
+                publicKeySpkiDer = ecPub.encoded,
+                deviceId = canonicalDeviceId(ecPub)
+            )
         }
         val entry = ks.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
             ?: throw SecurityException("Alias $alias není PrivateKeyEntry")
         val level = verifyHardwareBackingFailClosed(ks, alias, entry.privateKey)
-        return HardwareKeyResult(alias, realm, level, entry.certificate.publicKey.encoded)
+        val ecPub = entry.certificate.publicKey as? ECPublicKey
+            ?: throw SecurityException("Veřejný klíč pro alias $alias není ECPublicKey")
+        return HardwareKeyResult(
+            alias = alias,
+            realm = realm,
+            securityLevel = level,
+            publicKeySpkiDer = ecPub.encoded,
+            deviceId = canonicalDeviceId(ecPub)
+        )
     }
 
     fun signCanonicalRaw64(alias: String, payload: ByteArray): ByteArray {
@@ -227,5 +242,23 @@ class AndroidKeystoreAdapter(
 
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private val DEVICE_ID_DOMAIN = "ap-device/1".toByteArray(Charsets.US_ASCII)
+
+        /**
+         * Kanonicky vypocet `device_id` presne dle `ithaca-lib/src/ap/secure/fingerprint.cpp`:
+         * `SHA-256("ap-device/1\0" || sec1_65B)`, kde `sec1_65B = 0x04 || X(32) || Y(32)`.
+         */
+        fun canonicalDeviceId(ecPublicKey: ECPublicKey): ByteArray {
+            val sec1 = ByteArray(65)
+            sec1[0] = 0x04
+            EcDsaDerCodec.writeUnsigned32(ecPublicKey.w.affineX, sec1, 1)
+            EcDsaDerCodec.writeUnsigned32(ecPublicKey.w.affineY, sec1, 33)
+
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update(DEVICE_ID_DOMAIN)
+            md.update(0x00)
+            md.update(sec1)
+            return md.digest()
+        }
     }
 }

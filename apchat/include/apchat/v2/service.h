@@ -4,8 +4,11 @@
 // @thread    any
 #pragma once
 
+#include <apchat/v2/call.h>
 #include <apchat/v2/frames.h>
 #include <apchat/v2/group_roster.h>
+#include <apchat/v2/invite.h>
+#include <apchat/v2/reminder.h>
 #include <apchat/v2/scratchpad.h>
 #include <apchat/v2/store.h>
 #include <ithaca/core/result.h>
@@ -46,6 +49,31 @@ struct ChatServiceV2Config {
 struct AttachmentResult {
     StoredMessage  message;
     BlobMetaRecord blob;
+};
+
+struct CreatedInvite {
+    std::string          code;      // 41 znaku Crockford Base32 (formatovany po 4 znacich)
+    InviteHandle         handle{};  // 8 B
+    std::vector<uint8_t> box_a;     // sifrovany AEAD box_a
+};
+
+struct VerifiedInvite {
+    InviteHandle                handle{};
+    std::optional<InviteBundle> bundle;
+    std::optional<UserFp>       peer_user_fp;
+    std::optional<SafetyCode>   safety_code;
+    std::string                 safety_code_formatted;
+};
+
+struct CallStateSnapshot {
+    CallState             state                  = CallState::Idle;
+    std::optional<CallId> call_id;
+    ConversationId        conv_id{};
+    AudioProfile          audio_profile          = AudioProfile::VoiceOpus;
+    bool                  video_enabled          = false;
+    bool                  relay_fallback_allowed = true;
+    bool                  has_media_keys         = false;
+    CallMediaDecision     decision;
 };
 
 struct BlobTransferProgress {
@@ -144,6 +172,7 @@ public:
     void                        setWakeCallback(WakeCallback cb);
     std::vector<ServiceEventV2> drainEvents();
     std::vector<ServiceEventV2> waitEvents(int timeout_ms);
+    uint64_t                    droppedEvents() const noexcept;
 
     // Mobilni zivotni cyklus (iOS 0xdead10cc prevence + sit + push probuzeni).
     Status onForeground();
@@ -163,8 +192,12 @@ public:
     Result<AttachmentResult> importAndSendAttachmentFd(const ConversationId& conv_id, int fd,
                                                        std::string_view mime_hint, std::string_view filename,
                                                        std::string_view caption);
+    Result<AttachmentResult> importAndSendAttachmentHandle(const ConversationId& conv_id, void* win32_handle,
+                                                           std::string_view mime_hint, std::string_view filename,
+                                                           std::string_view caption);
 
     // Zero-copy random-access desifrovani prilohy bez plaintextu na disku.
+    Result<bool>   hasBlob(const BlobId& blob_id);
     Result<size_t> readBlobAt(const BlobId& blob_id, uint64_t offset, std::span<uint8_t> out);
 
     // Historie a konverzace.
@@ -179,6 +212,8 @@ public:
     Status                                 upsertContact(const ContactRecord& contact);
     Result<std::vector<ContactRecord>>     listContacts();
     Status                                 setContactVisibility(const UserFp& user_fp, bool visible);
+    Status                                 blockContact(const UserFp& user_fp, bool blocked);
+    Status                                 deleteContact(const UserFp& user_fp);
     Status                                 defineCustomAttr(const ContactAttrDef& def);
     Result<std::vector<ContactAttrDef>>    listCustomAttrDefs();
     Status                                 setContactCustomAttr(const UserFp& user_fp, std::string_view attr_key,
@@ -198,6 +233,40 @@ public:
                                                         std::vector<GroupMember> initial_members);
     Status                                  applyGroupRoster(const GroupRosterPayload& roster);
     Result<std::vector<GroupRosterPayload>> listGroups();
+
+    // Pripominky / budiky (ReminderEngine, reminder.1).
+    Result<ReminderRecord>          offerReminder(const ConversationId& conv_id, uint64_t fire_at_ms,
+                                                  std::string_view text, uint8_t repeat_weekdays_mask = 0,
+                                                  std::optional<ReminderId> reminder_id = std::nullopt,
+                                                  uint64_t now_ms = 0);
+    Result<ReminderRecord>          applyReminderOp(const ConversationId& conv_id, const ReminderId& reminder_id,
+                                                    ReminderOp op, uint64_t now_ms = 0);
+    Status                          snoozeReminder(const ReminderId& reminder_id, uint64_t now_ms = 0,
+                                                   uint64_t snooze_ms = kDefaultReminderSnoozeMs,
+                                                   std::optional<ConversationId> conv_id = std::nullopt);
+    size_t                          tickReminders(uint64_t now_ms = 0);
+    std::vector<ReminderRecord>     listReminders(std::optional<ConversationId> conv_id = std::nullopt);
+    std::optional<ReminderRecord>   nextActiveReminder(std::optional<ConversationId> conv_id = std::nullopt);
+
+    // QR pozvanky (41zn. Crockford Base32 + box_a) a kod bezpecnosti (64-hex).
+    Result<CreatedInvite>           createInvite(std::string_view display_name = {},
+                                                 ByteView signed_device_list = {});
+    Result<VerifiedInvite>          parseInvite(std::string_view code, ByteView box_a = {},
+                                                std::optional<UserFp> peer_user_fp = std::nullopt);
+
+    // Hovory (CallEngine, call.1).
+    Result<CallSignalPayload>       startCall(const ConversationId& conv_id,
+                                              AudioProfile profile = AudioProfile::VoiceOpus,
+                                              bool video_enabled = false, bool relay_fallback_allowed = true,
+                                              uint8_t music_channels = 1,
+                                              std::optional<CallId> call_id = std::nullopt);
+    Result<CallSignalPayload>       acceptCall(const CallId& call_id,
+                                               AudioProfile accepted_profile = AudioProfile::VoiceOpus,
+                                               bool video_enabled = false, uint8_t music_channels = 1);
+    Result<CallSignalPayload>       changeCallMode(const CallId& call_id, AudioProfile profile,
+                                                   bool video_enabled, uint8_t music_channels = 1);
+    Result<CallSignalPayload>       hangupCall(const CallId& call_id, std::string_view reason = {});
+    CallStateSnapshot               callState();
 
     // ---- 5stupnova QoS fronta (P0..P4) + token-bucket pro big + EWMA ETA ----
     Status                              enqueueOutboundFrame(FrameV2 frame, bool blob_is_big = false);

@@ -117,7 +117,7 @@ let package = Package(
             name: "APChatClientTests",
             dependencies: ["APCoreBridge", "APTotpContract", "APTotpBridge", "APDesignSystem", "APLayouts"],
             path: "Tests/APChatClientTests",
-            swiftSettings: testSwiftSettings,
+            swiftSettings: cHeaderSwiftSettings + testSwiftSettings,
             linkerSettings: testLinkerSettings
         )
     ]

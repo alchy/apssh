@@ -65,6 +65,28 @@ APCHAT_TOTP_API int apchat_totp_remove_entry(apchat_totp_vault* vault, const cha
 //   "digits":6,"period":30,"code":"123456","remaining_sec":17}]
 APCHAT_TOTP_API int apchat_totp_list_codes(const apchat_totp_vault* vault, uint64_t now_sec, ap_buffer* out_json);
 
+// Exportuje vsechny polozky odemceneho trezoru do sifrovaneho binarniho formatu `.aptotp` (Argon2id + AES-256-GCM).
+APCHAT_TOTP_API int apchat_totp_export_aptotp(const apchat_totp_vault* vault,
+                                              const char* passphrase, size_t passphrase_len,
+                                              ap_buffer* out_buf);
+
+// Importuje polozky ze sifrovaneho `.aptotp` do odemceneho trezoru s deduplikaci a atomickym ulozenim.
+// out_json smi byt NULL; jinak vraci {"added": N, "skipped_duplicates": M}.
+APCHAT_TOTP_API int apchat_totp_import_aptotp(apchat_totp_vault* vault,
+                                              const uint8_t* data, size_t data_len,
+                                              const char* passphrase, size_t passphrase_len,
+                                              ap_buffer* out_json);
+
+// Exportuje 1..50 uctu odemceneho trezoru do offline multi-QR (Base45) chraneneho 6mistnym PINem.
+// Vraci JSON {"transfer_id":"<16 hex>","qr_key_hex":"<64 hex>","frames":["..."]}.
+APCHAT_TOTP_API int apchat_totp_export_multi_qr(const apchat_totp_vault* vault,
+                                                const char* pin6, size_t pin6_len,
+                                                ap_buffer* out_json);
+
+// Vraci aktualni stav exponencialniho backoffu trezoru:
+// {"failed_attempts": N, "lockout_until_ms": M}
+APCHAT_TOTP_API int apchat_totp_backoff_status(const apchat_totp_vault* vault, ap_buffer* out_json);
+
 #ifdef __cplusplus
 }
 #endif

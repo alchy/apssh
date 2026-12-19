@@ -85,6 +85,19 @@ class LiveAPChatCoreAdapter : APChatCorePort {
         }
     }
 
+    override fun blobReaderOpen(blobIdHex: String): Long = handleLock.read {
+        if (handle == 0L) 0L else nativeBlobReaderOpen(handle, blobIdHex)
+    }
+
+    override fun blobReaderReadAt(readerHandle: Long, offset: Long, maxLen: Int): ByteArray? =
+        if (readerHandle == 0L) null else nativeBlobReaderReadAt(readerHandle, offset, maxLen)
+
+    override fun blobReaderClose(readerHandle: Long) {
+        if (readerHandle != 0L) {
+            nativeBlobReaderClose(readerHandle)
+        }
+    }
+
     override fun close(): Int = handleLock.read {
         if (handle == 0L) 0 else nativeClose(handle)
     }
@@ -152,6 +165,15 @@ class LiveAPChatCoreAdapter : APChatCorePort {
             filename: String,
             caption: String
         ): ByteArray?
+
+        @JvmStatic
+        private external fun nativeBlobReaderOpen(handle: Long, blobIdHex: String): Long
+
+        @JvmStatic
+        private external fun nativeBlobReaderReadAt(readerHandle: Long, offset: Long, maxLen: Int): ByteArray?
+
+        @JvmStatic
+        private external fun nativeBlobReaderClose(readerHandle: Long)
 
         @JvmStatic
         private external fun nativeClose(handle: Long): Int

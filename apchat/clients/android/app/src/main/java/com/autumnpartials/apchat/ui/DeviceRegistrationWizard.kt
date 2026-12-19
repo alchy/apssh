@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -41,17 +43,67 @@ import com.autumnpartials.apchat.bridge.TotpEnclavePort
 import com.autumnpartials.apchat.design.APInFrameModal
 import com.autumnpartials.apchat.design.APNavPillButton
 import com.autumnpartials.apchat.design.LocalAPColors
-import java.security.MessageDigest
+import java.net.URI
+import java.net.URLDecoder
+
+private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+internal fun isValidHostPort(value: String): Boolean {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
+    val colonIdx = trimmed.lastIndexOf(':')
+    if (colonIdx <= 0 || colonIdx == trimmed.lastIndex) return false
+    val host = trimmed.substring(0, colonIdx)
+    val portStr = trimmed.substring(colonIdx + 1)
+    if (host.startsWith("[") && host.endsWith("]")) {
+        if (host.length <= 2) return false
+    } else if (host.contains(':') || host.isEmpty()) {
+        return false
+    }
+    val port = portStr.toIntOrNull() ?: return false
+    return port in 1..65535
+}
+
+internal fun isValidNonZeroX25519PinHex(value: String): Boolean {
+    val trimmed = value.trim()
+    if (!HEX_64_REGEX.matches(trimmed)) return false
+    return trimmed.any { it != '0' }
+}
+
+internal fun extractOtpAuthIssuer(uri: String): String? {
+    return try {
+        val parsed = URI(uri.trim())
+        if (!parsed.scheme.equals("otpauth", ignoreCase = true)) return null
+        if (!parsed.host.equals("totp", ignoreCase = true)) return null
+
+        val query = parsed.rawQuery.orEmpty()
+        for (part in query.split('&')) {
+            val eq = part.indexOf('=')
+            if (eq > 0 && part.substring(0, eq).equals("issuer", ignoreCase = true)) {
+                val decoded = URLDecoder.decode(part.substring(eq + 1), Charsets.UTF_8.name()).trim()
+                if (decoded.isNotEmpty()) return decoded
+            }
+        }
+        val rawPath = parsed.rawPath?.removePrefix("/") ?: return null
+        val decodedPath = URLDecoder.decode(rawPath, Charsets.UTF_8.name())
+        val colon = decodedPath.indexOf(':')
+        if (colon > 0) decodedPath.substring(0, colon).trim().ifEmpty { null } else null
+    } catch (_: Exception) {
+        null
+    }
+}
 
 /**
  * DRY Komponenta #13: APDeviceRegistrationWizard (4krokovy pruvodce).
  *
  * BEZPECNOSTNI PRAVIDLA:
- * - H5: Nastavuje `FLAG_SECURE = true` po celou dobu otevreni pruvodce; `totpSeedUri` pouziva
- *   `PasswordVisualTransformation` + `autoCorrectEnabled = false` + `KeyboardType.Password`.
- * - Realmy `apchat` a `apssh` jsou striktne oddelene (oddelene klice, profily i TOTP zaznamy).
- * - Primarni i sekundarni relay maji kazdy VLASTNI nezavisly pripnuty X25519 `service_key` (zadne TOFU).
- * - M6: V Kroku 3 generuje realny ECDSA P-256 klic pres `AndroidKeystoreAdapter(realm)` s fail-closed politikou.
+ * - H5: Nastavuje `FLAG_SECURE = true` po celou dobu otevreni pruvodce; `totpSeedUri` a inline PIN
+ *   pouzivaji `PasswordVisualTransformation` + `autoCorrectEnabled = false` + nulovani pri zruseni/`onDispose`.
+ * - Realmy `apchat` a `apssh` jsou striktne oddelene (oddelene klice, profily i TOTP zaznamy s kontrolou `issuer`).
+ * - Primarni i sekundarni relay maji kazdy VLASTNI nezavisly 32B nenulovy X25519 `service_key` (zadne TOFU).
+ * - Krok 2 obsahuje inline PIN odemknuti/vytvoreni `:totp` enklavy (resi Catch-22) a fail-closed chovani.
+ * - M6: V Kroku 3 generuje realny ECDSA P-256 klic pres `AndroidKeystoreAdapter(realm)` s fail-closed politikou
+ *   a kanonickym `device_id = SHA-256("ap-device/1\0" || sec1_65B)`.
  */
 @Composable
 fun DeviceRegistrationWizard(
@@ -64,327 +116,536 @@ fun DeviceRegistrationWizard(
     require(realm == "apchat" || realm == "apssh") { "Nepodporovaný realm: $realm" }
     val colors = LocalAPColors.current
 
-    // H5: Aktivuje FLAG_SECURE po celou dobu otevreni pruvodce (ochrana TOTP seedu i otisku).
-    DisposableEffect(Unit) {
-        onSecureScreenChanged(true)
-        onDispose {
-            onSecureScreenChanged(false)
-        }
-    }
-
     var step by remember { mutableIntStateOf(1) }
 
-    // Krok 1: Primarni + Sekundarni relay (nezavisle X25519 piny)
-    var primaryHost by remember { mutableStateOf("relay-primary.example.invalid:443") }
-    var primaryPinX25519 by remember {
-        mutableStateOf("a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90")
-    }
-    var secondaryHost by remember { mutableStateOf("relay-secondary.example.invalid:443") }
-    var secondaryPinX25519 by remember {
-        mutableStateOf("0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0")
-    }
+    // Krok 1: Primarni + Sekundarni relay (bez predvyplnenych dummy hodnot, jen placeholder)
+    var primaryHost by remember { mutableStateOf("") }
+    var primaryPinX25519 by remember { mutableStateOf("") }
+    var secondaryHost by remember { mutableStateOf("") }
+    var secondaryPinX25519 by remember { mutableStateOf("") }
+    var step1Error by remember { mutableStateOf<String?>(null) }
 
-    // Krok 2: Ucet & TOTP (delegace primo do TotpEnclavePort)
-    var accountName by remember { mutableStateOf("alice@example.invalid") }
+    // Krok 2: Ucet & TOTP (delegace primo do TotpEnclavePort + inline PIN odemknuti)
+    var accountName by remember { mutableStateOf("") }
     var totpSeedUri by remember { mutableStateOf("") }
+    var inlinePinInput by remember { mutableStateOf("") }
+    var enclaveUnlocked by remember(totpEnclave) { mutableStateOf(totpEnclave?.isUnlocked() == true) }
     var totpEnclaveStatus by remember { mutableStateOf<String?>(null) }
+    var totpEnclaveIsError by remember { mutableStateOf(false) }
     var oneTimeTotpCode by remember { mutableStateOf("") }
 
     // Krok 3: ECDSA P-256 HW klic & nazev zarizeni
-    var deviceName by remember { mutableStateOf("Android Pixel ($realm)") }
+    var deviceName by remember { mutableStateOf("") }
     var generatedDeviceIdHex by remember { mutableStateOf("") }
     var hardwareLevelLabel by remember { mutableStateOf("Android Keystore (ECDSA P-256)") }
     var keystoreError by remember { mutableStateOf<String?>(null) }
 
-    APInFrameModal(
-        title = "Registrace zařízení · realm [$realm]",
-        onDismiss = onDismiss
-    ) {
-        // 4segmentovy krokovač
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            for (i in 1..4) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(if (i <= step) colors.accent else colors.borderSubtle)
-                )
+    fun clearSensitiveFields() {
+        totpSeedUri = ""
+        inlinePinInput = ""
+        oneTimeTotpCode = ""
+    }
+
+    fun handleDismiss() {
+        clearSensitiveFields()
+        onDismiss()
+    }
+
+    // H5: Aktivuje FLAG_SECURE po celou dobu otevreni pruvodce a maze citliva pole pri onDispose.
+    DisposableEffect(Unit) {
+        onSecureScreenChanged(true)
+        onDispose {
+            clearSensitiveFields()
+            onSecureScreenChanged(false)
+        }
+    }
+
+    fun validateStep1(): String? {
+        if (!isValidHostPort(primaryHost)) {
+            return "Zadejte platný primární relay ve formátu host:port (port 1–65535)."
+        }
+        if (!isValidNonZeroX25519PinHex(primaryPinX25519)) {
+            return "Primární X25519 service_key musí mít 64 hex znaků a nesmí být nulový."
+        }
+        val hasSecHost = secondaryHost.isNotBlank()
+        val hasSecPin = secondaryPinX25519.isNotBlank()
+        if (hasSecHost || hasSecPin) {
+            if (!isValidHostPort(secondaryHost)) {
+                return "Sekundární relay musí být ve formátu host:port (port 1–65535)."
+            }
+            if (!isValidNonZeroX25519PinHex(secondaryPinX25519)) {
+                return "Sekundární X25519 service_key musí mít 64 hex znaků a nesmí být nulový."
+            }
+            if (secondaryHost.trim().equals(primaryHost.trim(), ignoreCase = true)) {
+                return "Sekundární relay nesmí být shodný s primárním."
+            }
+            if (secondaryPinX25519.trim().equals(primaryPinX25519.trim(), ignoreCase = true)) {
+                return "Sekundární relay musí mít nezávislý X25519 klíč odlišný od primárního."
             }
         }
+        return null
+    }
 
-        when (step) {
-            1 -> {
-                Text(
-                    text = "Krok 1/4 · Gateway & Relay (nezávislé X25519 piny)",
-                    color = colors.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                OutlinedTextField(
-                    value = primaryHost,
-                    onValueChange = { primaryHost = it },
-                    label = { Text("Primární relay (host:port)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = primaryPinX25519,
-                    onValueChange = { primaryPinX25519 = it },
-                    label = { Text("Primární X25519 service_key (64 hex)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = secondaryHost,
-                    onValueChange = { secondaryHost = it },
-                    label = { Text("Sekundární failover relay (volitelné)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = secondaryPinX25519,
-                    onValueChange = { secondaryPinX25519 = it },
-                    label = { Text("Sekundární nezávislý X25519 pin") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+    APInFrameModal(
+        title = "Registrace zařízení · realm [$realm]",
+        onDismiss = ::handleDismiss
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 4segmentovy krokovač
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (i in 1..4) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(if (i <= step) colors.accent else colors.borderSubtle)
+                    )
+                }
             }
 
-            2 -> {
-                Text(
-                    text = "Krok 2/4 · Účet & TOTP enkláva ($realm)",
-                    color = colors.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                OutlinedTextField(
-                    value = accountName,
-                    onValueChange = { accountName = it },
-                    label = { Text("Účet na Gateway") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = totpSeedUri,
-                    onValueChange = { totpSeedUri = it },
-                    label = { Text("otpauth://totp/... (přímo do :totp enklávy)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        autoCorrectEnabled = false,
-                        keyboardType = KeyboardType.Password
-                    ),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedButton(
-                    onClick = {
-                        val uri = totpSeedUri.trim()
-                        if (uri.startsWith("otpauth://totp/")) {
+            when (step) {
+                1 -> {
+                    Text(
+                        text = "Krok 1/4 · Gateway & Relay (nezávislé X25519 piny)",
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OutlinedTextField(
+                        value = primaryHost,
+                        onValueChange = {
+                            primaryHost = it
+                            step1Error = null
+                        },
+                        label = { Text("Primární relay (host:port)") },
+                        placeholder = { Text("relay-primary.example.invalid:443") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = primaryPinX25519,
+                        onValueChange = {
+                            primaryPinX25519 = it
+                            step1Error = null
+                        },
+                        label = { Text("Primární X25519 service_key (64 hex)") },
+                        placeholder = { Text("64 hex znaků (32 B nenulový klíč)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = secondaryHost,
+                        onValueChange = {
+                            secondaryHost = it
+                            step1Error = null
+                        },
+                        label = { Text("Sekundární failover relay (volitelné)") },
+                        placeholder = { Text("relay-secondary.example.invalid:443") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = secondaryPinX25519,
+                        onValueChange = {
+                            secondaryPinX25519 = it
+                            step1Error = null
+                        },
+                        label = { Text("Sekundární nezávislý X25519 pin") },
+                        placeholder = { Text("64 hex znaků (nezávislý od primárního)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!step1Error.isNullOrBlank()) {
+                        Text(
+                            text = step1Error!!,
+                            color = colors.statusDanger,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                2 -> {
+                    Text(
+                        text = "Krok 2/4 · Účet & TOTP enkláva ($realm)",
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OutlinedTextField(
+                        value = accountName,
+                        onValueChange = { accountName = it },
+                        label = { Text("Účet na Gateway") },
+                        placeholder = { Text("alice@example.invalid") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // Inline odemceni / vytvoreni PINu :totp enklavy (resi Catch-22 pri prvni registraci)
+                    if (totpEnclave == null) {
+                        Text(
+                            text = "Izolovaná :totp enkláva není připojena (fail-closed).",
+                            color = colors.statusDanger,
+                            fontSize = 12.sp
+                        )
+                    } else if (!enclaveUnlocked) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.bgSubtle,
+                            border = BorderStroke(1.dp, colors.borderStrong),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "TOTP enkláva (:totp) je zamčená — odemkněte ji nebo vytvořte PIN:",
+                                    color = colors.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                OutlinedTextField(
+                                    value = inlinePinInput,
+                                    onValueChange = { inlinePinInput = it.filter(Char::isDigit).take(16) },
+                                    label = { Text("PIN trezoru (min. 6 číslic)") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(
+                                        autoCorrectEnabled = false,
+                                        keyboardType = KeyboardType.NumberPassword
+                                    ),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (inlinePinInput.length < 6) {
+                                                totpEnclaveIsError = true
+                                                totpEnclaveStatus = "PIN musí mít alespoň 6 číslic."
+                                                return@OutlinedButton
+                                            }
+                                            val pinBytes = inlinePinInput.toByteArray(Charsets.UTF_8)
+                                            inlinePinInput = ""
+                                            val rc = try {
+                                                totpEnclave.unlockPin(pinBytes, System.currentTimeMillis())
+                                            } finally {
+                                                pinBytes.fill(0)
+                                            }
+                                            if (rc == 0) {
+                                                enclaveUnlocked = true
+                                                totpEnclaveIsError = false
+                                                totpEnclaveStatus = "TOTP enkláva odemčena."
+                                            } else {
+                                                totpEnclaveIsError = true
+                                                totpEnclaveStatus = totpEnclave.lastError().ifBlank { "Neplatný PIN." }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                    ) {
+                                        Text("Odemknout", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (inlinePinInput.length < 6) {
+                                                totpEnclaveIsError = true
+                                                totpEnclaveStatus = "PIN musí mít alespoň 6 číslic."
+                                                return@OutlinedButton
+                                            }
+                                            val pinBytes = inlinePinInput.toByteArray(Charsets.UTF_8)
+                                            inlinePinInput = ""
+                                            val ok = try {
+                                                val createRc = totpEnclave.createPin(pinBytes.copyOf())
+                                                createRc == 0 &&
+                                                    totpEnclave.unlockPin(pinBytes, System.currentTimeMillis()) == 0
+                                            } finally {
+                                                pinBytes.fill(0)
+                                            }
+                                            if (ok) {
+                                                enclaveUnlocked = true
+                                                totpEnclaveIsError = false
+                                                totpEnclaveStatus = "PIN vytvořen a TOTP enkláva odemčena."
+                                            } else {
+                                                totpEnclaveIsError = true
+                                                totpEnclaveStatus = totpEnclave.lastError().ifBlank {
+                                                    "Nepodařilo se vytvořit PIN."
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                    ) {
+                                        Text("Vytvořit PIN", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = totpSeedUri,
+                        onValueChange = { totpSeedUri = it },
+                        label = { Text("otpauth://totp/... (přímo do :totp enklávy)") },
+                        placeholder = { Text("otpauth://totp/$realm:ucet?secret=...&issuer=$realm") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password
+                        ),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val uri = totpSeedUri.trim()
+                            if (totpEnclave == null) {
+                                totpSeedUri = ""
+                                totpEnclaveIsError = true
+                                totpEnclaveStatus = "Fail-closed: izolovaná :totp enkláva není dostupná."
+                                return@OutlinedButton
+                            }
+                            if (!uri.startsWith("otpauth://totp/", ignoreCase = true)) {
+                                totpEnclaveIsError = true
+                                totpEnclaveStatus = "Zadejte platné otpauth://totp/... URI."
+                                return@OutlinedButton
+                            }
+                            val issuer = extractOtpAuthIssuer(uri)
+                            if (issuer == null || issuer.lowercase() != realm) {
+                                totpEnclaveIsError = true
+                                totpEnclaveStatus = "Issuer TOTP URI musí odpovídat realmu '$realm' (nalezeno: ${issuer ?: "chybí"})."
+                                return@OutlinedButton
+                            }
                             val bytes = uri.toByteArray(Charsets.UTF_8)
                             totpSeedUri = "" // Okamzite vymazani z UI pole
                             val added = try {
-                                totpEnclave?.addUri(bytes)
+                                totpEnclave.addUri(bytes)
                             } finally {
                                 // L2: Explicitni vynulovani tajneho seedu i pri vyjimce.
                                 bytes.fill(0)
                             }
-                            totpEnclaveStatus = if (added != null || totpEnclave == null) {
-                                "1. TOTP záznam pro realm [$realm] uložen přímo do izolované :totp enklávy."
+                            if (added != null) {
+                                totpEnclaveIsError = false
+                                totpEnclaveStatus = "1. TOTP záznam pro realm [$realm] uložen přímo do izolované :totp enklávy."
                             } else {
-                                "Enkláva vyžaduje odemčení PINem: ${totpEnclave.lastError()}"
+                                enclaveUnlocked = totpEnclave.isUnlocked()
+                                totpEnclaveIsError = true
+                                totpEnclaveStatus = "Chyba :totp enklávy: ${totpEnclave.lastError()}"
                             }
-                        } else {
-                            totpEnclaveStatus = "Zadejte platné otpauth://totp/... URI."
-                        }
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, colors.accentBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 42.dp)
-                ) {
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 42.dp)
+                    ) {
+                        Text(
+                            "Uložit 1. TOTP záznam do :totp enklávy",
+                            color = colors.accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (!totpEnclaveStatus.isNullOrBlank()) {
+                        Text(
+                            text = totpEnclaveStatus!!,
+                            color = if (totpEnclaveIsError) colors.statusDanger else colors.statusOnline,
+                            fontSize = 12.sp
+                        )
+                    }
+                    OutlinedTextField(
+                        value = oneTimeTotpCode,
+                        onValueChange = { oneTimeTotpCode = it.filter(Char::isDigit).take(6) },
+                        label = { Text("Jednorázový 6místný kód z TOTP enklávy") },
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.NumberPassword
+                        ),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                3 -> {
                     Text(
-                        "Uložit 1. TOTP záznam do :totp enklávy",
-                        color = colors.accent,
+                        text = "Krok 3/4 · Hardwarový klíč ECDSA P-256",
+                        color = colors.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
+                    OutlinedTextField(
+                        value = deviceName,
+                        onValueChange = { deviceName = it },
+                        label = { Text("Název zařízení") },
+                        placeholder = { Text("Android ($realm)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.bgSubtle,
+                        border = BorderStroke(1.dp, colors.borderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Algoritmus: ECDSA P-256 (Android Keystore / StrongBox)",
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Politika: Fail-closed (softwarově emulovaný klíč je odmítnut). Alias: ap.$realm.device.ecdsa_p256.primary.",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    if (!keystoreError.isNullOrBlank()) {
+                        Text(
+                            text = keystoreError!!,
+                            color = colors.statusDanger,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
-                if (!totpEnclaveStatus.isNullOrBlank()) {
+
+                4 -> {
                     Text(
-                        text = totpEnclaveStatus!!,
+                        text = "Krok 4/4 · Registrace dokončena ($realm)",
                         color = colors.statusOnline,
-                        fontSize = 12.sp
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                }
-                OutlinedTextField(
-                    value = oneTimeTotpCode,
-                    onValueChange = { oneTimeTotpCode = it.filter(Char::isDigit).take(6) },
-                    label = { Text("Jednorázový 6místný kód z TOTP enklávy") },
-                    keyboardOptions = KeyboardOptions(
-                        autoCorrectEnabled = false,
-                        keyboardType = KeyboardType.NumberPassword
-                    ),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            3 -> {
-                Text(
-                    text = "Krok 3/4 · Hardwarový klíč ECDSA P-256",
-                    color = colors.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                OutlinedTextField(
-                    value = deviceName,
-                    onValueChange = { deviceName = it },
-                    label = { Text("Název zařízení") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.bgSubtle,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.bgCode,
+                        border = BorderStroke(1.dp, colors.borderStrong),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "Algoritmus: ECDSA P-256 (Android Keystore / StrongBox)",
-                            color = colors.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Politika: Fail-closed (softwarově emulovaný klíč je odmítnut). Klíč realmu '$realm' se nikdy nesdílí s jinou aplikací.",
-                            color = colors.textSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-                if (!keystoreError.isNullOrBlank()) {
-                    Text(
-                        text = keystoreError!!,
-                        color = colors.statusDanger,
-                        fontSize = 12.sp
-                    )
-                }
-            }
-
-            4 -> {
-                Text(
-                    text = "Krok 4/4 · Registrace dokončena ($realm)",
-                    color = colors.statusOnline,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.bgCode,
-                    border = BorderStroke(1.dp, colors.borderStrong),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text("SHA-256 device_id ($realm · $hardwareLevelLabel):", color = colors.textMuted, fontSize = 11.sp)
-                        Text(
-                            text = generatedDeviceIdHex,
-                            color = colors.textPrimary,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            }
-        }
-
-        // Navigacni tlacitka 44dp
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            APNavPillButton(
-                label = if (step == 1) "Zrušit" else "Zpět",
-                onClick = { if (step == 1) onDismiss() else step -= 1 },
-                showBackChevron = step > 1,
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                onClick = {
-                    when (step) {
-                        1, 2 -> step += 1
-                        3 -> {
-                            // M6: Realne generovani hardwaroveho ECDSA P-256 klice s fail-closed politikou.
-                            try {
-                                val hwKey = AndroidKeystoreAdapter(realm)
-                                    .generateOrLoadHardwareKey(deviceName.ifBlank { "android_$realm" })
-                                val digest = MessageDigest.getInstance("SHA-256")
-                                    .digest(hwKey.publicKeySpkiDer)
-                                generatedDeviceIdHex = digest.joinToString("") { "%02x".format(it) }
-                                hardwareLevelLabel = when (hwKey.securityLevel) {
-                                    HardwareSecurityLevel.StrongBox -> "Android StrongBox (ECDSA P-256)"
-                                    HardwareSecurityLevel.TrustedEnvironment -> "Android TEE (ECDSA P-256)"
-                                    HardwareSecurityLevel.SoftwareRejected -> "Odmítnuto"
-                                }
-                                keystoreError = null
-                                step = 4
-                            } catch (e: SecurityException) {
-                                keystoreError = e.message ?: "Fail-closed: hardware Keystore není dostupný."
-                            } catch (e: Exception) {
-                                keystoreError = "Chyba Android Keystore: ${e.message}"
-                            }
-                        }
-                        4 -> {
-                            val dev = APRegisteredDevice(
-                                deviceIdHex = generatedDeviceIdHex,
-                                name = deviceName.ifBlank { "Android ($realm)" },
-                                platform = hardwareLevelLabel,
-                                isCurrentDevice = true,
-                                lastActiveLabel = "aktivní právě teď"
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "Kanonický device_id ($realm · $hardwareLevelLabel):",
+                                color = colors.textMuted,
+                                fontSize = 11.sp
                             )
-                            val primary = APRelayEndpoint(
-                                roleLabel = "Primární",
-                                hostPort = primaryHost.trim(),
-                                pinnedServiceKeyX25519Hex = primaryPinX25519.trim()
+                            Text(
+                                text = generatedDeviceIdHex,
+                                color = colors.textPrimary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp
                             )
-                            val secondary = if (secondaryHost.isNotBlank() && secondaryPinX25519.isNotBlank()) {
-                                APRelayEndpoint(
-                                    roleLabel = "Sekundární (Active-Passive)",
-                                    hostPort = secondaryHost.trim(),
-                                    pinnedServiceKeyX25519Hex = secondaryPinX25519.trim()
-                                )
-                            } else {
-                                null
-                            }
-                            onCompleted(dev, primary, secondary)
                         }
                     }
-                },
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.accent,
-                    contentColor = colors.onAccent
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 44.dp)
+                }
+            }
+
+            // Navigacni tlacitka 44dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = if (step == 4) "Dokončit" else "Další",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold
+                APNavPillButton(
+                    label = if (step == 1) "Zrušit" else "Zpět",
+                    onClick = { if (step == 1) handleDismiss() else step -= 1 },
+                    showBackChevron = step > 1,
+                    modifier = Modifier.weight(1f)
                 )
+                Button(
+                    onClick = {
+                        when (step) {
+                            1 -> {
+                                val err = validateStep1()
+                                if (err != null) {
+                                    step1Error = err
+                                } else {
+                                    step1Error = null
+                                    step = 2
+                                }
+                            }
+                            2 -> {
+                                totpSeedUri = ""
+                                inlinePinInput = ""
+                                step = 3
+                            }
+                            3 -> {
+                                // M6: Realne generovani hardwaroveho ECDSA P-256 klice s fail-closed politikou
+                                // a kanonickym device_id (SHA-256("ap-device/1\0" || sec1_65B)).
+                                try {
+                                    val hwKey = AndroidKeystoreAdapter(realm).generateOrLoadHardwareKey()
+                                    generatedDeviceIdHex = hwKey.deviceId.joinToString("") { "%02x".format(it) }
+                                    hardwareLevelLabel = when (hwKey.securityLevel) {
+                                        HardwareSecurityLevel.StrongBox -> "Android StrongBox (ECDSA P-256)"
+                                        HardwareSecurityLevel.TrustedEnvironment -> "Android TEE (ECDSA P-256)"
+                                        HardwareSecurityLevel.SoftwareRejected -> "Odmítnuto"
+                                    }
+                                    keystoreError = null
+                                    step = 4
+                                } catch (e: SecurityException) {
+                                    keystoreError = e.message ?: "Fail-closed: hardware Keystore není dostupný."
+                                } catch (e: Exception) {
+                                    keystoreError = "Chyba Android Keystore: ${e.message}"
+                                }
+                            }
+                            4 -> {
+                                val dev = APRegisteredDevice(
+                                    deviceIdHex = generatedDeviceIdHex,
+                                    name = deviceName.trim().ifBlank { "Android ($realm)" },
+                                    platform = hardwareLevelLabel,
+                                    isCurrentDevice = true,
+                                    lastActiveLabel = "aktivní právě teď"
+                                )
+                                val primary = APRelayEndpoint(
+                                    roleLabel = "Primární",
+                                    hostPort = primaryHost.trim(),
+                                    pinnedServiceKeyX25519Hex = primaryPinX25519.trim()
+                                )
+                                val secondary = if (secondaryHost.isNotBlank() && secondaryPinX25519.isNotBlank()) {
+                                    APRelayEndpoint(
+                                        roleLabel = "Sekundární (Active-Passive)",
+                                        hostPort = secondaryHost.trim(),
+                                        pinnedServiceKeyX25519Hex = secondaryPinX25519.trim()
+                                    )
+                                } else {
+                                    null
+                                }
+                                clearSensitiveFields()
+                                onCompleted(dev, primary, secondary)
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                ) {
+                    Text(
+                        text = if (step == 4) "Dokončit" else "Další",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }

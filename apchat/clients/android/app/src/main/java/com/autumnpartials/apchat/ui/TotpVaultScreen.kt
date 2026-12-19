@@ -7,7 +7,12 @@ import android.content.Context
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,13 +20,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -31,17 +40,29 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.autumnpartials.apchat.bridge.BiometricTotpUnlocker
 import com.autumnpartials.apchat.bridge.TotpAutoLockController
 import com.autumnpartials.apchat.bridge.TotpEnclavePort
 import com.autumnpartials.apchat.bridge.TotpEntryCode
@@ -55,13 +76,56 @@ import com.autumnpartials.apchat.design.APNavPillButton
 import com.autumnpartials.apchat.design.APSearchHeader
 import com.autumnpartials.apchat.design.LocalAPColors
 import kotlinx.coroutines.delay
+import kotlin.math.hypot
+
+enum class TotpAuthMode {
+    Pin,
+    Pattern
+}
+
+/**
+ * Zakoduje sekvenci bodu 3x3 gesta (`0..8`) primo do bajtoveho pole cistych ASCII cislic `'0'..'9'`
+ * bez vytvareni docasneho `String` (prefix `'9'` + cislice `'0'..'8'` pro kazdy uzel, delka `7..10`).
+ * 100 % kompatibilni s `TotpVault::isValidPin()` (`'0'..'9'`, 6..32 znaku).
+ * Vyzaduje alespon 6 unikatnich bodu pro bezpecnou entropii.
+ */
+fun encodePatternCredential(nodes: List<Int>): ByteArray? {
+    if (nodes.size !in 6..9) return null
+    if (nodes.any { it !in 0..8 }) return null
+    if (nodes.distinct().size != nodes.size) return null
+    val out = ByteArray(1 + nodes.size)
+    out[0] = '9'.code.toByte()
+    for (i in nodes.indices) {
+        out[i + 1] = ('0'.code + nodes[i]).toByte()
+    }
+    return out
+}
+
+/**
+ * Vraci preskoceny mezibod na mrizce 3x3 pri prime care mezi `from` a `to`
+ * (napr. `0 -> 2` vraci `1`, `0 -> 8` vraci `4`, `2 -> 6` vraci `4`), jinak `null`.
+ */
+fun intermediatePatternNode(from: Int, to: Int): Int? {
+    if (from !in 0..8 || to !in 0..8 || from == to) return null
+    val r1 = from / 3
+    val c1 = from % 3
+    val r2 = to / 3
+    val c2 = to % 3
+    if ((r1 + r2) % 2 != 0 || (c1 + c2) % 2 != 0) return null
+    val mid = ((r1 + r2) / 2) * 3 + ((c1 + c2) / 2)
+    return if (mid != from && mid != to) mid else null
+}
 
 /**
  * Izolovana obrazovka TOTP trezoru (komunikuje vyhradne s procesem `:totp` pres `TotpEnclavePort`):
  * - FLAG_SECURE po celou dobu pobytu v zalozce TOTP
- * - H4: Reaktivni `autoLock.isUnlockedFlow.collectAsState()` zajisti okamzite vymazani `entries`
- *   a navrat na PIN obrazovku po `ON_STOP` i 90s idle timeoutu
+ * - H4: Reaktivni `autoLock.isUnlockedFlow.collectAsState()` + `ON_STOP` observer zajisti okamzite
+ *   vymazani `entries`, `pendingBiometricSecret`, `pendingConfirmPattern` i rozpracovanych PINu
  * - H5: `PasswordVisualTransformation` + `autoCorrectEnabled = false` + `NumberPassword`/`Password`
+ * - Podporuje vsechny 3 metody odemceni/vytvoreni:
+ *   1. Otisk prstu (`BiometricPrompt` + `CryptoObject` AES-256-GCM v AndroidKeyStore, auto-prompt)
+ *   2. PIN (min. 6 cislic, 2x potvrzeni pri vytvoreni)
+ *   3. Gesto (3x3 body, min. 6 bodu, 2x potvrzeni pri vytvoreni, doplnovani mezibodu)
  * - Sensitive clipboard (`EXTRA_IS_SENSITIVE = true`) pri kopirovani kodu
  * - Veskerou TOTP migraci (.aptotp, multi-QR, otpauth://) obsahuje vyhradne tato obrazovka
  */
@@ -76,10 +140,16 @@ fun TotpVaultScreen(
 ) {
     val colors = LocalAPColors.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val fragmentActivity = context as? FragmentActivity
 
-    // H4: Reaktivni stav ze StateFlow — po ON_STOP se UI ihned vrati na PIN obrazovku.
+    // H4: Reaktivni stav ze StateFlow — po ON_STOP se UI ihned vrati na zamcenou obrazovku.
     val isUnlocked by autoLock.isUnlockedFlow.collectAsState()
+    var authMode by remember { mutableStateOf(TotpAuthMode.Pin) }
+    var isCreateMode by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
+    var confirmPinInput by remember { mutableStateOf("") }
+    var pendingConfirmPattern by remember { mutableStateOf<ByteArray?>(null) }
     var unlockError by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var nowSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
@@ -88,28 +158,100 @@ fun TotpVaultScreen(
     var showMigrationModal by remember { mutableStateOf(false) }
     var confirmDeleteEntry by remember { mutableStateOf<TotpEntryCode?>(null) }
 
+    val canUseBiometry = remember(context) { BiometricTotpUnlocker.isBiometricAvailable(context) }
+    var biometryEnrolled by remember(context) { mutableStateOf(BiometricTotpUnlocker.isEnrolled(context)) }
+    var biometricAutoPrompted by remember { mutableStateOf(false) }
+    var pendingBiometricSecret by remember { mutableStateOf<ByteArray?>(null) }
+
+    fun wipePendingBiometricSecret() {
+        pendingBiometricSecret?.fill(0)
+        pendingBiometricSecret = null
+    }
+
+    fun wipePendingConfirmPattern() {
+        pendingConfirmPattern?.fill(0)
+        pendingConfirmPattern = null
+    }
+
+    fun wipeTransientSecrets() {
+        wipePendingBiometricSecret()
+        wipePendingConfirmPattern()
+        pinInput = ""
+        confirmPinInput = ""
+    }
+
+    fun triggerBiometricUnlock() {
+        val activity = fragmentActivity ?: return
+        unlockError = null
+        BiometricTotpUnlocker.unlockWithBiometry(
+            activity = activity,
+            onPinDecrypted = { decryptedSecret ->
+                val nowMs = System.currentTimeMillis()
+                val ok = if (totpEnclave != null) {
+                    totpEnclave.unlockPin(decryptedSecret, nowMs) == 0
+                } else {
+                    true
+                }
+                if (ok) {
+                    unlockError = null
+                    autoLock.onUnlocked(nowMs)
+                } else {
+                    unlockError = totpEnclave?.lastError()
+                        ?: "Biometrické odemčení trezoru selhalo. Zadejte prosím PIN nebo gesto."
+                }
+            },
+            onError = { err ->
+                biometryEnrolled = BiometricTotpUnlocker.isEnrolled(context)
+                unlockError = err
+            },
+            onCancelled = {
+                // Tichy prechod na PIN/gesto bez cervene chyby
+                unlockError = null
+            }
+        )
+    }
+
     // Aktivuje FLAG_SECURE po celou dobu otevreni TOTP zalozky a pri odchodu okamzite zamkne enklavu.
     DisposableEffect(Unit) {
         onSecureScreenChanged(true)
         onDispose {
+            wipeTransientSecrets()
             autoLock.onLeaveTotpTab()
             entries = emptyList()
             onSecureScreenChanged(false)
         }
     }
 
-    // 1s smycka pro plynulou casovou listu a 90s idle auto-lock; pri !isUnlocked ihned cisti entries.
+    // Okamzite nulovani docasnych tajemstvi v RAM pri prechodu aplikace na pozadi (ON_STOP).
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                wipeTransientSecrets()
+                entries = emptyList()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // 1s smycka pro plynulou casovou listu a 90s idle auto-lock; pri !isUnlocked ihned cisti RAM.
     LaunchedEffect(isUnlocked) {
         if (!isUnlocked) {
+            wipeTransientSecrets()
             entries = emptyList()
             showAddTotpModal = false
             showMigrationModal = false
             confirmDeleteEntry = null
+            biometryEnrolled = BiometricTotpUnlocker.isEnrolled(context)
             return@LaunchedEffect
         }
+        biometricAutoPrompted = false
         while (isUnlocked) {
             val nowMs = System.currentTimeMillis()
             if (autoLock.checkIdleTimeout(nowMs)) {
+                wipeTransientSecrets()
                 entries = emptyList()
                 onToast("TOTP trezor automaticky zamknut (90 s nečinnosti)")
                 break
@@ -120,15 +262,90 @@ fun TotpVaultScreen(
         }
     }
 
+    // Automaticke vyvolani biometrie pri otevreni zamceneho trezoru s aktivni biometrii.
+    LaunchedEffect(isUnlocked, isCreateMode, biometryEnrolled) {
+        if (!isUnlocked && !isCreateMode && canUseBiometry && biometryEnrolled &&
+            fragmentActivity != null && !biometricAutoPrompted
+        ) {
+            biometricAutoPrompted = true
+            triggerBiometricUnlock()
+        }
+    }
+
+    fun submitSecretCredential(secretBytes: ByteArray, createNew: Boolean) {
+        val nowMs = System.currentTimeMillis()
+        val secretForBiometry = if (canUseBiometry && (!biometryEnrolled || createNew) && fragmentActivity != null) {
+            secretBytes.copyOf()
+        } else {
+            null
+        }
+        val ok = try {
+            if (totpEnclave != null) {
+                if (createNew) {
+                    val createRc = totpEnclave.createPin(secretBytes.copyOf())
+                    if (createRc == 0) {
+                        totpEnclave.unlockPin(secretBytes, nowMs) == 0
+                    } else {
+                        false
+                    }
+                } else {
+                    totpEnclave.unlockPin(secretBytes, nowMs) == 0
+                }
+            } else {
+                true
+            }
+        } finally {
+            // L2: Explicitni vynulovani PIN / gesto bajtu i pri vyjimce.
+            secretBytes.fill(0)
+        }
+
+        if (ok) {
+            unlockError = null
+            isCreateMode = false
+            wipePendingConfirmPattern()
+            if (createNew) {
+                BiometricTotpUnlocker.clearEnrollment(context)
+                biometryEnrolled = false
+            }
+            if (secretForBiometry != null) {
+                wipePendingBiometricSecret()
+                pendingBiometricSecret = secretForBiometry
+            }
+            autoLock.onUnlocked(nowMs)
+            if (createNew) {
+                onToast("Zabezpečení TOTP trezoru bylo nastaveno")
+            }
+        } else {
+            secretForBiometry?.fill(0)
+            unlockError = totpEnclave?.lastError()
+                ?: if (createNew) "Nepodařilo se nastavit zabezpečení trezoru" else "Neplatný PIN nebo gesto"
+        }
+    }
+
     if (!isUnlocked) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 APNavPillButton(label = "Zpět", onClick = onBackFromLocked)
+                APActionPillButton(
+                    label = if (isCreateMode) "Přepnout na odemčení" else "Vytvořit nový PIN/Gesto",
+                    onClick = {
+                        isCreateMode = !isCreateMode
+                        unlockError = null
+                        pinInput = ""
+                        confirmPinInput = ""
+                        wipePendingConfirmPattern()
+                    }
+                )
             }
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -141,67 +358,232 @@ fun TotpVaultScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "Izolovaná TOTP enkláva (:totp)",
+                        text = if (isCreateMode) {
+                            "Nastavení zabezpečení TOTP (:totp)"
+                        } else {
+                            "Izolovaná TOTP enkláva (:totp)"
+                        },
                         color = colors.textPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Trezor běží ve vlastním OS procesu :totp bez přístupu k síti či chatovému úložišti. Zadejte PIN pro odemčení.",
+                        text = if (isCreateMode) {
+                            "Zvolte číselný PIN (min. 6 číslic) nebo gesto (min. 6 bodů na mřížce 3×3) a potvrďte jej druhým zadáním."
+                        } else {
+                            "Trezor běží ve vlastním OS procesu :totp bez přístupu k síti či chatovému úložišti. Odemkněte PINem, gestem nebo otiskem prstu."
+                        },
                         color = colors.textSecondary,
                         fontSize = 12.sp
                     )
-                    OutlinedTextField(
-                        value = pinInput,
-                        onValueChange = { pinInput = it.filter(Char::isDigit).take(16) },
-                        label = { Text("PIN trezoru (min. 6 číslic)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            autoCorrectEnabled = false,
-                            keyboardType = KeyboardType.NumberPassword
-                        ),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (!unlockError.isNullOrBlank()) {
-                        Text(unlockError!!, color = colors.statusDanger, fontSize = 12.sp)
-                    }
-                    Button(
-                        onClick = {
-                            if (pinInput.length < 6) {
-                                unlockError = "PIN musí mít alespoň 6 číslic."
-                                return@Button
-                            }
-                            val pinBytes = pinInput.toByteArray(Charsets.UTF_8)
-                            pinInput = ""
-                            val nowMs = System.currentTimeMillis()
-                            val ok = try {
-                                if (totpEnclave != null) {
-                                    totpEnclave.unlockPin(pinBytes, nowMs) == 0
-                                } else {
-                                    true
-                                }
-                            } finally {
-                                // L2: Explicitni vynulovani PIN bajtu i pri vyjimce.
-                                pinBytes.fill(0)
-                            }
-                            if (ok) {
-                                unlockError = null
-                                autoLock.onUnlocked(nowMs)
-                            } else {
-                                unlockError = totpEnclave?.lastError() ?: "Neplatný PIN"
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accent,
-                            contentColor = colors.onAccent
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp)
+
+                    // Prepinac PIN | Gesto (3x3)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Odemknout trezor", fontWeight = FontWeight.SemiBold)
+                        val pinSelected = authMode == TotpAuthMode.Pin
+                        val patternSelected = authMode == TotpAuthMode.Pattern
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (pinSelected) colors.accentSoft else colors.bgSubtle,
+                            border = BorderStroke(
+                                1.dp,
+                                if (pinSelected) colors.accentBorder else colors.borderSubtle
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                                .clickable {
+                                    authMode = TotpAuthMode.Pin
+                                    unlockError = null
+                                    wipePendingConfirmPattern()
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "PIN",
+                                    color = if (pinSelected) colors.accent else colors.textSecondary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (pinSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (patternSelected) colors.accentSoft else colors.bgSubtle,
+                            border = BorderStroke(
+                                1.dp,
+                                if (patternSelected) colors.accentBorder else colors.borderSubtle
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                                .clickable {
+                                    authMode = TotpAuthMode.Pattern
+                                    unlockError = null
+                                    pinInput = ""
+                                    confirmPinInput = ""
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Gesto (3×3)",
+                                    color = if (patternSelected) colors.accent else colors.textSecondary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (patternSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    if (authMode == TotpAuthMode.Pin) {
+                        OutlinedTextField(
+                            value = pinInput,
+                            onValueChange = { pinInput = it.filter(Char::isDigit).take(16) },
+                            label = {
+                                Text(
+                                    if (isCreateMode) "Nový PIN trezoru (min. 6 číslic)"
+                                    else "PIN trezoru (min. 6 číslic)"
+                                )
+                            },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.NumberPassword
+                            ),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (isCreateMode) {
+                            OutlinedTextField(
+                                value = confirmPinInput,
+                                onValueChange = { confirmPinInput = it.filter(Char::isDigit).take(16) },
+                                label = { Text("Potvrďte nový PIN trezoru") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.NumberPassword
+                                ),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (!unlockError.isNullOrBlank()) {
+                            Text(unlockError!!, color = colors.statusDanger, fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = {
+                                if (pinInput.length < 6) {
+                                    unlockError = "PIN musí mít alespoň 6 číslic."
+                                    return@Button
+                                }
+                                if (isCreateMode && pinInput != confirmPinInput) {
+                                    unlockError = "Zadané PINy se neshodují."
+                                    confirmPinInput = ""
+                                    return@Button
+                                }
+                                val pinBytes = pinInput.toByteArray(Charsets.UTF_8)
+                                pinInput = ""
+                                confirmPinInput = ""
+                                submitSecretCredential(pinBytes, createNew = isCreateMode)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                        ) {
+                            Text(
+                                text = if (isCreateMode) "Vytvořit PIN a odemknout" else "Odemknout trezor",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    isCreateMode && pendingConfirmPattern != null ->
+                                        "Nakreslete nové gesto ještě jednou pro potvrzení"
+                                    isCreateMode ->
+                                        "Nakreslete nové gesto spojující alespoň 6 bodů"
+                                    else ->
+                                        "Nakreslete gesto spojující alespoň 6 bodů"
+                                },
+                                color = colors.textSecondary,
+                                fontSize = 12.sp
+                            )
+                            PatternLockGrid(
+                                onPatternComplete = { nodes ->
+                                    val encoded = encodePatternCredential(nodes)
+                                    if (encoded == null) {
+                                        unlockError = "Gesto musí spojit alespoň 6 různých bodů."
+                                        return@PatternLockGrid
+                                    }
+                                    if (!isCreateMode) {
+                                        submitSecretCredential(encoded, createNew = false)
+                                    } else {
+                                        val first = pendingConfirmPattern
+                                        if (first == null) {
+                                            pendingConfirmPattern = encoded
+                                            unlockError = null
+                                        } else {
+                                            val matched = try {
+                                                first.contentEquals(encoded)
+                                            } finally {
+                                                wipePendingConfirmPattern()
+                                            }
+                                            if (matched) {
+                                                submitSecretCredential(encoded, createNew = true)
+                                            } else {
+                                                encoded.fill(0)
+                                                unlockError = "Gesta se neshodují. Nakreslete nové gesto znovu."
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                            if (isCreateMode && pendingConfirmPattern != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        wipePendingConfirmPattern()
+                                        unlockError = null
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.heightIn(min = 38.dp)
+                                ) {
+                                    Text("Začít gesto znovu", fontSize = 12.sp)
+                                }
+                            }
+                            if (!unlockError.isNullOrBlank()) {
+                                Text(unlockError!!, color = colors.statusDanger, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    // Hardwarove odemceni otiskem prstu (Class 3 BIOMETRIC_STRONG)
+                    if (!isCreateMode && canUseBiometry && biometryEnrolled && fragmentActivity != null) {
+                        OutlinedButton(
+                            onClick = { triggerBiometricUnlock() },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                        ) {
+                            Text(
+                                text = "Odemknout otiskem",
+                                color = colors.accent,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
@@ -247,6 +629,7 @@ fun TotpVaultScreen(
                             label = "Zamknout",
                             showBackChevron = false,
                             onClick = {
+                                wipeTransientSecrets()
                                 autoLock.lockNow()
                                 entries = emptyList()
                             }
@@ -307,11 +690,46 @@ fun TotpVaultScreen(
         )
     }
 
+    // Nabidka aktivace hardwarove biometrie po uspesnem odemceni PINem/gestem
+    val secretToEnroll = pendingBiometricSecret
+    if (secretToEnroll != null && canUseBiometry && !biometryEnrolled && fragmentActivity != null) {
+        APInFrameModal(
+            title = "Aktivovat odemykání otiskem prstu?",
+            onDismiss = { wipePendingBiometricSecret() },
+            confirmLabel = "Povolit otisk",
+            onConfirm = {
+                autoLock.recordUserActivity(System.currentTimeMillis())
+                val bytes = secretToEnroll.copyOf()
+                wipePendingBiometricSecret()
+                BiometricTotpUnlocker.enrollPinForBiometry(
+                    activity = fragmentActivity,
+                    pinBytes = bytes,
+                    onSuccess = {
+                        biometryEnrolled = true
+                        onToast("Odemčení otiskem aktivováno (AndroidKeyStore)")
+                    },
+                    onError = { err ->
+                        onToast("Biometrie neaktivována: $err")
+                    }
+                )
+            }
+        ) {
+            Text(
+                text = "Váš PIN/gesto bude zašifrováno hardwarovým klíčem AES-256-GCM (BIOMETRIC_STRONG) v AndroidKeyStore. Přidání nového otisku v systému klíč automaticky zneplatní.",
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+        }
+    }
+
     if (showAddTotpModal) {
         var uriInput by remember { mutableStateOf("") }
         APInFrameModal(
             title = "Přidat TOTP klíč",
-            onDismiss = { showAddTotpModal = false },
+            onDismiss = {
+                uriInput = ""
+                showAddTotpModal = false
+            },
             confirmLabel = "Uložit",
             onConfirm = {
                 autoLock.recordUserActivity(System.currentTimeMillis())
@@ -379,6 +797,148 @@ fun TotpVaultScreen(
                 text = "Klíč ${target.issuer} (${target.account}) bude nevratně odstraněn z TOTP trezoru.",
                 color = colors.textSecondary,
                 fontSize = 13.sp
+            )
+        }
+    }
+}
+
+/**
+ * Kompaktni mrizka 3x3 (body 0..8) pro kresleni gesta prstem.
+ * - Pouziva `rememberUpdatedState` proti stale closure v `pointerInput(Unit)`.
+ * - Pouziva `awaitEachGesture` + `awaitFirstDown(requireUnconsumed = false)` s explicitnim `consume()`,
+ *   aby nedochazelo ke ztrate 1. bodu ani konfliktu s nadrazenym `verticalScroll`.
+ * - Automaticky doplnuje preskoceny mezibod (`intermediatePatternNode`).
+ */
+@Composable
+fun PatternLockGrid(
+    onPatternComplete: (List<Int>) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAPColors.current
+    val currentOnPatternComplete by rememberUpdatedState(onPatternComplete)
+    val visited = remember { mutableStateListOf<Int>() }
+    var currentPointer by remember { mutableStateOf<Offset?>(null) }
+
+    fun nodeCenter(index: Int, width: Float, height: Float): Offset {
+        val row = index / 3
+        val col = index % 3
+        val cellW = width / 3f
+        val cellH = height / 3f
+        return Offset(cellW * (col + 0.5f), cellH * (row + 0.5f))
+    }
+
+    fun hitNode(pos: Offset, width: Float, height: Float): Int? {
+        val hitRadius = minOf(width, height) / 3f * 0.36f
+        for (i in 0..8) {
+            val c = nodeCenter(i, width, height)
+            if (hypot((pos.x - c.x).toDouble(), (pos.y - c.y).toDouble()) <= hitRadius) {
+                return i
+            }
+        }
+        return null
+    }
+
+    Canvas(
+        modifier = modifier
+            .size(220.dp)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    visited.clear()
+                    currentPointer = down.position
+                    hitNode(down.position, size.width.toFloat(), size.height.toFloat())?.let {
+                        visited.add(it)
+                    }
+
+                    var finishedNormally = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.changedToUpIgnoreConsumed()) {
+                            change.consume()
+                            finishedNormally = true
+                            break
+                        }
+                        if (!change.pressed) {
+                            break
+                        }
+                        change.consume()
+                        val pos = change.position
+                        currentPointer = pos
+                        val hit = hitNode(pos, size.width.toFloat(), size.height.toFloat())
+                        if (hit != null && hit !in visited) {
+                            visited.lastOrNull()?.let { prev ->
+                                intermediatePatternNode(prev, hit)?.let { mid ->
+                                    if (mid !in visited) {
+                                        visited.add(mid)
+                                    }
+                                }
+                            }
+                            visited.add(hit)
+                        }
+                    }
+
+                    currentPointer = null
+                    val result = visited.toList()
+                    visited.clear()
+                    if (finishedNormally && result.isNotEmpty()) {
+                        currentOnPatternComplete(result)
+                    }
+                }
+            }
+    ) {
+        val w = size.width
+        val h = size.height
+        val lineStroke = 5.dp.toPx()
+
+        // Spojovaci cara mezi navstivenymi body
+        for (i in 0 until visited.size - 1) {
+            val start = nodeCenter(visited[i], w, h)
+            val end = nodeCenter(visited[i + 1], w, h)
+            drawLine(
+                color = colors.accent,
+                start = start,
+                end = end,
+                strokeWidth = lineStroke,
+                cap = StrokeCap.Round
+            )
+        }
+
+        // Ziva cara k aktualni pozici prstu
+        val ptr = currentPointer
+        if (ptr != null && visited.isNotEmpty()) {
+            val last = nodeCenter(visited.last(), w, h)
+            drawLine(
+                color = colors.accent.copy(alpha = 0.65f),
+                start = last,
+                end = ptr,
+                strokeWidth = lineStroke,
+                cap = StrokeCap.Round
+            )
+        }
+
+        // 3x3 body
+        val outerRadius = 18.dp.toPx()
+        val innerRadius = 6.dp.toPx()
+        for (i in 0..8) {
+            val center = nodeCenter(i, w, h)
+            val isSelected = i in visited
+            drawCircle(
+                color = if (isSelected) colors.accentSoft else colors.bgSubtle,
+                radius = outerRadius,
+                center = center
+            )
+            drawCircle(
+                color = if (isSelected) colors.accent else colors.borderStrong,
+                radius = outerRadius,
+                center = center,
+                style = Stroke(width = 2.dp.toPx())
+            )
+            drawCircle(
+                color = if (isSelected) colors.accent else colors.textSecondary,
+                radius = if (isSelected) innerRadius * 1.25f else innerRadius,
+                center = center
             )
         }
     }

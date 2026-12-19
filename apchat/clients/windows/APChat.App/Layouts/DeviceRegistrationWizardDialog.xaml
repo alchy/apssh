@@ -8,50 +8,64 @@
     SecondaryButtonText="‹ Zpět"
     CloseButtonText="Zrušit"
     PrimaryButtonClick="OnPrimaryButtonClick"
-    SecondaryButtonClick="OnSecondaryButtonClick">
+    SecondaryButtonClick="OnSecondaryButtonClick"
+    CloseButtonClick="OnCloseButtonClick"
+    Closing="OnDialogClosing">
 
-    <StackPanel Spacing="14" MinWidth="440">
-        <TextBlock x:Name="StepIndicatorText" Text="Krok 1 / 4 — Gateway &amp; Relay" FontWeight="SemiBold" Foreground="{ThemeResource APActiveAccentBrush}" />
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="14" MaxWidth="520">
+            <TextBlock x:Name="StepIndicatorText" Text="Krok 1 / 4 — Gateway &amp; Relay" FontWeight="SemiBold" Foreground="{ThemeResource APActiveAccentBrush}" />
 
-        <!-- Step 1: Primary & Secondary Relay with independent pinned X25519 service_key -->
-        <StackPanel x:Name="Step1Panel" Spacing="10">
-            <TextBox x:Name="PrimaryRelayBox" Header="Primární Relay" PlaceholderText="relay-primary.example.invalid:443" />
-            <TextBox x:Name="PrimaryKeyBox" Header="Primární X25519 service_key (64 hex, bez TOFU)" FontFamily="{ThemeResource APMonoFont}" />
-            <TextBox x:Name="SecondaryRelayBox" Header="Sekundární Relay (volitelné)" PlaceholderText="relay-secondary.example.invalid:443" />
-            <TextBox x:Name="SecondaryKeyBox" Header="Sekundární X25519 service_key (nezávislý pin)" FontFamily="{ThemeResource APMonoFont}" />
+            <!-- Step 1: Primary & Secondary Relay with independent pinned X25519 service_key -->
+            <StackPanel x:Name="Step1Panel" Spacing="10">
+                <TextBox x:Name="PrimaryRelayBox" Header="Primární Relay (host:port)" PlaceholderText="relay-primary.example.invalid:443" />
+                <TextBox x:Name="PrimaryKeyBox" Header="Primární X25519 service_key (64 hex, bez TOFU)" FontFamily="{ThemeResource APMonoFont}" />
+                <TextBox x:Name="SecondaryRelayBox" Header="Sekundární Relay (volitelné, host:port)" PlaceholderText="relay-secondary.example.invalid:443" />
+                <TextBox x:Name="SecondaryKeyBox" Header="Sekundární X25519 service_key (nezávislý pin)" FontFamily="{ThemeResource APMonoFont}" />
+            </StackPanel>
+
+            <!-- Step 2: Account + inline TOTP enclave PIN unlock/setup + automatic creation of 1st TOTP entry via ITotpEnclavePort -->
+            <StackPanel x:Name="Step2Panel" Spacing="10" Visibility="Collapsed">
+                <TextBox x:Name="AccountEmailBox" Header="Účet na Gateway" PlaceholderText="uzivatel@example.invalid" />
+
+                <StackPanel x:Name="EnclaveUnlockPanel" Spacing="8" Padding="10" CornerRadius="6" Background="{ThemeResource APActiveSubtleBrush}">
+                    <TextBlock x:Name="EnclaveStatusText" Text="TOTP enkláva je uzamčena — odemkněte ji nebo založte nový PIN:" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource APActiveTextSecondaryBrush}" />
+                    <PasswordBox x:Name="EnclavePinBox" Header="PIN TOTP enklávy (6+ znaků)" PlaceholderText="••••••" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="UnlockPinButton" Content="Odemknout PINem" Click="OnUnlockEnclaveClick" />
+                        <Button x:Name="CreatePinButton" Content="Založit nový PIN" Click="OnCreateEnclavePinClick" />
+                    </StackPanel>
+                </StackPanel>
+
+                <PasswordBox
+                    x:Name="TotpUriBox"
+                    Header="TOTP otpauth:// URI (issuer == apchat, založí 1. záznam přes ITotpEnclavePort)"
+                    PlaceholderText="otpauth://totp/APChat:uzivatel@example.invalid?secret=...&amp;issuer=APChat" />
+                <TextBlock
+                    Text="Tajný TOTP seed se předává přímo do izolovaného procesu APChat.TotpHelper — nikdy nevstoupí do apchat_v2.dll."
+                    TextWrapping="Wrap"
+                    FontSize="12"
+                    Foreground="{ThemeResource APActiveTextSecondaryBrush}" />
+            </StackPanel>
+
+            <!-- Step 3: Device name + TPM 2.0 ECDSA P-256 hardware key -->
+            <StackPanel x:Name="Step3Panel" Spacing="10" Visibility="Collapsed">
+                <TextBox x:Name="DeviceNameBox" Header="Název tohoto zařízení" PlaceholderText="Windows Workstation" />
+                <TextBlock
+                    Text="Vygeneruje a uzamkne identitní klíč ECDSA P-256 v hardwarovém TPM 2.0 (Microsoft Platform Crypto Provider, fail-closed)."
+                    TextWrapping="Wrap"
+                    FontSize="12"
+                    Foreground="{ThemeResource APActiveTextSecondaryBrush}" />
+            </StackPanel>
+
+            <!-- Step 4: Done + canonical SHA-256 device_id fingerprint -->
+            <StackPanel x:Name="Step4Panel" Spacing="10" Visibility="Collapsed">
+                <TextBlock Text="Registrace v realmu apchat dokončena." FontWeight="SemiBold" Foreground="{ThemeResource APActiveStatusOnlineBrush}" />
+                <TextBlock Text="SHA-256 otisk device_id:" FontSize="12" Foreground="{ThemeResource APActiveTextMutedBrush}" />
+                <TextBlock x:Name="DeviceFingerprintText" FontFamily="{ThemeResource APMonoFont}" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <TextBlock x:Name="WizardErrorText" Visibility="Collapsed" Foreground="{ThemeResource APActiveStatusDangerBrush}" TextWrapping="Wrap" FontSize="12" />
         </StackPanel>
-
-        <!-- Step 2: Account + automatic creation of 1st TOTP entry via ITotpEnclavePort -->
-        <StackPanel x:Name="Step2Panel" Spacing="10" Visibility="Collapsed">
-            <TextBox x:Name="AccountEmailBox" Header="Účet na Gateway" PlaceholderText="uzivatel@example.invalid" />
-            <PasswordBox
-                x:Name="TotpUriBox"
-                Header="TOTP otpauth:// URI (automaticky založí 1. záznam přes ITotpEnclavePort)"
-                PlaceholderText="otpauth://totp/APChat:uzivatel@example.invalid?secret=...&amp;issuer=APChat" />
-            <TextBlock
-                Text="Tajný TOTP seed se předává přímo do izolovaného procesu APChat.TotpHelper — nikdy nevstoupí do apchat_v2.dll."
-                TextWrapping="Wrap"
-                FontSize="12"
-                Foreground="{ThemeResource APActiveTextSecondaryBrush}" />
-        </StackPanel>
-
-        <!-- Step 3: Device name + TPM 2.0 ECDSA P-256 hardware key -->
-        <StackPanel x:Name="Step3Panel" Spacing="10" Visibility="Collapsed">
-            <TextBox x:Name="DeviceNameBox" Header="Název tohoto zařízení" PlaceholderText="Windows Workstation" />
-            <TextBlock
-                Text="Vygeneruje a uzamkne identitní klíč ECDSA P-256 v hardwarovém TPM 2.0 (Microsoft Platform Crypto Provider, fail-closed)."
-                TextWrapping="Wrap"
-                FontSize="12"
-                Foreground="{ThemeResource APActiveTextSecondaryBrush}" />
-        </StackPanel>
-
-        <!-- Step 4: Done + SHA-256 device_id fingerprint -->
-        <StackPanel x:Name="Step4Panel" Spacing="10" Visibility="Collapsed">
-            <TextBlock Text="Registrace v realmu apchat dokončena." FontWeight="SemiBold" Foreground="{ThemeResource APActiveStatusOnlineBrush}" />
-            <TextBlock Text="SHA-256 otisk device_id:" FontSize="12" Foreground="{ThemeResource APActiveTextMutedBrush}" />
-            <TextBlock x:Name="DeviceFingerprintText" FontFamily="{ThemeResource APMonoFont}" TextWrapping="Wrap" />
-        </StackPanel>
-
-        <TextBlock x:Name="WizardErrorText" Visibility="Collapsed" Foreground="{ThemeResource APActiveStatusDangerBrush}" TextWrapping="Wrap" FontSize="12" />
-    </StackPanel>
+    </ScrollViewer>
 </ContentDialog>

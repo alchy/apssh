@@ -18,16 +18,41 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("arm64-v8a")
         }
 
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++20", "-fexceptions", "-frtti")
-                arguments += listOf(
+                val sqlite3Dir = System.getenv("APCHAT_SQLITE3_DIR")?.takeIf { it.isNotBlank() }
+                val cmakeArgs = mutableListOf(
                     "-DANDROID_STL=c++_shared",
                     "-DAPCHAT_BUILD_TESTS=OFF"
                 )
+                if (sqlite3Dir != null) {
+                    cmakeArgs += "-DAPCHAT_SQLITE3_DIR=$sqlite3Dir"
+                }
+                arguments += cmakeArgs
+            }
+        }
+    }
+
+    val ksPath = System.getenv("AP_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    val ksPass = System.getenv("AP_KEYSTORE_PASS")?.takeIf { it.isNotBlank() }
+    val keyAliasEnv = System.getenv("AP_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    val keyPassEnv = System.getenv("AP_KEY_PASS")?.takeIf { it.isNotBlank() }
+    val hasReleaseSigning = ksPath != null && ksPass != null && keyAliasEnv != null && keyPassEnv != null && file(ksPath).exists()
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                storeFile = file(ksPath!!)
+                storePassword = ksPass
+                keyAlias = keyAliasEnv
+                keyPassword = keyPassEnv
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -36,6 +61,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -81,6 +109,7 @@ dependencies {
     androidTestImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")

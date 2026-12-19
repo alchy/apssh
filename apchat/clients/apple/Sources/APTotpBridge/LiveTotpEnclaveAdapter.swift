@@ -82,6 +82,11 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
     // MARK: - Vault Creation & Direct URI API
 
     /// Creates a brand-new PIN-protected vault on disk and leaves it unlocked.
+    public func createPin(_ pin: String) throws {
+        try createWithPin(pin)
+    }
+
+    /// Creates a brand-new PIN-protected vault on disk and leaves it unlocked.
     public func createWithPin(_ pin: String) throws {
         var pinBytes = Array(pin.utf8)
         defer { Self.secureZero(&pinBytes) }

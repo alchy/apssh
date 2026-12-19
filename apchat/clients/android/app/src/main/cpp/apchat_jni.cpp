@@ -6,12 +6,14 @@
 #include <apchat/v2/apchat_c_v2.h>
 #include <jni.h>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -164,40 +166,57 @@ struct ScopedUtfChars {
 
 // C2: Bezpecny kontext wake callbacku chraneny shared_ptr + inFlight citacem + CV.
 // DeleteGlobalRef se NIKDY nezavola, dokud bezi jakekoli in-flight nativeWakeTrampoline volani.
+// Re-entrantni volani z tehoz vlakna odklada DeleteGlobalRef do destruktoru InFlightGuard (bez self-deadlocku).
 struct WakeCallbackContext {
     JavaVM* vm = nullptr;
     jobject globalRunnable = nullptr;
     jmethodID runMethod = nullptr;
     bool active = true;
     int inFlight = 0;
+    std::thread::id inFlightThreadId{};
+    std::vector<std::thread::id> inFlightThreads;
+    bool deferredRelease = false;
 };
 
 std::mutex g_wakeMutex;
 std::condition_variable g_wakeCv;
 std::unordered_map<apchat_v2_service*, std::shared_ptr<WakeCallbackContext>> g_wakeContexts;
 
-// Nejprve zrusi C callback, pak pocka na inFlight == 0 a teprve pote uvolni GlobalRef.
+// Nejprve zrusi C callback, pak pocka na dobeh ostatnich vlaken a uvolni GlobalRef.
+// Pokud je volano re-entrantne z in-flight callback vlakna, odlozi DeleteGlobalRef do ~InFlightGuard().
 void unregisterAndReleaseWakeContext(JNIEnv* env, apchat_v2_service* svc) {
     if (svc != nullptr) {
         apchat_v2_set_wake_callback(svc, nullptr, nullptr);
     }
 
-    std::shared_ptr<WakeCallbackContext> ctx;
+    jobject refToDelete = nullptr;
     {
         std::unique_lock<std::mutex> lock(g_wakeMutex);
         auto it = g_wakeContexts.find(svc);
         if (it == g_wakeContexts.end()) {
             return;
         }
-        ctx = it->second;
+        std::shared_ptr<WakeCallbackContext> ctx = it->second;
         ctx->active = false;
         g_wakeContexts.erase(it);
-        g_wakeCv.wait(lock, [&ctx]() { return ctx->inFlight == 0; });
+
+        const std::thread::id selfId = std::this_thread::get_id();
+        const int selfCount = static_cast<int>(
+            std::count(ctx->inFlightThreads.begin(), ctx->inFlightThreads.end(), selfId));
+
+        g_wakeCv.wait(lock, [&ctx, selfCount]() { return ctx->inFlight == selfCount; });
+
+        if (selfCount > 0) {
+            ctx->deferredRelease = true;
+            return;
+        }
+
+        refToDelete = ctx->globalRunnable;
+        ctx->globalRunnable = nullptr;
     }
 
-    if (ctx && ctx->globalRunnable != nullptr && env != nullptr) {
-        env->DeleteGlobalRef(ctx->globalRunnable);
-        ctx->globalRunnable = nullptr;
+    if (refToDelete != nullptr && env != nullptr) {
+        env->DeleteGlobalRef(refToDelete);
     }
 }
 
@@ -207,7 +226,44 @@ void nativeWakeTrampoline(void* ctxPtr) {
         return;
     }
 
+    struct ThreadAttachGuard {
+        JavaVM* vm = nullptr;
+        JNIEnv* env = nullptr;
+        bool didAttach = false;
+
+        bool attach(JavaVM* javaVm) noexcept {
+            if (javaVm == nullptr) {
+                return false;
+            }
+            vm = javaVm;
+            const jint status = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+            if (status == JNI_EDETACHED) {
+#if defined(__ANDROID__)
+                if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+                    env = nullptr;
+                    return false;
+                }
+#else
+                if (vm->AttachCurrentThread(reinterpret_cast<void**>(&env), nullptr) != JNI_OK) {
+                    env = nullptr;
+                    return false;
+                }
+#endif
+                didAttach = true;
+                return true;
+            }
+            return status == JNI_OK && env != nullptr;
+        }
+
+        ~ThreadAttachGuard() {
+            if (didAttach && vm != nullptr) {
+                vm->DetachCurrentThread();
+            }
+        }
+    } attachGuard;
+
     std::shared_ptr<WakeCallbackContext> ctx;
+    const std::thread::id selfId = std::this_thread::get_id();
     {
         std::lock_guard<std::mutex> lock(g_wakeMutex);
         auto it = g_wakeContexts.find(svc);
@@ -216,53 +272,63 @@ void nativeWakeTrampoline(void* ctxPtr) {
         }
         ctx = it->second;
         ctx->inFlight += 1;
+        ctx->inFlightThreadId = selfId;
+        ctx->inFlightThreads.push_back(selfId);
     }
 
     struct InFlightGuard {
         std::shared_ptr<WakeCallbackContext> ctx;
+        std::thread::id threadId;
+        JNIEnv** envSlot;
+
         ~InFlightGuard() {
-            std::lock_guard<std::mutex> lock(g_wakeMutex);
-            ctx->inFlight -= 1;
-            if (ctx->inFlight == 0) {
-                g_wakeCv.notify_all();
+            jobject deferredRef = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(g_wakeMutex);
+                auto it = std::find(ctx->inFlightThreads.begin(), ctx->inFlightThreads.end(), threadId);
+                if (it != ctx->inFlightThreads.end()) {
+                    ctx->inFlightThreads.erase(it);
+                }
+                ctx->inFlight -= 1;
+                if (ctx->inFlight == 0) {
+                    ctx->inFlightThreadId = std::thread::id{};
+                    if (ctx->deferredRelease && ctx->globalRunnable != nullptr) {
+                        deferredRef = ctx->globalRunnable;
+                        ctx->globalRunnable = nullptr;
+                    }
+                    g_wakeCv.notify_all();
+                } else {
+                    ctx->inFlightThreadId =
+                        ctx->inFlightThreads.empty() ? std::thread::id{} : ctx->inFlightThreads.back();
+                    g_wakeCv.notify_all();
+                }
+            }
+            if (deferredRef != nullptr && envSlot != nullptr && *envSlot != nullptr) {
+                (*envSlot)->DeleteGlobalRef(deferredRef);
             }
         }
-    } guard{ctx};
+    } guard{ctx, selfId, &attachGuard.env};
 
     if (ctx->vm == nullptr || ctx->globalRunnable == nullptr || ctx->runMethod == nullptr) {
         return;
     }
 
-    JNIEnv* env = nullptr;
-    bool didAttach = false;
-    const jint status = ctx->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
-    if (status == JNI_EDETACHED) {
-#if defined(__ANDROID__)
-        if (ctx->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
-            return;
-        }
-#else
-        if (ctx->vm->AttachCurrentThread(reinterpret_cast<void**>(&env), nullptr) != JNI_OK) {
-            return;
-        }
-#endif
-        didAttach = true;
-    } else if (status != JNI_OK) {
+    if (!attachGuard.attach(ctx->vm)) {
         return;
     }
 
-    env->CallVoidMethod(ctx->globalRunnable, ctx->runMethod);
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-    }
-
-    if (didAttach) {
-        ctx->vm->DetachCurrentThread();
+    attachGuard.env->CallVoidMethod(ctx->globalRunnable, ctx->runMethod);
+    if (attachGuard.env->ExceptionCheck()) {
+        attachGuard.env->ExceptionClear();
     }
 }
 
 apchat_v2_service* toServiceHandle(jlong handle) noexcept {
     return reinterpret_cast<apchat_v2_service*>(static_cast<uintptr_t>(handle));
+}
+
+apchat_v2_blob_reader* toBlobReaderHandle(jlong handle) noexcept {
+    return reinterpret_cast<apchat_v2_blob_reader*>(static_cast<uintptr_t>(handle));
 }
 
 }  // namespace
@@ -501,6 +567,88 @@ Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeBlobImportFd(
         return out.toJavaByteArray(env);
     } catch (...) {
         return nullptr;
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeBlobReaderOpen(
+    JNIEnv* env, jclass, jlong handle, jstring blobIdHex) {
+    try {
+        ScopedUtfChars blobIdStr(env, blobIdHex);
+        if (!blobIdStr.ok || blobIdStr.c_str() == nullptr) {
+            return 0L;
+        }
+        apchat_v2_blob_reader* reader = nullptr;
+        const int rc = apchat_v2_blob_reader_open(
+            toServiceHandle(handle), blobIdStr.c_str(), &reader);
+        if (rc != AP_OK || reader == nullptr) {
+            return 0L;
+        }
+        return static_cast<jlong>(reinterpret_cast<uintptr_t>(reader));
+    } catch (...) {
+        return 0L;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeBlobReaderReadAt(
+    JNIEnv* env, jclass, jlong readerHandle, jlong offset, jint maxLen) {
+    try {
+        apchat_v2_blob_reader* reader = toBlobReaderHandle(readerHandle);
+        if (reader == nullptr || offset < 0 || maxLen < 0) {
+            return nullptr;
+        }
+        if (maxLen == 0) {
+            jbyteArray empty = env->NewByteArray(0);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                return nullptr;
+            }
+            return empty;
+        }
+        std::vector<uint8_t> buf(static_cast<size_t>(maxLen));
+        size_t outRead = 0;
+        const int rc = apchat_v2_blob_reader_read_at(
+            reader, static_cast<uint64_t>(offset), buf.data(), buf.size(), &outRead);
+        if (rc != AP_OK || outRead > buf.size() ||
+            outRead > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+            secureZeroMem(buf.data(), buf.size());
+            return nullptr;
+        }
+        const jsize len = static_cast<jsize>(outRead);
+        jbyteArray out = env->NewByteArray(len);
+        if (out == nullptr || env->ExceptionCheck()) {
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+            }
+            secureZeroMem(buf.data(), buf.size());
+            return nullptr;
+        }
+        if (len > 0) {
+            env->SetByteArrayRegion(out, 0, len, reinterpret_cast<const jbyte*>(buf.data()));
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                env->DeleteLocalRef(out);
+                secureZeroMem(buf.data(), buf.size());
+                return nullptr;
+            }
+        }
+        secureZeroMem(buf.data(), buf.size());
+        return out;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeBlobReaderClose(
+    JNIEnv*, jclass, jlong readerHandle) {
+    try {
+        apchat_v2_blob_reader* reader = toBlobReaderHandle(readerHandle);
+        if (reader != nullptr) {
+            apchat_v2_blob_reader_close(reader);
+        }
+    } catch (...) {
     }
 }
 

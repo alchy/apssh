@@ -74,13 +74,18 @@ APCHAT_V2_API int apchat_v2_on_push_wake(apchat_v2_service* svc, uint32_t budget
 
 // ---- Snapshoty a Domenove intenty ----
 
-// kind: "conversations" | "history" | "contacts" | "scratchpads" | "groups" | "self"
+// kind: "conversations" | "history" | "contacts" | "custom_attr_defs" | "scratchpads"
+//     | "scratchpad_revisions" | "groups" | "blob_progress" | "reminders" | "call_state" | "self"
 // params_json smi byt NULL pouze pokud params_size == 0.
 APCHAT_V2_API int apchat_v2_snapshot(apchat_v2_service* svc, const char* kind,
                                      const char* params_json, size_t params_size, ap_buffer* out_json);
 
 // action: "send_text" | "mark_read" | "set_presence" | "upsert_contact" | "set_contact_visibility"
-//       | "define_custom_attr" | "set_contact_custom_attr" | "scratchpad_commit" | "create_group"
+//       | "block_contact" | "delete_contact" | "define_custom_attr" | "set_contact_custom_attr"
+//       | "scratchpad_commit" | "create_group" | "reminder_offer" | "reminder_accept"
+//       | "reminder_decline" | "reminder_ack" | "reminder_snooze" | "reminder_cancel"
+//       | "reminder_tick" | "invite_create" | "invite_verify" | "call_start" | "call_accept"
+//       | "call_mode" | "call_hangup"
 // out_json smi byt NULL, pokud volajici nepotrebuje odpoved.
 APCHAT_V2_API int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
                                             const char* params_json, size_t params_size, ap_buffer* out_json);
@@ -92,6 +97,13 @@ APCHAT_V2_API int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* 
 APCHAT_V2_API int apchat_v2_blob_import_fd(apchat_v2_service* svc, int fd, const char* conv_id_hex,
                                            const char* mime_hint, const char* filename, const char* caption,
                                            ap_buffer* out_json);
+
+// Windows varianta streamovaneho importu primo z Win32 HANDLE (pouziva ReadFile bez CRT fd).
+// Na ne-Windows platformach vraci AP_UNSUPPORTED.
+APCHAT_V2_API int apchat_v2_blob_import_handle(apchat_v2_service* svc, void* win32_handle,
+                                               const char* conv_id_hex, const char* mime_hint,
+                                               const char* filename, const char* caption,
+                                               ap_buffer* out_json);
 
 APCHAT_V2_API int  apchat_v2_blob_reader_open(apchat_v2_service* svc, const char* blob_id_hex,
                                               apchat_v2_blob_reader** out);
