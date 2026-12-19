@@ -55,6 +55,7 @@ public protocol TotpEnclavePort: Sendable {
     func lock()
     func currentCodes(at date: Date) -> [APTotpAccount]
     func addAccount(issuer: String, label: String, secretBase32: String) throws
+    func removeEntry(id: String) throws
 }
 
 // MARK: - Preview / Local Test Enclave Adapter
@@ -175,6 +176,15 @@ public final class PreviewTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendab
                 period: 30
             )
         )
+    }
+
+    public func removeEntry(id: String) throws {
+        lockObj.lock()
+        defer { lockObj.unlock() }
+        guard unlocked else {
+            throw APTotpUnlockError.biometryUnavailable
+        }
+        seeds.removeAll { $0.id == id }
     }
 }
 
@@ -305,5 +315,19 @@ public final class TotpVaultViewModel {
     public func markCopied(_ accountId: String) {
         copiedAccountId = accountId
         recordActivity()
+    }
+
+    public func removeEntry(id: String, at date: Date = Date()) {
+        guard isUnlocked else { return }
+        do {
+            try enclave.removeEntry(id: id)
+            if copiedAccountId == id {
+                copiedAccountId = nil
+            }
+            accounts = enclave.currentCodes(at: date)
+            recordActivity()
+        } catch {
+            errorMessage = "Nepodařilo se odstranit TOTP klíč."
+        }
     }
 }

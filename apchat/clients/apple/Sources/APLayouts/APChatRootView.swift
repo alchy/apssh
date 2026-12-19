@@ -233,7 +233,7 @@ public struct APChatRootView: View {
                             Text("Barevný režim")
                                 .font(APTypography.headline)
                                 .foregroundStyle(theme.textPrimary)
-                            Text("Výchozí tmavý grafit (#121316) nebo volitelný světlý kámen (#F7F6F3).")
+                            Text("Výchozí tmavý grafit (#121316) nebo tlumený světlý kámen (max #EEEEEE).")
                                 .font(APTypography.caption)
                                 .foregroundStyle(theme.textMuted)
                         }

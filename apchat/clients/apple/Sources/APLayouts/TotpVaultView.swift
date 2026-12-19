@@ -14,6 +14,7 @@ import UniformTypeIdentifiers
 public struct TotpVaultView: View {
     @Environment(\.apTheme) private var theme
     @Bindable private var viewModel: TotpVaultViewModel
+    @State private var entryPendingDeletion: APTotpAccount?
 
     public init(viewModel: TotpVaultViewModel) {
         self.viewModel = viewModel
@@ -30,7 +31,26 @@ public struct TotpVaultView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.bgCanvas)
         .onDisappear {
+            entryPendingDeletion = nil
             viewModel.lockImmediately()
+        }
+        .alert(
+            "Odstranit TOTP klíč?",
+            isPresented: Binding(
+                get: { entryPendingDeletion != nil },
+                set: { if !$0 { entryPendingDeletion = nil } }
+            ),
+            presenting: entryPendingDeletion
+        ) { entry in
+            Button("Odstranit", role: .destructive) {
+                viewModel.removeEntry(id: entry.id)
+                entryPendingDeletion = nil
+            }
+            Button("Zrušit", role: .cancel) {
+                entryPendingDeletion = nil
+            }
+        } message: { entry in
+            Text("Klíč pro \(entry.issuer) (\(entry.label)) bude trvale smazán z lokálního trezoru.")
         }
     }
 
@@ -244,6 +264,19 @@ public struct TotpVaultView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Kopírovat citlivý kód")
+
+                    Button {
+                        viewModel.recordActivity()
+                        entryPendingDeletion = account
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(theme.statusDanger)
+                            .frame(width: 34, height: 34)
+                            .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Odstranit TOTP klíč")
                 }
 
                 HStack(spacing: 8) {

@@ -85,4 +85,33 @@ struct TotpEnclaveTests {
         #expect(!enclave.isUnlocked)
         #expect(totpVM.accounts.isEmpty)
     }
+
+    @Test("Removing a TOTP entry deletes it from enclave and resets idle timer")
+    func removeEntryDeletesFromEnclaveAndResetsIdleTimer() async throws {
+        let enclave = PreviewTotpEnclaveAdapter(expectedPin: "123456")
+        let totpVM = TotpVaultViewModel(enclave: enclave, idleTimeout: .milliseconds(100))
+
+        // Locked enclave rejects removal
+        #expect(throws: APTotpUnlockError.self) {
+            try enclave.removeEntry(id: "totp-relay")
+        }
+
+        totpVM.unlockWithBiometrics()
+        let initialCount = totpVM.accounts.count
+        #expect(initialCount >= 2)
+
+        try await Task.sleep(for: .milliseconds(55))
+        totpVM.removeEntry(id: "totp-relay")
+
+        #expect(totpVM.accounts.count == initialCount - 1)
+        #expect(!totpVM.accounts.contains(where: { $0.id == "totp-relay" }))
+
+        // Idle timer was reset by removeEntry -> still unlocked after 55ms more
+        try await Task.sleep(for: .milliseconds(55))
+        #expect(totpVM.isUnlocked)
+
+        // Locks after full timeout without further activity
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(!totpVM.isUnlocked)
+    }
 }
