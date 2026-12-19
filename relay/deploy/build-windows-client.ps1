@@ -1,4 +1,4 @@
-﻿# @component relay_deploy
+# @component relay_deploy
 # @purpose Sestavi programy apssh.exe a apchat.exe pro Windows ze stejnych commitu jako obraz relay a ulozi je jako jeden balik do relay\dist\.
 # @depends -
 #
