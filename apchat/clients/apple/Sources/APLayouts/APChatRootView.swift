@@ -14,35 +14,82 @@ public struct APChatRootView: View {
 
     @Bindable private var viewModel: AppViewModel
     @Bindable private var totpViewModel: TotpVaultViewModel
+    @State private var isShowingAlarmSheet: Bool = false
+    @State private var wizardModel: APDeviceRegistrationWizardModel?
 
     public init(viewModel: AppViewModel, totpViewModel: TotpVaultViewModel) {
         self.viewModel = viewModel
         self.totpViewModel = totpViewModel
     }
 
+    private var activePalette: APColorPalette {
+        APColorPalette(rawValue: viewModel.paletteId) ?? .terracotta
+    }
+
+    private var activeWallpaper: APWallpaperKind {
+        switch viewModel.wallpaperId {
+        case "grid": return .grid
+        case "none": return .none
+        default: return .outline
+        }
+    }
+
     private var theme: APTheme {
-        APTheme.forScheme(viewModel.colorScheme)
+        APTheme.forScheme(
+            viewModel.colorScheme,
+            palette: activePalette,
+            surfaceAlpha: viewModel.surfaceAlpha
+        )
+    }
+
+    private var liveSectionTitle: String {
+        if viewModel.selectedTab == .chats,
+           let conv = viewModel.selectedConversation,
+           conv.kind == .selfNotes {
+            return "PÍŠU SÁM SOBĚ"
+        }
+        return viewModel.selectedTab.title.uppercased()
+    }
+
+    private var activeAlarmSummary: APAlarmBadgeSummary? {
+        guard let alarm = viewModel.nextActiveAlarm else { return nil }
+        return APAlarmBadgeSummary(
+            id: alarm.id,
+            fireAt: alarm.fireAt,
+            title: alarm.text,
+            isRinging: alarm.state == .ringing
+        )
     }
 
     public var body: some View {
-        ZStack(alignment: .bottom) {
-            VStack(spacing: 0) {
-                globalVisibilityBar
-                Divider().overlay(theme.borderSubtle)
-                adaptiveLayout
-            }
+        APWallpaperLayer(kind: activeWallpaper) {
+            ZStack(alignment: .bottom) {
+                VStack(spacing: 0) {
+                    APGlobalVisibilityBar(
+                        isInvisible: viewModel.isInvisible,
+                        isSleep: viewModel.isSleep,
+                        nextActiveAlarm: activeAlarmSummary,
+                        sectionTitle: liveSectionTitle,
+                        onToggleInvisible: { viewModel.toggleGlobalVisibility() },
+                        onOpenAlarm: { isShowingAlarmSheet = true },
+                        onToggleSleep: { viewModel.toggleSleepMode() }
+                    )
+                    Divider().overlay(theme.borderSubtle)
+                    adaptiveLayout
+                }
 
-            if let activeCall = viewModel.activeCall {
-                CallOverlayView(
-                    call: activeCall,
-                    onToggleMusicMode: { viewModel.toggleMusicMode() },
-                    onToggleMute: { viewModel.toggleMute() },
-                    onToggleCamera: { viewModel.toggleCamera() },
-                    onEndCall: { viewModel.endCall() }
-                )
-                .padding(theme.spacing.lg)
-                .frame(maxWidth: 680)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                if let activeCall = viewModel.activeCall {
+                    CallOverlayView(
+                        call: activeCall,
+                        onToggleMusicMode: { viewModel.toggleMusicMode() },
+                        onToggleMute: { viewModel.toggleMute() },
+                        onToggleCamera: { viewModel.toggleCamera() },
+                        onEndCall: { viewModel.endCall() }
+                    )
+                    .padding(theme.spacing.lg)
+                    .frame(maxWidth: 680)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
         }
         .environment(\.apTheme, theme)
@@ -52,82 +99,102 @@ public struct APChatRootView: View {
                 totpViewModel.lockImmediately()
             }
         }
+        .sheet(isPresented: $isShowingAlarmSheet) {
+            alarmQuickActionSheet
+                .environment(\.apTheme, theme)
+                .preferredColorScheme(viewModel.colorScheme)
+        }
+        .sheet(isPresented: Binding(
+            get: { wizardModel != nil },
+            set: { if !$0 { wizardModel = nil } }
+        )) {
+            if let model = wizardModel {
+                APDeviceRegistrationWizardView(
+                    model: model,
+                    totpEnclave: totpViewModel.enclavePort,
+                    onComplete: { _ in
+                        wizardModel = nil
+                    },
+                    onCancel: {
+                        wizardModel = nil
+                    }
+                )
+                .environment(\.apTheme, theme)
+                .preferredColorScheme(viewModel.colorScheme)
+            }
+        }
     }
 
-    // MARK: - Global Clickable Visibility Bar (Top of All Pages)
-
-    private var globalVisibilityBar: some View {
-        let isInvisible = viewModel.myPresence == .unavailable
-        let isSleep = viewModel.myPresence == .sleep
-        let barTintBg: Color = isInvisible
-            ? theme.statusOfflineBg
-            : (isSleep ? theme.statusSleepBg : theme.statusOnlineBg)
-        let barTintFg: Color = isInvisible
-            ? theme.statusOffline
-            : (isSleep ? theme.statusSleep : theme.statusOnline)
-        let barTintBorder: Color = isInvisible
-            ? theme.statusOfflineBorder
-            : (isSleep ? theme.statusSleepBorder : theme.statusOnlineBorder)
-
-        return HStack(spacing: theme.spacing.sm) {
-            Button {
-                viewModel.toggleGlobalVisibility()
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: isInvisible ? "eye.slash.fill" : "eye.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(isInvisible ? theme.statusOffline : theme.statusOnline)
-                    Text(isInvisible ? "Neviditelný" : "Viditelný")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(isInvisible ? theme.textSecondary : theme.statusOnline)
-                    Text("·")
-                        .foregroundStyle(theme.textMuted)
-                    Text(isInvisible
-                         ? "Jste skrytí pro všechny kontakty (kliknutím přepnete)"
-                         : (isSleep ? "Režim Sleep · zprávy se doručují tiše" : "Online · povolené kontakty vidí vaši přítomnost"))
-                        .font(APTypography.caption)
-                        .foregroundStyle(theme.textSecondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
+    @ViewBuilder
+    private var alarmQuickActionSheet: some View {
+        if let alarm = viewModel.nextActiveAlarm {
+            VStack(alignment: .leading, spacing: theme.spacing.lg) {
+                HStack {
+                    Text(alarm.state == .ringing ? "⏰ Vyzvánějící budík" : "⏰ Nejbližší budík")
+                        .font(APTypography.title)
+                        .foregroundStyle(alarm.state == .ringing ? theme.statusDanger : theme.textPrimary)
+                    Spacer()
+                    Text(alarm.fireAt, format: .dateTime.hour().minute())
+                        .font(APTypography.mono(18, weight: .bold))
+                        .foregroundStyle(theme.accent)
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
 
-            Button {
-                viewModel.toggleSleepMode()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "moon.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("Sleep")
-                        .font(.system(size: 11.5, weight: isSleep ? .semibold : .medium))
+                Text(alarm.text)
+                    .font(APTypography.body)
+                    .foregroundStyle(theme.textPrimary)
+
+                HStack(spacing: theme.spacing.sm) {
+                    Button("Zrušit budík") {
+                        viewModel.declineReminder(alarm.id)
+                        isShowingAlarmSheet = false
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(theme.statusDanger)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous))
+
+                    Button("Odložit +5 min") {
+                        viewModel.snooze(reminderId: alarm.id, byMinutes: 5)
+                        isShowingAlarmSheet = false
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.statusSleep)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(theme.statusSleepBg, in: RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous))
+
+                    Spacer()
+
+                    Button("Mám to ✓") {
+                        viewModel.acknowledgeReminder(alarm.id)
+                        isShowingAlarmSheet = false
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(theme.bubbleOutText)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous))
                 }
-                .foregroundStyle(isSleep ? theme.statusSleep : theme.textSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(
-                    isSleep ? theme.statusSleepBg : theme.bgSubtle,
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(isSleep ? theme.statusSleepBorder : theme.borderSubtle, lineWidth: 1)
-                )
             }
-            .buttonStyle(.plain)
-            .help("Přepnout režim Sleep (zprávy se doručují, nesledujete zařízení)")
+            .padding(theme.spacing.xl)
+            .frame(minWidth: 420)
+            .background(theme.bgSurface)
+        } else {
+            VStack(spacing: theme.spacing.md) {
+                Text("Žádný aktivní budík")
+                    .font(APTypography.headline)
+                    .foregroundStyle(theme.textPrimary)
+                Button("Zavřít") { isShowingAlarmSheet = false }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(theme.accent)
+            }
+            .padding(theme.spacing.xl)
+            .background(theme.bgSurface)
         }
-        .padding(.horizontal, theme.spacing.md)
-        .padding(.vertical, 6)
-        .background(barTintBg)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(barTintBorder.opacity(0.6))
-                .frame(height: 1)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Globální viditelnost: \(barTintFg == theme.statusOnline ? "Viditelný" : (isSleep ? "Sleep" : "Neviditelný"))")
     }
 
     @ViewBuilder
@@ -314,7 +381,7 @@ public struct APChatRootView: View {
                             Text("Barevný režim")
                                 .font(APTypography.headline)
                                 .foregroundStyle(theme.textPrimary)
-                            Text("Výchozí tmavý grafit (#121316) nebo tlumený světlý kámen (max #EEEEEE).")
+                            Text("Výchozí tmavý grafit (#121316) nebo tlumený světlý kámen (max #EEEEEE, 0 #FFFFFF).")
                                 .font(APTypography.caption)
                                 .foregroundStyle(theme.textMuted)
                         }
@@ -325,6 +392,81 @@ public struct APChatRootView: View {
                         }
                         .padding(3)
                         .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                    }
+
+                    Divider().overlay(theme.borderSubtle)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Barevná paleta (4 klidné palety)")
+                            .font(APTypography.headline)
+                            .foregroundStyle(theme.textPrimary)
+                        HStack(spacing: 6) {
+                            ForEach(APColorPalette.allCases) { pal in
+                                let active = activePalette == pal
+                                Button {
+                                    viewModel.paletteId = pal.rawValue
+                                } label: {
+                                    Text(pal.title)
+                                        .font(.system(size: 12, weight: active ? .semibold : .medium))
+                                        .foregroundStyle(active ? theme.bubbleOutText : theme.textSecondary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            active ? theme.accent : theme.bgSubtle,
+                                            in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    Divider().overlay(theme.borderSubtle)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Průsvitnost povrchů nad tapetou (\(Int(theme.surfaceAlpha * 100)) %)")
+                                .font(APTypography.headline)
+                                .foregroundStyle(theme.textPrimary)
+                            Text("Dark 72–100 %, Light 80–100 %.")
+                                .font(APTypography.caption)
+                                .foregroundStyle(theme.textMuted)
+                        }
+                        Spacer()
+                        Slider(
+                            value: $viewModel.surfaceAlpha,
+                            in: viewModel.colorScheme == .dark ? APTheme.darkSurfaceAlphaRange : APTheme.lightSurfaceAlphaRange
+                        )
+                        .frame(width: 180)
+                        .tint(theme.accent)
+                    }
+                }
+                .padding(theme.spacing.md)
+                .apCard()
+
+                VStack(alignment: .leading, spacing: theme.spacing.md) {
+                    SectionHeader("Registrace & Moje zařízení (realm apchat)")
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Průvodce registrací zařízení")
+                                .font(APTypography.headline)
+                                .foregroundStyle(theme.textPrimary)
+                            Text("4krokový průvodce: nezávislé X25519 relay piny, TOTP enkláva, ECDSA P-256.")
+                                .font(APTypography.caption)
+                                .foregroundStyle(theme.textMuted)
+                        }
+                        Spacer()
+                        Button {
+                            wizardModel = APDeviceRegistrationWizardModel(realm: "apchat")
+                        } label: {
+                            Label("Spustit průvodce", systemImage: "person.badge.key.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(theme.bubbleOutText)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 40)
+                                .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(theme.spacing.md)

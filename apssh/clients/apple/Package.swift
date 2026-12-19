@@ -43,7 +43,8 @@ let package = Package(
         .target(
             name: "APSSHLayouts",
             dependencies: ["APSSHDesignSystem", "APSSHCoreBridge"],
-            path: "Sources/APSSHLayouts"
+            path: "Sources/APSSHLayouts",
+            linkerSettings: [.linkedFramework("Security")]
         ),
         .executableTarget(
             name: "APSSHApp",
@@ -52,7 +53,7 @@ let package = Package(
         ),
         .testTarget(
             name: "APSSHClientTests",
-            dependencies: ["APSSHCoreBridge", "APSSHDesignSystem"],
+            dependencies: ["APSSHCoreBridge", "APSSHDesignSystem", "APSSHLayouts"],
             path: "Tests/APSSHClientTests",
             swiftSettings: testSwiftSettings,
             linkerSettings: testLinkerSettings

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12.0</LangVersion>
+    <AssemblyName>APChat.TotpHelper</AssemblyName>
+    <RootNamespace>APChat.TotpHelper</RootNamespace>
+    <!-- Physically isolated process: links ONLY apchat_totp.dll. NEVER references apchat_v2.dll. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\APChat.TotpContract\APChat.TotpContract.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\..\..\..\build-apchat\apchat_totp.dll')">
+    <Content Include="..\..\..\..\build-apchat\apchat_totp.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

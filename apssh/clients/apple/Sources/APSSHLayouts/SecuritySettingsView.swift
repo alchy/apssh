@@ -120,6 +120,25 @@ public struct SecuritySettingsView: View {
 
             ForEach(Array(viewModel.authorizedDevices.enumerated()), id: \.element.id) { idx, device in
                 HStack(spacing: theme.spacing.md) {
+                    // Destructive action ("Odvolat") ALWAYS on the LEFT (DRY §1 & §2.11)
+                    if !device.isCurrent && !device.isRevoked {
+                        Button {
+                            devicePendingRevocation = device
+                        } label: {
+                            Text("Odvolat")
+                                .font(.system(size: 12, weight: .semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .foregroundStyle(theme.statusDanger)
+                                .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                        .strokeBorder(theme.statusDangerBorder, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     VStack(alignment: .leading, spacing: 2) {
                         Text(device.name)
                             .font(.system(size: 13.5, weight: .semibold))
@@ -146,22 +165,6 @@ public struct SecuritySettingsView: View {
                         StatusPill("Aktuální", tone: .online, showDot: true)
                     } else if device.isRevoked {
                         StatusPill("Odvoláno", tone: .offline)
-                    } else {
-                        Button {
-                            devicePendingRevocation = device
-                        } label: {
-                            Text("Odvolat (Revoke)")
-                                .font(.system(size: 12, weight: .semibold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .foregroundStyle(theme.statusDanger)
-                                .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
-                                        .strokeBorder(theme.statusDangerBorder, lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.vertical, 10)

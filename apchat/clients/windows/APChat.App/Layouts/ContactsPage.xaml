@@ -1,0 +1,262 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="APChat.App.Layouts.ContactsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="320" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Left column: Search (top) + Contact list + Bottom Action Dock (+ Nová skupina above + Přidat nový kontakt) -->
+        <Border
+            Grid.Column="0"
+            Background="{ThemeResource APActiveSurfaceGlassBrush}"
+            BorderBrush="{ThemeResource APActiveBorderSubtleBrush}"
+            BorderThickness="0,0,1,0">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- APSearchHeader with explicit clear ✕ button -->
+                <Grid Grid.Row="0" Padding="12" ColumnSpacing="6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox
+                        x:Name="SearchBox"
+                        Grid.Column="0"
+                        PlaceholderText="Hledat kontakty..."
+                        TextChanged="OnSearchChanged" />
+                    <Button
+                        x:Name="ClearSearchButton"
+                        Grid.Column="1"
+                        Content="✕"
+                        MinWidth="40"
+                        MinHeight="40"
+                        Click="OnClearSearchClick" />
+                </Grid>
+
+                <ListView
+                    x:Name="ContactsListView"
+                    Grid.Row="1"
+                    Padding="8,0"
+                    SelectionMode="Single"
+                    SelectionChanged="OnContactSelected">
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <Border
+                                Padding="10"
+                                Margin="0,4"
+                                CornerRadius="10"
+                                Background="{ThemeResource APActiveSubtleBrush}"
+                                BorderBrush="{ThemeResource APActiveBorderSubtleBrush}"
+                                BorderThickness="1">
+                                <StackPanel Spacing="2">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <TextBlock Text="{Binding InlinePresenceGlyph}" FontWeight="Bold" />
+                                        <TextBlock
+                                            Text="{Binding DisplayName}"
+                                            FontWeight="SemiBold"
+                                            MaxLines="1"
+                                            TextTrimming="CharacterEllipsis"
+                                            Foreground="{ThemeResource APActiveTextPrimaryBrush}" />
+                                    </StackPanel>
+                                    <TextBlock
+                                        Text="{Binding Handle}"
+                                        FontSize="12"
+                                        Foreground="{ThemeResource APActiveTextSecondaryBrush}" />
+                                    <TextBlock
+                                        Text="{Binding LastSeenText}"
+                                        FontSize="11"
+                                        Foreground="{ThemeResource APActiveTextMutedBrush}" />
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+
+                <!-- APBottomActionDock: secondary "+ Nová skupina" ABOVE primary "+ Přidat nový kontakt" -->
+                <StackPanel
+                    Grid.Row="2"
+                    Padding="12"
+                    Spacing="8"
+                    BorderBrush="{ThemeResource APActiveBorderSubtleBrush}"
+                    BorderThickness="0,1,0,0">
+                    <Button
+                        HorizontalAlignment="Stretch"
+                        MinHeight="44"
+                        CornerRadius="10"
+                        Content="+ Nová skupina"
+                        Background="{ThemeResource APActiveSubtleBrush}"
+                        BorderBrush="{ThemeResource APActiveBorderStrongBrush}"
+                        BorderThickness="1"
+                        Click="OnNewGroupClick" />
+                    <Button
+                        HorizontalAlignment="Stretch"
+                        MinHeight="44"
+                        CornerRadius="10"
+                        Content="+ Přidat nový kontakt"
+                        Background="{ThemeResource APActiveAccentBrush}"
+                        Foreground="{ThemeResource APActiveOnAccentBrush}"
+                        FontWeight="SemiBold"
+                        Click="OnAddContactClick" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Right column: Read-Only Contact Detail with Kopírovat + Upravit (draft) + Odebrat kontakt on LEFT -->
+        <ScrollViewer Grid.Column="1" Padding="24">
+            <StackPanel x:Name="DetailPanel" Spacing="16" MaxWidth="620">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Spacing="2">
+                        <TextBlock
+                            x:Name="ContactNameTitle"
+                            FontSize="22"
+                            FontWeight="Bold"
+                            Foreground="{ThemeResource APActiveTextPrimaryBrush}" />
+                        <TextBlock
+                            x:Name="ContactVisibilityHint"
+                            FontSize="12"
+                            Foreground="{ThemeResource APActiveTextSecondaryBrush}" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                        <Button
+                            x:Name="CancelEditButton"
+                            Content="Zrušit"
+                            MinHeight="40"
+                            CornerRadius="10"
+                            Visibility="Collapsed"
+                            Click="OnCancelEditClick" />
+                        <Button
+                            x:Name="EditSaveButton"
+                            Content="Upravit"
+                            MinHeight="40"
+                            CornerRadius="10"
+                            Background="{ThemeResource APActiveAccentSoftBrush}"
+                            BorderBrush="{ThemeResource APActiveAccentBorderBrush}"
+                            BorderThickness="1"
+                            Foreground="{ThemeResource APActiveAccentBrush}"
+                            Click="OnEditOrSaveClick" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- APReadOnlyFieldCard -->
+                <Border
+                    Padding="16"
+                    CornerRadius="12"
+                    Background="{ThemeResource APActiveSurfaceGlassBrush}"
+                    BorderBrush="{ThemeResource APActiveBorderSubtleBrush}"
+                    BorderThickness="1">
+                    <StackPanel Spacing="12">
+                        <!-- Email field -->
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="4">
+                                <TextBlock Text="E-mail" FontSize="12" Foreground="{ThemeResource APActiveTextMutedBrush}" />
+                                <TextBlock x:Name="EmailReadText" Foreground="{ThemeResource APActiveTextPrimaryBrush}" />
+                                <TextBox x:Name="EmailEditBox" Visibility="Collapsed" />
+                            </StackPanel>
+                            <Button
+                                x:Name="CopyEmailButton"
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                Content="Kopírovat"
+                                MinHeight="38"
+                                CornerRadius="8"
+                                Click="OnCopyEmailClick" />
+                        </Grid>
+
+                        <!-- Phone field -->
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="4">
+                                <TextBlock Text="Telefon" FontSize="12" Foreground="{ThemeResource APActiveTextMutedBrush}" />
+                                <TextBlock x:Name="PhoneReadText" Foreground="{ThemeResource APActiveTextPrimaryBrush}" />
+                                <TextBox x:Name="PhoneEditBox" Visibility="Collapsed" />
+                            </StackPanel>
+                            <Button
+                                x:Name="CopyPhoneButton"
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                Content="Kopírovat"
+                                MinHeight="38"
+                                CornerRadius="8"
+                                Click="OnCopyPhoneClick" />
+                        </Grid>
+
+                        <!-- Company field -->
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="4">
+                                <TextBlock Text="Firma" FontSize="12" Foreground="{ThemeResource APActiveTextMutedBrush}" />
+                                <TextBlock x:Name="CompanyReadText" Foreground="{ThemeResource APActiveTextPrimaryBrush}" />
+                                <TextBox x:Name="CompanyEditBox" Visibility="Collapsed" />
+                            </StackPanel>
+                            <Button
+                                x:Name="CopyCompanyButton"
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                Content="Kopírovat"
+                                MinHeight="38"
+                                CornerRadius="8"
+                                Click="OnCopyCompanyClick" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Destructive action strictly on the LEFT, separated from primary actions -->
+                <Border
+                    Padding="14"
+                    CornerRadius="12"
+                    Background="{ThemeResource APActiveSurfaceGlassBrush}"
+                    BorderBrush="{ThemeResource APActiveBorderSubtleBrush}"
+                    BorderThickness="1">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button
+                            Grid.Column="0"
+                            Content="Odebrat kontakt"
+                            MinHeight="44"
+                            CornerRadius="10"
+                            Background="{ThemeResource APActiveStatusDangerBgBrush}"
+                            BorderBrush="{ThemeResource APActiveStatusDangerBrush}"
+                            BorderThickness="1"
+                            Foreground="{ThemeResource APActiveStatusDangerBrush}"
+                            Click="OnRemoveContactClick" />
+                        <Button
+                            Grid.Column="2"
+                            Content="Blokovat"
+                            MinHeight="44"
+                            CornerRadius="10"
+                            Click="OnToggleBlockClick" />
+                    </Grid>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+        AP Design System — Variant 2 ("Nordic Minimal & High-Contrast Studio")
+        Default Theme: Deep Graphite Dark (#121316) + Calm Terracotta (#B8643B)
+        Light Theme: Soft Stone (hard ceiling #EEEEEE, ZERO pure white anywhere)
+        Dynamic palette switching (Terracotta / Nocturno / NiceDay / Slate) is managed by APThemeManager.
+    -->
+
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+            <SolidColorBrush x:Key="APBgCanvasBrush" Color="#121316" />
+            <SolidColorBrush x:Key="APBgSurfaceBrush" Color="#17181C" />
+            <SolidColorBrush x:Key="APBgSurfaceGlassBrush" Color="#E617181C" />
+            <SolidColorBrush x:Key="APBgSubtleBrush" Color="#1C1E24" />
+            <SolidColorBrush x:Key="APBgHoverBrush" Color="#23262E" />
+            <SolidColorBrush x:Key="APBgCodeBrush" Color="#1B1D23" />
+
+            <SolidColorBrush x:Key="APBorderSubtleBrush" Color="#262830" />
+            <SolidColorBrush x:Key="APBorderStrongBrush" Color="#343742" />
+
+            <SolidColorBrush x:Key="APTextPrimaryBrush" Color="#F4F4F5" />
+            <SolidColorBrush x:Key="APTextSecondaryBrush" Color="#A1A1AA" />
+            <SolidColorBrush x:Key="APTextMutedBrush" Color="#71717A" />
+            <SolidColorBrush x:Key="APOnAccentBrush" Color="#F4F4F5" />
+
+            <SolidColorBrush x:Key="APAccentBrush" Color="#B8643B" />
+            <SolidColorBrush x:Key="APAccentHoverBrush" Color="#C8734A" />
+            <SolidColorBrush x:Key="APAccentSoftBrush" Color="#24B8643B" />
+            <SolidColorBrush x:Key="APAccentBorderBrush" Color="#57B8643B" />
+
+            <SolidColorBrush x:Key="APStatusOnlineBrush" Color="#5BB982" />
+            <SolidColorBrush x:Key="APStatusSleepBrush" Color="#D9A756" />
+            <SolidColorBrush x:Key="APStatusOfflineBrush" Color="#A1A1AA" />
+            <SolidColorBrush x:Key="APStatusDangerBrush" Color="#D97777" />
+            <SolidColorBrush x:Key="APStatusDangerBgBrush" Color="#1CD97777" />
+
+            <SolidColorBrush x:Key="APBubbleOutBgBrush" Color="#2A221F" />
+            <SolidColorBrush x:Key="APBubbleOutBorderBrush" Color="#61B8643B" />
+            <SolidColorBrush x:Key="APBubbleInBgBrush" Color="#1B1D24" />
+
+            <SolidColorBrush x:Key="APNotepadBgBrush" Color="#15161B" />
+            <SolidColorBrush x:Key="APNotepadRuleBrush" Color="#23252E" />
+        </ResourceDictionary>
+
+        <ResourceDictionary x:Key="Light">
+            <!-- Hard ceiling #EEEEEE — ZERO pure white pixels anywhere in Light theme -->
+            <SolidColorBrush x:Key="APBgCanvasBrush" Color="#E3E2DE" />
+            <SolidColorBrush x:Key="APBgSurfaceBrush" Color="#EEEEEE" />
+            <SolidColorBrush x:Key="APBgSurfaceGlassBrush" Color="#E6EEEEEE" />
+            <SolidColorBrush x:Key="APBgSubtleBrush" Color="#E8E7E3" />
+            <SolidColorBrush x:Key="APBgHoverBrush" Color="#DFDDD8" />
+            <SolidColorBrush x:Key="APBgCodeBrush" Color="#E5E4DF" />
+
+            <SolidColorBrush x:Key="APBorderSubtleBrush" Color="#CECBC3" />
+            <SolidColorBrush x:Key="APBorderStrongBrush" Color="#BCB8AE" />
+
+            <SolidColorBrush x:Key="APTextPrimaryBrush" Color="#18181B" />
+            <SolidColorBrush x:Key="APTextSecondaryBrush" Color="#4A4A52" />
+            <SolidColorBrush x:Key="APTextMutedBrush" Color="#66666E" />
+            <SolidColorBrush x:Key="APOnAccentBrush" Color="#EEEEEE" />
+
+            <SolidColorBrush x:Key="APAccentBrush" Color="#9E512D" />
+            <SolidColorBrush x:Key="APAccentHoverBrush" Color="#864323" />
+            <SolidColorBrush x:Key="APAccentSoftBrush" Color="#E5DCD6" />
+            <SolidColorBrush x:Key="APAccentBorderBrush" Color="#CBB8AC" />
+
+            <SolidColorBrush x:Key="APStatusOnlineBrush" Color="#166534" />
+            <SolidColorBrush x:Key="APStatusSleepBrush" Color="#92400E" />
+            <SolidColorBrush x:Key="APStatusOfflineBrush" Color="#52525B" />
+            <SolidColorBrush x:Key="APStatusDangerBrush" Color="#991B1B" />
+            <SolidColorBrush x:Key="APStatusDangerBgBrush" Color="#EBDADA" />
+
+            <SolidColorBrush x:Key="APBubbleOutBgBrush" Color="#E2D8D1" />
+            <SolidColorBrush x:Key="APBubbleOutBorderBrush" Color="#CBB8AC" />
+            <SolidColorBrush x:Key="APBubbleInBgBrush" Color="#EEEEEE" />
+
+            <SolidColorBrush x:Key="APNotepadBgBrush" Color="#EEEEEE" />
+            <SolidColorBrush x:Key="APNotepadRuleBrush" Color="#D6D3CB" />
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+
+    <!-- Active dynamic brushes updated by APThemeManager -->
+    <SolidColorBrush x:Key="APActiveCanvasBrush" Color="#121316" />
+    <SolidColorBrush x:Key="APActiveSurfaceBrush" Color="#17181C" />
+    <SolidColorBrush x:Key="APActiveSurfaceGlassBrush" Color="#E617181C" />
+    <SolidColorBrush x:Key="APActiveSubtleBrush" Color="#1C1E24" />
+    <SolidColorBrush x:Key="APActiveHoverBrush" Color="#23262E" />
+    <SolidColorBrush x:Key="APActiveBorderSubtleBrush" Color="#262830" />
+    <SolidColorBrush x:Key="APActiveBorderStrongBrush" Color="#343742" />
+    <SolidColorBrush x:Key="APActiveTextPrimaryBrush" Color="#F4F4F5" />
+    <SolidColorBrush x:Key="APActiveTextSecondaryBrush" Color="#A1A1AA" />
+    <SolidColorBrush x:Key="APActiveTextMutedBrush" Color="#71717A" />
+    <SolidColorBrush x:Key="APActiveOnAccentBrush" Color="#F4F4F5" />
+    <SolidColorBrush x:Key="APActiveAccentBrush" Color="#B8643B" />
+    <SolidColorBrush x:Key="APActiveAccentSoftBrush" Color="#24B8643B" />
+    <SolidColorBrush x:Key="APActiveAccentBorderBrush" Color="#57B8643B" />
+    <SolidColorBrush x:Key="APActiveStatusOnlineBrush" Color="#5BB982" />
+    <SolidColorBrush x:Key="APActiveStatusSleepBrush" Color="#D9A756" />
+    <SolidColorBrush x:Key="APActiveStatusOfflineBrush" Color="#A1A1AA" />
+    <SolidColorBrush x:Key="APActiveStatusDangerBrush" Color="#D97777" />
+    <SolidColorBrush x:Key="APActiveStatusDangerBgBrush" Color="#1CD97777" />
+    <SolidColorBrush x:Key="APActiveBubbleOutBgBrush" Color="#2A221F" />
+    <SolidColorBrush x:Key="APActiveBubbleInBgBrush" Color="#1B1D24" />
+    <SolidColorBrush x:Key="APActiveNotepadBgBrush" Color="#15161B" />
+    <SolidColorBrush x:Key="APActiveNotepadRuleBrush" Color="#23252E" />
+
+    <!-- Typography & Ergonomics -->
+    <FontFamily x:Key="APMonoFont">Cascadia Code, Consolas, Courier New</FontFamily>
+    <x:Double x:Key="APMinTouchHeight">44</x:Double>
+    <x:Double x:Key="APBarTouchHeight">38</x:Double>
+    <CornerRadius x:Key="APCardCornerRadius">12</CornerRadius>
+    <CornerRadius x:Key="APPillCornerRadius">10</CornerRadius>
+</ResourceDictionary>

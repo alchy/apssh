@@ -8,6 +8,7 @@ public struct ConversationDetailView: View {
     @State private var isShowingReminderSheet: Bool = false
     @State private var reminderFireAt: Date = Date().addingTimeInterval(3600)
     @State private var reminderText: String = ""
+    @State private var reminderRepeatMask: UInt8 = 0
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -21,6 +22,8 @@ public struct ConversationDetailView: View {
 
                 if viewModel.isShowingScratchpad {
                     ScratchpadView(viewModel: viewModel)
+                } else if conversation.kind == .selfNotes {
+                    selfNotesOverview
                 } else {
                     messageTimeline
                     Divider().overlay(theme.borderSubtle)
@@ -35,9 +38,15 @@ public struct ConversationDetailView: View {
             ReminderComposerSheet(
                 fireAt: $reminderFireAt,
                 text: $reminderText,
+                repeatWeekdaysMask: $reminderRepeatMask,
                 onSend: {
-                    viewModel.sendReminder(fireAt: reminderFireAt, text: reminderText)
+                    viewModel.sendReminder(
+                        fireAt: reminderFireAt,
+                        text: reminderText,
+                        repeatWeekdaysMask: reminderRepeatMask
+                    )
                     reminderText = ""
+                    reminderRepeatMask = 0
                     isShowingReminderSheet = false
                 },
                 onCancel: {
@@ -78,7 +87,7 @@ public struct ConversationDetailView: View {
                         systemImage: viewModel.isShowingScratchpad ? "bubble.left.and.bubble.right" : "doc.text"
                     )
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(viewModel.isShowingScratchpad ? .white : theme.textPrimary)
+                    .foregroundStyle(viewModel.isShowingScratchpad ? theme.bubbleOutText : theme.textPrimary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(
@@ -134,6 +143,61 @@ public struct ConversationDetailView: View {
         .help(help)
     }
 
+    private var selfNotesOverview: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: theme.spacing.lg) {
+                    SectionHeader("Vlastní budíky (\(viewModel.selfReminders.count))")
+
+                    if viewModel.selfReminders.isEmpty {
+                        Text("Žádné aktivní vlastní budíky. Přidejte nový tlačítkem + Nový budík níže.")
+                            .font(APTypography.caption)
+                            .foregroundStyle(theme.textMuted)
+                            .padding(theme.spacing.md)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .apCard(subtle: true)
+                    } else {
+                        ForEach(viewModel.selfReminders) { alarm in
+                            ReminderCard(
+                                senderName: "Vlastní budík",
+                                fireAt: alarm.fireAt,
+                                text: alarm.text,
+                                state: alarm.state.displayState,
+                                repeatWeekdaysMask: alarm.repeatWeekdaysMask,
+                                onAccept: { viewModel.acceptReminder(alarm.id, conversationId: "conv-self") },
+                                onDecline: { viewModel.declineReminder(alarm.id, conversationId: "conv-self") },
+                                onAcknowledge: { viewModel.acknowledgeReminder(alarm.id, conversationId: "conv-self") },
+                                onSnooze: { viewModel.snooze(reminderId: alarm.id, byMinutes: 5, conversationId: "conv-self") }
+                            )
+                        }
+                    }
+
+                    SectionHeader("Poznámky · Píšu sám sobě")
+
+                    ForEach(viewModel.messages) { message in
+                        messageRow(message)
+                    }
+                }
+                .padding(theme.spacing.lg)
+            }
+
+            // Bottom thumb-zone dock: unhighlighted "+ Nový budík" directly above highlighted "+ Nová poznámka"
+            APBottomActionDock(
+                primary: APBottomDockAction(title: "+ Nová poznámka", systemImage: "square.and.pencil") {
+                    viewModel.createScratchpad(title: "Poznámka")
+                    viewModel.isShowingScratchpad = true
+                },
+                secondary: APBottomDockAction(title: "⏰ + Nový budík", systemImage: "alarm") {
+                    reminderFireAt = Date().addingTimeInterval(3600)
+                    reminderText = ""
+                    reminderRepeatMask = 0
+                    isShowingReminderSheet = true
+                },
+                layout: .stack2
+            )
+        }
+    }
+
     private var messageTimeline: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: theme.spacing.md) {
@@ -152,9 +216,11 @@ public struct ConversationDetailView: View {
                                 fireAt: reminder.fireAt,
                                 text: reminder.text,
                                 state: reminder.state.displayState,
+                                repeatWeekdaysMask: reminder.repeatWeekdaysMask,
                                 onAccept: { viewModel.acceptReminder(reminder.id) },
                                 onDecline: { viewModel.declineReminder(reminder.id) },
-                                onAcknowledge: { viewModel.acknowledgeReminder(reminder.id) }
+                                onAcknowledge: { viewModel.acknowledgeReminder(reminder.id) },
+                                onSnooze: { viewModel.snooze(reminderId: reminder.id, byMinutes: 5) }
                             )
                             .frame(maxWidth: 460)
                             if !reminder.isOutgoing { Spacer(minLength: 64) }
@@ -321,7 +387,7 @@ public struct ConversationDetailView: View {
                     Text(action.buttonTitle)
                         .font(.system(size: 13, weight: .semibold))
                 }
-                .foregroundStyle(action == .send ? .white : theme.textPrimary)
+                .foregroundStyle(action == .send ? theme.bubbleOutText : theme.textPrimary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 .background(
@@ -372,11 +438,16 @@ private struct ReminderComposerSheet: View {
     @Environment(\.apTheme) private var theme
     @Binding var fireAt: Date
     @Binding var text: String
+    @Binding var repeatWeekdaysMask: UInt8
     let onSend: () -> Void
     let onCancel: () -> Void
 
+    private let weekdayLabels = ["Po", "Út", "St", "Čt", "Pá", "So", "Ne"]
+
     var body: some View {
         let canSend = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isRepeating = (repeatWeekdaysMask & 0x7F) != 0
+
         VStack(alignment: .leading, spacing: theme.spacing.lg) {
             HStack(spacing: theme.spacing.sm) {
                 Image(systemName: "alarm.fill")
@@ -386,7 +457,7 @@ private struct ReminderComposerSheet: View {
                     Text("Nová časová připomínka / budík")
                         .font(APTypography.title)
                         .foregroundStyle(theme.textPrimary)
-                    Text("Protějšek může budík přijmout, odmítnout nebo potvrdit při vyzvánění.")
+                    Text("Jednorázový nebo opakovaný budík (Po–Ne) s možností odložení +5 min.")
                         .font(APTypography.caption)
                         .foregroundStyle(theme.textMuted)
                 }
@@ -399,6 +470,58 @@ private struct ReminderComposerSheet: View {
             )
             .font(APTypography.subheadline)
             .foregroundStyle(theme.textPrimary)
+
+            // Jen jednou vs. Opakovaně (Po-Ne)
+            VStack(alignment: .leading, spacing: theme.spacing.sm) {
+                HStack(spacing: theme.spacing.sm) {
+                    Button {
+                        repeatWeekdaysMask = 0
+                    } label: {
+                        Text("Jen jednou")
+                            .font(.system(size: 12.5, weight: !isRepeating ? .semibold : .medium))
+                            .foregroundStyle(!isRepeating ? theme.bubbleOutText : theme.textSecondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(!isRepeating ? theme.accent : theme.bgSubtle, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        if repeatWeekdaysMask == 0 {
+                            repeatWeekdaysMask = 0b0011111 // Po-Pá default
+                        }
+                    } label: {
+                        Text("Opakovaně")
+                            .font(.system(size: 12.5, weight: isRepeating ? .semibold : .medium))
+                            .foregroundStyle(isRepeating ? theme.bubbleOutText : theme.textSecondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(isRepeating ? theme.accent : theme.bgSubtle, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 6) {
+                    ForEach(0..<7, id: \.self) { idx in
+                        let bit = UInt8(1 << idx)
+                        let selected = (repeatWeekdaysMask & bit) != 0
+                        Button {
+                            repeatWeekdaysMask ^= bit
+                        } label: {
+                            Text(weekdayLabels[idx])
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? theme.bubbleOutText : theme.textSecondary)
+                                .frame(width: 38, height: 38)
+                                .background(selected ? theme.accent : theme.bgSubtle, in: Circle())
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(selected ? theme.accent : theme.borderSubtle, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Text připomínky")
@@ -422,10 +545,10 @@ private struct ReminderComposerSheet: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(theme.textSecondary)
                 Spacer()
-                Button("Odeslat připomínku", action: onSend)
+                Button("Uložit / Odeslat budík", action: onSend)
                     .buttonStyle(.plain)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(theme.bubbleOutText)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(

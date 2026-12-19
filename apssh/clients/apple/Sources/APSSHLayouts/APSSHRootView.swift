@@ -14,13 +14,14 @@ public struct APSSHRootView: View {
     public var body: some View {
         let theme = viewModel.theme
 
-        NavigationSplitView {
-            sidebar(theme: theme)
-                .navigationSplitViewColumnWidth(min: 224, ideal: 244, max: 280)
-        } detail: {
-            detailContent(theme: theme)
+        APSSHWallpaperLayer(kind: viewModel.wallpaperKind) {
+            NavigationSplitView {
+                sidebar(theme: theme)
+                    .navigationSplitViewColumnWidth(min: 224, ideal: 244, max: 280)
+            } detail: {
+                detailContent(theme: theme)
+            }
         }
-        .background(theme.bgCanvas)
         .environment(\.apsshTheme, theme)
         .preferredColorScheme(viewModel.colorScheme)
         .task {
@@ -129,6 +130,28 @@ public struct APSSHRootView: View {
                     RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
                         .strokeBorder(theme.borderSubtle, lineWidth: 1)
                 )
+
+                // 4 Calm Palettes
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 4) {
+                    ForEach(APSSHColorPalette.allCases) { pal in
+                        let selected = viewModel.colorPalette == pal
+                        Button {
+                            viewModel.setColorPalette(pal)
+                        } label: {
+                            Text(pal.title)
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .foregroundStyle(selected ? theme.onAccent : theme.textSecondary)
+                                .background(
+                                    selected ? theme.accent : theme.bgSubtle,
+                                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
             .padding(.horizontal, theme.spacing.md)
             .padding(.bottom, theme.spacing.md)

@@ -74,7 +74,12 @@ public final class AppViewModel {
     private let core: APChatCorePort
 
     public var gatewayState: APGatewayState
+    /// Effective presence reported to core (`.unavailable` whenever `isInvisible == true`).
     public var myPresence: APPresenceState
+    /// Separated global visibility state (DRY §2.2): toggling Sleep NEVER exposes an invisible user.
+    public var isInvisible: Bool
+    /// Separated Sleep mode state (DRY §2.2): independent from `isInvisible`.
+    public var isSleep: Bool
     public var conversations: [APConversation]
     public var selectedConversationId: String?
     public var conversationFilter: APConversationFilter = .all
@@ -82,6 +87,7 @@ public final class AppViewModel {
 
     public var messages: [APMessage] = []
     public var reminders: [APReminder] = []
+    public var allReminders: [APReminder] = []
     public var draftText: String = ""
 
     public var scratchpads: [APScratchpad] = []
@@ -98,6 +104,12 @@ public final class AppViewModel {
     public var selectedTab: APAppTab = .chats
     /// Variant 2 default is Dark Mode (Deep Graphite `#121316`).
     public var colorScheme: ColorScheme = .dark
+    /// Active calm color palette (`terracotta`, `nocturno`, `niceday`, `slate`).
+    public var paletteId: String = "terracotta"
+    /// Surface translucency over wallpaper (Dark 0.72...1.0, Light 0.80...1.0).
+    public var surfaceAlpha: Double = 0.90
+    /// Background wallpaper style (`outline`, `grid`, `none`).
+    public var wallpaperId: String = "outline"
 
     /// Hook invoked immediately when user navigates away from `.totp` tab,
     /// allowing the isolated `TotpVaultViewModel` to lock without sharing state with `APChatCorePort`.
@@ -106,10 +118,14 @@ public final class AppViewModel {
     public init(core: APChatCorePort) {
         self.core = core
         self.gatewayState = core.gatewayState()
-        self.myPresence = core.myPresence()
+        let initialPresence = core.myPresence()
+        self.myPresence = initialPresence
+        self.isInvisible = (initialPresence == .unavailable)
+        self.isSleep = (initialPresence == .sleep)
         self.conversations = core.fetchConversations()
         self.contacts = core.fetchContacts()
         self.notificationPreferences = core.fetchNotificationPreferences()
+        self.allReminders = core.fetchAllReminders()
 
         let initialConversation = conversations.first(where: { $0.id == "conv-klara" }) ?? conversations.first
         self.selectedConversationId = initialConversation?.id
@@ -149,6 +165,34 @@ public final class AppViewModel {
     public var selectedScratchpad: APScratchpad? {
         guard let selectedScratchpadId else { return scratchpads.first }
         return scratchpads.first(where: { $0.id == selectedScratchpadId }) ?? scratchpads.first
+    }
+
+    /// Chronological queue of active alarms across all conversations (ringing first, then earliest `fireAt`).
+    public var nextActiveAlarm: APReminder? {
+        allReminders
+            .filter { $0.state == .ringing || $0.state == .accepted }
+            .sorted { lhs, rhs in
+                if (lhs.state == .ringing) != (rhs.state == .ringing) {
+                    return lhs.state == .ringing
+                }
+                if lhs.fireAt != rhs.fireAt {
+                    return lhs.fireAt < rhs.fireAt
+                }
+                return lhs.id < rhs.id
+            }
+            .first
+    }
+
+    /// Own alarms belonging to "Píšu sám sobě" (`conv-self`), ordered chronologically.
+    public var selfReminders: [APReminder] {
+        allReminders
+            .filter { $0.conversationId == "conv-self" && $0.state != .declined && $0.state != .acknowledged }
+            .sorted { lhs, rhs in
+                if (lhs.state == .ringing) != (rhs.state == .ringing) {
+                    return lhs.state == .ringing
+                }
+                return lhs.fireAt < rhs.fireAt
+            }
     }
 
     public var filteredConversations: [APConversation] {
@@ -194,6 +238,7 @@ public final class AppViewModel {
         let events = core.drainEvents()
         guard !events.isEmpty else { return }
         conversations = core.fetchConversations()
+        allReminders = core.fetchAllReminders()
         if let convId = selectedConversationId {
             messages = core.fetchMessages(conversationId: convId)
             reminders = core.fetchReminders(conversationId: convId)
@@ -203,21 +248,42 @@ public final class AppViewModel {
 
     // MARK: - Presence & Conversations
 
+    private var effectivePresence: APPresenceState {
+        if isInvisible { return .unavailable }
+        return isSleep ? .sleep : .available
+    }
+
+    private func syncEffectivePresenceToCore() {
+        let next = effectivePresence
+        myPresence = next
+        core.setMyPresence(next)
+    }
+
     public func setMyPresence(_ state: APPresenceState) {
-        myPresence = state
-        core.setMyPresence(state)
+        switch state {
+        case .unavailable:
+            isInvisible = true
+        case .sleep:
+            isInvisible = false
+            isSleep = true
+        case .available:
+            isInvisible = false
+            isSleep = false
+        }
+        syncEffectivePresenceToCore()
     }
 
-    /// Global visibility toggle for the top bar: Viditelný (.available) <-> Neviditelný (.unavailable).
+    /// Global visibility toggle for the top bar: Online (`isInvisible = false`) <-> Skrytý (`isInvisible = true`).
+    /// Never alters `isSleep`.
     public func toggleGlobalVisibility() {
-        let next: APPresenceState = (myPresence == .unavailable) ? .available : .unavailable
-        setMyPresence(next)
+        isInvisible.toggle()
+        syncEffectivePresenceToCore()
     }
 
-    /// Toggles Sleep mode (.sleep) <-> Available (.available).
+    /// Independent Sleep mode toggle: clicking Sleep while `isInvisible == true` NEVER exposes the user!
     public func toggleSleepMode() {
-        let next: APPresenceState = (myPresence == .sleep) ? .available : .sleep
-        setMyPresence(next)
+        isSleep.toggle()
+        syncEffectivePresenceToCore()
     }
 
     public func selectConversation(_ conversationId: String) {
@@ -295,6 +361,29 @@ public final class AppViewModel {
     public func updateContact(_ contact: APContact) {
         core.updateContact(contact)
         contacts = core.fetchContacts()
+    }
+
+    public func removeContact(contactId: String) {
+        core.removeContact(contactId: contactId)
+        contacts = core.fetchContacts()
+        if selectedContactId == contactId {
+            selectedContactId = contacts.first?.id
+        }
+    }
+
+    public func toggleContactBlocked(contactId: String) {
+        guard var contact = contacts.first(where: { $0.id == contactId }) else { return }
+        contact.isBlocked.toggle()
+        core.updateContact(contact)
+        contacts = core.fetchContacts()
+    }
+
+    @discardableResult
+    public func createGroup(title: String, memberCount: Int = 2) -> APConversation {
+        let created = core.createGroupConversation(title: title, memberCount: memberCount)
+        conversations = core.fetchConversations()
+        selectedConversationId = created.id
+        return created
     }
 
     public func toggleContactVisibility(contactId: String) {
@@ -381,32 +470,66 @@ public final class AppViewModel {
 
     // MARK: - Reminders / Alarms
 
+    private func refreshReminders() {
+        allReminders = core.fetchAllReminders()
+        if let convId = selectedConversationId {
+            reminders = core.fetchReminders(conversationId: convId)
+        }
+    }
+
     @discardableResult
-    public func sendReminder(fireAt: Date, text: String) -> APReminder? {
-        guard let conversationId = selectedConversationId else { return nil }
+    public func sendReminder(
+        fireAt: Date,
+        text: String,
+        repeatWeekdaysMask: UInt8 = 0,
+        conversationId: String? = nil
+    ) -> APReminder? {
+        guard let targetConvId = conversationId ?? selectedConversationId else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let created = core.sendReminder(conversationId: conversationId, fireAt: fireAt, text: trimmed)
-        reminders = core.fetchReminders(conversationId: conversationId)
+        let created = core.sendReminder(
+            conversationId: targetConvId,
+            fireAt: fireAt,
+            text: trimmed,
+            repeatWeekdaysMask: repeatWeekdaysMask
+        )
+        refreshReminders()
         return created
     }
 
-    public func acceptReminder(_ reminderId: String) {
-        guard let conversationId = selectedConversationId else { return }
-        _ = core.acceptReminder(conversationId: conversationId, reminderId: reminderId)
-        reminders = core.fetchReminders(conversationId: conversationId)
+    public func acceptReminder(_ reminderId: String, conversationId: String? = nil) {
+        guard let targetConvId = conversationId
+                ?? allReminders.first(where: { $0.id == reminderId })?.conversationId
+                ?? selectedConversationId else { return }
+        _ = core.acceptReminder(conversationId: targetConvId, reminderId: reminderId)
+        refreshReminders()
     }
 
-    public func declineReminder(_ reminderId: String) {
-        guard let conversationId = selectedConversationId else { return }
-        _ = core.declineReminder(conversationId: conversationId, reminderId: reminderId)
-        reminders = core.fetchReminders(conversationId: conversationId)
+    public func declineReminder(_ reminderId: String, conversationId: String? = nil) {
+        guard let targetConvId = conversationId
+                ?? allReminders.first(where: { $0.id == reminderId })?.conversationId
+                ?? selectedConversationId else { return }
+        _ = core.declineReminder(conversationId: targetConvId, reminderId: reminderId)
+        refreshReminders()
     }
 
-    public func acknowledgeReminder(_ reminderId: String) {
-        guard let conversationId = selectedConversationId else { return }
-        _ = core.acknowledgeReminder(conversationId: conversationId, reminderId: reminderId)
-        reminders = core.fetchReminders(conversationId: conversationId)
+    public func acknowledgeReminder(_ reminderId: String, conversationId: String? = nil) {
+        guard let targetConvId = conversationId
+                ?? allReminders.first(where: { $0.id == reminderId })?.conversationId
+                ?? selectedConversationId else { return }
+        _ = core.acknowledgeReminder(conversationId: targetConvId, reminderId: reminderId)
+        refreshReminders()
+    }
+
+    /// Snoozes an active/ringing alarm by `minutes` (default 5 min) and updates the chronological alarm queue.
+    @discardableResult
+    public func snooze(reminderId: String, byMinutes minutes: Int = 5, conversationId: String? = nil) -> APReminder? {
+        guard let targetConvId = conversationId
+                ?? allReminders.first(where: { $0.id == reminderId })?.conversationId
+                ?? selectedConversationId else { return nil }
+        let updated = core.snoozeReminder(conversationId: targetConvId, reminderId: reminderId, byMinutes: minutes)
+        refreshReminders()
+        return updated
     }
 
     // MARK: - Notification Audio & Lock Screen Privacy

@@ -1,31 +1,21 @@
-# `apssh` – nativní klient pro Windows
+# `apssh` — Nativní klient pro Windows (WinUI 3 / .NET 8)
 
-Tento adresář je připravený pro budoucí nativní desktopový klient `apssh` pro Windows (WinUI 3 /
-Windows App SDK). Sdílí stejnou 3vrstvou architekturu rozhraní a vizuální identitu s nativním
-klientem aplikace `apchat`.
+Nativní desktopový klient **APSSH** pro Windows 10/11 (WinUI 3, Windows App SDK 1.6, `.NET 8`) sdílející stejnou vizuální identitu **Varianta 2** (4 klidné palety Dark `#121316` / Light `≤ #EEEEEE` bez `#FFFFFF`, `APWallpaperLayer`) při **striktním oddělení realmu `apssh` od `apchat`**.
 
-## 3vrstvá GUI abstrakce nad C API
+## 3vrstvá GUI abstrakce nad `apssh_c.dll`
 
-Klient neobsahuje žádnou logiku protokolu ani SSH – vše deleguje do společného C++ jádra přes ploché
-C API (`apssh_shared` / `apssh.dll`: `ithaca/ap/ap_c.h` + `apssh/apssh_access_c.h`, souhrnně
-rozhraní `apssh_c.h`).
+1. **`CoreBridge/ApsshInterop.cs`** — P/Invoke nad `apssh_c.dll` (`ap_*` a `apssh_*`) s povinným voláním `ap_buffer_free` na všech větvích a nulováním hesel i citlivých bufferů přes `CryptographicOperations.ZeroMemory`.
+2. **`DesignSystem/`** — `APThemeResources.xaml`, `APThemeManager.cs`, `APWallpaperLayer.xaml/.cs` (4 klidné palety: `Terracotta`, `Nocturno`, `NiceDay`, `Slate`).
+3. **`Layouts/`** — `MainWindow.xaml/.cs` (`device_list` s destruktivním `Odvolat` vlevo přes potvrzovací dialog, mapa cest Relay + Direct z `apssh_c.dll`, vzhled) a `DeviceRegistrationWizardDialog.xaml/.cs` (striktně oddělený realm `apssh`).
 
-1. **`CoreBridge/`**
-   - Tenká nativní / P/Invoke vrstva nad `apssh.dll` (`ap_*` a `apssh_*`), správa životního cyklu
-     zařízení, čerpání událostí na pozadí a mapování stavů a chybových kódů do view-modelů.
-   - Bezpečná práce s tajemstvími (hesla a párovací kódy neukládá do logů ani na disk; po použití
-     citlivé buffery nuluje).
-2. **`DesignSystem/`**
-   - Sdílené vizuální tokeny (barvy, typografie, rozestupy, stavové indikátory) a znovupoužitelné
-     ovládací prvky sjednocené s `apchat`.
-   - Zdrojové podklady loga a značky jsou ve sdílené složce repozitáře `assets/brand/`
-     (`ap-logo-final-color.svg`, `ap-logo-final-outline.svg`).
-3. **`Layouts/`**
-   - Stránky a navigační toky nad `CoreBridge` a `DesignSystem` (Připojení a průvodce registrací,
-     Zařízení, Příkazy / Terminál, Příchozí žádosti, Mapa cest, Nastavení) podle stejného toku
-     jako lokální webové rozhraní v `clients/web_local/` (viz `docs/gui-flow.md`).
+## Postup sestavení (Windows)
 
-## Stav
+```powershell
+# 1. Sestavení nativní knihovny apssh_c.dll (MSVC + CMake + Ninja) v kořeni repozitáře
+.\build.ps1 build-all
 
-Kostra adresáře; aktuálním grafickým rozhraním pro vývoj a produkci je lokální webové rozhraní
-`apssh gui` (`clients/web_local/`) a řádkový klient `apssh` (`clients/cli/`).
+# 2. Sestavení WinUI 3 řešení APSSH.Windows.sln
+cd apssh\clients\windows
+dotnet restore APSSH.Windows.sln
+dotnet build APSSH.Windows.sln -c Release -p:Platform=x64
+```

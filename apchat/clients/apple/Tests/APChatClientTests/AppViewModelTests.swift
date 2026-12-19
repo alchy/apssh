@@ -2,6 +2,8 @@ import Foundation
 import Testing
 @testable import APCoreBridge
 @testable import APDesignSystem
+@testable import APTotpContract
+@testable import APLayouts
 
 @MainActor
 @Suite("AppViewModel")
@@ -200,5 +202,198 @@ struct AppViewModelTests {
         #expect(vm.notificationPreferences.sound(for: .groupMessage) == .silent)
         #expect(vm.notificationPreferences.sound(for: .directMessage) == .pianoChord)
         #expect(vm.notificationPreferences.lockScreenPrivacy == .hidden)
+    }
+
+    @Test("DRY 4 calm palettes (Dark & Light <= #EEEEEE, zero #FFFFFF) and surfaceAlpha clamping")
+    func fourCalmPalettesAndLightCeiling() {
+        #expect(APColorPalette.allCases == [.terracotta, .nocturno, .niceday, .slate])
+
+        // Verify signature Dark tokens for all 4 palettes
+        let terraDark = APTheme(palette: .terracotta, isDark: true)
+        #expect(terraDark.hexPalette.bgCanvas == 0x121316)
+        #expect(terraDark.hexPalette.accent == 0xB8643B)
+
+        let noctDark = APTheme(palette: .nocturno, isDark: true)
+        #expect(noctDark.hexPalette.bgCanvas == 0x0B1019)
+        #expect(noctDark.hexPalette.accent == 0x5E84B5)
+
+        let niceDark = APTheme(palette: .niceday, isDark: true)
+        #expect(niceDark.hexPalette.bgCanvas == 0x121714)
+        #expect(niceDark.hexPalette.accent == 0x5A8F70)
+        #expect(niceDark.hexPalette.statusSleep == 0xC2A152)
+
+        let slateDark = APTheme(palette: .slate, isDark: true)
+        #expect(slateDark.hexPalette.bgCanvas == 0x131518)
+        #expect(slateDark.hexPalette.accent == 0x5C8A8E)
+
+        // Verify ALL 4 Light palettes have ZERO #FFFFFF and every channel <= 0xEE
+        for palette in APColorPalette.allCases {
+            let lightTheme = APTheme(palette: palette, isDark: false)
+            for hex in lightTheme.hexPalette.allHexValues {
+                #expect(hex != 0xFFFFFF, "Light palette \(palette.rawValue) must never contain #FFFFFF")
+                let r = (hex >> 16) & 0xFF
+                let g = (hex >> 8) & 0xFF
+                let b = hex & 0xFF
+                #expect(r <= 0xEE && g <= 0xEE && b <= 0xEE, "Light palette \(palette.rawValue) channel exceeded 0xEE: \(String(format: "#%06X", hex))")
+            }
+        }
+
+        // Verify surfaceAlpha clamping (Dark 0.72...1.0, Light 0.80...1.0)
+        #expect(APTheme(palette: .terracotta, isDark: true, surfaceAlpha: 0.50).surfaceAlpha == 0.72)
+        #expect(APTheme(palette: .terracotta, isDark: false, surfaceAlpha: 0.50).surfaceAlpha == 0.80)
+        #expect(APTheme(palette: .terracotta, isDark: false, surfaceAlpha: 1.25).surfaceAlpha == 1.0)
+    }
+
+    @Test("Separated isInvisible vs isSleep: toggling Sleep while Skrytý NEVER exposes user")
+    func separatedInvisibleAndSleepStates() {
+        let vm = AppViewModel(core: PreviewCoreAdapter())
+        #expect(!vm.isInvisible)
+        #expect(!vm.isSleep)
+        #expect(vm.myPresence == .available)
+
+        // Go invisible (Skrytý)
+        vm.toggleGlobalVisibility()
+        #expect(vm.isInvisible)
+        #expect(!vm.isSleep)
+        #expect(vm.myPresence == .unavailable)
+
+        // Clicking Sleep while Skrytý MUST keep isInvisible == true and myPresence == .unavailable
+        vm.toggleSleepMode()
+        #expect(vm.isInvisible)
+        #expect(vm.isSleep)
+        #expect(vm.myPresence == .unavailable)
+
+        // Turning Sleep off while still Skrytý keeps user hidden
+        vm.toggleSleepMode()
+        #expect(vm.isInvisible)
+        #expect(!vm.isSleep)
+        #expect(vm.myPresence == .unavailable)
+
+        // Leaving Skrytý restores Online (.available)
+        vm.toggleGlobalVisibility()
+        #expect(!vm.isInvisible)
+        #expect(vm.myPresence == .available)
+    }
+
+    @Test("Chronological alarm queue, snooze(+5 min), and repeatWeekdaysMask rescheduling")
+    func alarmQueueSnoozeAndWeekdayRepeat() throws {
+        let vm = AppViewModel(core: PreviewCoreAdapter())
+        let now = Date()
+
+        // PreviewCoreAdapter starts with ringing alarm `rem-klara-2` -> must be first in queue
+        let first = try #require(vm.nextActiveAlarm)
+        #expect(first.id == "rem-klara-2")
+        #expect(first.state == .ringing)
+
+        // Add an earlier own alarm (fires in 2 minutes) in "Píšu sám sobě"
+        let earlierOwn = try #require(
+            vm.sendReminder(
+                fireAt: now.addingTimeInterval(120),
+                text: "Brzký vlastní budík",
+                repeatWeekdaysMask: 0,
+                conversationId: "conv-self"
+            )
+        )
+        #expect(earlierOwn.state == .accepted)
+
+        // Ringing alarm still has priority until snoozed or acknowledged
+        #expect(vm.nextActiveAlarm?.id == "rem-klara-2")
+
+        // Snooze ringing alarm by +5 min -> shifts behind earlierOwn (+2 min), so queue switches immediately!
+        let snoozed = try #require(vm.snooze(reminderId: "rem-klara-2", byMinutes: 5))
+        #expect(snoozed.state == .accepted)
+        #expect(snoozed.fireAt.timeIntervalSince(now) >= 295)
+        #expect(vm.nextActiveAlarm?.id == earlierOwn.id)
+
+        // Repeating alarm (Po | St | Pá = 0b0010101): acknowledging reschedules to next matching weekday
+        let repeatMask: UInt8 = (1 << 0) | (1 << 2) | (1 << 4)
+        let repeating = try #require(
+            vm.sendReminder(
+                fireAt: now.addingTimeInterval(60),
+                text: "Opakovaný budík Po/St/Pá",
+                repeatWeekdaysMask: repeatMask,
+                conversationId: "conv-self"
+            )
+        )
+        #expect(repeating.repeatWeekdaysMask == repeatMask)
+        let originalFireAt = repeating.fireAt
+
+        vm.acknowledgeReminder(repeating.id, conversationId: "conv-self")
+        let rescheduled = try #require(vm.allReminders.first(where: { $0.id == repeating.id }))
+        #expect(rescheduled.state == .accepted)
+        #expect(rescheduled.fireAt > originalFireAt)
+    }
+
+    @Test("APDeviceRegistrationWizard: strict 32B non-zero X25519 validation, fail-closed SE default, and TOTP enclave delegation")
+    func deviceRegistrationWizardDelegationAndIsolation() throws {
+        let enclave = PreviewTotpEnclaveAdapter(expectedPin: "123456")
+        try enclave.unlockWithPin("123456")
+        let initialTotpCount = enclave.currentCodes(at: Date()).count
+
+        let wizard = APDeviceRegistrationWizardModel(realm: "apchat")
+
+        let primaryBytes = Data((1...32).map { UInt8($0) })
+        let secondaryBytes = Data((33...64).map { UInt8($0) })
+        let primaryHex = primaryBytes.map { String(format: "%02x", $0) }.joined()
+        let primaryBase64 = primaryBytes.base64EncodedString()
+        let secondaryHex = "x25519:" + secondaryBytes.map { String(format: "%02x", $0) }.joined()
+        let allZeroHex = String(repeating: "00", count: 32)
+        let allZeroBase64 = Data(repeating: 0, count: 32).base64EncodedString()
+
+        // Step 1: rejects empty, malformed, short, and all-zero X25519 keys (zero TOFU)
+        wizard.primaryRelayAddress = "relay1.apchat.example:443"
+        wizard.primaryServiceKeyX25519 = ""
+        #expect(!wizard.advanceFromStep1())
+
+        wizard.primaryServiceKeyX25519 = "not-a-valid-32-byte-key"
+        #expect(!wizard.advanceFromStep1())
+
+        wizard.primaryServiceKeyX25519 = allZeroHex
+        #expect(!wizard.advanceFromStep1())
+
+        wizard.primaryServiceKeyX25519 = allZeroBase64
+        #expect(!wizard.advanceFromStep1())
+
+        // Step 1: rejects secondary relay reusing primary X25519 key even across hex vs Base64 encoding!
+        wizard.primaryServiceKeyX25519 = primaryHex
+        wizard.secondaryRelayAddress = "relay2.apchat.example:443"
+        wizard.secondaryServiceKeyX25519 = primaryBase64
+        #expect(!wizard.advanceFromStep1())
+
+        // Step 1: rejects all-zero secondary key
+        wizard.secondaryServiceKeyX25519 = allZeroHex
+        #expect(!wizard.advanceFromStep1())
+
+        // Step 1: accepts valid independent non-zero 32B secondary key (with x25519: prefix)
+        wizard.secondaryServiceKeyX25519 = secondaryHex
+        #expect(wizard.advanceFromStep1())
+        #expect(wizard.currentStep == 2)
+
+        // Step 2: provisions otpauth:// URI directly into TotpEnclavePort and wipes input immediately
+        wizard.accountIdentifier = "alice@apchat.example"
+        wizard.totpSecretOrUriInput = "otpauth://totp/APChat:alice@apchat.example?secret=JBSWY3DPEHPK3PXP&issuer=APChat"
+        let provisioned = wizard.provisionTotpDirectlyInEnclave(using: enclave)
+        #expect(provisioned)
+        #expect(wizard.totpProvisioned)
+        #expect(wizard.totpSecretOrUriInput.isEmpty) // Wiped from wizard state immediately
+        #expect(enclave.currentCodes(at: Date()).count == initialTotpCount + 1)
+        #expect(wizard.advanceFromStep2())
+        #expect(wizard.currentStep == 3)
+
+        // Step 3: default storagePolicy is fail-closed `.requireSecureEnclave` (never silently falls back to software)
+        wizard.deviceName = "MacBook Pro Studio"
+        let strictResult = wizard.generateDeviceKeyAndFinish()
+        if strictResult {
+            #expect(wizard.isHardwareBackedKey)
+            #expect(wizard.currentStep == 4)
+            #expect(wizard.deviceIdSha256.count == 64)
+        } else {
+            #expect(wizard.currentStep == 3)
+            #expect(wizard.stepError != nil)
+            // Explicit software fallback works in unsigned CLI test environment
+            #expect(wizard.generateDeviceKeyAndFinish(storagePolicy: .allowSoftwareFallback))
+            #expect(wizard.currentStep == 4)
+            #expect(wizard.deviceIdSha256.count == 64)
+        }
     }
 }

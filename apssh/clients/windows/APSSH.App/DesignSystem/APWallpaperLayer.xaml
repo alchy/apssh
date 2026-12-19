@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="APSSH.App.DesignSystem.APWallpaperLayer"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Background="{ThemeResource APActiveCanvasBrush}">
+        <Image
+            x:Name="WatermarkImage"
+            Width="360"
+            Height="360"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Stretch="Uniform"
+            Opacity="0.065"
+            IsHitTestVisible="False">
+            <Image.Source>
+                <SvgImageSource UriSource="ms-appx:///Assets/Brand/ap-logo-final-outline.svg" />
+            </Image.Source>
+        </Image>
+        <ContentPresenter x:Name="LayerContent" />
+    </Grid>
+</UserControl>

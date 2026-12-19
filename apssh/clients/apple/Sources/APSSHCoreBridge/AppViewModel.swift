@@ -22,9 +22,12 @@ public final class APSSHAppViewModel {
     public var authorizedDevices: [AuthorizedDevice] = []
     public var directPolicy: DirectP2PPolicy = DirectP2PPolicy()
 
-    // Navigation & Appearance (Dark is the primary default!)
+    // Navigation & Appearance (Dark + Terracotta is the primary default!)
     public var selectedSection: APSSHSection = .devices
     public var colorScheme: ColorScheme = .dark
+    public var colorPalette: APSSHColorPalette = .terracotta
+    public var surfaceAlpha: Double = 0.90
+    public var wallpaperKind: APSSHWallpaperKind = .outline
     public var isBusy: Bool = false
     public var statusBanner: String?
 
@@ -61,7 +64,7 @@ public final class APSSHAppViewModel {
     // MARK: - Derived State
 
     public var theme: APSSHTheme {
-        APSSHTheme.forScheme(colorScheme)
+        APSSHTheme.forScheme(colorScheme, palette: colorPalette, surfaceAlpha: surfaceAlpha)
     }
 
     public var selectedDevice: APSSHDevice? {
@@ -172,6 +175,10 @@ public final class APSSHAppViewModel {
 
     public func setColorScheme(_ scheme: ColorScheme) {
         colorScheme = scheme
+    }
+
+    public func setColorPalette(_ palette: APSSHColorPalette) {
+        colorPalette = palette
     }
 
     public func toggleColorScheme() {

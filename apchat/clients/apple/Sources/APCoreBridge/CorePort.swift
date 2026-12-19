@@ -252,6 +252,7 @@ public struct APContact: Identifiable, Sendable, Equatable {
     public var secondaryPhone: String
     public var customAttributes: [APCustomAttribute]
     public var visibility: APContactVisibility
+    public var isBlocked: Bool
     public var presence: APPresenceState
     public var onlineAlertEnabled: Bool
     public var lastSeen: Date?
@@ -274,6 +275,7 @@ public struct APContact: Identifiable, Sendable, Equatable {
         secondaryPhone: String,
         customAttributes: [APCustomAttribute],
         visibility: APContactVisibility,
+        isBlocked: Bool = false,
         presence: APPresenceState,
         onlineAlertEnabled: Bool,
         lastSeen: Date?,
@@ -290,6 +292,7 @@ public struct APContact: Identifiable, Sendable, Equatable {
         self.secondaryPhone = secondaryPhone
         self.customAttributes = customAttributes
         self.visibility = visibility
+        self.isBlocked = isBlocked
         self.presence = presence
         self.onlineAlertEnabled = onlineAlertEnabled
         self.lastSeen = lastSeen
@@ -397,9 +400,15 @@ public struct APReminder: Identifiable, Sendable, Equatable {
     public let conversationId: String
     public let senderName: String
     public let isOutgoing: Bool
-    public let fireAt: Date
+    public var fireAt: Date
     public let text: String
     public var state: APReminderState
+    /// Bitmask of repeating weekdays (bit 0 = Monday/Po ... bit 6 = Sunday/Ne). `0` means one-shot.
+    public var repeatWeekdaysMask: UInt8
+
+    public var isRepeating: Bool {
+        (repeatWeekdaysMask & 0x7F) != 0
+    }
 
     public init(
         id: String,
@@ -408,7 +417,8 @@ public struct APReminder: Identifiable, Sendable, Equatable {
         isOutgoing: Bool,
         fireAt: Date,
         text: String,
-        state: APReminderState
+        state: APReminderState,
+        repeatWeekdaysMask: UInt8 = 0
     ) {
         self.id = id
         self.conversationId = conversationId
@@ -417,6 +427,33 @@ public struct APReminder: Identifiable, Sendable, Equatable {
         self.fireAt = fireAt
         self.text = text
         self.state = state
+        self.repeatWeekdaysMask = repeatWeekdaysMask & 0x7F
+    }
+
+    /// Computes the next scheduled fire date strictly after `referenceDate` matching `repeatWeekdaysMask`.
+    public func nextRepeatingFireDate(after referenceDate: Date, calendar: Calendar = .current) -> Date? {
+        let mask = repeatWeekdaysMask & 0x7F
+        guard mask != 0 else { return nil }
+
+        let timeComps = calendar.dateComponents([.hour, .minute, .second], from: fireAt)
+        for dayOffset in 1...7 {
+            guard let candidateDay = calendar.date(byAdding: .day, value: dayOffset, to: referenceDate) else {
+                continue
+            }
+            // Calendar weekday: 1 = Sunday, 2 = Monday ... 7 = Saturday -> map to bit 0 = Monday ... bit 6 = Sunday
+            let calWeekday = calendar.component(.weekday, from: candidateDay)
+            let mondayZeroIndex = (calWeekday + 5) % 7
+            if (mask & (1 << mondayZeroIndex)) != 0 {
+                var comps = calendar.dateComponents([.year, .month, .day], from: candidateDay)
+                comps.hour = timeComps.hour
+                comps.minute = timeComps.minute
+                comps.second = timeComps.second ?? 0
+                if let nextDate = calendar.date(from: comps) {
+                    return nextDate
+                }
+            }
+        }
+        return nil
     }
 }
 
@@ -551,9 +588,11 @@ public protocol APChatCorePort: Sendable {
 
     func fetchContacts() -> [APContact]
     func updateContact(_ contact: APContact)
+    func removeContact(contactId: String)
     func updateContactVisibility(contactId: String, visibility: APContactVisibility)
     func updateContactOnlineAlert(contactId: String, enabled: Bool)
     func addCustomAttribute(contactId: String, key: String, value: String)
+    func createGroupConversation(title: String, memberCount: Int) -> APConversation
     func createPairingSession() -> APPairingSession
     func completePairing(sessionId: String, alias: String) -> APContact?
 
@@ -564,14 +603,22 @@ public protocol APChatCorePort: Sendable {
     func endCall()
 
     func fetchReminders(conversationId: String) -> [APReminder]
-    func sendReminder(conversationId: String, fireAt: Date, text: String) -> APReminder
+    func fetchAllReminders() -> [APReminder]
+    func sendReminder(conversationId: String, fireAt: Date, text: String, repeatWeekdaysMask: UInt8) -> APReminder
     func acceptReminder(conversationId: String, reminderId: String) -> APReminder?
     func declineReminder(conversationId: String, reminderId: String) -> APReminder?
     func acknowledgeReminder(conversationId: String, reminderId: String) -> APReminder?
+    func snoozeReminder(conversationId: String, reminderId: String, byMinutes: Int) -> APReminder?
 
     func fetchNotificationPreferences() -> APNotificationPreferences
     func setNotificationSound(_ sound: APNotificationSound, for category: APNotificationCategory) -> APNotificationPreferences
     func setLockScreenPrivacy(_ privacy: APLockScreenPrivacy) -> APNotificationPreferences
+}
+
+public extension APChatCorePort {
+    func sendReminder(conversationId: String, fireAt: Date, text: String) -> APReminder {
+        sendReminder(conversationId: conversationId, fireAt: fireAt, text: text, repeatWeekdaysMask: 0)
+    }
 }
 
 // MARK: - Preview / Studio Core Adapter
@@ -1089,6 +1136,30 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
         lock.unlock()
     }
 
+    public func removeContact(contactId: String) {
+        lock.lock()
+        contacts.removeAll { $0.id == contactId }
+        lock.unlock()
+    }
+
+    public func createGroupConversation(title: String, memberCount: Int) -> APConversation {
+        lock.lock()
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let conv = APConversation(
+            id: "conv-grp-\(UUID().uuidString.prefix(8))",
+            title: trimmed.isEmpty ? "Nová skupina" : trimmed,
+            subtitle: "\(max(2, memberCount)) členů · Podepsaný gossip v2",
+            kind: .group(memberCount: max(2, memberCount)),
+            presence: .available,
+            unreadCount: 0,
+            lastMessagePreview: "Skupina vytvořena.",
+            lastActivity: Date()
+        )
+        conversations.insert(conv, at: min(1, conversations.count))
+        lock.unlock()
+        return conv
+    }
+
     public func updateContactVisibility(contactId: String, visibility: APContactVisibility) {
         lock.lock()
         if let idx = contacts.firstIndex(where: { $0.id == contactId }) {
@@ -1240,8 +1311,20 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
         return remindersByConversation[conversationId] ?? []
     }
 
-    public func sendReminder(conversationId: String, fireAt: Date, text: String) -> APReminder {
+    public func fetchAllReminders() -> [APReminder] {
         lock.lock()
+        defer { lock.unlock() }
+        return remindersByConversation.values.flatMap { $0 }
+    }
+
+    public func sendReminder(
+        conversationId: String,
+        fireAt: Date,
+        text: String,
+        repeatWeekdaysMask: UInt8
+    ) -> APReminder {
+        lock.lock()
+        let initialState: APReminderState = (conversationId == "conv-self") ? .accepted : .pending
         let reminder = APReminder(
             id: "rem-\(UUID().uuidString.prefix(8))",
             conversationId: conversationId,
@@ -1249,7 +1332,8 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
             isOutgoing: true,
             fireAt: fireAt,
             text: text,
-            state: .pending
+            state: initialState,
+            repeatWeekdaysMask: repeatWeekdaysMask
         )
         remindersByConversation[conversationId, default: []].append(reminder)
         lock.unlock()
@@ -1265,7 +1349,34 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
     }
 
     public func acknowledgeReminder(conversationId: String, reminderId: String) -> APReminder? {
-        updateReminderState(conversationId: conversationId, reminderId: reminderId, newState: .acknowledged)
+        lock.lock()
+        defer { lock.unlock() }
+        guard var list = remindersByConversation[conversationId],
+              let idx = list.firstIndex(where: { $0.id == reminderId }) else {
+            return nil
+        }
+        if list[idx].isRepeating, let nextFire = list[idx].nextRepeatingFireDate(after: max(Date(), list[idx].fireAt)) {
+            list[idx].fireAt = nextFire
+            list[idx].state = .accepted
+        } else {
+            list[idx].state = .acknowledged
+        }
+        remindersByConversation[conversationId] = list
+        return list[idx]
+    }
+
+    public func snoozeReminder(conversationId: String, reminderId: String, byMinutes: Int) -> APReminder? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var list = remindersByConversation[conversationId],
+              let idx = list.firstIndex(where: { $0.id == reminderId }) else {
+            return nil
+        }
+        let baseDate = max(Date(), list[idx].fireAt)
+        list[idx].fireAt = baseDate.addingTimeInterval(TimeInterval(max(1, byMinutes) * 60))
+        list[idx].state = .accepted
+        remindersByConversation[conversationId] = list
+        return list[idx]
     }
 
     private func updateReminderState(

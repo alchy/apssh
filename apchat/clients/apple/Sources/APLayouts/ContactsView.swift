@@ -23,6 +23,10 @@ public struct ContactsView: View {
     @State private var newAttrKey: String = ""
     @State private var newAttrValue: String = ""
     @State private var copiedFieldId: String?
+    @State private var contactSearchText: String = ""
+    @State private var contactPendingDeletion: APContact?
+    @State private var isShowingNewGroupSheet: Bool = false
+    @State private var newGroupTitle: String = ""
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -59,34 +63,121 @@ public struct ContactsView: View {
             .environment(\.apTheme, theme)
             .preferredColorScheme(viewModel.colorScheme)
         }
+        .sheet(isPresented: $isShowingNewGroupSheet) {
+            VStack(alignment: .leading, spacing: theme.spacing.lg) {
+                Text("Nová skupina (max 32 členů)")
+                    .font(APTypography.title)
+                    .foregroundStyle(theme.textPrimary)
+                TextField("Název skupiny…", text: $newGroupTitle)
+                    .textFieldStyle(.plain)
+                    .font(APTypography.body)
+                    .foregroundStyle(theme.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                            .strokeBorder(theme.borderSubtle, lineWidth: 1)
+                    )
+                HStack(spacing: theme.spacing.sm) {
+                    Button("Zrušit") {
+                        newGroupTitle = ""
+                        isShowingNewGroupSheet = false
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(theme.textSecondary)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous))
+
+                    Button("Vytvořit skupinu") {
+                        _ = viewModel.createGroup(title: newGroupTitle, memberCount: 2)
+                        newGroupTitle = ""
+                        isShowingNewGroupSheet = false
+                        viewModel.selectTab(.chats)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(theme.bubbleOutText)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous))
+                }
+            }
+            .padding(theme.spacing.xl)
+            .frame(minWidth: 360)
+            .background(theme.bgSurface)
+            .environment(\.apTheme, theme)
+            .preferredColorScheme(viewModel.colorScheme)
+        }
+        .confirmationDialog(
+            "Opravdu odebrat kontakt?",
+            isPresented: Binding(
+                get: { contactPendingDeletion != nil },
+                set: { if !$0 { contactPendingDeletion = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = contactPendingDeletion {
+                Button("Odebrat \"\(target.displayName)\"", role: .destructive) {
+                    viewModel.removeContact(contactId: target.id)
+                    contactPendingDeletion = nil
+                }
+            }
+            Button("Zrušit", role: .cancel) {
+                contactPendingDeletion = nil
+            }
+        } message: {
+            if let target = contactPendingDeletion {
+                Text("Kontakt \(target.displayName) bude odstraněn z lokálního šifrovaného adresáře.")
+            }
+        }
+    }
+
+    private var filteredContacts: [APContact] {
+        let q = contactSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return viewModel.contacts }
+        return viewModel.contacts.filter {
+            $0.displayName.lowercased().contains(q)
+                || $0.company.lowercased().contains(q)
+                || $0.nickname.lowercased().contains(q)
+        }
     }
 
     private var contactListPane: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Adresář kontaktů")
-                    .font(APTypography.headline)
+            // Top search bar with clear button (DRY §2.3)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.textMuted)
+                TextField("Hledat kontakty…", text: $contactSearchText)
+                    .textFieldStyle(.plain)
+                    .font(APTypography.subheadline)
                     .foregroundStyle(theme.textPrimary)
-                Spacer()
-                Button {
-                    viewModel.startPairingSession()
-                } label: {
-                    Label("QR Párování", systemImage: "qrcode")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(theme.textInverse)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                if !contactSearchText.isEmpty {
+                    Button {
+                        contactSearchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.textMuted)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                    .strokeBorder(theme.borderSubtle, lineWidth: 1)
+            )
             .padding(theme.spacing.md)
 
             Divider().overlay(theme.borderSubtle)
 
             ScrollView {
                 LazyVStack(spacing: 4) {
-                    ForEach(viewModel.contacts) { contact in
+                    ForEach(filteredContacts) { contact in
                         let isSelected = viewModel.selectedContactId == contact.id
                         Button {
                             viewModel.selectedContactId = contact.id
@@ -97,12 +188,18 @@ public struct ContactsView: View {
                                     Text(contact.displayName)
                                         .font(APTypography.headline)
                                         .foregroundStyle(theme.textPrimary)
+                                        .lineLimit(1)
                                     Text(contact.company.isEmpty ? contact.nickname : contact.company)
                                         .font(APTypography.caption)
                                         .foregroundStyle(theme.textMuted)
+                                        .lineLimit(1)
                                 }
                                 Spacer()
-                                if contact.visibility == .invisible {
+                                if contact.isBlocked {
+                                    Image(systemName: "hand.raised.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(theme.statusDanger)
+                                } else if contact.visibility == .invisible {
                                     Image(systemName: "eye.slash")
                                         .font(.system(size: 11))
                                         .foregroundStyle(theme.textMuted)
@@ -121,8 +218,19 @@ public struct ContactsView: View {
                 }
                 .padding(.vertical, theme.spacing.sm)
             }
+
+            // Bottom thumb-zone dock: unhighlighted "+ Nová skupina" directly above highlighted "+ Přidat nový kontakt"
+            APBottomActionDock(
+                primary: APBottomDockAction(title: "+ Přidat nový kontakt", systemImage: "qrcode") {
+                    viewModel.startPairingSession()
+                },
+                secondary: APBottomDockAction(title: "+ Nová skupina", systemImage: "person.3.fill") {
+                    isShowingNewGroupSheet = true
+                },
+                layout: .stack2
+            )
         }
-        .background(theme.bgSurface)
+        .background(theme.bgSurfaceGlass)
     }
 
     @ViewBuilder
@@ -195,7 +303,7 @@ public struct ContactsView: View {
                         SectionHeader("Soukromí & Přítomnost (E2E)")
 
                         HStack {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text("Právo být viděn")
                                     .font(APTypography.headline)
                                     .foregroundStyle(theme.textPrimary)
@@ -204,6 +312,20 @@ public struct ContactsView: View {
                                      : "Kontaktu se zobrazujete jako Nedostupný.")
                                     .font(APTypography.caption)
                                     .foregroundStyle(theme.textMuted)
+
+                                if contact.isBlocked {
+                                    StatusPill(
+                                        "Blokováno · viditelnost potlačena",
+                                        tone: .danger,
+                                        systemImage: "hand.raised.fill"
+                                    )
+                                } else if viewModel.isInvisible {
+                                    StatusPill(
+                                        "Přepsáno globálním režimem Skrytý",
+                                        tone: .offline,
+                                        systemImage: "eye.slash.fill"
+                                    )
+                                }
                             }
                             Spacer()
                             Button {
@@ -340,6 +462,48 @@ public struct ContactsView: View {
                         Text("Otisk klíče: \(contact.userFingerprint)")
                             .font(APTypography.mono(11, weight: .regular))
                             .foregroundStyle(theme.textMuted)
+                    }
+                    .padding(theme.spacing.md)
+                    .apCard()
+
+                    // Destructive action ("Odebrat kontakt") ALWAYS on the LEFT + confirmation dialog (DRY §1 & §2.4)
+                    HStack(spacing: theme.spacing.sm) {
+                        Button {
+                            contactPendingDeletion = contact
+                        } label: {
+                            Label("Odebrat kontakt", systemImage: "trash")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(theme.statusDanger)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 40)
+                                .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                        .strokeBorder(theme.statusDangerBorder, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer()
+
+                        Button {
+                            viewModel.toggleContactBlocked(contactId: contact.id)
+                        } label: {
+                            Label(
+                                contact.isBlocked ? "Odblokovat" : "Blokovat",
+                                systemImage: contact.isBlocked ? "hand.raised.slash" : "hand.raised"
+                            )
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(contact.isBlocked ? theme.statusOnline : theme.textSecondary)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 40)
+                            .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                    .strokeBorder(theme.borderStrong, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
                     .padding(theme.spacing.md)
                     .apCard()

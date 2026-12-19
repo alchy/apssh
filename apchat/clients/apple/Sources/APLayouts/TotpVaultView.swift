@@ -236,14 +236,34 @@ public struct TotpVaultView: View {
         let ratio = Double(account.secondsRemaining) / Double(max(1, account.period))
         let isUrgent = account.secondsRemaining <= 5
 
-        return HStack(spacing: theme.spacing.lg) {
+        return HStack(spacing: theme.spacing.md) {
+            // Destructive action ALWAYS on the LEFT (DRY §1 & §2.8)
+            Button {
+                viewModel.recordActivity()
+                entryPendingDeletion = account
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.statusDanger)
+                    .frame(width: 36, height: 36)
+                    .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                            .strokeBorder(theme.statusDangerBorder, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Odstranit TOTP klíč")
+
             VStack(alignment: .leading, spacing: 3) {
                 Text(account.issuer)
                     .font(APTypography.headline)
                     .foregroundStyle(theme.textPrimary)
+                    .lineLimit(1)
                 Text(account.label)
                     .font(APTypography.caption)
                     .foregroundStyle(theme.textMuted)
+                    .lineLimit(1)
             }
 
             Spacer()
@@ -259,35 +279,17 @@ public struct TotpVaultView: View {
                         Image(systemName: viewModel.copiedAccountId == account.id ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(viewModel.copiedAccountId == account.id ? theme.statusOnline : theme.textSecondary)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 36, height: 36)
                             .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .help("Kopírovat citlivý kód")
-
-                    Button {
-                        viewModel.recordActivity()
-                        entryPendingDeletion = account
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(theme.statusDanger)
-                            .frame(width: 34, height: 34)
-                            .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Odstranit TOTP klíč")
                 }
 
-                HStack(spacing: 8) {
-                    ProgressView(value: ratio)
-                        .tint(isUrgent ? theme.statusDanger : theme.accent)
-                        .frame(width: 96)
-                    Text("\(account.secondsRemaining) s")
-                        .font(APTypography.mono(11.5, weight: .semibold))
-                        .foregroundStyle(isUrgent ? theme.statusDanger : theme.textSecondary)
-                        .frame(width: 32, alignment: .trailing)
-                }
+                // Smooth progress bar only — no duplicate numeric seconds counter (DRY §2.8)
+                ProgressView(value: ratio)
+                    .tint(isUrgent ? theme.statusDanger : theme.accent)
+                    .frame(width: 136)
             }
         }
         .padding(theme.spacing.md)

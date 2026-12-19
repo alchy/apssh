@@ -717,6 +717,28 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         }
     }
 
+    public func removeContact(contactId: String) {
+        _ = try? dispatchIntentJSON(
+            action: "delete_contact",
+            params: ["user_fp": contactId],
+            expectOutput: false
+        )
+    }
+
+    public func createGroupConversation(title: String, memberCount: Int) -> APConversation {
+        let convId = Self.randomHex(byteCount: 16)
+        return APConversation(
+            id: convId,
+            title: title.isEmpty ? "Nová skupina" : title,
+            subtitle: "\(max(2, memberCount)) členů · Podepsaný gossip v2",
+            kind: .group(memberCount: max(2, memberCount)),
+            presence: .available,
+            unreadCount: 0,
+            lastMessagePreview: "",
+            lastActivity: Date()
+        )
+    }
+
     public func updateContactVisibility(contactId: String, visibility: APContactVisibility) {
         _ = try? dispatchIntentJSON(
             action: "set_contact_visibility",
@@ -858,9 +880,21 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         return remindersByConversation[conversationId] ?? []
     }
 
-    public func sendReminder(conversationId: String, fireAt: Date, text: String) -> APReminder {
+    public func fetchAllReminders() -> [APReminder] {
         lock.lock()
         defer { lock.unlock() }
+        return remindersByConversation.values.flatMap { $0 }
+    }
+
+    public func sendReminder(
+        conversationId: String,
+        fireAt: Date,
+        text: String,
+        repeatWeekdaysMask: UInt8
+    ) -> APReminder {
+        lock.lock()
+        defer { lock.unlock() }
+        let initialState: APReminderState = (conversationId == "conv-self") ? .accepted : .pending
         let reminder = APReminder(
             id: "rem-\(UUID().uuidString.prefix(8))",
             conversationId: conversationId,
@@ -868,7 +902,8 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             isOutgoing: true,
             fireAt: fireAt,
             text: text,
-            state: .pending
+            state: initialState,
+            repeatWeekdaysMask: repeatWeekdaysMask
         )
         remindersByConversation[conversationId, default: []].append(reminder)
         return reminder
@@ -883,7 +918,34 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
     }
 
     public func acknowledgeReminder(conversationId: String, reminderId: String) -> APReminder? {
-        updateReminderState(conversationId: conversationId, reminderId: reminderId, newState: .acknowledged)
+        lock.lock()
+        defer { lock.unlock() }
+        guard var list = remindersByConversation[conversationId],
+              let idx = list.firstIndex(where: { $0.id == reminderId }) else {
+            return nil
+        }
+        if list[idx].isRepeating, let nextFire = list[idx].nextRepeatingFireDate(after: max(Date(), list[idx].fireAt)) {
+            list[idx].fireAt = nextFire
+            list[idx].state = .accepted
+        } else {
+            list[idx].state = .acknowledged
+        }
+        remindersByConversation[conversationId] = list
+        return list[idx]
+    }
+
+    public func snoozeReminder(conversationId: String, reminderId: String, byMinutes: Int) -> APReminder? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var list = remindersByConversation[conversationId],
+              let idx = list.firstIndex(where: { $0.id == reminderId }) else {
+            return nil
+        }
+        let baseDate = max(Date(), list[idx].fireAt)
+        list[idx].fireAt = baseDate.addingTimeInterval(TimeInterval(max(1, byMinutes) * 60))
+        list[idx].state = .accepted
+        remindersByConversation[conversationId] = list
+        return list[idx]
     }
 
     public func fetchNotificationPreferences() -> APNotificationPreferences {

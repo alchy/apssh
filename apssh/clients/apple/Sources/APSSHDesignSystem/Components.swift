@@ -220,3 +220,97 @@ public extension View {
         modifier(APCardModifier(subtle: subtle))
     }
 }
+
+// MARK: - APSSHWallpaperLayer (DRY Component #1)
+
+public struct APSSHWallpaperLayer<Content: View>: View {
+    @Environment(\.apsshTheme) private var theme
+    private let kind: APSSHWallpaperKind
+    private let content: Content
+
+    public init(kind: APSSHWallpaperKind = .outline, @ViewBuilder content: () -> Content) {
+        self.kind = kind
+        self.content = content()
+    }
+
+    public var body: some View {
+        ZStack {
+            theme.bgCanvas.ignoresSafeArea()
+            wallpaperBackground
+                .allowsHitTesting(false)
+                .ignoresSafeArea()
+            content
+        }
+    }
+
+    @ViewBuilder
+    private var wallpaperBackground: some View {
+        let logoOpacity = theme.isDark ? 0.065 : 0.07
+        switch kind {
+        case .outline:
+            APSSHOutlineLogoWatermark()
+                .stroke(theme.textPrimary.opacity(logoOpacity), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .frame(width: 260, height: 260)
+                .accessibilityHidden(true)
+        case .grid:
+            Canvas { context, size in
+                let step: CGFloat = 28
+                var path = Path()
+                var x: CGFloat = 0
+                while x <= size.width {
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: size.height))
+                    x += step
+                }
+                var y: CGFloat = 0
+                while y <= size.height {
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: size.width, y: y))
+                    y += step
+                }
+                context.stroke(path, with: .color(theme.textPrimary.opacity(theme.isDark ? 0.04 : 0.05)), lineWidth: 0.75)
+            }
+            .accessibilityHidden(true)
+        case .custom:
+            APSSHOutlineLogoWatermark()
+                .stroke(theme.textPrimary.opacity(logoOpacity), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                .frame(width: 220, height: 220)
+                .accessibilityHidden(true)
+        case .none:
+            EmptyView()
+        }
+    }
+}
+
+private struct APSSHOutlineLogoWatermark: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let cx = rect.midX
+        let cy = rect.midY
+        let r = min(rect.width, rect.height) * 0.42
+
+        for i in 0..<6 {
+            let angle = (Double(i) * 60.0 - 90.0) * .pi / 180.0
+            let pt = CGPoint(x: cx + r * CGFloat(cos(angle)), y: cy + r * CGFloat(sin(angle)))
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        path.closeSubpath()
+
+        let innerW = r * 0.48
+        let innerH = r * 0.46
+        path.move(to: CGPoint(x: cx - innerW * 0.85, y: cy + innerH * 0.55))
+        path.addLine(to: CGPoint(x: cx - innerW * 0.25, y: cy - innerH * 0.55))
+        path.addLine(to: CGPoint(x: cx + innerW * 0.20, y: cy + innerH * 0.55))
+        path.move(to: CGPoint(x: cx - innerW * 0.62, y: cy + innerH * 0.12))
+        path.addLine(to: CGPoint(x: cx + innerW * 0.02, y: cy + innerH * 0.12))
+
+        path.move(to: CGPoint(x: cx + innerW * 0.35, y: cy + innerH * 0.55))
+        path.addLine(to: CGPoint(x: cx + innerW * 0.35, y: cy - innerH * 0.55))
+        path.addLine(to: CGPoint(x: cx + innerW * 0.78, y: cy - innerH * 0.55))
+        path.addLine(to: CGPoint(x: cx + innerW * 0.88, y: cy - innerH * 0.25))
+        path.addLine(to: CGPoint(x: cx + innerW * 0.78, y: cy + innerH * 0.02))
+        path.addLine(to: CGPoint(x: cx + innerW * 0.35, y: cy + innerH * 0.02))
+
+        return path
+    }
+}

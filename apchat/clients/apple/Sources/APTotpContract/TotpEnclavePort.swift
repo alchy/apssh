@@ -213,6 +213,11 @@ public final class TotpVaultViewModel {
         }
     }
 
+    /// Direct enclave handle for isolated wizard provisioning (NEVER passed to APCoreBridge).
+    public var enclavePort: TotpEnclavePort {
+        enclave
+    }
+
     public func unlockWithBiometrics(at date: Date = Date()) {
         do {
             try enclave.unlockWithBiometrics()

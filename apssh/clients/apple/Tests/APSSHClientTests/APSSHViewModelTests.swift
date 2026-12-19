@@ -1,26 +1,28 @@
 import APSSHCoreBridge
 import APSSHDesignSystem
+import APSSHLayouts
 import SwiftUI
 import Testing
 
 @Suite("APSSH Apple Client Tests")
 struct APSSHViewModelTests {
 
-    @Test("Default theme is Deep Graphite Dark (#121316)")
+    @Test("Default theme is Deep Graphite Dark (#121316) with Terracotta (#B8643B)")
     @MainActor
     func defaultThemeIsDark() {
         let vm = APSSHAppViewModel()
         #expect(vm.colorScheme == .dark)
+        #expect(vm.colorPalette == .terracotta)
         #expect(vm.theme.isDark == true)
         #expect(APSSHTheme.dark.hexPalette.bgCanvas == 0x121316)
-        #expect(APSSHTheme.dark.hexPalette.bgSurface == 0x1B1D22)
-        #expect(APSSHTheme.dark.hexPalette.borderSubtle == 0x2A2D34)
+        #expect(APSSHTheme.dark.hexPalette.bgSurface == 0x17181C)
+        #expect(APSSHTheme.dark.hexPalette.borderSubtle == 0x262830)
         #expect(APSSHTheme.dark.hexPalette.textPrimary == 0xF4F4F5)
-        #expect(APSSHTheme.dark.hexPalette.accent == 0xEA580C)
-        #expect(APSSHTheme.dark.hexPalette.statusOnline == 0x22C55E)
+        #expect(APSSHTheme.dark.hexPalette.accent == 0xB8643B)
+        #expect(APSSHTheme.dark.hexPalette.statusOnline == 0x5BB982)
     }
 
-    @Test("Light theme never uses pure #FFFFFF and caps surfaces at #EEEEEE")
+    @Test("All 4 Light palettes never use pure #FFFFFF and cap surfaces at #EEEEEE, plus surfaceAlpha clamping")
     @MainActor
     func lightThemeHasZeroPureWhite() {
         let vm = APSSHAppViewModel()
@@ -33,14 +35,24 @@ struct APSSHViewModelTests {
         #expect(lightHex.bgSurface == 0xEEEEEE)
         #expect(lightHex.bgSubtle == 0xE8E7E3)
         #expect(lightHex.borderSubtle == 0xCECBC3)
+        #expect(lightHex.accent == 0x9E512D)
 
-        for value in lightHex.allHexValues {
-            #expect(value != 0xFFFFFF, "Light palette must never contain pure #FFFFFF")
-            let r = (value >> 16) & 0xFF
-            let g = (value >> 8) & 0xFF
-            let b = value & 0xFF
-            #expect(r <= 0xEE && g <= 0xEE && b <= 0xEE, "Light palette channel must not exceed 0xEE")
+        for palette in APSSHColorPalette.allCases {
+            vm.setColorPalette(palette)
+            let palHex = vm.theme.hexPalette
+            for value in palHex.allHexValues {
+                #expect(value != 0xFFFFFF, "Light palette \(palette.rawValue) must never contain pure #FFFFFF")
+                let r = (value >> 16) & 0xFF
+                let g = (value >> 8) & 0xFF
+                let b = value & 0xFF
+                #expect(r <= 0xEE && g <= 0xEE && b <= 0xEE, "Light palette \(palette.rawValue) channel must not exceed 0xEE")
+            }
         }
+
+        // surfaceAlpha clamping: Dark 0.72...1.0, Light 0.80...1.0
+        #expect(APSSHTheme(palette: .nocturno, isDark: true, surfaceAlpha: 0.4).surfaceAlpha == 0.72)
+        #expect(APSSHTheme(palette: .niceday, isDark: false, surfaceAlpha: 0.4).surfaceAlpha == 0.80)
+        #expect(APSSHTheme(palette: .slate, isDark: true).hexPalette.accent == 0x5C8A8E)
     }
 
     @Test("Device selection distinguishes Direct P2P vs Relay and inspects hops")
@@ -109,5 +121,76 @@ struct APSSHViewModelTests {
         let revokedSecondary = await vm.revokeDevice("dev-workstation-win11")
         #expect(revokedSecondary == true)
         #expect(vm.authorizedDevices.first(where: { $0.id == "dev-workstation-win11" })?.isRevoked == true)
+    }
+
+    @Test("APSSHGatewayWizardModel: strict 32B X25519 validation, zero dummy defaults, fail-closed TOTP & SE key")
+    @MainActor
+    func gatewayWizardSecurityInvariants() {
+        let wizard = APSSHGatewayWizardModel(realm: "apssh")
+
+        // No prefilled dummy service_key or TOTP code
+        #expect(wizard.primaryServiceKeyX25519.isEmpty)
+        #expect(wizard.totpCode.isEmpty)
+
+        let keyA = Data((1...32).map { UInt8($0) })
+        let keyB = Data((33...64).map { UInt8($0) })
+        let keyAHex = keyA.map { String(format: "%02x", $0) }.joined()
+        let keyAB64 = keyA.base64EncodedString()
+        let keyBH = "x25519:" + keyB.map { String(format: "%02x", $0) }.joined()
+        let zeroHex = String(repeating: "00", count: 32)
+
+        // Rejects missing, short, and all-zero keys
+        #expect(!wizard.advanceFromStep1())
+        wizard.primaryServiceKeyX25519 = "x25519:8f9c22a14d0e77b319c0aa41" // too short (< 32 bytes)
+        #expect(!wizard.advanceFromStep1())
+        wizard.primaryServiceKeyX25519 = zeroHex
+        #expect(!wizard.advanceFromStep1())
+
+        // Rejects secondary key equal to primary across hex vs Base64 encoding
+        wizard.primaryServiceKeyX25519 = keyAHex
+        wizard.secondaryRelayAddress = "eu-backup.ap.local:443"
+        wizard.secondaryServiceKeyX25519 = keyAB64
+        #expect(!wizard.advanceFromStep1())
+
+        // Accepts valid independent 32B secondary key
+        wizard.secondaryServiceKeyX25519 = keyBH
+        #expect(wizard.advanceFromStep1())
+        #expect(wizard.currentStep == 2)
+
+        // Fail-closed TOTP enclave handoff when callback is nil: must NOT pretend success or drop seed
+        wizard.accountIdentifier = "ops@apssh.local"
+        let seedUri = "otpauth://totp/APSSH:ops@apssh.local?secret=JBSWY3DPEHPK3PXP&issuer=APSSH"
+        wizard.totpUriOrSeed = seedUri
+        #expect(!wizard.provisionTotpInEnclave(using: nil))
+        #expect(!wizard.totpProvisionedInEnclave)
+        #expect(wizard.totpUriOrSeed == seedUri) // Not discarded on failure
+        #expect(wizard.stepError != nil)
+
+        // Confirmed handoff succeeds and wipes seed input
+        var capturedIssuer = ""
+        let ok = wizard.provisionTotpInEnclave { issuer, _, _ in
+            capturedIssuer = issuer
+            return true
+        }
+        #expect(ok)
+        #expect(capturedIssuer == "AP APSSH")
+        #expect(wizard.totpProvisionedInEnclave)
+        #expect(wizard.totpUriOrSeed.isEmpty)
+
+        // Step 3: Realm-isolated Keychain tag + fail-closed default Secure Enclave policy
+        #expect(APSSHDeviceKeyStore.keychainTag(forRealm: "apssh") == "com.ithaca.apssh.realm.apssh.device.p256")
+        wizard.currentStep = 3
+        let strictOk = wizard.generateDeviceKeyAndFinish()
+        if strictOk {
+            #expect(wizard.isHardwareBackedKey)
+            #expect(wizard.currentStep == 4)
+            #expect(wizard.deviceIdSha256.count == 64)
+        } else {
+            #expect(wizard.currentStep == 3)
+            #expect(wizard.stepError != nil)
+            #expect(wizard.generateDeviceKeyAndFinish(storagePolicy: .allowSoftwareFallback))
+            #expect(wizard.currentStep == 4)
+            #expect(wizard.deviceIdSha256.count == 64)
+        }
     }
 }
