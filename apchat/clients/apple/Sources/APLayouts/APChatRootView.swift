@@ -249,6 +249,65 @@ public struct APChatRootView: View {
                 .padding(theme.spacing.md)
                 .apCard()
 
+                VStack(alignment: .leading, spacing: theme.spacing.md) {
+                    SectionHeader("Notifikace, Audio & Soukromí zamčené obrazovky")
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Zobrazení na zamčené obrazovce")
+                                .font(APTypography.headline)
+                                .foregroundStyle(theme.textPrimary)
+                            Text("Výchozí režim skrývá text zprávy a zobrazuje jen odesílatele.")
+                                .font(APTypography.caption)
+                                .foregroundStyle(theme.textMuted)
+                        }
+                        Spacer()
+                        Picker(
+                            "Soukromí",
+                            selection: Binding(
+                                get: { viewModel.notificationPreferences.lockScreenPrivacy },
+                                set: { viewModel.setLockScreenPrivacy($0) }
+                            )
+                        ) {
+                            ForEach(APLockScreenPrivacy.allCases) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 230)
+                    }
+
+                    Divider().overlay(theme.borderSubtle)
+
+                    ForEach(APNotificationCategory.allCases) { category in
+                        HStack(spacing: theme.spacing.sm) {
+                            Image(systemName: category.systemImage)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(theme.accent)
+                                .frame(width: 20)
+                            Text(category.title)
+                                .font(APTypography.subheadline)
+                                .foregroundStyle(theme.textPrimary)
+                            Spacer()
+                            Picker(
+                                category.title,
+                                selection: Binding(
+                                    get: { viewModel.notificationPreferences.sound(for: category) },
+                                    set: { viewModel.setNotificationSound($0, for: category) }
+                                )
+                            ) {
+                                ForEach(APNotificationSound.allCases) { sound in
+                                    Text(sound.title).tag(sound)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 230)
+                        }
+                    }
+                }
+                .padding(theme.spacing.md)
+                .apCard()
+
                 VStack(alignment: .leading, spacing: theme.spacing.sm) {
                     SectionHeader("Architektura & Bezpečnost jádra")
                     diagRow("Protokol", "APChat v2 (CBOR + ECDSA P-256 obálky)")

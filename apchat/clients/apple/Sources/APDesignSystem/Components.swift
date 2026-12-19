@@ -310,6 +310,161 @@ public struct BigTransferCard: View {
     }
 }
 
+// MARK: - ReminderCard (Timed Reminder / Alarm)
+
+public enum ReminderDisplayState: Sendable, Equatable {
+    case pending
+    case accepted
+    case declined
+    case ringing
+    case acknowledged
+}
+
+public struct ReminderCard: View {
+    @Environment(\.apTheme) private var theme
+
+    private let senderName: String
+    private let fireAt: Date
+    private let text: String
+    private let state: ReminderDisplayState
+    private let onAccept: () -> Void
+    private let onDecline: () -> Void
+    private let onAcknowledge: () -> Void
+
+    public init(
+        senderName: String,
+        fireAt: Date,
+        text: String,
+        state: ReminderDisplayState,
+        onAccept: @escaping () -> Void,
+        onDecline: @escaping () -> Void,
+        onAcknowledge: @escaping () -> Void
+    ) {
+        self.senderName = senderName
+        self.fireAt = fireAt
+        self.text = text
+        self.state = state
+        self.onAccept = onAccept
+        self.onDecline = onDecline
+        self.onAcknowledge = onAcknowledge
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: theme.spacing.sm) {
+            HStack(spacing: theme.spacing.sm) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                        .fill(state == .ringing ? theme.statusSleepBg : theme.accentSoft)
+                        .frame(width: 34, height: 34)
+                    Image(systemName: state == .ringing ? "alarm.waves.left.and.right.fill" : "alarm.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(state == .ringing ? theme.statusSleep : theme.accent)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Připomínka · \(senderName)")
+                            .font(APTypography.caption)
+                            .foregroundStyle(theme.textMuted)
+                        if state == .ringing {
+                            StatusPill("Vyzvání", tone: .sleep, showDot: true)
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        Text(fireAt, style: .date)
+                            .font(APTypography.mono(12, weight: .semibold))
+                            .foregroundStyle(theme.textPrimary)
+                        Text("·")
+                            .foregroundStyle(theme.textMuted)
+                        Text(fireAt, style: .time)
+                            .font(APTypography.mono(12, weight: .bold))
+                            .foregroundStyle(theme.accent)
+                    }
+                }
+
+                Spacer(minLength: 8)
+            }
+
+            Text(text)
+                .font(APTypography.body)
+                .foregroundStyle(theme.textPrimary)
+
+            actionRow
+        }
+        .padding(theme.spacing.md)
+        .background(theme.bgSurface, in: RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous)
+                .strokeBorder(state == .ringing ? theme.statusSleepBorder : theme.borderSubtle, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private var actionRow: some View {
+        switch state {
+        case .pending:
+            HStack(spacing: theme.spacing.sm) {
+                Button(action: onAccept) {
+                    Label("Přijmout budík", systemImage: "alarm.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onDecline) {
+                    Text("Odmítnout")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(theme.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                .strokeBorder(theme.borderSubtle, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+        case .ringing:
+            HStack {
+                Button(action: onAcknowledge) {
+                    Label("Potvrdit / Mám to ✓", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+        case .accepted:
+            HStack {
+                StatusPill("Budík naplánován", tone: .online, systemImage: "alarm.fill")
+                Spacer()
+                Button(action: onAcknowledge) {
+                    Text("Mám to ✓")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        case .declined:
+            StatusPill("Odmítnuto", tone: .offline, systemImage: "xmark.circle")
+        case .acknowledged:
+            StatusPill("Potvrzeno · Mám to ✓", tone: .online, systemImage: "checkmark.seal.fill")
+        }
+    }
+}
+
 // MARK: - SectionHeader
 
 public struct SectionHeader<Trailing: View>: View {

@@ -5,6 +5,9 @@ import APCoreBridge
 public struct ConversationDetailView: View {
     @Environment(\.apTheme) private var theme
     @Bindable private var viewModel: AppViewModel
+    @State private var isShowingReminderSheet: Bool = false
+    @State private var reminderFireAt: Date = Date().addingTimeInterval(3600)
+    @State private var reminderText: String = ""
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -28,6 +31,22 @@ public struct ConversationDetailView: View {
             }
         }
         .background(theme.bgCanvas)
+        .sheet(isPresented: $isShowingReminderSheet) {
+            ReminderComposerSheet(
+                fireAt: $reminderFireAt,
+                text: $reminderText,
+                onSend: {
+                    viewModel.sendReminder(fireAt: reminderFireAt, text: reminderText)
+                    reminderText = ""
+                    isShowingReminderSheet = false
+                },
+                onCancel: {
+                    isShowingReminderSheet = false
+                }
+            )
+            .environment(\.apTheme, theme)
+            .preferredColorScheme(viewModel.colorScheme)
+        }
     }
 
     private func conversationHeader(_ conv: APConversation) -> some View {
@@ -74,11 +93,22 @@ public struct ConversationDetailView: View {
                 .buttonStyle(.plain)
 
                 if case .direct = conv.kind {
+                    iconActionButton("alarm.fill", help: "Časová připomínka / Budík (⏰)") {
+                        reminderFireAt = Date().addingTimeInterval(3600)
+                        reminderText = ""
+                        isShowingReminderSheet = true
+                    }
                     iconActionButton("phone.fill", help: "Hlasový hovor (P2P)") {
                         viewModel.startCall(peerName: conv.title, kind: .voice)
                     }
                     iconActionButton("video.fill", help: "Videohovor (adaptivní H.264)") {
                         viewModel.startCall(peerName: conv.title, kind: .video)
+                    }
+                } else {
+                    iconActionButton("alarm.fill", help: "Časová připomínka / Budík (⏰)") {
+                        reminderFireAt = Date().addingTimeInterval(3600)
+                        reminderText = ""
+                        isShowingReminderSheet = true
                     }
                 }
             }
@@ -109,6 +139,27 @@ public struct ConversationDetailView: View {
             LazyVStack(alignment: .leading, spacing: theme.spacing.md) {
                 ForEach(viewModel.messages) { message in
                     messageRow(message)
+                }
+
+                if !viewModel.reminders.isEmpty {
+                    SectionHeader("Časové připomínky & Budíky")
+                        .padding(.top, theme.spacing.sm)
+                    ForEach(viewModel.reminders) { reminder in
+                        HStack {
+                            if reminder.isOutgoing { Spacer(minLength: 64) }
+                            ReminderCard(
+                                senderName: reminder.senderName,
+                                fireAt: reminder.fireAt,
+                                text: reminder.text,
+                                state: reminder.state.displayState,
+                                onAccept: { viewModel.acceptReminder(reminder.id) },
+                                onDecline: { viewModel.declineReminder(reminder.id) },
+                                onAcknowledge: { viewModel.acknowledgeReminder(reminder.id) }
+                            )
+                            .frame(maxWidth: 460)
+                            if !reminder.isOutgoing { Spacer(minLength: 64) }
+                        }
+                    }
                 }
             }
             .padding(theme.spacing.lg)
@@ -229,6 +280,23 @@ public struct ConversationDetailView: View {
     private var composerBar: some View {
         let action = viewModel.composerAction
         return HStack(spacing: theme.spacing.sm) {
+            Button {
+                reminderFireAt = Date().addingTimeInterval(3600)
+                reminderText = ""
+                isShowingReminderSheet = true
+            } label: {
+                Text("⏰")
+                    .font(.system(size: 16))
+                    .frame(width: 34, height: 34)
+                    .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                            .strokeBorder(theme.borderSubtle, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Vytvořit časovou připomínku / budík")
+
             TextField("Napište E2E zprávu…", text: $viewModel.draftText)
                 .textFieldStyle(.plain)
                 .font(APTypography.body)
@@ -285,5 +353,90 @@ public struct ConversationDetailView: View {
                 .foregroundStyle(theme.textMuted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private extension APReminderState {
+    var displayState: ReminderDisplayState {
+        switch self {
+        case .pending: return .pending
+        case .accepted: return .accepted
+        case .declined: return .declined
+        case .ringing: return .ringing
+        case .acknowledged: return .acknowledged
+        }
+    }
+}
+
+private struct ReminderComposerSheet: View {
+    @Environment(\.apTheme) private var theme
+    @Binding var fireAt: Date
+    @Binding var text: String
+    let onSend: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        let canSend = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        VStack(alignment: .leading, spacing: theme.spacing.lg) {
+            HStack(spacing: theme.spacing.sm) {
+                Image(systemName: "alarm.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Nová časová připomínka / budík")
+                        .font(APTypography.title)
+                        .foregroundStyle(theme.textPrimary)
+                    Text("Protějšek může budík přijmout, odmítnout nebo potvrdit při vyzvánění.")
+                        .font(APTypography.caption)
+                        .foregroundStyle(theme.textMuted)
+                }
+            }
+
+            DatePicker(
+                "Datum a čas budíku",
+                selection: $fireAt,
+                displayedComponents: [.date, .hourAndMinute]
+            )
+            .font(APTypography.subheadline)
+            .foregroundStyle(theme.textPrimary)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Text připomínky")
+                    .font(APTypography.caption)
+                    .foregroundStyle(theme.textMuted)
+                TextField("Např. Zvuková zkouška v sále…", text: $text)
+                    .textFieldStyle(.plain)
+                    .font(APTypography.body)
+                    .foregroundStyle(theme.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                            .strokeBorder(theme.borderSubtle, lineWidth: 1)
+                    )
+            }
+
+            HStack {
+                Button("Zrušit", action: onCancel)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(theme.textSecondary)
+                Spacer()
+                Button("Odeslat připomínku", action: onSend)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(
+                        canSend ? theme.accent : theme.borderStrong,
+                        in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                    )
+                    .disabled(!canSend)
+            }
+        }
+        .padding(theme.spacing.xl)
+        .frame(minWidth: 420)
+        .background(theme.bgSurface)
     }
 }

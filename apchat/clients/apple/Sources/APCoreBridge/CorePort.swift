@@ -384,6 +384,140 @@ public struct APPairingSession: Identifiable, Sendable, Equatable {
     }
 }
 
+public enum APReminderState: String, Sendable, Equatable, CaseIterable {
+    case pending
+    case accepted
+    case declined
+    case ringing
+    case acknowledged
+}
+
+public struct APReminder: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let conversationId: String
+    public let senderName: String
+    public let isOutgoing: Bool
+    public let fireAt: Date
+    public let text: String
+    public var state: APReminderState
+
+    public init(
+        id: String,
+        conversationId: String,
+        senderName: String,
+        isOutgoing: Bool,
+        fireAt: Date,
+        text: String,
+        state: APReminderState
+    ) {
+        self.id = id
+        self.conversationId = conversationId
+        self.senderName = senderName
+        self.isOutgoing = isOutgoing
+        self.fireAt = fireAt
+        self.text = text
+        self.state = state
+    }
+}
+
+public enum APNotificationCategory: String, Sendable, Equatable, CaseIterable, Identifiable {
+    case directMessage
+    case groupMessage
+    case incomingCall
+    case contactOnline
+    case bigTransfer
+    case reminder
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .directMessage: return "Přímá zpráva (1:1)"
+        case .groupMessage: return "Skupinová zpráva"
+        case .incomingCall: return "Příchozí hovor"
+        case .contactOnline: return "Kontakt je online"
+        case .bigTransfer: return "Big Transfer (> 8 MB)"
+        case .reminder: return "Časová připomínka / Budík"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .directMessage: return "bubble.left.fill"
+        case .groupMessage: return "person.3.fill"
+        case .incomingCall: return "phone.arrow.down.left.fill"
+        case .contactOnline: return "circle.fill"
+        case .bigTransfer: return "arrow.down.doc.fill"
+        case .reminder: return "alarm.fill"
+        }
+    }
+}
+
+public enum APNotificationSound: String, Sendable, Equatable, CaseIterable, Identifiable {
+    case cleanChime
+    case softTap
+    case pianoChord
+    case systemDefault
+    case silent
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .cleanChime: return "Čistý zvon (Clean Chime)"
+        case .softTap: return "Jemné klepnutí (Soft Tap)"
+        case .pianoChord: return "Klavírní akord (Piano Chord)"
+        case .systemDefault: return "Výchozí systémový"
+        case .silent: return "Ztlumeno (Silent)"
+        }
+    }
+}
+
+public enum APLockScreenPrivacy: String, Sendable, Equatable, CaseIterable, Identifiable {
+    case senderOnly
+    case fullPreview
+    case hidden
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .senderOnly: return "Pouze odesílatel (výchozí)"
+        case .fullPreview: return "Plný náhled zprávy"
+        case .hidden: return "Skryto (jen tiché upozornění)"
+        }
+    }
+}
+
+public struct APNotificationPreferences: Sendable, Equatable {
+    public var sounds: [APNotificationCategory: APNotificationSound]
+    public var lockScreenPrivacy: APLockScreenPrivacy
+
+    public static let `default` = APNotificationPreferences(
+        sounds: [
+            .directMessage: .cleanChime,
+            .groupMessage: .softTap,
+            .incomingCall: .systemDefault,
+            .contactOnline: .softTap,
+            .bigTransfer: .cleanChime,
+            .reminder: .pianoChord
+        ],
+        lockScreenPrivacy: .senderOnly
+    )
+
+    public init(
+        sounds: [APNotificationCategory: APNotificationSound],
+        lockScreenPrivacy: APLockScreenPrivacy = .senderOnly
+    ) {
+        self.sounds = sounds
+        self.lockScreenPrivacy = lockScreenPrivacy
+    }
+
+    public func sound(for category: APNotificationCategory) -> APNotificationSound {
+        sounds[category] ?? .systemDefault
+    }
+}
+
 public enum APCoreEvent: Sendable, Equatable {
     case conversationsUpdated
     case messageReceived(APMessage)
@@ -427,6 +561,16 @@ public protocol APChatCorePort: Sendable {
     func toggleCallMute() -> APActiveCall?
     func toggleCallCamera() -> APActiveCall?
     func endCall()
+
+    func fetchReminders(conversationId: String) -> [APReminder]
+    func sendReminder(conversationId: String, fireAt: Date, text: String) -> APReminder
+    func acceptReminder(conversationId: String, reminderId: String) -> APReminder?
+    func declineReminder(conversationId: String, reminderId: String) -> APReminder?
+    func acknowledgeReminder(conversationId: String, reminderId: String) -> APReminder?
+
+    func fetchNotificationPreferences() -> APNotificationPreferences
+    func setNotificationSound(_ sound: APNotificationSound, for category: APNotificationCategory) -> APNotificationPreferences
+    func setLockScreenPrivacy(_ privacy: APLockScreenPrivacy) -> APNotificationPreferences
 }
 
 // MARK: - Preview / Studio Core Adapter
@@ -443,6 +587,8 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
     private var scratchpadsByConversation: [String: [APScratchpad]]
     private var contacts: [APContact]
     private var pendingPairingSessions: [String: APPairingSession] = [:]
+    private var remindersByConversation: [String: [APReminder]]
+    private var notificationPreferences: APNotificationPreferences = .default
     private var currentCall: APActiveCall?
 
     public init() {
@@ -734,6 +880,29 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
                 safetyCode: "2048 · 6619 · 5530 · 1197",
                 userFingerprint: "fp:6b07e12d449a80bc"
             )
+        ]
+
+        self.remindersByConversation = [
+            "conv-klara": [
+                APReminder(
+                    id: "rem-klara-1",
+                    conversationId: "conv-klara",
+                    senderName: "Klára Nováková",
+                    isOutgoing: false,
+                    fireAt: now.addingTimeInterval(7200),
+                    text: "Zvuková zkouška v sále – nezapomeň párové XLR kabely.",
+                    state: .pending
+                ),
+                APReminder(
+                    id: "rem-klara-2",
+                    conversationId: "conv-klara",
+                    senderName: "Klára Nováková",
+                    isOutgoing: false,
+                    fireAt: now,
+                    text: "Kontrola zálohy master nahrávky před odjezdem.",
+                    state: .ringing
+                )
+            ]
         ]
     }
 
@@ -1054,5 +1223,78 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
         lock.lock()
         currentCall = nil
         lock.unlock()
+    }
+
+    public func fetchReminders(conversationId: String) -> [APReminder] {
+        lock.lock()
+        defer { lock.unlock() }
+        return remindersByConversation[conversationId] ?? []
+    }
+
+    public func sendReminder(conversationId: String, fireAt: Date, text: String) -> APReminder {
+        lock.lock()
+        let reminder = APReminder(
+            id: "rem-\(UUID().uuidString.prefix(8))",
+            conversationId: conversationId,
+            senderName: "Já",
+            isOutgoing: true,
+            fireAt: fireAt,
+            text: text,
+            state: .pending
+        )
+        remindersByConversation[conversationId, default: []].append(reminder)
+        lock.unlock()
+        return reminder
+    }
+
+    public func acceptReminder(conversationId: String, reminderId: String) -> APReminder? {
+        updateReminderState(conversationId: conversationId, reminderId: reminderId, newState: .accepted)
+    }
+
+    public func declineReminder(conversationId: String, reminderId: String) -> APReminder? {
+        updateReminderState(conversationId: conversationId, reminderId: reminderId, newState: .declined)
+    }
+
+    public func acknowledgeReminder(conversationId: String, reminderId: String) -> APReminder? {
+        updateReminderState(conversationId: conversationId, reminderId: reminderId, newState: .acknowledged)
+    }
+
+    private func updateReminderState(
+        conversationId: String,
+        reminderId: String,
+        newState: APReminderState
+    ) -> APReminder? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var list = remindersByConversation[conversationId],
+              let idx = list.firstIndex(where: { $0.id == reminderId }) else {
+            return nil
+        }
+        list[idx].state = newState
+        remindersByConversation[conversationId] = list
+        return list[idx]
+    }
+
+    public func fetchNotificationPreferences() -> APNotificationPreferences {
+        lock.lock()
+        defer { lock.unlock() }
+        return notificationPreferences
+    }
+
+    public func setNotificationSound(
+        _ sound: APNotificationSound,
+        for category: APNotificationCategory
+    ) -> APNotificationPreferences {
+        lock.lock()
+        defer { lock.unlock() }
+        notificationPreferences.sounds[category] = sound
+        return notificationPreferences
+    }
+
+    public func setLockScreenPrivacy(_ privacy: APLockScreenPrivacy) -> APNotificationPreferences {
+        lock.lock()
+        defer { lock.unlock() }
+        notificationPreferences.lockScreenPrivacy = privacy
+        return notificationPreferences
     }
 }

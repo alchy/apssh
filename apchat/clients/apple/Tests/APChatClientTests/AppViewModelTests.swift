@@ -159,4 +159,46 @@ struct AppViewModelTests {
         let afterBoundary = try #require(vm.scratchpads.first(where: { $0.id == pad.id }))
         #expect(afterBoundary.lamportCounter == startCounter + 1)
     }
+
+    @Test("Reminder lifecycle: send, accept, decline and acknowledge alarm")
+    func reminderAcceptAndAcknowledgeFlow() throws {
+        let vm = AppViewModel(core: PreviewCoreAdapter())
+        vm.selectConversation("conv-klara")
+
+        // Pending incoming reminder can be accepted and then acknowledged
+        let pending = try #require(vm.reminders.first(where: { $0.state == .pending }))
+        vm.acceptReminder(pending.id)
+        let accepted = try #require(vm.reminders.first(where: { $0.id == pending.id }))
+        #expect(accepted.state == .accepted)
+
+        // Ringing incoming reminder transitions to acknowledged ("Mám to ✓")
+        let ringing = try #require(vm.reminders.first(where: { $0.state == .ringing }))
+        vm.acknowledgeReminder(ringing.id)
+        let acked = try #require(vm.reminders.first(where: { $0.id == ringing.id }))
+        #expect(acked.state == .acknowledged)
+
+        // Sending a new reminder appends it in .pending state and supports declining
+        let created = try #require(vm.sendReminder(fireAt: Date().addingTimeInterval(1800), text: "Zkontrolovat záznam"))
+        #expect(created.state == .pending)
+        vm.declineReminder(created.id)
+        let declined = try #require(vm.reminders.first(where: { $0.id == created.id }))
+        #expect(declined.state == .declined)
+    }
+
+    @Test("Notification audio per category and lock screen privacy defaults & updates")
+    func notificationSoundAndLockScreenPrivacyPreferences() {
+        let vm = AppViewModel(core: PreviewCoreAdapter())
+
+        // Default lock screen privacy is senderOnly
+        #expect(vm.notificationPreferences.lockScreenPrivacy == .senderOnly)
+        #expect(vm.notificationPreferences.sound(for: .reminder) == .pianoChord)
+
+        vm.setNotificationSound(.silent, for: .groupMessage)
+        vm.setNotificationSound(.pianoChord, for: .directMessage)
+        vm.setLockScreenPrivacy(.hidden)
+
+        #expect(vm.notificationPreferences.sound(for: .groupMessage) == .silent)
+        #expect(vm.notificationPreferences.sound(for: .directMessage) == .pianoChord)
+        #expect(vm.notificationPreferences.lockScreenPrivacy == .hidden)
+    }
 }

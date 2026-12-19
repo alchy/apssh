@@ -81,6 +81,7 @@ public final class AppViewModel {
     public var searchText: String = ""
 
     public var messages: [APMessage] = []
+    public var reminders: [APReminder] = []
     public var draftText: String = ""
 
     public var scratchpads: [APScratchpad] = []
@@ -92,6 +93,7 @@ public final class AppViewModel {
     public var activePairingSession: APPairingSession?
 
     public var activeCall: APActiveCall?
+    public var notificationPreferences: APNotificationPreferences
 
     public var selectedTab: APAppTab = .chats
     /// Variant 2 default is Dark Mode (Deep Graphite `#121316`).
@@ -107,6 +109,7 @@ public final class AppViewModel {
         self.myPresence = core.myPresence()
         self.conversations = core.fetchConversations()
         self.contacts = core.fetchContacts()
+        self.notificationPreferences = core.fetchNotificationPreferences()
 
         let initialConversation = conversations.first(where: { $0.id == "conv-klara" }) ?? conversations.first
         self.selectedConversationId = initialConversation?.id
@@ -114,6 +117,7 @@ public final class AppViewModel {
 
         if let convId = selectedConversationId {
             self.messages = core.fetchMessages(conversationId: convId)
+            self.reminders = core.fetchReminders(conversationId: convId)
             self.scratchpads = core.fetchScratchpads(conversationId: convId)
             self.selectedScratchpadId = scratchpads.first?.id
         }
@@ -192,6 +196,7 @@ public final class AppViewModel {
         conversations = core.fetchConversations()
         if let convId = selectedConversationId {
             messages = core.fetchMessages(conversationId: convId)
+            reminders = core.fetchReminders(conversationId: convId)
             scratchpads = core.fetchScratchpads(conversationId: convId)
         }
     }
@@ -206,6 +211,7 @@ public final class AppViewModel {
     public func selectConversation(_ conversationId: String) {
         selectedConversationId = conversationId
         messages = core.fetchMessages(conversationId: conversationId)
+        reminders = core.fetchReminders(conversationId: conversationId)
         scratchpads = core.fetchScratchpads(conversationId: conversationId)
         selectedScratchpadId = scratchpads.first?.id
         isShowingScratchpad = false
@@ -354,5 +360,45 @@ public final class AppViewModel {
     public func endCall() {
         core.endCall()
         activeCall = nil
+    }
+
+    // MARK: - Reminders / Alarms
+
+    @discardableResult
+    public func sendReminder(fireAt: Date, text: String) -> APReminder? {
+        guard let conversationId = selectedConversationId else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let created = core.sendReminder(conversationId: conversationId, fireAt: fireAt, text: trimmed)
+        reminders = core.fetchReminders(conversationId: conversationId)
+        return created
+    }
+
+    public func acceptReminder(_ reminderId: String) {
+        guard let conversationId = selectedConversationId else { return }
+        _ = core.acceptReminder(conversationId: conversationId, reminderId: reminderId)
+        reminders = core.fetchReminders(conversationId: conversationId)
+    }
+
+    public func declineReminder(_ reminderId: String) {
+        guard let conversationId = selectedConversationId else { return }
+        _ = core.declineReminder(conversationId: conversationId, reminderId: reminderId)
+        reminders = core.fetchReminders(conversationId: conversationId)
+    }
+
+    public func acknowledgeReminder(_ reminderId: String) {
+        guard let conversationId = selectedConversationId else { return }
+        _ = core.acknowledgeReminder(conversationId: conversationId, reminderId: reminderId)
+        reminders = core.fetchReminders(conversationId: conversationId)
+    }
+
+    // MARK: - Notification Audio & Lock Screen Privacy
+
+    public func setNotificationSound(_ sound: APNotificationSound, for category: APNotificationCategory) {
+        notificationPreferences = core.setNotificationSound(sound, for: category)
+    }
+
+    public func setLockScreenPrivacy(_ privacy: APLockScreenPrivacy) {
+        notificationPreferences = core.setLockScreenPrivacy(privacy)
     }
 }
