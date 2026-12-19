@@ -5,6 +5,7 @@
 #pragma once
 
 #include <apchat/v2/frames.h>
+#include <ithaca/ap/identity/device_list.h>
 #include <ithaca/core/result.h>
 #include <ithaca/crypto/p256.h>
 #include <ithaca/crypto/secret_bytes.h>
@@ -25,7 +26,7 @@ inline constexpr size_t kInviteHandleSize         = 8;
 inline constexpr size_t kInviteSecretSize         = 16;
 inline constexpr size_t kInviteCodeChars          = 41;   // 205 bitu = 64 b (h) + 128 b (k) + 10 b (CRC-10) + 3 nulove bity
 inline constexpr size_t kMaxInviteNameBytes       = 64;
-inline constexpr size_t kMaxInviteDeviceListBytes = 65536;
+inline constexpr size_t kMaxInviteDeviceListBytes = 16384;   // strop 16 KiB pro SignedDeviceList v pozvance
 
 // Rozparsovana nebo vygenerovana pozvanka (h || k). Tajemstvi k zije jen v SecretBytes.
 struct InviteCode {
@@ -71,6 +72,22 @@ Result<std::vector<uint8_t>> sealInviteBoxB(const InviteHandle& handle, ByteView
                                             ByteView box_a, const InviteBundle& bundle);
 Result<InviteBundle>         openInviteBoxB(const InviteHandle& handle, ByteView secret_k,
                                             ByteView box_a, ByteView box_b);
+
+// Striktni overeni SignedDeviceList v InviteBundle: strop 16 KiB, dekodovani CBOR obalu,
+// ECDSA P-256 podpis ("ap-list/1" || list_bytes) proti bundle.user_public_key a parseDeviceList.
+Result<ithaca::ap::identity::DeviceList> verifyInviteBundle(const InviteBundle& bundle);
+
+struct VerifiedInviteBox {
+    InviteBundle                   bundle;
+    ithaca::ap::identity::DeviceList device_list;
+    UserFp                         user_fp{};
+};
+
+// Desifruje box_a / box_b a zaroven striktne overi SignedDeviceList + odvozeni user_fp.
+Result<VerifiedInviteBox> openAndVerifyInviteBoxA(const InviteHandle& handle, ByteView secret_k,
+                                                  ByteView box_a);
+Result<VerifiedInviteBox> openAndVerifyInviteBoxB(const InviteHandle& handle, ByteView secret_k,
+                                                  ByteView box_a, ByteView box_b);
 
 // Kod bezpecnosti dvojice: min(fpA, fpB)[0..16] || max(fpA, fpB)[0..16] (256 bitu).
 SafetyCode  safetyCode(const UserFp& fp_a, const UserFp& fp_b) noexcept;

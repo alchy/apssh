@@ -304,6 +304,67 @@ Result<InviteBundle> openInviteBoxB(const InviteHandle& handle, ByteView secret_
     return openBoxWithKey(kb.value().view(), box_b);
 }
 
+Result<ithaca::ap::identity::DeviceList> verifyInviteBundle(const InviteBundle& bundle) {
+    if (const Status st = validateBundle(bundle); !st.ok()) return st;
+    if (bundle.signed_device_list.size() > kMaxInviteDeviceListBytes) {
+        return makeError(ErrorCode::Format, "invite: signed_device_list exceeds 16 KiB limit");
+    }
+
+    auto decoded = ithaca::ap::identity::decodeSignedDeviceList(bundle.signed_device_list);
+    if (!decoded.ok()) {
+        return makeError(ErrorCode::Format, "invite: invalid SignedDeviceList envelope");
+    }
+
+    // Overeni ECDSA P-256 podpisu "ap-list/1" || list_bytes proti bundle.user_public_key.
+    constexpr std::string_view kListDomain = "ap-list/1";
+    std::vector<uint8_t> signed_msg;
+    signed_msg.reserve(kListDomain.size() + decoded.value().list_bytes.size());
+    signed_msg.insert(signed_msg.end(), kListDomain.begin(), kListDomain.end());
+    signed_msg.insert(signed_msg.end(), decoded.value().list_bytes.begin(), decoded.value().list_bytes.end());
+
+    if (const Status verified = crypto::p256Verify(bundle.user_public_key, signed_msg, decoded.value().signature);
+        !verified.ok()) {
+        return makeError(ErrorCode::VerificationFailed, "invite: SignedDeviceList signature verification failed");
+    }
+
+    auto parsed = ithaca::ap::identity::parseDeviceList(decoded.value().list_bytes);
+    if (!parsed.ok()) {
+        return makeError(ErrorCode::Format, "invite: invalid DeviceList payload");
+    }
+    return parsed.take();
+}
+
+Result<VerifiedInviteBox> openAndVerifyInviteBoxA(const InviteHandle& handle, ByteView secret_k, ByteView box_a) {
+    auto bundle_res = openInviteBoxA(handle, secret_k, box_a);
+    if (!bundle_res.ok()) return bundle_res.error();
+    auto list_res = verifyInviteBundle(bundle_res.value());
+    if (!list_res.ok()) return list_res.error();
+    auto fp_res = crypto::sha256(bundle_res.value().user_public_key);
+    if (!fp_res.ok()) return fp_res.error();
+
+    VerifiedInviteBox out;
+    out.bundle      = bundle_res.take();
+    out.device_list = list_res.take();
+    out.user_fp     = fp_res.value();
+    return out;
+}
+
+Result<VerifiedInviteBox> openAndVerifyInviteBoxB(const InviteHandle& handle, ByteView secret_k,
+                                                  ByteView box_a, ByteView box_b) {
+    auto bundle_res = openInviteBoxB(handle, secret_k, box_a, box_b);
+    if (!bundle_res.ok()) return bundle_res.error();
+    auto list_res = verifyInviteBundle(bundle_res.value());
+    if (!list_res.ok()) return list_res.error();
+    auto fp_res = crypto::sha256(bundle_res.value().user_public_key);
+    if (!fp_res.ok()) return fp_res.error();
+
+    VerifiedInviteBox out;
+    out.bundle      = bundle_res.take();
+    out.device_list = list_res.take();
+    out.user_fp     = fp_res.value();
+    return out;
+}
+
 SafetyCode safetyCode(const UserFp& fp_a, const UserFp& fp_b) noexcept {
     const UserFp& lo = (fp_a <= fp_b) ? fp_a : fp_b;
     const UserFp& hi = (fp_a <= fp_b) ? fp_b : fp_a;

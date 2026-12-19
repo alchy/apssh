@@ -151,7 +151,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     peer_user_fp    BLOB,
     archived        INTEGER NOT NULL DEFAULT 0,
     unread_count    INTEGER NOT NULL DEFAULT 0,
-    last_sent_at_ms INTEGER NOT NULL DEFAULT 0
+    last_sent_at_ms INTEGER NOT NULL DEFAULT 0,
+    muted_until_ms  INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -196,6 +197,11 @@ CREATE TABLE IF NOT EXISTS peer_have (
 CREATE TABLE IF NOT EXISTS contacts (
     user_fp            BLOB PRIMARY KEY,
     display_name       TEXT NOT NULL DEFAULT '',
+    nickname           TEXT NOT NULL DEFAULT '',
+    company            TEXT NOT NULL DEFAULT '',
+    email              TEXT NOT NULL DEFAULT '',
+    phone              TEXT NOT NULL DEFAULT '',
+    key_verified       INTEGER NOT NULL DEFAULT 0,
     visibility         TEXT NOT NULL DEFAULT 'visible' CHECK (visibility IN ('visible', 'invisible')),
     notify_online      INTEGER NOT NULL DEFAULT 0,
     blocked            INTEGER NOT NULL DEFAULT 0,
@@ -286,6 +292,36 @@ CREATE TABLE IF NOT EXISTS blobs_meta (
     bytes_done  INTEGER NOT NULL DEFAULT 0,
     ref_count   INTEGER NOT NULL DEFAULT 1
 );
+
+CREATE TABLE IF NOT EXISTS reminders (
+    id                   BLOB PRIMARY KEY,
+    conversation_id      BLOB NOT NULL,
+    title                TEXT NOT NULL DEFAULT '',
+    state                TEXT NOT NULL,
+    fire_at_ms           INTEGER NOT NULL,
+    repeat_weekdays_mask INTEGER NOT NULL DEFAULT 0,
+    base_time_of_day_ms  INTEGER NOT NULL DEFAULT 0,
+    snoozed_until_ms     INTEGER NOT NULL DEFAULT 0,
+    created_at_ms        INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms        INTEGER NOT NULL DEFAULT 0,
+    sender_user_fp       BLOB NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reminders_conv_fire
+    ON reminders (conversation_id, fire_at_ms ASC);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    id                       INTEGER PRIMARY KEY CHECK (id = 1),
+    is_invisible             INTEGER NOT NULL DEFAULT 0,
+    is_sleep                 INTEGER NOT NULL DEFAULT 0,
+    theme_mode               TEXT NOT NULL DEFAULT 'system',
+    palette                  TEXT NOT NULL DEFAULT 'default',
+    wallpaper                TEXT NOT NULL DEFAULT '',
+    surface_alpha            REAL NOT NULL DEFAULT 1.0,
+    lock_screen_privacy      TEXT NOT NULL DEFAULT 'name_only',
+    notification_sounds_json TEXT NOT NULL DEFAULT '{}',
+    exif_strip               INTEGER NOT NULL DEFAULT 1
+);
 )SQL";
 
 // RAII wrapper nad std::FILE*.
@@ -328,6 +364,65 @@ int seekFile(std::FILE* fp, uint64_t offset) noexcept {
 #else
     return fseeko(fp, static_cast<off_t>(offset), SEEK_SET);
 #endif
+}
+
+// Bezpecne prepsani souboru (hlavicka + obsah) nahodnymi bajty a nulami pred smazanim.
+void cryptoShredFile(const fs::path& path) noexcept {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) return;
+    const uint64_t fsize = fs::file_size(path, ec);
+    if (!ec && fsize > 0) {
+        FileGuard fg(std::fopen(path.string().c_str(), "r+b"));
+        if (fg.fp != nullptr) {
+            constexpr size_t kBuf = 4096;
+            std::array<uint8_t, kBuf> buf{};
+            const uint64_t rand_limit = std::min<uint64_t>(fsize, 64ull * 1024);
+            (void)seekFile(fg.fp, 0);
+            uint64_t pos = 0;
+            while (pos < fsize) {
+                const size_t chunk = static_cast<size_t>(std::min<uint64_t>(kBuf, fsize - pos));
+                if (pos < rand_limit) {
+                    (void)crypto::randomBytes(std::span<uint8_t>(buf.data(), chunk));
+                } else {
+                    std::memset(buf.data(), 0, chunk);
+                }
+                if (std::fwrite(buf.data(), 1, chunk, fg.fp) != chunk) break;
+                pos += chunk;
+            }
+            std::fflush(fg.fp);
+#if !defined(_WIN32)
+            (void)::fsync(fileno(fg.fp));
+#endif
+            (void)seekFile(fg.fp, 0);
+            std::memset(buf.data(), 0, kBuf);
+            pos = 0;
+            while (pos < rand_limit) {
+                const size_t chunk = static_cast<size_t>(std::min<uint64_t>(kBuf, rand_limit - pos));
+                if (std::fwrite(buf.data(), 1, chunk, fg.fp) != chunk) break;
+                pos += chunk;
+            }
+            std::fflush(fg.fp);
+#if !defined(_WIN32)
+            (void)::fsync(fileno(fg.fp));
+#endif
+            crypto::secureZero(buf.data(), buf.size());
+        }
+    }
+    fs::remove(path, ec);
+}
+
+bool parseHexBytePair(char hi, char lo, uint8_t& out) noexcept {
+    auto val = [](char c) noexcept -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+        return -1;
+    };
+    const int h = val(hi);
+    const int l = val(lo);
+    if (h < 0 || l < 0) return false;
+    out = static_cast<uint8_t>((h << 4) | l);
+    return true;
 }
 
 Result<uint64_t> fileSizeOf(std::FILE* fp) {
@@ -475,7 +570,29 @@ struct ChatStoreV2::Impl {
             return schema_st;
         }
 
-        // Dopredna migrace pro existujici DB bez sloupcu contacts.blocked / user_public_key / signed_device_list.
+        // Dopredna migrace pro existujici DB bez sloupcu conversations.muted_until_ms.
+        {
+            auto info_res = prepareStmt(db, "PRAGMA table_info(conversations);");
+            if (!info_res.ok()) {
+                closeDb();
+                return info_res.error();
+            }
+            bool has_muted_until = false;
+            sqlite3_stmt* s = info_res.value().get();
+            while (sqlite3_step(s) == SQLITE_ROW) {
+                if (readText(s, 1) == "muted_until_ms") has_muted_until = true;
+            }
+            info_res.value().reset();
+            if (!has_muted_until) {
+                Status mig_st = execSql(db, "ALTER TABLE conversations ADD COLUMN muted_until_ms INTEGER NOT NULL DEFAULT 0;");
+                if (!mig_st.ok()) {
+                    closeDb();
+                    return mig_st;
+                }
+            }
+        }
+
+        // Dopredna migrace pro existujici DB bez rozsirenych sloupcu contacts.
         {
             auto info_res = prepareStmt(db, "PRAGMA table_info(contacts);");
             if (!info_res.ok()) {
@@ -485,33 +602,42 @@ struct ChatStoreV2::Impl {
             bool has_blocked            = false;
             bool has_user_public_key    = false;
             bool has_signed_device_list = false;
+            bool has_nickname           = false;
+            bool has_company            = false;
+            bool has_email              = false;
+            bool has_phone              = false;
+            bool has_key_verified       = false;
             sqlite3_stmt* s = info_res.value().get();
             while (sqlite3_step(s) == SQLITE_ROW) {
                 const std::string col_name = readText(s, 1);
                 if (col_name == "blocked") has_blocked = true;
                 else if (col_name == "user_public_key") has_user_public_key = true;
                 else if (col_name == "signed_device_list") has_signed_device_list = true;
+                else if (col_name == "nickname") has_nickname = true;
+                else if (col_name == "company") has_company = true;
+                else if (col_name == "email") has_email = true;
+                else if (col_name == "phone") has_phone = true;
+                else if (col_name == "key_verified") has_key_verified = true;
             }
             info_res.value().reset();
-            if (!has_blocked) {
-                Status mig_st = execSql(db, "ALTER TABLE contacts ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;");
-                if (!mig_st.ok()) {
+            auto addCol = [&](bool exists, const char* sql) -> Status {
+                if (exists) return okStatus();
+                return execSql(db, sql);
+            };
+            const Status migs[] = {
+                addCol(has_blocked, "ALTER TABLE contacts ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;"),
+                addCol(has_user_public_key, "ALTER TABLE contacts ADD COLUMN user_public_key BLOB NOT NULL DEFAULT X'';"),
+                addCol(has_signed_device_list, "ALTER TABLE contacts ADD COLUMN signed_device_list BLOB NOT NULL DEFAULT X'';"),
+                addCol(has_nickname, "ALTER TABLE contacts ADD COLUMN nickname TEXT NOT NULL DEFAULT '';"),
+                addCol(has_company, "ALTER TABLE contacts ADD COLUMN company TEXT NOT NULL DEFAULT '';"),
+                addCol(has_email, "ALTER TABLE contacts ADD COLUMN email TEXT NOT NULL DEFAULT '';"),
+                addCol(has_phone, "ALTER TABLE contacts ADD COLUMN phone TEXT NOT NULL DEFAULT '';"),
+                addCol(has_key_verified, "ALTER TABLE contacts ADD COLUMN key_verified INTEGER NOT NULL DEFAULT 0;"),
+            };
+            for (const Status& ms : migs) {
+                if (!ms.ok()) {
                     closeDb();
-                    return mig_st;
-                }
-            }
-            if (!has_user_public_key) {
-                Status mig_st = execSql(db, "ALTER TABLE contacts ADD COLUMN user_public_key BLOB NOT NULL DEFAULT X'';");
-                if (!mig_st.ok()) {
-                    closeDb();
-                    return mig_st;
-                }
-            }
-            if (!has_signed_device_list) {
-                Status mig_st = execSql(db, "ALTER TABLE contacts ADD COLUMN signed_device_list BLOB NOT NULL DEFAULT X'';");
-                if (!mig_st.ok()) {
-                    closeDb();
-                    return mig_st;
+                    return ms;
                 }
             }
         }
@@ -592,12 +718,13 @@ Status ChatStoreV2::upsertConversation(const ConversationRecord& conv) {
     if (!st.ok()) return st;
 
     auto stmt_res = prepareStmt(impl_->db,
-        "INSERT INTO conversations (conv_id, kind, title, peer_user_fp, archived, unread_count, last_sent_at_ms) "
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) "
+        "INSERT INTO conversations (conv_id, kind, title, peer_user_fp, archived, unread_count, last_sent_at_ms, muted_until_ms) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) "
         "ON CONFLICT(conv_id) DO UPDATE SET "
         "kind = excluded.kind, title = excluded.title, peer_user_fp = excluded.peer_user_fp, "
         "archived = excluded.archived, unread_count = excluded.unread_count, "
-        "last_sent_at_ms = MAX(conversations.last_sent_at_ms, excluded.last_sent_at_ms);");
+        "last_sent_at_ms = MAX(conversations.last_sent_at_ms, excluded.last_sent_at_ms), "
+        "muted_until_ms = excluded.muted_until_ms;");
     if (!stmt_res.ok()) return stmt_res.error();
     sqlite3_stmt* s = stmt_res.value().get();
 
@@ -612,6 +739,7 @@ Status ChatStoreV2::upsertConversation(const ConversationRecord& conv) {
     sqlite3_bind_int(s, 5, conv.archived ? 1 : 0);
     sqlite3_bind_int64(s, 6, static_cast<sqlite3_int64>(conv.unread_count));
     sqlite3_bind_int64(s, 7, static_cast<sqlite3_int64>(conv.last_sent_at_ms));
+    sqlite3_bind_int64(s, 8, static_cast<sqlite3_int64>(conv.muted_until_ms));
 
     const int rc = sqlite3_step(s);
     if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "upsertConversation");
@@ -623,7 +751,7 @@ Result<std::optional<ConversationRecord>> ChatStoreV2::getConversation(const Con
     if (!st.ok()) return st;
 
     auto stmt_res = prepareStmt(impl_->db,
-        "SELECT conv_id, kind, title, peer_user_fp, archived, unread_count, last_sent_at_ms "
+        "SELECT conv_id, kind, title, peer_user_fp, archived, unread_count, last_sent_at_ms, muted_until_ms "
         "FROM conversations WHERE conv_id = ?1;");
     if (!stmt_res.ok()) return stmt_res.error();
     sqlite3_stmt* s = stmt_res.value().get();
@@ -645,6 +773,7 @@ Result<std::optional<ConversationRecord>> ChatStoreV2::getConversation(const Con
     rec.archived        = sqlite3_column_int(s, 4) != 0;
     rec.unread_count    = static_cast<uint64_t>(sqlite3_column_int64(s, 5));
     rec.last_sent_at_ms = static_cast<uint64_t>(sqlite3_column_int64(s, 6));
+    rec.muted_until_ms  = static_cast<uint64_t>(sqlite3_column_int64(s, 7));
     return std::optional<ConversationRecord>(std::move(rec));
 }
 
@@ -653,9 +782,9 @@ Result<std::vector<ConversationRecord>> ChatStoreV2::listConversations(bool incl
     if (!st.ok()) return st;
 
     const char* sql = include_archived
-        ? "SELECT conv_id, kind, title, peer_user_fp, archived, unread_count, last_sent_at_ms "
+        ? "SELECT conv_id, kind, title, peer_user_fp, archived, unread_count, last_sent_at_ms, muted_until_ms "
           "FROM conversations ORDER BY last_sent_at_ms DESC, conv_id ASC;"
-        : "SELECT conv_id, kind, title, peer_user_fp, archived, unread_count, last_sent_at_ms "
+        : "SELECT conv_id, kind, title, peer_user_fp, archived, unread_count, last_sent_at_ms, muted_until_ms "
           "FROM conversations WHERE archived = 0 ORDER BY last_sent_at_ms DESC, conv_id ASC;";
 
     auto stmt_res = prepareStmt(impl_->db, sql);
@@ -677,10 +806,38 @@ Result<std::vector<ConversationRecord>> ChatStoreV2::listConversations(bool incl
         rec.archived        = sqlite3_column_int(s, 4) != 0;
         rec.unread_count    = static_cast<uint64_t>(sqlite3_column_int64(s, 5));
         rec.last_sent_at_ms = static_cast<uint64_t>(sqlite3_column_int64(s, 6));
+        rec.muted_until_ms  = static_cast<uint64_t>(sqlite3_column_int64(s, 7));
         out.push_back(std::move(rec));
     }
     if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "listConversations");
     return out;
+}
+
+Status ChatStoreV2::setConversationMutedUntil(const ConversationId& conv_id, uint64_t muted_until_ms) {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    auto stmt_res = prepareStmt(impl_->db, "UPDATE conversations SET muted_until_ms = ?1 WHERE conv_id = ?2;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+    sqlite3_bind_int64(s, 1, static_cast<sqlite3_int64>(muted_until_ms));
+    bindBlob(s, 2, conv_id);
+
+    const int rc = sqlite3_step(s);
+    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "setConversationMutedUntil");
+    if (sqlite3_changes(impl_->db) == 0) {
+        return makeError(ErrorCode::NotFound, "ChatStoreV2: conversation not found");
+    }
+    return okStatus();
+}
+
+Result<uint64_t> ChatStoreV2::getConversationMutedUntil(const ConversationId& conv_id) {
+    auto conv = getConversation(conv_id);
+    if (!conv.ok()) return conv.error();
+    if (!conv.value().has_value()) {
+        return makeError(ErrorCode::NotFound, "ChatStoreV2: conversation not found");
+    }
+    return conv.value()->muted_until_ms;
 }
 
 // --- Zpravy + kvoty + strankovani ----------------------------------------------------------------
@@ -998,11 +1155,13 @@ Status ChatStoreV2::upsertContact(const ContactRecord& contact) {
     }
 
     auto stmt_res = prepareStmt(impl_->db,
-        "INSERT INTO contacts (user_fp, display_name, visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms, user_public_key, signed_device_list) "
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) "
+        "INSERT INTO contacts (user_fp, display_name, nickname, company, email, phone, key_verified, "
+        "visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms, user_public_key, signed_device_list) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) "
         "ON CONFLICT(user_fp) DO UPDATE SET "
-        "display_name = excluded.display_name, visibility = excluded.visibility, "
-        "notify_online = excluded.notify_online, blocked = excluded.blocked, "
+        "display_name = excluded.display_name, nickname = excluded.nickname, company = excluded.company, "
+        "email = excluded.email, phone = excluded.phone, key_verified = excluded.key_verified, "
+        "visibility = excluded.visibility, notify_online = excluded.notify_online, blocked = excluded.blocked, "
         "last_seen_ms = MAX(contacts.last_seen_ms, excluded.last_seen_ms), "
         "updated_at_ms = excluded.updated_at_ms, "
         "user_public_key = CASE WHEN length(excluded.user_public_key) > 0 THEN excluded.user_public_key ELSE contacts.user_public_key END, "
@@ -1012,14 +1171,19 @@ Status ChatStoreV2::upsertContact(const ContactRecord& contact) {
 
     bindBlob(s, 1, contact.user_fp);
     bindText(s, 2, contact.display_name);
-    bindText(s, 3, contactVisibilityName(contact.visibility));
-    sqlite3_bind_int(s, 4, contact.notify_online ? 1 : 0);
-    sqlite3_bind_int(s, 5, contact.blocked ? 1 : 0);
-    sqlite3_bind_int64(s, 6, static_cast<sqlite3_int64>(contact.last_seen_ms));
-    sqlite3_bind_int64(s, 7, static_cast<sqlite3_int64>(contact.created_at_ms));
-    sqlite3_bind_int64(s, 8, static_cast<sqlite3_int64>(contact.updated_at_ms));
-    bindBlob(s, 9, contact.user_public_key);
-    bindBlob(s, 10, contact.signed_device_list);
+    bindText(s, 3, contact.nickname);
+    bindText(s, 4, contact.company);
+    bindText(s, 5, contact.email);
+    bindText(s, 6, contact.phone);
+    sqlite3_bind_int(s, 7, contact.key_verified ? 1 : 0);
+    bindText(s, 8, contactVisibilityName(contact.visibility));
+    sqlite3_bind_int(s, 9, contact.notify_online ? 1 : 0);
+    sqlite3_bind_int(s, 10, contact.blocked ? 1 : 0);
+    sqlite3_bind_int64(s, 11, static_cast<sqlite3_int64>(contact.last_seen_ms));
+    sqlite3_bind_int64(s, 12, static_cast<sqlite3_int64>(contact.created_at_ms));
+    sqlite3_bind_int64(s, 13, static_cast<sqlite3_int64>(contact.updated_at_ms));
+    bindBlob(s, 14, contact.user_public_key);
+    bindBlob(s, 15, contact.signed_device_list);
 
     const int rc = sqlite3_step(s);
     if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "upsertContact");
@@ -1031,7 +1195,8 @@ Result<std::optional<ContactRecord>> ChatStoreV2::getContact(const UserFp& user_
     if (!st.ok()) return st;
 
     auto stmt_res = prepareStmt(impl_->db,
-        "SELECT user_fp, display_name, visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms, user_public_key, signed_device_list "
+        "SELECT user_fp, display_name, nickname, company, email, phone, key_verified, "
+        "visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms, user_public_key, signed_device_list "
         "FROM contacts WHERE user_fp = ?1;");
     if (!stmt_res.ok()) return stmt_res.error();
     sqlite3_stmt* s = stmt_res.value().get();
@@ -1044,15 +1209,20 @@ Result<std::optional<ContactRecord>> ChatStoreV2::getContact(const UserFp& user_
     ContactRecord c;
     if (!readFixedBlob(s, 0, c.user_fp)) return makeError(ErrorCode::Format, "invalid contact user_fp");
     c.display_name       = readText(s, 1);
-    auto vis             = parseContactVisibility(readText(s, 2));
+    c.nickname           = readText(s, 2);
+    c.company            = readText(s, 3);
+    c.email              = readText(s, 4);
+    c.phone              = readText(s, 5);
+    c.key_verified       = sqlite3_column_int(s, 6) != 0;
+    auto vis             = parseContactVisibility(readText(s, 7));
     c.visibility         = vis.value_or(ContactVisibility::Visible);
-    c.notify_online      = sqlite3_column_int(s, 3) != 0;
-    c.blocked            = sqlite3_column_int(s, 4) != 0;
-    c.last_seen_ms       = static_cast<uint64_t>(sqlite3_column_int64(s, 5));
-    c.created_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 6));
-    c.updated_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 7));
-    c.user_public_key    = readVarBlob(s, 8);
-    c.signed_device_list = readVarBlob(s, 9);
+    c.notify_online      = sqlite3_column_int(s, 8) != 0;
+    c.blocked            = sqlite3_column_int(s, 9) != 0;
+    c.last_seen_ms       = static_cast<uint64_t>(sqlite3_column_int64(s, 10));
+    c.created_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 11));
+    c.updated_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 12));
+    c.user_public_key    = readVarBlob(s, 13);
+    c.signed_device_list = readVarBlob(s, 14);
     return std::optional<ContactRecord>(std::move(c));
 }
 
@@ -1061,7 +1231,8 @@ Result<std::vector<ContactRecord>> ChatStoreV2::listContacts() {
     if (!st.ok()) return st;
 
     auto stmt_res = prepareStmt(impl_->db,
-        "SELECT user_fp, display_name, visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms, user_public_key, signed_device_list "
+        "SELECT user_fp, display_name, nickname, company, email, phone, key_verified, "
+        "visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms, user_public_key, signed_device_list "
         "FROM contacts ORDER BY display_name ASC, user_fp ASC;");
     if (!stmt_res.ok()) return stmt_res.error();
     sqlite3_stmt* s = stmt_res.value().get();
@@ -1072,15 +1243,20 @@ Result<std::vector<ContactRecord>> ChatStoreV2::listContacts() {
         ContactRecord c;
         if (!readFixedBlob(s, 0, c.user_fp)) return makeError(ErrorCode::Format, "invalid contact user_fp");
         c.display_name       = readText(s, 1);
-        auto vis             = parseContactVisibility(readText(s, 2));
+        c.nickname           = readText(s, 2);
+        c.company            = readText(s, 3);
+        c.email              = readText(s, 4);
+        c.phone              = readText(s, 5);
+        c.key_verified       = sqlite3_column_int(s, 6) != 0;
+        auto vis             = parseContactVisibility(readText(s, 7));
         c.visibility         = vis.value_or(ContactVisibility::Visible);
-        c.notify_online      = sqlite3_column_int(s, 3) != 0;
-        c.blocked            = sqlite3_column_int(s, 4) != 0;
-        c.last_seen_ms       = static_cast<uint64_t>(sqlite3_column_int64(s, 5));
-        c.created_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 6));
-        c.updated_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 7));
-        c.user_public_key    = readVarBlob(s, 8);
-        c.signed_device_list = readVarBlob(s, 9);
+        c.notify_online      = sqlite3_column_int(s, 8) != 0;
+        c.blocked            = sqlite3_column_int(s, 9) != 0;
+        c.last_seen_ms       = static_cast<uint64_t>(sqlite3_column_int64(s, 10));
+        c.created_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 11));
+        c.updated_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 12));
+        c.user_public_key    = readVarBlob(s, 13);
+        c.signed_device_list = readVarBlob(s, 14);
         out.push_back(std::move(c));
     }
     if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "listContacts");
@@ -1411,6 +1587,336 @@ Result<std::optional<ScratchpadRecord>> ChatStoreV2::getScratchpad(const Convers
     r.updated_at_ms          = static_cast<uint64_t>(sqlite3_column_int64(s, 7));
     r.deleted                = sqlite3_column_int(s, 8) != 0;
     return std::optional<ScratchpadRecord>(std::move(r));
+}
+
+Result<std::vector<ScratchpadRecord>> ChatStoreV2::listAllScratchpads() {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    auto stmt_res = prepareStmt(impl_->db,
+        "SELECT conv_id, pad_id, title, text, version_counter, parent_counter, origin_device_id, "
+        "updated_at_ms, deleted FROM scratchpads ORDER BY conv_id ASC, pad_id ASC;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+
+    std::vector<ScratchpadRecord> out;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
+        ScratchpadRecord r;
+        if (!readFixedBlob(s, 0, r.conv_id) || !readFixedBlob(s, 1, r.pad_id) ||
+            !readFixedBlob(s, 6, r.version.origin_device_id)) {
+            return makeError(ErrorCode::Format, "invalid scratchpad row");
+        }
+        r.title                  = readText(s, 2);
+        r.text                   = readText(s, 3);
+        r.version.counter        = static_cast<uint64_t>(sqlite3_column_int64(s, 4));
+        r.version.parent_counter = static_cast<uint64_t>(sqlite3_column_int64(s, 5));
+        r.updated_at_ms          = static_cast<uint64_t>(sqlite3_column_int64(s, 7));
+        r.deleted                = sqlite3_column_int(s, 8) != 0;
+        out.push_back(std::move(r));
+    }
+    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "listAllScratchpads");
+    return out;
+}
+
+// --- Pripominky / budiky -------------------------------------------------------------------------
+
+Status ChatStoreV2::upsertReminder(const StoredReminderRecord& rec) {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    auto stmt_res = prepareStmt(impl_->db,
+        "INSERT INTO reminders (id, conversation_id, title, state, fire_at_ms, repeat_weekdays_mask, "
+        "base_time_of_day_ms, snoozed_until_ms, created_at_ms, updated_at_ms, sender_user_fp) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) "
+        "ON CONFLICT(id) DO UPDATE SET "
+        "conversation_id = excluded.conversation_id, title = excluded.title, state = excluded.state, "
+        "fire_at_ms = excluded.fire_at_ms, repeat_weekdays_mask = excluded.repeat_weekdays_mask, "
+        "base_time_of_day_ms = excluded.base_time_of_day_ms, snoozed_until_ms = excluded.snoozed_until_ms, "
+        "updated_at_ms = excluded.updated_at_ms, sender_user_fp = excluded.sender_user_fp;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+
+    bindBlob(s, 1, rec.reminder.reminder_id);
+    bindBlob(s, 2, rec.conv_id);
+    bindText(s, 3, rec.reminder.text);
+    bindText(s, 4, reminderStateName(rec.reminder.state));
+    sqlite3_bind_int64(s, 5, static_cast<sqlite3_int64>(rec.reminder.fire_at_ms));
+    sqlite3_bind_int(s, 6, static_cast<int>(rec.reminder.repeat_weekdays_mask));
+    sqlite3_bind_int64(s, 7, static_cast<sqlite3_int64>(rec.reminder.base_time_of_day_ms));
+    sqlite3_bind_int64(s, 8, static_cast<sqlite3_int64>(rec.reminder.snoozed_until_ms));
+    sqlite3_bind_int64(s, 9, static_cast<sqlite3_int64>(rec.reminder.created_at_ms));
+    sqlite3_bind_int64(s, 10, static_cast<sqlite3_int64>(rec.reminder.updated_at_ms));
+    bindBlob(s, 11, rec.reminder.proposer_user_fp);
+
+    const int rc = sqlite3_step(s);
+    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "upsertReminder");
+    return okStatus();
+}
+
+Result<std::vector<StoredReminderRecord>> ChatStoreV2::listReminders(std::optional<ConversationId> conv_id) {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    const char* sql = conv_id.has_value()
+        ? "SELECT id, conversation_id, title, state, fire_at_ms, repeat_weekdays_mask, "
+          "base_time_of_day_ms, snoozed_until_ms, created_at_ms, updated_at_ms, sender_user_fp "
+          "FROM reminders WHERE conversation_id = ?1 ORDER BY fire_at_ms ASC, id ASC;"
+        : "SELECT id, conversation_id, title, state, fire_at_ms, repeat_weekdays_mask, "
+          "base_time_of_day_ms, snoozed_until_ms, created_at_ms, updated_at_ms, sender_user_fp "
+          "FROM reminders ORDER BY fire_at_ms ASC, id ASC;";
+
+    auto stmt_res = prepareStmt(impl_->db, sql);
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+    if (conv_id.has_value()) {
+        bindBlob(s, 1, *conv_id);
+    }
+
+    std::vector<StoredReminderRecord> out;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
+        StoredReminderRecord r;
+        if (!readFixedBlob(s, 0, r.reminder.reminder_id) ||
+            !readFixedBlob(s, 1, r.conv_id) ||
+            !readFixedBlob(s, 10, r.reminder.proposer_user_fp)) {
+            return makeError(ErrorCode::Format, "invalid reminder row");
+        }
+        r.reminder.text                 = readText(s, 2);
+        auto parsed_state               = parseReminderState(readText(s, 3));
+        if (!parsed_state.has_value()) return makeError(ErrorCode::Format, "invalid reminder state");
+        r.reminder.state                = *parsed_state;
+        r.reminder.fire_at_ms           = static_cast<uint64_t>(sqlite3_column_int64(s, 4));
+        r.reminder.repeat_weekdays_mask = static_cast<uint8_t>(sqlite3_column_int(s, 5) & 0x7F);
+        r.reminder.base_time_of_day_ms  = static_cast<uint64_t>(sqlite3_column_int64(s, 6));
+        r.reminder.snoozed_until_ms     = static_cast<uint64_t>(sqlite3_column_int64(s, 7));
+        r.reminder.created_at_ms        = static_cast<uint64_t>(sqlite3_column_int64(s, 8));
+        r.reminder.updated_at_ms        = static_cast<uint64_t>(sqlite3_column_int64(s, 9));
+        out.push_back(std::move(r));
+    }
+    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "listReminders");
+    return out;
+}
+
+Status ChatStoreV2::deleteReminder(const ReminderId& id) {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    auto stmt_res = prepareStmt(impl_->db, "DELETE FROM reminders WHERE id = ?1;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+    bindBlob(s, 1, id);
+
+    const int rc = sqlite3_step(s);
+    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "deleteReminder");
+    if (sqlite3_changes(impl_->db) == 0) {
+        return makeError(ErrorCode::NotFound, "ChatStoreV2: reminder not found");
+    }
+    return okStatus();
+}
+
+// --- Nastaveni aplikace (app_settings) -----------------------------------------------------------
+
+Result<AppSettingsRecord> ChatStoreV2::loadAppSettings() {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    auto stmt_res = prepareStmt(impl_->db,
+        "SELECT is_invisible, is_sleep, theme_mode, palette, wallpaper, surface_alpha, "
+        "lock_screen_privacy, notification_sounds_json, exif_strip "
+        "FROM app_settings WHERE id = 1;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+
+    const int rc = sqlite3_step(s);
+    if (rc == SQLITE_DONE) {
+        return AppSettingsRecord{};
+    }
+    if (rc != SQLITE_ROW) return sqliteError(rc, impl_->db, "loadAppSettings");
+
+    AppSettingsRecord out;
+    out.is_invisible             = sqlite3_column_int(s, 0) != 0;
+    out.is_sleep                 = sqlite3_column_int(s, 1) != 0;
+    out.theme_mode               = readText(s, 2);
+    out.palette                  = readText(s, 3);
+    out.wallpaper                = readText(s, 4);
+    out.surface_alpha            = sqlite3_column_double(s, 5);
+    out.lock_screen_privacy      = readText(s, 6);
+    out.notification_sounds_json = readText(s, 7);
+    out.exif_strip               = sqlite3_column_int(s, 8) != 0;
+    return out;
+}
+
+Status ChatStoreV2::saveAppSettings(const AppSettingsRecord& settings) {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    auto stmt_res = prepareStmt(impl_->db,
+        "INSERT INTO app_settings (id, is_invisible, is_sleep, theme_mode, palette, wallpaper, "
+        "surface_alpha, lock_screen_privacy, notification_sounds_json, exif_strip) "
+        "VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) "
+        "ON CONFLICT(id) DO UPDATE SET "
+        "is_invisible = excluded.is_invisible, is_sleep = excluded.is_sleep, "
+        "theme_mode = excluded.theme_mode, palette = excluded.palette, "
+        "wallpaper = excluded.wallpaper, surface_alpha = excluded.surface_alpha, "
+        "lock_screen_privacy = excluded.lock_screen_privacy, "
+        "notification_sounds_json = excluded.notification_sounds_json, "
+        "exif_strip = excluded.exif_strip;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+
+    sqlite3_bind_int(s, 1, settings.is_invisible ? 1 : 0);
+    sqlite3_bind_int(s, 2, settings.is_sleep ? 1 : 0);
+    bindText(s, 3, settings.theme_mode);
+    bindText(s, 4, settings.palette);
+    bindText(s, 5, settings.wallpaper);
+    sqlite3_bind_double(s, 6, settings.surface_alpha);
+    bindText(s, 7, settings.lock_screen_privacy);
+    bindText(s, 8, settings.notification_sounds_json);
+    sqlite3_bind_int(s, 9, settings.exif_strip ? 1 : 0);
+
+    const int rc = sqlite3_step(s);
+    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "saveAppSettings");
+    return okStatus();
+}
+
+// --- Atomicky SQLite snapshot (migrace) a crypto-shred -------------------------------------------
+
+Result<crypto::SecretBytes> ChatStoreV2::exportPlaintextBackup() {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    sqlite3* mem_db = nullptr;
+    if (const int rc = sqlite3_open_v2(":memory:", &mem_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+        rc != SQLITE_OK) {
+        Error err = sqliteError(rc, mem_db, "exportPlaintextBackup(open_mem)");
+        if (mem_db != nullptr) sqlite3_close_v2(mem_db);
+        return err;
+    }
+
+    struct MemDbGuard {
+        sqlite3* db = nullptr;
+        ~MemDbGuard() {
+            if (db != nullptr) {
+                (void)sqlite3_db_release_memory(db);
+                (void)sqlite3_close_v2(db);
+            }
+        }
+    } guard{mem_db};
+
+    sqlite3_backup* backup = sqlite3_backup_init(mem_db, "main", impl_->db, "main");
+    if (backup == nullptr) {
+        return sqliteError(sqlite3_errcode(mem_db), mem_db, "exportPlaintextBackup(backup_init)");
+    }
+    const int step_rc = sqlite3_backup_step(backup, -1);
+    const int fin_rc  = sqlite3_backup_finish(backup);
+    if (step_rc != SQLITE_DONE) {
+        return sqliteError(step_rc, mem_db, "exportPlaintextBackup(backup_step)");
+    }
+    if (fin_rc != SQLITE_OK) {
+        return sqliteError(fin_rc, mem_db, "exportPlaintextBackup(backup_finish)");
+    }
+
+    sqlite3_int64 raw_size = 0;
+    unsigned char* raw = sqlite3_serialize(mem_db, "main", &raw_size, 0);
+    if (raw == nullptr || raw_size <= 0) {
+        if (raw != nullptr) sqlite3_free(raw);
+        return makeError(ErrorCode::Internal, "exportPlaintextBackup: sqlite3_serialize failed");
+    }
+
+    crypto::SecretBytes out(ByteView(raw, static_cast<size_t>(raw_size)));
+    crypto::secureZero(raw, static_cast<size_t>(raw_size));
+    sqlite3_free(raw);
+    return out;
+}
+
+Status ChatStoreV2::importPlaintextBackup(ByteView sqlite_bytes) {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+    if (sqlite_bytes.size() < 100) {
+        return makeError(ErrorCode::Format, "importPlaintextBackup: invalid SQLite payload");
+    }
+
+    sqlite3* mem_db = nullptr;
+    if (const int rc = sqlite3_open_v2(":memory:", &mem_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+        rc != SQLITE_OK) {
+        Error err = sqliteError(rc, mem_db, "importPlaintextBackup(open_mem)");
+        if (mem_db != nullptr) sqlite3_close_v2(mem_db);
+        return err;
+    }
+    struct MemDbGuard {
+        sqlite3* db = nullptr;
+        ~MemDbGuard() {
+            if (db != nullptr) {
+                (void)sqlite3_db_release_memory(db);
+                (void)sqlite3_close_v2(db);
+            }
+        }
+    } guard{mem_db};
+
+    unsigned char* copy = static_cast<unsigned char*>(sqlite3_malloc64(static_cast<sqlite3_uint64>(sqlite_bytes.size())));
+    if (copy == nullptr) {
+        return makeError(ErrorCode::Internal, "importPlaintextBackup: out of memory");
+    }
+    std::memcpy(copy, sqlite_bytes.data(), sqlite_bytes.size());
+
+    const int des_rc = sqlite3_deserialize(mem_db, "main", copy,
+                                           static_cast<sqlite3_int64>(sqlite_bytes.size()),
+                                           static_cast<sqlite3_int64>(sqlite_bytes.size()),
+                                           SQLITE_DESERIALIZE_READONLY);
+    if (des_rc != SQLITE_OK) {
+        crypto::secureZero(copy, sqlite_bytes.size());
+        sqlite3_free(copy);
+        return sqliteError(des_rc, mem_db, "importPlaintextBackup(deserialize)");
+    }
+
+    sqlite3_backup* backup = sqlite3_backup_init(impl_->db, "main", mem_db, "main");
+    if (backup == nullptr) {
+        const Error err = sqliteError(sqlite3_errcode(impl_->db), impl_->db, "importPlaintextBackup(backup_init)");
+        crypto::secureZero(copy, sqlite_bytes.size());
+        sqlite3_free(copy);
+        return err;
+    }
+    const int step_rc = sqlite3_backup_step(backup, -1);
+    const int fin_rc  = sqlite3_backup_finish(backup);
+    // Zavreme mem_db driv nez uvolnime buffer (SQLITE_DESERIALIZE_FREEONCLOSE neni nastaveno -> muzeme secureZero!).
+    sqlite3_close_v2(mem_db);
+    guard.db = nullptr;
+    crypto::secureZero(copy, sqlite_bytes.size());
+    sqlite3_free(copy);
+
+    if (step_rc != SQLITE_DONE) {
+        return sqliteError(step_rc, impl_->db, "importPlaintextBackup(backup_step)");
+    }
+    if (fin_rc != SQLITE_OK) {
+        return sqliteError(fin_rc, impl_->db, "importPlaintextBackup(backup_finish)");
+    }
+
+    // Znovu spustime schema a dopredne migrace, aby importovana DB mela vsechny tabulky/sloupce.
+    impl_->closeDb();
+    return impl_->openDb();
+}
+
+Status ChatStoreV2::cryptoShredAndClose() {
+    if (!impl_) return okStatus();
+    if (impl_->db != nullptr) {
+        (void)execSql(impl_->db, "PRAGMA shrink_memory;");
+        impl_->closeDb();
+    }
+    // Destrukce AeadVfs okamzite odregistruje VFS a vynuluje master_key pres secureZero.
+    impl_->vfs.reset();
+
+    const fs::path base(impl_->db_path);
+    cryptoShredFile(base);
+    cryptoShredFile(fs::path(impl_->db_path + "-journal"));
+    cryptoShredFile(fs::path(impl_->db_path + "-wal"));
+    cryptoShredFile(fs::path(impl_->db_path + "-shm"));
+    return okStatus();
+}
+
+const std::string& ChatStoreV2::dbPath() const noexcept {
+    static const std::string kEmpty;
+    return impl_ ? impl_->db_path : kEmpty;
 }
 
 Status ChatStoreV2::appendScratchpadRevision(const ScratchpadRevisionRecord& rev) {
@@ -1966,6 +2472,31 @@ bool BlobStoreV2::hasBlob(const BlobId& blob_id) const {
     return fs::is_regular_file(impl_->blobPath(blob_id), ec);
 }
 
+Result<std::vector<BlobId>> BlobStoreV2::listBlobIds() const {
+    std::vector<BlobId> out;
+    std::error_code ec;
+    if (!fs::exists(impl_->blobs_dir, ec)) return out;
+    for (const auto& entry : fs::directory_iterator(impl_->blobs_dir, ec)) {
+        if (ec) return makeError(ErrorCode::Io, "BlobStoreV2: cannot iterate blobs dir");
+        if (!entry.is_regular_file(ec)) continue;
+        const fs::path p = entry.path();
+        if (p.extension() != ".blob") continue;
+        const std::string stem = p.stem().string();
+        if (stem.size() != BlobId{}.size() * 2) continue;
+        BlobId id{};
+        bool ok = true;
+        for (size_t i = 0; i < id.size(); ++i) {
+            if (!parseHexBytePair(stem[2 * i], stem[2 * i + 1], id[i])) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) out.push_back(id);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 Status BlobStoreV2::removeBlob(const BlobId& blob_id) {
     std::error_code ec;
     fs::remove(impl_->blobPath(blob_id), ec);
@@ -1977,6 +2508,24 @@ Status BlobStoreV2::removePart(const BlobId& blob_id) {
     std::error_code ec;
     fs::remove(impl_->partPath(blob_id), ec);
     if (ec) return makeError(ErrorCode::Io, "BlobStoreV2: cannot remove .part");
+    return okStatus();
+}
+
+Status BlobStoreV2::cryptoShredAll() {
+    if (!impl_) return okStatus();
+    if (!impl_->master_key.empty()) {
+        crypto::secureZero(impl_->master_key.data(), impl_->master_key.size());
+        impl_->master_key = crypto::SecretBytes{};
+    }
+    std::error_code ec;
+    if (fs::exists(impl_->blobs_dir, ec)) {
+        for (const auto& entry : fs::directory_iterator(impl_->blobs_dir, ec)) {
+            if (entry.is_regular_file(ec)) {
+                cryptoShredFile(entry.path());
+            }
+        }
+        fs::remove_all(impl_->blobs_dir, ec);
+    }
     return okStatus();
 }
 

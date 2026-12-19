@@ -73,6 +73,7 @@ struct ReminderRecord {
     uint64_t      updated_at_ms = 0;
     uint8_t       repeat_weekdays_mask = 0;  // bity 0..6 = Po..Ne; 0 = jednorazovy; platne <= 0x7F
     uint64_t      base_time_of_day_ms  = 0;  // puvodni denni cas (0..86399999 ms) pro opakovani po snooze
+    uint64_t      snoozed_until_ms     = 0;  // UTC ms po snooze (0 = neodlozeno)
 
     uint64_t triggerAtMs() const noexcept { return fire_at_ms; }
     bool     isRepeating() const noexcept { return repeat_weekdays_mask != 0; }
@@ -122,6 +123,11 @@ public:
     const ReminderRecord*       findReminder(const ConversationId& conv_id, const ReminderId& id) const noexcept;
     std::vector<ReminderRecord> listReminders(const ConversationId& conv_id) const;
     size_t                      activeCount(const ConversationId& conv_id) const noexcept;
+
+    // Obnova perzistovaneho zaznamu pri restartu bez zmeny casu a opakovane validace prechodu.
+    void restoreReminder(const ConversationId& conv_id, const ReminderRecord& rec);
+    // Vrati vsechny evidovane pripominky napric konverzacemi (pro ukladani po tick/snooze).
+    std::vector<std::pair<ConversationId, ReminderRecord>> allReminders() const;
 
 private:
     static bool isActiveState(ReminderState state) noexcept;

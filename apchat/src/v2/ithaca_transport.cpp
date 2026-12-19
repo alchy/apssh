@@ -49,6 +49,8 @@ IthacaTransportAdapter::IthacaTransportAdapter(ChatServiceV2& service, IthacaTra
     : service_(service), config_(std::move(config)), device_(std::move(device)) {}
 
 IthacaTransportAdapter::~IthacaTransportAdapter() {
+    service_.setContactPeersSyncCallback(nullptr);
+    service_.setTransportDisconnectCallback(nullptr);
     if (device_) {
         device_->disconnect();
     }
@@ -65,6 +67,11 @@ Result<std::unique_ptr<IthacaTransportAdapter>> IthacaTransportAdapter::open(Cha
 
     auto adapter = std::unique_ptr<IthacaTransportAdapter>(
         new IthacaTransportAdapter(service, std::move(config), dev_res.take()));
+
+    // Registrace synchronizace ContactPeers a odpojeni pro wipeDevice() v ChatServiceV2.
+    IthacaTransportAdapter* raw = adapter.get();
+    service.setContactPeersSyncCallback([raw]() { (void)raw->syncContactPeers(); });
+    service.setTransportDisconnectCallback([raw]() { raw->disconnect(); });
 
     // Pocatecni synchronizace overenych zarizeni kontaktu z ChatStoreV2.
     if (const Status st = adapter->syncContactPeers(); !st.ok()) {
@@ -118,6 +125,79 @@ Status IthacaTransportAdapter::onNetworkChanged() {
         device_->reconnectNow();
     }
     return st;
+}
+
+Result<CreatedInvite> IthacaTransportAdapter::createInvite(std::string_view display_name, ByteView signed_device_list) {
+    auto created = service_.createInvite(display_name, signed_device_list);
+    if (!created.ok()) return created.error();
+    if (device_ && device_->status().connected) {
+        if (const Status st = device_->createInvite(created.value().handle, created.value().box_a); !st.ok()) {
+            return st;
+        }
+    }
+    return created;
+}
+
+Status IthacaTransportAdapter::cancelInvite(const InviteHandle& handle) {
+    Status dev_st = okStatus();
+    if (device_ && device_->status().connected) {
+        dev_st = device_->cancelInvite(handle);
+    }
+    const Status svc_st = service_.cancelInvite(handle);
+    return !dev_st.ok() ? dev_st : svc_st;
+}
+
+Status IthacaTransportAdapter::fetchInvite(const InviteHandle& handle) {
+    if (!device_) return makeError(ErrorCode::Internal, "IthacaTransportAdapter: device is null");
+    return device_->fetchInvite(handle);
+}
+
+Result<AcceptedInvite> IthacaTransportAdapter::acceptInvite(std::string_view code, ByteView box_a,
+                                                            std::string_view display_name,
+                                                            ByteView signed_device_list) {
+    auto accepted = service_.acceptInvite(code, box_a, display_name, signed_device_list);
+    if (!accepted.ok()) return accepted.error();
+    if (device_ && device_->status().connected) {
+        if (const Status st = device_->acceptInvite(accepted.value().handle, accepted.value().box_b); !st.ok()) {
+            return st;
+        }
+    }
+    return accepted;
+}
+
+Result<CompletedInvite> IthacaTransportAdapter::completeInvite(const InviteHandle& handle, ByteView box_b) {
+    auto completed = service_.completeInvite(handle, box_b);
+    if (!completed.ok()) return completed.error();
+    if (const Status sync_st = syncContactPeers(); !sync_st.ok()) {
+        return sync_st;
+    }
+    if (device_ && device_->status().connected) {
+        if (const Status st = device_->completeInvite(handle); !st.ok()) {
+            return st;
+        }
+    }
+    return completed;
+}
+
+Status IthacaTransportAdapter::rejectInvite(const InviteHandle& handle) {
+    Status dev_st = okStatus();
+    if (device_ && device_->status().connected) {
+        dev_st = device_->rejectInvite(handle);
+    }
+    const Status svc_st = service_.rejectInvite(handle);
+    return !dev_st.ok() ? dev_st : svc_st;
+}
+
+Status IthacaTransportAdapter::removeContact(const UserFp& user_fp, std::string_view peer_user_id) {
+    const Status svc_st = service_.removeContact(user_fp);
+    if (!svc_st.ok()) return svc_st;
+    if (const Status sync_st = syncContactPeers(); !sync_st.ok()) {
+        return sync_st;
+    }
+    if (device_ && !peer_user_id.empty() && device_->status().connected) {
+        return device_->removeContact(peer_user_id);
+    }
+    return okStatus();
 }
 
 Status IthacaTransportAdapter::pumpSessionInbound(ithaca::ap::device::Session& session, FrameReaderV2& reader,

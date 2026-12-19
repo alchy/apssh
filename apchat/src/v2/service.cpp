@@ -6,7 +6,10 @@
 
 #include <apchat/v2/media_guard.h>
 #include <ithaca/ap/codec/cbor.h>
+#include <ithaca/ap/identity/device_list.h>
+#include <ithaca/ap/secure/signatures.h>
 #include <ithaca/crypto/hash.h>
+#include <ithaca/crypto/p256.h>
 #include <ithaca/crypto/random.h>
 
 #include <mbedtls/sha256.h>
@@ -164,6 +167,7 @@ const char* serviceEventV2Name(const ServiceEventV2& ev) noexcept {
             else if constexpr (std::is_same_v<T, ScratchpadUpdatedEvent>) return "scratchpad_updated";
             else if constexpr (std::is_same_v<T, GroupUpdatedEvent>) return "group_updated";
             else if constexpr (std::is_same_v<T, BlobProgressEvent>) return "blob_progress";
+            else if constexpr (std::is_same_v<T, InviteUpdatedEvent>) return "invite_updated";
             else return "lifecycle_changed";
         },
         ev);
@@ -176,11 +180,25 @@ struct ChatServiceV2::Impl {
         std::optional<PresenceFrameV2> presence;
     };
 
+    struct PendingInviteState {
+        InviteHandle                     handle{};
+        crypto::SecretBytes              secret_k;
+        std::vector<uint8_t>             box_a;
+        bool                             is_creator = true;
+        std::optional<InviteBundle>      peer_bundle;
+        std::optional<UserFp>            peer_user_fp;
+        std::vector<ContactDeviceRecord> peer_devices;
+    };
+
     ChatServiceV2Config                 config;
     std::shared_ptr<crypto::DeviceKeys> device_keys;
     DeviceId                            device_id{};
     UserFp                              self_user_fp{};
     StreamId                            self_stream{};
+    crypto::P256PublicKey               self_user_public_key{};
+    bool                                has_self_user_public_key = false;
+    crypto::SecretBytes                 self_user_private_key;
+    std::vector<uint8_t>                self_signed_device_list;
 
     // Stav vlastneny VYHRADNE Core Worker vlaknem:
     std::unique_ptr<ChatStoreV2>        store;
@@ -193,9 +211,14 @@ struct ChatServiceV2::Impl {
     CallEngine                          calls;
     std::map<ConversationId, uint64_t>  next_seq;
     std::map<DeviceId, ConnectedPeerState> connected_peers;
+    std::map<InviteHandle, PendingInviteState> pending_invites;
+    AppSettingsRecord                   app_settings;
     PresenceFrameV2                     my_presence{};
     bool                                started       = false;
     bool                                in_background = false;
+    std::mutex                          hooks_mutex;
+    std::function<void()>               contact_peers_sync_cb;
+    std::function<void()>               transport_disconnect_cb;
 
     // 5stupnova QoS fronta (P0..P4) + token-bucket pro big prilohy + EWMA ETA:
     std::array<std::deque<OutboundFrameItem>, 5> qos_queues;
@@ -874,11 +897,74 @@ Result<std::unique_ptr<ChatServiceV2>> ChatServiceV2::open(ChatServiceV2Config c
     std::memcpy(impl->self_stream.data(), stream_hash.value().data(), impl->self_stream.size());
 
     impl->config     = std::move(config);
+    if (impl->config.self_user_public_key.has_value()) {
+        impl->self_user_public_key     = *impl->config.self_user_public_key;
+        impl->has_self_user_public_key = true;
+        if (isAllZero(impl->config.self_user_fp)) {
+            if (auto ufp = crypto::sha256(impl->self_user_public_key); ufp.ok()) {
+                impl->self_user_fp = ufp.value();
+            }
+        }
+    }
+    if (!impl->config.self_user_private_key.empty()) {
+        impl->self_user_private_key      = std::move(impl->config.self_user_private_key);
+        impl->config.self_user_private_key = crypto::SecretBytes{};
+    }
+    if (!impl->config.self_signed_device_list.empty()) {
+        impl->self_signed_device_list = std::move(impl->config.self_signed_device_list);
+    }
     impl->store      = store.take();
     impl->blob_store = blob_store.take();
     impl->big_tokens = static_cast<double>(impl->config.big_blob_burst_bytes);
     impl->my_presence.state      = PresenceStateV2::Available;
     impl->my_presence.changed_at = nowUnixMs() / 1000;
+
+    // KRITICKE: Nacteni a aplikace app_settings (is_invisible / is_sleep) PRED prvnim pripojenim k relayi!
+    if (auto settings_res = impl->store->loadAppSettings(); settings_res.ok()) {
+        impl->app_settings = settings_res.take();
+        if (impl->app_settings.is_invisible) {
+            impl->my_presence.state = PresenceStateV2::Unavailable;
+        } else if (impl->app_settings.is_sleep) {
+            impl->my_presence.state = PresenceStateV2::Sleep;
+        }
+    }
+
+    // Rehydratace ReminderEngine z DB.
+    if (auto rem_res = impl->store->listReminders(); rem_res.ok()) {
+        for (const auto& stored : rem_res.value()) {
+            impl->reminders.restoreReminder(stored.conv_id, stored.reminder);
+            impl->known_reminder_convs.insert(stored.conv_id);
+        }
+    }
+
+    // Rehydratace ScratchpadEngine (vcetne revizi) z DB.
+    if (auto pads_res = impl->store->listAllScratchpads(); pads_res.ok()) {
+        for (const auto& pad : pads_res.value()) {
+            ScratchpadState state;
+            state.pad_id          = pad.pad_id;
+            state.title           = pad.title;
+            state.text            = pad.text;
+            state.version         = pad.version;
+            state.title_version   = pad.version;
+            state.text_version    = pad.version;
+            state.deleted_version = pad.version;
+            state.updated_at_ms   = pad.updated_at_ms;
+            state.deleted         = pad.deleted;
+            if (auto revs = impl->store->listScratchpadRevisions(pad.conv_id, pad.pad_id); revs.ok()) {
+                // listScratchpadRevisions vraci ORDER BY rev_id DESC -> obratime do chronologickeho poradi.
+                for (auto it = revs.value().rbegin(); it != revs.value().rend(); ++it) {
+                    PadRevision pr;
+                    pr.version              = it->version;
+                    pr.title                = it->title;
+                    pr.text                 = it->text;
+                    pr.updated_at_ms        = it->updated_at_ms;
+                    pr.conflict_overwritten = it->is_conflict_backup;
+                    state.revisions.push_back(std::move(pr));
+                }
+            }
+            impl->scratchpads.restorePad(pad.conv_id, std::move(state));
+        }
+    }
 
     // Obnova znamych skupin z ChatStoreV2 do GroupRosterKeeper.
     if (auto convs = impl->store->listConversations(true); convs.ok()) {
@@ -923,6 +1009,82 @@ Status ChatServiceV2::start() {
 Status ChatServiceV2::close() {
     impl_->stopWorker();
     return okStatus();
+}
+
+Status ChatServiceV2::wipeDevice() {
+    // 1. Odpojeni transportu (mimo zamky).
+    std::function<void()> disc_cb;
+    {
+        std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+        disc_cb = impl_->transport_disconnect_cb;
+    }
+    if (disc_cb) {
+        disc_cb();
+    }
+
+    // 2. Emitovani signalu pro odhlaseni push tokenu a crypto-shred ulozist na Core Worker vlakne.
+    Status st = impl_->invokeStatus([this]() -> Status {
+        impl_->emitEvent(LifecycleChangedEvent{"push_unregister", 0});
+        for (auto& [_, inv] : impl_->pending_invites) {
+            if (!inv.secret_k.empty()) {
+                crypto::secureZero(inv.secret_k.data(), inv.secret_k.size());
+            }
+        }
+        impl_->pending_invites.clear();
+        if (!impl_->self_user_private_key.empty()) {
+            crypto::secureZero(impl_->self_user_private_key.data(), impl_->self_user_private_key.size());
+            impl_->self_user_private_key = crypto::SecretBytes{};
+        }
+        if (impl_->store) {
+            if (const Status s = impl_->store->cryptoShredAndClose(); !s.ok()) return s;
+            impl_->store.reset();
+        }
+        if (impl_->blob_store) {
+            if (const Status s = impl_->blob_store->cryptoShredAll(); !s.ok()) return s;
+            impl_->blob_store.reset();
+        }
+        impl_->emitEvent(LifecycleChangedEvent{"device_wiped", 0});
+        return okStatus();
+    });
+
+    impl_->stopWorker();
+    return st;
+}
+
+void ChatServiceV2::setContactPeersSyncCallback(std::function<void()> cb) {
+    std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+    impl_->contact_peers_sync_cb = std::move(cb);
+}
+
+void ChatServiceV2::setTransportDisconnectCallback(std::function<void()> cb) {
+    std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+    impl_->transport_disconnect_cb = std::move(cb);
+}
+
+Status ChatServiceV2::setSelfIdentity(const crypto::P256PublicKey& user_public_key,
+                                      std::vector<uint8_t> signed_device_list) {
+    if (const auto pk = crypto::p256ParsePublicKey(user_public_key); !pk.ok()) {
+        return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid user_public_key");
+    }
+    if (signed_device_list.empty() || signed_device_list.size() > kMaxInviteDeviceListBytes) {
+        return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid signed_device_list size");
+    }
+    InviteBundle check_bundle;
+    check_bundle.version            = 1;
+    check_bundle.user_public_key    = user_public_key;
+    check_bundle.signed_device_list = signed_device_list;
+    if (const auto ver = verifyInviteBundle(check_bundle); !ver.ok()) {
+        return ver.error();
+    }
+    return impl_->invokeStatus([this, user_public_key, sdl = std::move(signed_device_list)]() mutable -> Status {
+        impl_->self_user_public_key     = user_public_key;
+        impl_->has_self_user_public_key = true;
+        impl_->self_signed_device_list  = std::move(sdl);
+        if (auto fp = crypto::sha256(user_public_key); fp.ok()) {
+            impl_->self_user_fp = fp.value();
+        }
+        return okStatus();
+    });
 }
 
 bool ChatServiceV2::isClosed() const noexcept {
@@ -1235,6 +1397,52 @@ Status ChatServiceV2::markRead(const ConversationId& conv_id) {
     });
 }
 
+Status ChatServiceV2::setConversationMutedUntil(const ConversationId& conv_id, uint64_t muted_until_ms) {
+    return impl_->invokeStatus([this, conv_id, muted_until_ms]() -> Status {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        if (const Status st = impl_->store->setConversationMutedUntil(conv_id, muted_until_ms); !st.ok()) return st;
+        impl_->emitEvent(ConversationUpdatedEvent{conv_id});
+        return okStatus();
+    });
+}
+
+Result<uint64_t> ChatServiceV2::getConversationMutedUntil(const ConversationId& conv_id) {
+    return impl_->invokeResult<uint64_t>([this, conv_id]() -> Result<uint64_t> {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        return impl_->store->getConversationMutedUntil(conv_id);
+    });
+}
+
+Result<AppSettingsRecord> ChatServiceV2::loadAppSettings() {
+    return impl_->invokeResult<AppSettingsRecord>([this]() -> Result<AppSettingsRecord> {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        auto res = impl_->store->loadAppSettings();
+        if (res.ok()) {
+            impl_->app_settings = res.value();
+        }
+        return res;
+    });
+}
+
+Status ChatServiceV2::saveAppSettings(const AppSettingsRecord& settings) {
+    return impl_->invokeStatus([this, settings]() -> Status {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        if (const Status st = impl_->store->saveAppSettings(settings); !st.ok()) return st;
+        impl_->app_settings = settings;
+        const PresenceStateV2 target_state =
+            settings.is_invisible ? PresenceStateV2::Unavailable
+                                  : (settings.is_sleep ? PresenceStateV2::Sleep : PresenceStateV2::Available);
+        if (impl_->my_presence.state != target_state) {
+            const uint64_t now_ms = nowUnixMs();
+            impl_->my_presence.state      = target_state;
+            impl_->my_presence.changed_at = now_ms / 1000;
+            if (const Status st = impl_->enqueueOutboundLocked(impl_->my_presence, false); !st.ok()) return st;
+            impl_->emitEvent(PresenceChangedEvent{target_state, impl_->my_presence.note, now_ms});
+        }
+        return okStatus();
+    });
+}
+
 Status ChatServiceV2::setMyPresence(PresenceStateV2 state, std::string_view note) {
     if (note.size() > kMaxNoteBytesV2 || !isAllowedTextV2(note, true)) {
         return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid presence note");
@@ -1247,6 +1455,12 @@ Status ChatServiceV2::setMyPresence(PresenceStateV2 state, std::string_view note
         pf.note       = note_copy;
         pf.changed_at = now_ms / 1000;
         impl_->my_presence = pf;
+        // Perzistence is_invisible / is_sleep v app_settings, aby stav prezil restart.
+        if (impl_->store && impl_->store->isOpen()) {
+            impl_->app_settings.is_invisible = (state == PresenceStateV2::Unavailable);
+            impl_->app_settings.is_sleep     = (state == PresenceStateV2::Sleep);
+            (void)impl_->store->saveAppSettings(impl_->app_settings);
+        }
         if (const Status st = impl_->enqueueOutboundLocked(pf, false); !st.ok()) return st;
         impl_->emitEvent(PresenceChangedEvent{state, pf.note, now_ms});
         return okStatus();
@@ -1652,6 +1866,11 @@ Result<ReminderRecord> ChatServiceV2::offerReminder(const ConversationId& conv_i
 
             const ReminderRecord* rec = impl_->reminders.findReminder(conv_id, rid);
             if (rec == nullptr) return makeError(ErrorCode::Internal, "ChatServiceV2: reminder missing after offer");
+            if (impl_->store && impl_->store->isOpen()) {
+                if (const Status st = impl_->store->upsertReminder(StoredReminderRecord{conv_id, *rec}); !st.ok()) {
+                    return st;
+                }
+            }
             impl_->emitEvent(ConversationUpdatedEvent{conv_id});
             return *rec;
         });
@@ -1689,6 +1908,11 @@ Result<ReminderRecord> ChatServiceV2::applyReminderOp(const ConversationId& conv
 
             const ReminderRecord* updated = impl_->reminders.findReminder(conv_id, reminder_id);
             if (updated == nullptr) return makeError(ErrorCode::Internal, "ChatServiceV2: reminder missing after op");
+            if (impl_->store && impl_->store->isOpen()) {
+                if (const Status st = impl_->store->upsertReminder(StoredReminderRecord{conv_id, *updated}); !st.ok()) {
+                    return st;
+                }
+            }
             impl_->emitEvent(ConversationUpdatedEvent{conv_id});
             return *updated;
         });
@@ -1698,17 +1922,39 @@ Status ChatServiceV2::snoozeReminder(const ReminderId& reminder_id, uint64_t now
                                      std::optional<ConversationId> conv_id) {
     return impl_->invokeStatus([this, reminder_id, now_ms, snooze_ms, conv_id]() -> Status {
         const uint64_t ts = (now_ms != 0) ? now_ms : nowUnixMs();
-        if (conv_id.has_value()) {
-            return impl_->reminders.snooze(*conv_id, reminder_id, ts, snooze_ms);
+        const Status st = conv_id.has_value()
+                              ? impl_->reminders.snooze(*conv_id, reminder_id, ts, snooze_ms)
+                              : impl_->reminders.snooze(reminder_id, ts, snooze_ms);
+        if (!st.ok()) return st;
+        if (impl_->store && impl_->store->isOpen()) {
+            if (conv_id.has_value()) {
+                if (const ReminderRecord* rec = impl_->reminders.findReminder(*conv_id, reminder_id)) {
+                    (void)impl_->store->upsertReminder(StoredReminderRecord{*conv_id, *rec});
+                }
+            } else {
+                for (const auto& [cid, rec] : impl_->reminders.allReminders()) {
+                    if (rec.reminder_id == reminder_id) {
+                        (void)impl_->store->upsertReminder(StoredReminderRecord{cid, rec});
+                    }
+                }
+            }
         }
-        return impl_->reminders.snooze(reminder_id, ts, snooze_ms);
+        return okStatus();
     });
 }
 
 size_t ChatServiceV2::tickReminders(uint64_t now_ms) {
     return impl_->invokeValue<size_t>(0, [this, now_ms]() {
         const uint64_t ts = (now_ms != 0) ? now_ms : nowUnixMs();
-        return impl_->reminders.tick(ts);
+        const size_t triggered = impl_->reminders.tick(ts);
+        if (triggered > 0 && impl_->store && impl_->store->isOpen()) {
+            for (const auto& [cid, rec] : impl_->reminders.allReminders()) {
+                if (rec.state == ReminderState::Ringing) {
+                    (void)impl_->store->upsertReminder(StoredReminderRecord{cid, rec});
+                }
+            }
+        }
+        return triggered;
     });
 }
 
@@ -1735,7 +1981,81 @@ std::optional<ReminderRecord> ChatServiceV2::nextActiveReminder(std::optional<Co
     });
 }
 
-// ---- QR pozvanky (invite.h) ---------------------------------------------------------------------
+// ---- QR pozvanky (invite.h + skutecny SignedDeviceList) -----------------------------------------
+
+namespace {
+
+std::vector<ContactDeviceRecord> devicesFromDeviceList(const UserFp& user_fp,
+                                                       const ithaca::ap::identity::DeviceList& dl) {
+    std::vector<ContactDeviceRecord> out;
+    out.reserve(dl.devices.size());
+    for (const auto& entry : dl.devices) {
+        ContactDeviceRecord rec;
+        rec.user_fp            = user_fp;
+        rec.device_id          = entry.device_id;
+        rec.signing_public_key = entry.signing_key;
+        out.push_back(rec);
+    }
+    return out;
+}
+
+std::string hexLower16(ByteView bytes) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size() * 2);
+    for (uint8_t b : bytes) {
+        out.push_back(kHex[(b >> 4) & 0x0Fu]);
+        out.push_back(kHex[b & 0x0Fu]);
+    }
+    return out;
+}
+
+// Vytvori platny podepsany SignedDeviceList pro toto zarizeni, pokud aplikace nepredala vlastni z Device/profilu.
+Status buildFallbackSelfSignedDeviceList(crypto::DeviceKeys& device_keys, const DeviceId& device_id,
+                                         crypto::P256PublicKey& user_pub, bool& has_user_pub,
+                                         crypto::SecretBytes& user_priv,
+                                         std::vector<uint8_t>& signed_list) {
+    if (!signed_list.empty() && has_user_pub) {
+        return okStatus();
+    }
+    if (user_priv.size() != 32) {
+        auto kp = crypto::p256GenerateKeyPair();
+        if (!kp.ok()) return kp.error();
+        user_pub     = kp.value().public_key;
+        user_priv    = std::move(kp.value().private_key);
+        has_user_pub = true;
+    } else if (!has_user_pub) {
+        auto kp = crypto::p256KeyPairFromPrivateKey(user_priv.view());
+        if (!kp.ok()) return kp.error();
+        user_pub     = kp.value().public_key;
+        has_user_pub = true;
+    }
+
+    auto ufp = crypto::sha256(user_pub);
+    if (!ufp.ok()) return ufp.error();
+    const std::string user_id = "u_" + hexLower16(ByteView(ufp.value().data(), 16));
+
+    // Podpis key_agreement_signature pres oficialni ithaca::ap::secure::signKeyAgreementKey.
+    (void)device_id;
+    auto ka_sig = ithaca::ap::secure::signKeyAgreementKey(device_keys);
+    if (!ka_sig.ok()) return ka_sig.error();
+
+    ithaca::ap::identity::NewDevice nd;
+    nd.name                    = "apchat-device";
+    nd.device_class            = ithaca::ap::identity::DeviceClass::Phone;
+    nd.signing_key             = device_keys.signingPublicKey();
+    nd.key_agreement_key       = device_keys.keyAgreementPublicKey();
+    nd.key_agreement_signature = ka_sig.value();
+
+    const uint64_t issued_at = std::max<uint64_t>(1, nowUnixMs() / 1000);
+    auto created = ithaca::ap::identity::createFirstDeviceList(
+        user_id, "apchat", nd, issued_at, user_priv.view());
+    if (!created.ok()) return created.error();
+    signed_list = std::move(created.value().signed_device_list);
+    return okStatus();
+}
+
+}  // namespace
 
 Result<CreatedInvite> ChatServiceV2::createInvite(std::string_view display_name, ByteView signed_device_list) {
     std::string name_copy(display_name);
@@ -1750,27 +2070,44 @@ Result<CreatedInvite> ChatServiceV2::createInvite(std::string_view display_name,
             if (!formatted.ok()) return formatted.error();
 
             InviteBundle bundle;
-            bundle.version         = 1;
-            bundle.user_public_key = impl_->device_keys->signingPublicKey();
-            bundle.name            = std::move(name_copy);
+            bundle.version = 1;
+            bundle.name    = std::move(name_copy);
+
             if (!sdl_copy.empty()) {
+                if (!impl_->has_self_user_public_key) {
+                    return makeError(ErrorCode::InvalidArgument,
+                                     "ChatServiceV2: self_user_public_key must be set when providing signed_device_list");
+                }
+                bundle.user_public_key    = impl_->self_user_public_key;
                 bundle.signed_device_list = std::move(sdl_copy);
             } else {
-                // Minimalni seznam zarizeni podepsany klicem tohoto zarizeni.
-                CborValue dev = CborValue::map();
-                dev.set("device_id", CborValue::bytes(impl_->device_id));
-                dev.set("user_fp", CborValue::bytes(impl_->self_user_fp));
-                std::vector<uint8_t> body = ithaca::ap::codec::encodeCbor(dev);
-                auto sig = impl_->device_keys->sign(body);
-                if (!sig.ok()) return sig.error();
-                CborValue signed_list = CborValue::map();
-                signed_list.set("body", CborValue::bytes(std::move(body)));
-                signed_list.set("sig", CborValue::bytes(sig.value()));
-                bundle.signed_device_list = ithaca::ap::codec::encodeCbor(signed_list);
+                if (const Status st = buildFallbackSelfSignedDeviceList(
+                        *impl_->device_keys, impl_->device_id, impl_->self_user_public_key,
+                        impl_->has_self_user_public_key, impl_->self_user_private_key,
+                        impl_->self_signed_device_list);
+                    !st.ok()) {
+                    return st;
+                }
+                bundle.user_public_key    = impl_->self_user_public_key;
+                bundle.signed_device_list = impl_->self_signed_device_list;
+            }
+
+            // Vlastni kontrola pred odeslanim: SignedDeviceList musi byt platny a <= 16 KiB.
+            if (const auto ver = verifyInviteBundle(bundle); !ver.ok()) {
+                return ver.error();
             }
 
             auto box_a = sealInviteBoxA(ic.handle, ic.secret_k.view(), bundle);
             if (!box_a.ok()) return box_a.error();
+
+            Impl::PendingInviteState st;
+            st.handle     = ic.handle;
+            st.secret_k   = std::move(ic.secret_k);
+            st.box_a      = box_a.value();
+            st.is_creator = true;
+            impl_->pending_invites[ic.handle] = std::move(st);
+
+            impl_->emitEvent(InviteUpdatedEvent{ic.handle, "created", std::nullopt, {}, {}});
 
             CreatedInvite out;
             out.code   = formatted.take();
@@ -1797,14 +2134,16 @@ Result<VerifiedInvite> ChatServiceV2::parseInvite(std::string_view code, ByteVie
             out.peer_user_fp = peer_user_fp;
 
             if (!box_copy.empty()) {
-                auto bundle = openInviteBoxA(ic.handle, ic.secret_k.view(), box_copy);
-                if (!bundle.ok()) return bundle.error();
-                auto fp_hash = crypto::sha256(bundle.value().user_public_key);
-                if (!fp_hash.ok()) return fp_hash.error();
-                if (!out.peer_user_fp.has_value()) {
-                    out.peer_user_fp = fp_hash.value();
+                auto verified = openAndVerifyInviteBoxA(ic.handle, ic.secret_k.view(), box_copy);
+                if (!verified.ok()) return verified.error();
+
+                if (out.peer_user_fp.has_value() && *out.peer_user_fp != verified.value().user_fp) {
+                    return makeError(ErrorCode::VerificationFailed,
+                                     "ChatServiceV2: invite peer_user_fp mismatch");
                 }
-                out.bundle = bundle.take();
+                out.peer_user_fp = verified.value().user_fp;
+                out.peer_devices = devicesFromDeviceList(verified.value().user_fp, verified.value().device_list);
+                out.bundle       = std::move(verified.value().bundle);
             }
 
             if (out.peer_user_fp.has_value()) {
@@ -1814,6 +2153,286 @@ Result<VerifiedInvite> ChatServiceV2::parseInvite(std::string_view code, ByteVie
             }
             return out;
         });
+}
+
+Result<AcceptedInvite> ChatServiceV2::acceptInvite(std::string_view code, ByteView box_a,
+                                                   std::string_view display_name,
+                                                   ByteView signed_device_list) {
+    std::string code_copy(code);
+    std::vector<uint8_t> box_a_copy(box_a.begin(), box_a.end());
+    std::string name_copy(display_name);
+    std::vector<uint8_t> sdl_copy(signed_device_list.begin(), signed_device_list.end());
+    return impl_->invokeResult<AcceptedInvite>(
+        [this, code_copy = std::move(code_copy), box_a_copy = std::move(box_a_copy),
+         name_copy = std::move(name_copy), sdl_copy = std::move(sdl_copy)]() mutable -> Result<AcceptedInvite> {
+            auto parsed = parseInviteCode(code_copy);
+            crypto::secureZero(code_copy.data(), code_copy.size());
+            if (!parsed.ok()) return parsed.error();
+            InviteCode ic = parsed.take();
+
+            auto verified_a = openAndVerifyInviteBoxA(ic.handle, ic.secret_k.view(), box_a_copy);
+            if (!verified_a.ok()) return verified_a.error();
+
+            InviteBundle my_bundle;
+            my_bundle.version = 1;
+            my_bundle.name    = std::move(name_copy);
+            if (!sdl_copy.empty()) {
+                if (!impl_->has_self_user_public_key) {
+                    return makeError(ErrorCode::InvalidArgument,
+                                     "ChatServiceV2: self_user_public_key must be set when providing signed_device_list");
+                }
+                my_bundle.user_public_key    = impl_->self_user_public_key;
+                my_bundle.signed_device_list = std::move(sdl_copy);
+            } else {
+                if (const Status st = buildFallbackSelfSignedDeviceList(
+                        *impl_->device_keys, impl_->device_id, impl_->self_user_public_key,
+                        impl_->has_self_user_public_key, impl_->self_user_private_key,
+                        impl_->self_signed_device_list);
+                    !st.ok()) {
+                    return st;
+                }
+                my_bundle.user_public_key    = impl_->self_user_public_key;
+                my_bundle.signed_device_list = impl_->self_signed_device_list;
+            }
+            if (const auto ver = verifyInviteBundle(my_bundle); !ver.ok()) {
+                return ver.error();
+            }
+
+            auto box_b_res = sealInviteBoxB(ic.handle, ic.secret_k.view(), box_a_copy, my_bundle);
+            if (!box_b_res.ok()) return box_b_res.error();
+
+            const UserFp peer_fp = verified_a.value().user_fp;
+            auto peer_devs = devicesFromDeviceList(peer_fp, verified_a.value().device_list);
+            const SafetyCode sc = safetyCode(impl_->self_user_fp, peer_fp);
+            const std::string sc_fmt = formatSafetyCode(sc);
+
+            Impl::PendingInviteState st;
+            st.handle       = ic.handle;
+            st.secret_k     = std::move(ic.secret_k);
+            st.box_a        = std::move(box_a_copy);
+            st.is_creator   = false;
+            st.peer_bundle  = verified_a.value().bundle;
+            st.peer_user_fp = peer_fp;
+            st.peer_devices = peer_devs;
+            impl_->pending_invites[ic.handle] = std::move(st);
+
+            impl_->emitEvent(InviteUpdatedEvent{ic.handle, "accepted", peer_fp,
+                                                verified_a.value().bundle.name, sc_fmt});
+
+            AcceptedInvite out;
+            out.handle                = ic.handle;
+            out.box_b                 = box_b_res.take();
+            out.peer_user_fp          = peer_fp;
+            out.safety_code           = sc;
+            out.safety_code_formatted = sc_fmt;
+            out.peer_name             = verified_a.value().bundle.name;
+            out.peer_devices          = std::move(peer_devs);
+            return out;
+        });
+}
+
+Result<VerifiedInvite> ChatServiceV2::openInviteBoxB(const InviteHandle& handle, ByteView box_b) {
+    std::vector<uint8_t> box_b_copy(box_b.begin(), box_b.end());
+    return impl_->invokeResult<VerifiedInvite>(
+        [this, handle, box_b_copy = std::move(box_b_copy)]() mutable -> Result<VerifiedInvite> {
+            auto it = impl_->pending_invites.find(handle);
+            if (it == impl_->pending_invites.end()) {
+                return makeError(ErrorCode::NotFound, "ChatServiceV2: unknown invite handle");
+            }
+            auto verified_b = openAndVerifyInviteBoxB(handle, it->second.secret_k.view(),
+                                                      it->second.box_a, box_b_copy);
+            if (!verified_b.ok()) return verified_b.error();
+
+            const UserFp peer_fp = verified_b.value().user_fp;
+            auto peer_devs = devicesFromDeviceList(peer_fp, verified_b.value().device_list);
+            const SafetyCode sc = safetyCode(impl_->self_user_fp, peer_fp);
+            const std::string sc_fmt = formatSafetyCode(sc);
+
+            it->second.peer_bundle  = verified_b.value().bundle;
+            it->second.peer_user_fp = peer_fp;
+            it->second.peer_devices = peer_devs;
+
+            VerifiedInvite out;
+            out.handle                = handle;
+            out.bundle                = verified_b.value().bundle;
+            out.peer_user_fp          = peer_fp;
+            out.safety_code           = sc;
+            out.safety_code_formatted = sc_fmt;
+            out.peer_devices          = std::move(peer_devs);
+            return out;
+        });
+}
+
+Result<CompletedInvite> ChatServiceV2::completeInvite(const InviteHandle& handle, ByteView box_b) {
+    std::vector<uint8_t> box_b_copy(box_b.begin(), box_b.end());
+    auto res = impl_->invokeResult<CompletedInvite>(
+        [this, handle, box_b_copy = std::move(box_b_copy)]() mutable -> Result<CompletedInvite> {
+            if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+            auto it = impl_->pending_invites.find(handle);
+            if (it == impl_->pending_invites.end()) {
+                return makeError(ErrorCode::NotFound, "ChatServiceV2: unknown invite handle");
+            }
+
+            if (!box_b_copy.empty()) {
+                auto verified_b = openAndVerifyInviteBoxB(handle, it->second.secret_k.view(),
+                                                          it->second.box_a, box_b_copy);
+                if (!verified_b.ok()) return verified_b.error();
+                it->second.peer_bundle  = verified_b.value().bundle;
+                it->second.peer_user_fp = verified_b.value().user_fp;
+                it->second.peer_devices = devicesFromDeviceList(verified_b.value().user_fp,
+                                                                verified_b.value().device_list);
+            }
+
+            if (!it->second.peer_bundle.has_value() || !it->second.peer_user_fp.has_value()) {
+                return makeError(ErrorCode::InvalidArgument,
+                                 "ChatServiceV2: invite has no verified peer bundle (provide box_b)");
+            }
+
+            const InviteBundle& peer_b = *it->second.peer_bundle;
+            const UserFp peer_fp       = *it->second.peer_user_fp;
+            const uint64_t now_ms      = nowUnixMs();
+
+            ContactRecord contact;
+            contact.user_fp            = peer_fp;
+            contact.display_name       = peer_b.name;
+            contact.visibility         = ContactVisibility::Visible;
+            contact.created_at_ms      = now_ms;
+            contact.updated_at_ms      = now_ms;
+            contact.user_public_key.assign(peer_b.user_public_key.begin(), peer_b.user_public_key.end());
+            contact.signed_device_list = peer_b.signed_device_list;
+
+            if (const Status st = impl_->store->upsertContact(contact); !st.ok()) return st;
+            if (const Status st = impl_->store->setContactDevices(peer_fp, it->second.peer_devices); !st.ok()) {
+                return st;
+            }
+
+            const SafetyCode sc      = safetyCode(impl_->self_user_fp, peer_fp);
+            const std::string sc_fmt = formatSafetyCode(sc);
+
+            CompletedInvite out;
+            out.handle                = handle;
+            out.contact               = std::move(contact);
+            out.peer_devices          = it->second.peer_devices;
+            out.safety_code           = sc;
+            out.safety_code_formatted = sc_fmt;
+
+            // Vynulovani jednorazoveho tajemstvi pozvanky po dokonceni.
+            if (!it->second.secret_k.empty()) {
+                crypto::secureZero(it->second.secret_k.data(), it->second.secret_k.size());
+            }
+            impl_->pending_invites.erase(it);
+
+            impl_->emitEvent(ContactUpdatedEvent{peer_fp});
+            impl_->emitEvent(InviteUpdatedEvent{handle, "completed", peer_fp, out.contact.display_name, sc_fmt});
+            return out;
+        });
+
+    // Okamzita synchronizace Device::setContactPeers(...) mimo interni zamky/worker.
+    if (res.ok()) {
+        std::function<void()> sync_cb;
+        {
+            std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+            sync_cb = impl_->contact_peers_sync_cb;
+        }
+        if (sync_cb) sync_cb();
+    }
+    return res;
+}
+
+Status ChatServiceV2::cancelInvite(const InviteHandle& handle) {
+    return impl_->invokeStatus([this, handle]() -> Status {
+        auto it = impl_->pending_invites.find(handle);
+        if (it != impl_->pending_invites.end()) {
+            if (!it->second.secret_k.empty()) {
+                crypto::secureZero(it->second.secret_k.data(), it->second.secret_k.size());
+            }
+            impl_->pending_invites.erase(it);
+        }
+        impl_->emitEvent(InviteUpdatedEvent{handle, "cancelled", std::nullopt, {}, {}});
+        return okStatus();
+    });
+}
+
+Status ChatServiceV2::rejectInvite(const InviteHandle& handle) {
+    return impl_->invokeStatus([this, handle]() -> Status {
+        auto it = impl_->pending_invites.find(handle);
+        if (it != impl_->pending_invites.end()) {
+            if (!it->second.secret_k.empty()) {
+                crypto::secureZero(it->second.secret_k.data(), it->second.secret_k.size());
+            }
+            impl_->pending_invites.erase(it);
+        }
+        impl_->emitEvent(InviteUpdatedEvent{handle, "rejected", std::nullopt, {}, {}});
+        return okStatus();
+    });
+}
+
+Status ChatServiceV2::removeContact(const UserFp& user_fp) {
+    Status st = deleteContact(user_fp);
+    if (st.ok()) {
+        std::function<void()> sync_cb;
+        {
+            std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+            sync_cb = impl_->contact_peers_sync_cb;
+        }
+        if (sync_cb) sync_cb();
+    }
+    return st;
+}
+
+Status ChatServiceV2::withStoresForMigration(std::function<Status(ChatStoreV2&, BlobStoreV2&)> fn,
+                                             bool rehydrate_after) {
+    return impl_->invokeStatus([this, fn = std::move(fn), rehydrate_after]() -> Status {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        if (!impl_->blob_store) return makeError(ErrorCode::Internal, "ChatServiceV2: blob_store is null");
+        const Status st = fn(*impl_->store, *impl_->blob_store);
+        if (!st.ok()) return st;
+        if (rehydrate_after) {
+            if (auto settings_res = impl_->store->loadAppSettings(); settings_res.ok()) {
+                impl_->app_settings = settings_res.take();
+                if (impl_->app_settings.is_invisible) {
+                    impl_->my_presence.state = PresenceStateV2::Unavailable;
+                } else if (impl_->app_settings.is_sleep) {
+                    impl_->my_presence.state = PresenceStateV2::Sleep;
+                } else {
+                    impl_->my_presence.state = PresenceStateV2::Available;
+                }
+            }
+            if (auto rem_res = impl_->store->listReminders(); rem_res.ok()) {
+                for (const auto& stored : rem_res.value()) {
+                    impl_->reminders.restoreReminder(stored.conv_id, stored.reminder);
+                    impl_->known_reminder_convs.insert(stored.conv_id);
+                }
+            }
+            if (auto pads_res = impl_->store->listAllScratchpads(); pads_res.ok()) {
+                for (const auto& pad : pads_res.value()) {
+                    ScratchpadState state;
+                    state.pad_id          = pad.pad_id;
+                    state.title           = pad.title;
+                    state.text            = pad.text;
+                    state.version         = pad.version;
+                    state.title_version   = pad.version;
+                    state.text_version    = pad.version;
+                    state.deleted_version = pad.version;
+                    state.updated_at_ms   = pad.updated_at_ms;
+                    state.deleted         = pad.deleted;
+                    if (auto revs = impl_->store->listScratchpadRevisions(pad.conv_id, pad.pad_id); revs.ok()) {
+                        for (auto it = revs.value().rbegin(); it != revs.value().rend(); ++it) {
+                            PadRevision pr;
+                            pr.version              = it->version;
+                            pr.title                = it->title;
+                            pr.text                 = it->text;
+                            pr.updated_at_ms        = it->updated_at_ms;
+                            pr.conflict_overwritten = it->is_conflict_backup;
+                            state.revisions.push_back(std::move(pr));
+                        }
+                    }
+                    impl_->scratchpads.restorePad(pad.conv_id, std::move(state));
+                }
+            }
+        }
+        return okStatus();
+    });
 }
 
 // ---- Hovory (CallEngine, call.1) ----------------------------------------------------------------
@@ -2113,6 +2732,11 @@ Status ChatServiceV2::onPeerFrame(const DeviceId& peer_device, const std::option
                     return st;
                 }
                 impl_->known_reminder_convs.insert(msg->conversation_id);
+                if (const ReminderRecord* rec = impl_->reminders.findReminder(msg->conversation_id, payload.value().reminder_id)) {
+                    if (const Status st = impl_->store->upsertReminder(StoredReminderRecord{msg->conversation_id, *rec}); !st.ok()) {
+                        return st;
+                    }
+                }
                 if (const Status st = ensureInboundConv(); !st.ok()) return st;
                 if (auto app = impl_->store->appendMessage(*msg, now_ms); !app.ok()) return app.error();
                 impl_->emitEvent(ConversationUpdatedEvent{msg->conversation_id});

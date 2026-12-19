@@ -6,6 +6,7 @@
 
 #include <apchat/v2/frames.h>
 #include <apchat/v2/group_roster.h>
+#include <apchat/v2/reminder.h>
 #include <apchat/v2/scratchpad.h>
 #include <ithaca/core/result.h>
 #include <ithaca/crypto/hash.h>
@@ -43,6 +44,7 @@ struct ConversationRecord {
     bool                  archived        = false;
     uint64_t              unread_count    = 0;
     uint64_t              last_sent_at_ms = 0;
+    uint64_t              muted_until_ms  = 0;
     bool operator==(const ConversationRecord&) const = default;
 };
 
@@ -94,6 +96,11 @@ std::optional<ContactVisibility> parseContactVisibility(std::string_view name) n
 struct ContactRecord {
     UserFp               user_fp{};
     std::string          display_name;
+    std::string          nickname;
+    std::string          company;
+    std::string          email;
+    std::string          phone;
+    bool                 key_verified  = false;
     ContactVisibility    visibility    = ContactVisibility::Visible;
     bool                 notify_online = false;
     bool                 blocked       = false;
@@ -103,6 +110,25 @@ struct ContactRecord {
     std::vector<uint8_t> user_public_key;     // volitelny 65 B SEC1 verejny klic kontaktu
     std::vector<uint8_t> signed_device_list;  // volitelny podepsany seznam zarizeni kontaktu (CBOR)
     bool operator==(const ContactRecord&) const = default;
+};
+
+struct StoredReminderRecord {
+    ConversationId conv_id{};
+    ReminderRecord reminder;
+    bool operator==(const StoredReminderRecord&) const = default;
+};
+
+struct AppSettingsRecord {
+    bool        is_invisible             = false;
+    bool        is_sleep                 = false;
+    std::string theme_mode               = "system";
+    std::string palette                  = "default";
+    std::string wallpaper;
+    double      surface_alpha            = 1.0;
+    std::string lock_screen_privacy      = "name_only";
+    std::string notification_sounds_json = "{}";
+    bool        exif_strip               = true;
+    bool operator==(const AppSettingsRecord&) const = default;
 };
 
 struct ContactDeviceRecord {
@@ -192,6 +218,9 @@ public:
     Status                                      upsertConversation(const ConversationRecord& conv);
     Result<std::optional<ConversationRecord>>   getConversation(const ConversationId& conv_id);
     Result<std::vector<ConversationRecord>>     listConversations(bool include_archived = false);
+    Status                                      setConversationMutedUntil(const ConversationId& conv_id,
+                                                                          uint64_t muted_until_ms);
+    Result<uint64_t>                            getConversationMutedUntil(const ConversationId& conv_id);
 
     // --- Zpravy (transakcni zapis s kontrolou kvot + O(log N) strankovani) ---
     // Vraci true pokud byla zprava nove vlozena, false pokud uz existovala (idempotentni).
@@ -225,9 +254,25 @@ public:
     // --- Scratch-pady a kruhovy buffer revizi (max 32 revizi / pad) ---
     Status                                        upsertScratchpad(const ScratchpadRecord& pad);
     Result<std::optional<ScratchpadRecord>>       getScratchpad(const ConversationId& conv_id, const PadId& pad_id);
+    Result<std::vector<ScratchpadRecord>>         listAllScratchpads();
     Status                                        appendScratchpadRevision(const ScratchpadRevisionRecord& rev);
     Result<std::vector<ScratchpadRevisionRecord>> listScratchpadRevisions(const ConversationId& conv_id,
                                                                           const PadId& pad_id);
+
+    // --- Pripominky / budiky ---
+    Status                                        upsertReminder(const StoredReminderRecord& rec);
+    Result<std::vector<StoredReminderRecord>>     listReminders(std::optional<ConversationId> conv_id = std::nullopt);
+    Status                                        deleteReminder(const ReminderId& id);
+
+    // --- Nastaveni aplikace (singleton radek id=1) ---
+    Result<AppSettingsRecord>                     loadAppSettings();
+    Status                                        saveAppSettings(const AppSettingsRecord& settings);
+
+    // --- Atomicky WAL/SQLite snapshot pro migraci (bez plaintextu na disku) a crypto-shred ---
+    Result<crypto::SecretBytes>                   exportPlaintextBackup();
+    Status                                        importPlaintextBackup(ByteView sqlite_bytes);
+    Status                                        cryptoShredAndClose();
+    const std::string&                            dbPath() const noexcept;
 
     // --- Skupiny a historie rosteru ---
     Status                                      saveGroupRoster(const GroupRosterPayload& roster, uint64_t updated_at_ms);
@@ -266,11 +311,13 @@ public:
     // O(1) random-access desifrovani bez plaintextu na disku. Vraci pocet prectenych bajtu.
     Result<size_t> readAt(const BlobId& blob_id, uint64_t offset, std::span<uint8_t> out) const;
 
-    Result<uint64_t> partPlainSize(const BlobId& blob_id) const;
-    Result<uint64_t> blobPlainSize(const BlobId& blob_id) const;
-    bool             hasBlob(const BlobId& blob_id) const;
-    Status           removeBlob(const BlobId& blob_id);
-    Status           removePart(const BlobId& blob_id);
+    Result<uint64_t>     partPlainSize(const BlobId& blob_id) const;
+    Result<uint64_t>     blobPlainSize(const BlobId& blob_id) const;
+    bool                 hasBlob(const BlobId& blob_id) const;
+    Result<std::vector<BlobId>> listBlobIds() const;
+    Status               removeBlob(const BlobId& blob_id);
+    Status               removePart(const BlobId& blob_id);
+    Status               cryptoShredAll();
 
     const std::string& blobsDir() const noexcept;
 

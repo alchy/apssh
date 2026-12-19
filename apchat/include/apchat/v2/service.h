@@ -53,7 +53,10 @@ struct ChatServiceV2Config {
     crypto::SecretBytes                 master_key;
     std::unique_ptr<crypto::DeviceKeys> device_keys;         // zpetna kompatibilita (pouzije se, kdyz shared_device_keys == nullptr)
     std::shared_ptr<crypto::DeviceKeys> shared_device_keys;  // preferovane sdilene klice s ithaca::ap::device::Device
-    UserFp                              self_user_fp{};      // kdyz je same nuly, odvodi se z signingPublicKey
+    UserFp                              self_user_fp{};      // kdyz je same nuly, odvodi se z user_public_key / signingPublicKey
+    std::optional<crypto::P256PublicKey> self_user_public_key;
+    crypto::SecretBytes                 self_user_private_key;  // volitelny 32 B P-256 skalar pro podpis SignedDeviceList
+    std::vector<uint8_t>                self_signed_device_list;
     StoreQuotaConfig                    quota{};
     std::string                         primary_relay;
     std::optional<RelayEndpointConfig>  secondary_relay;
@@ -75,11 +78,30 @@ struct CreatedInvite {
 };
 
 struct VerifiedInvite {
-    InviteHandle                handle{};
-    std::optional<InviteBundle> bundle;
-    std::optional<UserFp>       peer_user_fp;
-    std::optional<SafetyCode>   safety_code;
-    std::string                 safety_code_formatted;
+    InviteHandle                     handle{};
+    std::optional<InviteBundle>      bundle;
+    std::optional<UserFp>            peer_user_fp;
+    std::optional<SafetyCode>        safety_code;
+    std::string                      safety_code_formatted;
+    std::vector<ContactDeviceRecord> peer_devices;
+};
+
+struct AcceptedInvite {
+    InviteHandle                     handle{};
+    std::vector<uint8_t>             box_b;
+    UserFp                           peer_user_fp{};
+    SafetyCode                       safety_code{};
+    std::string                      safety_code_formatted;
+    std::string                      peer_name;
+    std::vector<ContactDeviceRecord> peer_devices;
+};
+
+struct CompletedInvite {
+    InviteHandle                     handle{};
+    ContactRecord                    contact;
+    std::vector<ContactDeviceRecord> peer_devices;
+    SafetyCode                       safety_code{};
+    std::string                      safety_code_formatted;
 };
 
 struct CallStateSnapshot {
@@ -149,8 +171,16 @@ struct BlobProgressEvent {
 };
 
 struct LifecycleChangedEvent {
-    std::string state;      // "foreground" | "background" | "network_changed" | "push_wake"
+    std::string state;      // "foreground" | "background" | "network_changed" | "push_wake" | "push_unregister" | "device_wiped"
     uint32_t    budget_ms = 0;
+};
+
+struct InviteUpdatedEvent {
+    InviteHandle          handle{};
+    std::string           state;    // "created" | "fetched" | "accepted" | "completed" | "cancelled" | "rejected"
+    std::optional<UserFp> peer_user_fp;
+    std::string           peer_name;
+    std::string           safety_code_formatted;
 };
 
 using ServiceEventV2 = std::variant<
@@ -161,7 +191,8 @@ using ServiceEventV2 = std::variant<
     ScratchpadUpdatedEvent,
     GroupUpdatedEvent,
     BlobProgressEvent,
-    LifecycleChangedEvent>;
+    LifecycleChangedEvent,
+    InviteUpdatedEvent>;
 
 const char* serviceEventV2Name(const ServiceEventV2& ev) noexcept;
 
@@ -181,8 +212,19 @@ public:
     // Zivotni cyklus sluzby.
     Status start();
     Status close();
+    // Bezpecny wipe zarizeni: odpoji transport, emituje signal pro push unregister,
+    // kryptograficky skartuje AeadVfs a BlobStoreV2 a vynuluje citlive buffery v RAM.
+    Status wipeDevice();
     bool   isClosed() const noexcept;
     bool   isStoreOpen();
+
+    // Callbacky pro propojeni transportni vrstvy (IthacaTransportAdapter) bez cyklicke zavislosti.
+    void setContactPeersSyncCallback(std::function<void()> cb);
+    void setTransportDisconnectCallback(std::function<void()> cb);
+
+    // Nastaveni skutecne identity uctu (user_public_key + SignedDeviceList) z Device/profilu.
+    Status setSelfIdentity(const crypto::P256PublicKey& user_public_key,
+                           std::vector<uint8_t> signed_device_list);
 
     // Bez-deadlockovy udalostni model (nulovy polling).
     // Wake callback se vzdy vola MIMO vsechny interni zamky.
@@ -226,6 +268,13 @@ public:
                                                         std::optional<MessageCursor> before_cursor = std::nullopt);
     Result<std::vector<ConversationRecord>> conversations(bool include_archived = false);
     Status                                  markRead(const ConversationId& conv_id);
+    Status                                  setConversationMutedUntil(const ConversationId& conv_id,
+                                                                      uint64_t muted_until_ms);
+    Result<uint64_t>                        getConversationMutedUntil(const ConversationId& conv_id);
+
+    // Perzistovane nastaveni aplikace (is_invisible/is_sleep se aplikuje uz v open() pred prvnim connectem).
+    Result<AppSettingsRecord>               loadAppSettings();
+    Status                                  saveAppSettings(const AppSettingsRecord& settings);
 
     // Pritomnost (vcetne Sleep), kontakty, per-contact viditelnost a vlastni atributy.
     Status                                 setMyPresence(PresenceStateV2 state, std::string_view note);
@@ -273,11 +322,24 @@ public:
     std::vector<ReminderRecord>     listReminders(std::optional<ConversationId> conv_id = std::nullopt);
     std::optional<ReminderRecord>   nextActiveReminder(std::optional<ConversationId> conv_id = std::nullopt);
 
-    // QR pozvanky (41zn. Crockford Base32 + box_a) a kod bezpecnosti (64-hex).
+    // QR pozvanky (41zn. Crockford Base32 + box_a/box_b + striktni overeni SignedDeviceList) a kod bezpecnosti.
     Result<CreatedInvite>           createInvite(std::string_view display_name = {},
                                                  ByteView signed_device_list = {});
     Result<VerifiedInvite>          parseInvite(std::string_view code, ByteView box_a = {},
                                                 std::optional<UserFp> peer_user_fp = std::nullopt);
+    Result<AcceptedInvite>          acceptInvite(std::string_view code, ByteView box_a,
+                                                 std::string_view display_name = {},
+                                                 ByteView signed_device_list = {});
+    Result<VerifiedInvite>          openInviteBoxB(const InviteHandle& handle, ByteView box_b);
+    Result<CompletedInvite>         completeInvite(const InviteHandle& handle, ByteView box_b = {});
+    Status                          cancelInvite(const InviteHandle& handle);
+    Status                          rejectInvite(const InviteHandle& handle);
+    Status                          removeContact(const UserFp& user_fp);
+
+    // Pristup k ChatStoreV2 a BlobStoreV2 pro migraci (vola se uvnitr workeru pres pomocne metody).
+    Status                          withStoresForMigration(
+                                        std::function<Status(ChatStoreV2&, BlobStoreV2&)> fn,
+                                        bool rehydrate_after = false);
 
     // Hovory (CallEngine, call.1).
     Result<CallSignalPayload>       startCall(const ConversationId& conv_id,

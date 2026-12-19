@@ -292,13 +292,15 @@ Status ReminderEngine::applyEvent(const ConversationId& conv_id, const UserFp& s
                         next_ms = next.value();
                     }
                 }
-                rec.fire_at_ms    = next_ms;
-                rec.state         = ReminderState::Accepted;
-                rec.updated_at_ms = now_ms;
+                rec.fire_at_ms       = next_ms;
+                rec.snoozed_until_ms = 0;
+                rec.state            = ReminderState::Accepted;
+                rec.updated_at_ms    = now_ms;
                 return okStatus();
             }
-            rec.state         = ReminderState::Acknowledged;
-            rec.updated_at_ms = now_ms;
+            rec.snoozed_until_ms = 0;
+            rec.state            = ReminderState::Acknowledged;
+            rec.updated_at_ms    = now_ms;
             return okStatus();
 
         case ReminderOp::Cancel:
@@ -308,8 +310,9 @@ Status ReminderEngine::applyEvent(const ConversationId& conv_id, const UserFp& s
             if (!isActiveState(rec.state)) {
                 return makeError(ErrorCode::InvalidArgument, "reminder: cancel requires active state");
             }
-            rec.state         = ReminderState::Cancelled;
-            rec.updated_at_ms = now_ms;
+            rec.snoozed_until_ms = 0;
+            rec.state            = ReminderState::Cancelled;
+            rec.updated_at_ms    = now_ms;
             return okStatus();
 
         case ReminderOp::Offer:
@@ -358,9 +361,10 @@ Status ReminderEngine::snooze(const ReminderId& id, uint64_t now_ms, uint64_t sn
         }
     }
     if (ringing_match != nullptr) {
-        ringing_match->state         = ReminderState::Accepted;
-        ringing_match->fire_at_ms    = now_ms + snooze_ms;
-        ringing_match->updated_at_ms = now_ms;
+        ringing_match->state            = ReminderState::Accepted;
+        ringing_match->fire_at_ms       = now_ms + snooze_ms;
+        ringing_match->snoozed_until_ms = ringing_match->fire_at_ms;
+        ringing_match->updated_at_ms    = now_ms;
         return okStatus();
     }
     if (found_any) {
@@ -387,9 +391,10 @@ Status ReminderEngine::snooze(const ConversationId& conv_id, const ReminderId& i
     if (rec.state != ReminderState::Ringing) {
         return makeError(ErrorCode::InvalidArgument, "reminder: snooze requires Ringing state");
     }
-    rec.state         = ReminderState::Accepted;
-    rec.fire_at_ms    = now_ms + snooze_ms;
-    rec.updated_at_ms = now_ms;
+    rec.state            = ReminderState::Accepted;
+    rec.fire_at_ms       = now_ms + snooze_ms;
+    rec.snoozed_until_ms = rec.fire_at_ms;
+    rec.updated_at_ms    = now_ms;
     return okStatus();
 }
 
@@ -467,6 +472,20 @@ size_t ReminderEngine::activeCount(const ConversationId& conv_id) const noexcept
         if (isActiveState(rec.state)) ++count;
     }
     return count;
+}
+
+void ReminderEngine::restoreReminder(const ConversationId& conv_id, const ReminderRecord& rec) {
+    conversations_[conv_id][rec.reminder_id] = rec;
+}
+
+std::vector<std::pair<ConversationId, ReminderRecord>> ReminderEngine::allReminders() const {
+    std::vector<std::pair<ConversationId, ReminderRecord>> out;
+    for (const auto& [cid, conv_map] : conversations_) {
+        for (const auto& [_, rec] : conv_map) {
+            out.emplace_back(cid, rec);
+        }
+    }
+    return out;
 }
 
 }  // namespace apchat::v2

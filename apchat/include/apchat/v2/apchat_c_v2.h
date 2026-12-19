@@ -46,6 +46,12 @@ APCHAT_V2_API void apchat_v2_buffer_free(ap_buffer* buffer);
 // Text posledni chyby na tomto vlakne (UTF-8). Uvolnuje apchat_v2_buffer_free.
 APCHAT_V2_API int apchat_v2_last_error(ap_buffer* out_text);
 
+// Strukturovana posledni chyba na tomto vlakne jako sanitizovany JSON:
+// {"code":"...","category":"network|auth|mitm|totp_lockout|keystore|storage|protocol|internal",
+//  "relay_error":"...","retry_after_sec":0}
+// Uvolnuje apchat_v2_buffer_free.
+APCHAT_V2_API int apchat_v2_last_error_json(ap_buffer* out_json);
+
 // ---- Zivotni cyklus sluzby ----
 
 // Otevre Single-Actor sluzbu podle JSON konfigurace:
@@ -55,6 +61,8 @@ APCHAT_V2_API int  apchat_v2_open(const char* config_json, size_t config_size, a
 APCHAT_V2_API void apchat_v2_free(apchat_v2_service* svc);
 APCHAT_V2_API int  apchat_v2_start(apchat_v2_service* svc);
 APCHAT_V2_API int  apchat_v2_close(apchat_v2_service* svc);
+// Bezpecny wipe zarizeni: odpoji transport, emituje push_unregister, crypto-shred DB a blobu.
+APCHAT_V2_API int  apchat_v2_wipe_device(apchat_v2_service* svc);
 
 // ---- Bez-deadlockovy udalostni model (nulovy polling) ----
 
@@ -75,17 +83,19 @@ APCHAT_V2_API int apchat_v2_on_push_wake(apchat_v2_service* svc, uint32_t budget
 // ---- Snapshoty a Domenove intenty ----
 
 // kind: "conversations" | "history" | "contacts" | "custom_attr_defs" | "scratchpads"
-//     | "scratchpad_revisions" | "groups" | "blob_progress" | "reminders" | "call_state" | "self"
+//     | "scratchpad_revisions" | "groups" | "blob_progress" | "reminders" | "call_state"
+//     | "app_settings" | "self"
 // params_json smi byt NULL pouze pokud params_size == 0.
 APCHAT_V2_API int apchat_v2_snapshot(apchat_v2_service* svc, const char* kind,
                                      const char* params_json, size_t params_size, ap_buffer* out_json);
 
-// action: "send_text" | "mark_read" | "set_presence" | "upsert_contact" | "set_contact_visibility"
-//       | "block_contact" | "delete_contact" | "define_custom_attr" | "set_contact_custom_attr"
-//       | "scratchpad_commit" | "create_group" | "reminder_offer" | "reminder_accept"
-//       | "reminder_decline" | "reminder_ack" | "reminder_snooze" | "reminder_cancel"
-//       | "reminder_tick" | "invite_create" | "invite_verify" | "call_start" | "call_accept"
-//       | "call_mode" | "call_hangup"
+// action: "send_text" | "mark_read" | "set_conversation_muted" | "save_app_settings" | "set_presence"
+//       | "upsert_contact" | "set_contact_visibility" | "block_contact" | "delete_contact"
+//       | "contact_remove" | "define_custom_attr" | "set_contact_custom_attr" | "scratchpad_commit"
+//       | "create_group" | "reminder_offer" | "reminder_accept" | "reminder_decline" | "reminder_ack"
+//       | "reminder_snooze" | "reminder_cancel" | "reminder_tick" | "invite_create" | "invite_verify"
+//       | "invite_fetch" | "invite_accept" | "invite_done" | "invite_cancel" | "invite_reject"
+//       | "call_start" | "call_accept" | "call_mode" | "call_hangup" | "wipe_device"
 // out_json smi byt NULL, pokud volajici nepotrebuje odpoved.
 APCHAT_V2_API int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
                                             const char* params_json, size_t params_size, ap_buffer* out_json);

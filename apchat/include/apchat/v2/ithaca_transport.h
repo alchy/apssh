@@ -67,6 +67,16 @@ public:
     // Mobilni/sitova zmena: oznami ChatServiceV2 a ihned vyvola Device::reconnectNow().
     Status onNetworkChanged();
 
+    // ---- Pozvanky kontaktu a sprava hran (propojeni ChatServiceV2 <-> Device::invite* / removeContact) ----
+    Result<CreatedInvite>   createInvite(std::string_view display_name = {}, ByteView signed_device_list = {});
+    Status                  cancelInvite(const InviteHandle& handle);
+    Status                  fetchInvite(const InviteHandle& handle);
+    Result<AcceptedInvite>  acceptInvite(std::string_view code, ByteView box_a,
+                                         std::string_view display_name = {}, ByteView signed_device_list = {});
+    Result<CompletedInvite> completeInvite(const InviteHandle& handle, ByteView box_b = {});
+    Status                  rejectInvite(const InviteHandle& handle);
+    Status                  removeContact(const UserFp& user_fp, std::string_view peer_user_id = {});
+
     // Nacte dostupna data z relace, slozi ramce pres FrameReaderV2 a preda je do ChatServiceV2::onPeerFrame().
     Status pumpSessionInbound(ithaca::ap::device::Session& session, FrameReaderV2& reader,
                               const crypto::P256PublicKey& peer_signing_pub, int timeout_ms = 0);

@@ -118,6 +118,9 @@ public:
     std::vector<ScratchpadState> listPads(const ConversationId& conv_id) const;
     size_t                       padCount(const ConversationId& conv_id) const noexcept;
 
+    // Obnova perzistovaneho padu (vcetne revizi) pri restartu.
+    void restorePad(const ConversationId& conv_id, ScratchpadState state);
+
 private:
     static void pushRevision(ScratchpadState& pad, PadRevision rev);
 

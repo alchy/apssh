@@ -39,7 +39,110 @@ struct apchat_v2_blob_reader {
 
 namespace {
 
-thread_local std::string t_last_error_v2;
+struct LastErrorState {
+    std::string message;
+    std::string code        = "ok";
+    std::string category    = "internal";
+    std::string relay_error;
+    uint32_t    retry_after_sec = 0;
+};
+
+thread_local LastErrorState t_last_error_v2;
+
+const char* errorCodeSlug(ErrorCode code) noexcept {
+    switch (code) {
+        case ErrorCode::Ok:                 return "ok";
+        case ErrorCode::InvalidArgument:    return "invalid_argument";
+        case ErrorCode::NotFound:           return "not_found";
+        case ErrorCode::Io:                 return "io";
+        case ErrorCode::Format:             return "format";
+        case ErrorCode::VerificationFailed: return "verification_failed";
+        case ErrorCode::Timeout:            return "timeout";
+        case ErrorCode::Busy:               return "busy";
+        case ErrorCode::Cancelled:          return "cancelled";
+        case ErrorCode::Device:             return "device";
+        case ErrorCode::Unsupported:        return "unsupported";
+        case ErrorCode::Internal:           return "internal";
+    }
+    return "internal";
+}
+
+bool containsIcase(std::string_view hay, std::string_view needle) noexcept {
+    if (needle.empty() || hay.size() < needle.size()) return false;
+    auto toLower = [](char c) noexcept -> char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+        bool match = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            if (toLower(hay[i + j]) != toLower(needle[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
+std::string classifyErrorCategory(ErrorCode code, std::string_view msg) {
+    if (containsIcase(msg, "totp") && containsIcase(msg, "lock")) return "totp_lockout";
+    if (containsIcase(msg, "mitm") || containsIcase(msg, "service_key") ||
+        containsIcase(msg, "pin") || containsIcase(msg, "signature") ||
+        containsIcase(msg, "signeddevicelist") || containsIcase(msg, "tamper")) {
+        return "mitm";
+    }
+    if (containsIcase(msg, "keystore") || containsIcase(msg, "device_keys") ||
+        containsIcase(msg, "master_key")) {
+        return "keystore";
+    }
+    if (containsIcase(msg, "bad_code") || containsIcase(msg, "unauth") ||
+        containsIcase(msg, "auth")) {
+        return "auth";
+    }
+    if (containsIcase(msg, "sqlite") || containsIcase(msg, "blob") ||
+        containsIcase(msg, "database") || containsIcase(msg, "store")) {
+        return "storage";
+    }
+    if (containsIcase(msg, "relay") || containsIcase(msg, "network") ||
+        containsIcase(msg, "connect") || code == ErrorCode::Timeout) {
+        return "network";
+    }
+    switch (code) {
+        case ErrorCode::VerificationFailed: return "mitm";
+        case ErrorCode::Io:                 return "storage";
+        case ErrorCode::Timeout:            return "network";
+        case ErrorCode::Busy:               return "network";
+        case ErrorCode::Cancelled:          return "network";
+        case ErrorCode::Device:             return "keystore";
+        case ErrorCode::InvalidArgument:
+        case ErrorCode::Format:
+        case ErrorCode::NotFound:
+        case ErrorCode::Unsupported:        return "protocol";
+        case ErrorCode::Ok:
+        case ErrorCode::Internal:           return "internal";
+    }
+    return "internal";
+}
+
+void setStructuredError(ErrorCode code, std::string_view msg, std::string_view relay_err = {},
+                        uint32_t retry_after = 0) noexcept {
+    try {
+        t_last_error_v2.message         = std::string(msg);
+        t_last_error_v2.code            = errorCodeSlug(code);
+        t_last_error_v2.category        = classifyErrorCategory(code, msg);
+        t_last_error_v2.relay_error     = std::string(relay_err);
+        t_last_error_v2.retry_after_sec = retry_after;
+    } catch (...) {
+    }
+}
+
+void clearStructuredError() noexcept {
+    try {
+        t_last_error_v2 = LastErrorState{};
+    } catch (...) {
+    }
+}
 
 Error invalidArg(const std::string& msg) {
     return makeError(ErrorCode::InvalidArgument, msg);
@@ -48,10 +151,10 @@ Error invalidArg(const std::string& msg) {
 int finishCall(const Status& st) noexcept {
     try {
         if (st.ok()) {
-            t_last_error_v2.clear();
+            clearStructuredError();
             return AP_OK;
         }
-        t_last_error_v2 = st.message;
+        setStructuredError(st.code, st.message);
         return static_cast<int>(st.code);
     } catch (...) {
         return AP_INTERNAL;
@@ -62,19 +165,15 @@ template <typename Fn>
 int guardedCall(Fn&& fn) noexcept {
     try {
         return finishCall(fn());
-    } catch (const nlohmann::json::type_error& ex) {
-        try {
-            t_last_error_v2 = std::string("invalid JSON field type: ") + ex.what();
-        } catch (...) {
-        }
+    } catch (const nlohmann::json::exception&) {
+        // Nikdy nepropoustime surovy text C++ vyjimky do UI.
+        setStructuredError(ErrorCode::InvalidArgument, "invalid JSON payload");
         return AP_INVALID_ARGUMENT;
-    } catch (const std::exception& ex) {
-        try {
-            t_last_error_v2 = std::string("unexpected exception: ") + ex.what();
-        } catch (...) {
-        }
+    } catch (const std::bad_alloc&) {
+        setStructuredError(ErrorCode::Internal, "out of memory");
         return AP_INTERNAL;
     } catch (...) {
+        setStructuredError(ErrorCode::Internal, "internal error");
         return AP_INTERNAL;
     }
 }
@@ -193,6 +292,7 @@ Json conversationJson(const ConversationRecord& c) {
         {"archived", c.archived},
         {"unread_count", c.unread_count},
         {"last_sent_at_ms", c.last_sent_at_ms},
+        {"muted_until_ms", c.muted_until_ms},
     };
     if (c.peer_user_fp.has_value()) {
         j["peer_user_fp"] = hexOf(*c.peer_user_fp);
@@ -208,6 +308,11 @@ Json contactJson(const ContactRecord& c, const std::vector<ContactAttrValue>& at
     return Json{
         {"user_fp", hexOf(c.user_fp)},
         {"display_name", c.display_name},
+        {"nickname", c.nickname},
+        {"company", c.company},
+        {"email", c.email},
+        {"phone", c.phone},
+        {"key_verified", c.key_verified},
         {"visibility", contactVisibilityName(c.visibility)},
         {"notify_online", c.notify_online},
         {"blocked", c.blocked},
@@ -215,6 +320,20 @@ Json contactJson(const ContactRecord& c, const std::vector<ContactAttrValue>& at
         {"created_at_ms", c.created_at_ms},
         {"updated_at_ms", c.updated_at_ms},
         {"custom_attrs", std::move(a)},
+    };
+}
+
+Json appSettingsJson(const AppSettingsRecord& s) {
+    return Json{
+        {"is_invisible", s.is_invisible},
+        {"is_sleep", s.is_sleep},
+        {"theme_mode", s.theme_mode},
+        {"palette", s.palette},
+        {"wallpaper", s.wallpaper},
+        {"surface_alpha", s.surface_alpha},
+        {"lock_screen_privacy", s.lock_screen_privacy},
+        {"notification_sounds_json", s.notification_sounds_json},
+        {"exif_strip", s.exif_strip},
     };
 }
 
@@ -253,6 +372,7 @@ Json reminderJson(const ReminderRecord& r) {
         {"updated_at_ms", r.updated_at_ms},
         {"repeat_weekdays_mask", r.repeat_weekdays_mask},
         {"base_time_of_day_ms", r.base_time_of_day_ms},
+        {"snoozed_until_ms", r.snoozed_until_ms},
     };
 }
 
@@ -365,6 +485,18 @@ Json serviceEventJson(const ServiceEventV2& ev) {
                     {"budget_ms", e.budget_ms},
                 };
             },
+            [](const InviteUpdatedEvent& e) {
+                Json out{
+                    {"handle_hex", hexOf(e.handle)},
+                    {"state", e.state},
+                    {"peer_name", e.peer_name},
+                    {"safety_code_formatted", e.safety_code_formatted},
+                };
+                if (e.peer_user_fp.has_value()) {
+                    out["peer_user_fp"] = hexOf(*e.peer_user_fp);
+                }
+                return out;
+            },
         },
         ev);
     j["event"] = serviceEventV2Name(ev);
@@ -401,8 +533,25 @@ int apchat_v2_last_error(ap_buffer* out_text) {
     if (out_text == nullptr) return AP_INVALID_ARGUMENT;
     resetBuffer(out_text);
     try {
-        const std::string copy = t_last_error_v2;
+        const std::string copy = t_last_error_v2.message;
         const Status st = giveText(out_text, copy);
+        return st.ok() ? AP_OK : static_cast<int>(st.code);
+    } catch (...) {
+        return AP_INTERNAL;
+    }
+}
+
+int apchat_v2_last_error_json(ap_buffer* out_json) {
+    if (out_json == nullptr) return AP_INVALID_ARGUMENT;
+    resetBuffer(out_json);
+    try {
+        Json j{
+            {"code", t_last_error_v2.code},
+            {"category", t_last_error_v2.category},
+            {"relay_error", t_last_error_v2.relay_error},
+            {"retry_after_sec", t_last_error_v2.retry_after_sec},
+        };
+        const Status st = giveJson(out_json, j);
         return st.ok() ? AP_OK : static_cast<int>(st.code);
     } catch (...) {
         return AP_INTERNAL;
@@ -518,6 +667,13 @@ int apchat_v2_close(apchat_v2_service* svc) {
     return guardedCall([&]() -> Status {
         if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
         return svc->service->close();
+    });
+}
+
+int apchat_v2_wipe_device(apchat_v2_service* svc) {
+    return guardedCall([&]() -> Status {
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        return svc->service->wipeDevice();
     });
 }
 
@@ -764,6 +920,12 @@ int apchat_v2_snapshot(apchat_v2_service* svc, const char* kind,
             return giveJson(out_json, arr);
         }
 
+        if (k == "app_settings") {
+            auto st = svc->service->loadAppSettings();
+            if (!st.ok()) return st.error();
+            return giveJson(out_json, appSettingsJson(st.value()));
+        }
+
         if (k == "self") {
             const auto pres = svc->service->myPresence();
             Json out{
@@ -796,7 +958,7 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
 
         const std::string_view act(action);
         const bool allow_empty_params =
-            (act == "reminder_tick" || act == "invite_create" || act == "call_hangup");
+            (act == "reminder_tick" || act == "invite_create" || act == "call_hangup" || act == "wipe_device");
         auto params_res = parseJsonObjectParam(params_json, params_size, allow_empty_params, "params_json");
         if (!params_res.ok()) return params_res.error();
         const Json& p = params_res.value();
@@ -825,6 +987,40 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             return svc->service->markRead(conv_id.value());
         }
 
+        if (act == "set_conversation_muted" || act == "mute_conversation") {
+            if (!p.contains("conversation_id") || !p["conversation_id"].is_string() ||
+                !p.contains("muted_until_ms") || !p["muted_until_ms"].is_number_unsigned()) {
+                return invalidArg("set_conversation_muted: missing conversation_id or muted_until_ms");
+            }
+            auto conv_id = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+            if (!conv_id.ok()) return conv_id.error();
+            return svc->service->setConversationMutedUntil(conv_id.value(), p["muted_until_ms"].get<uint64_t>());
+        }
+
+        if (act == "save_app_settings") {
+            auto cur = svc->service->loadAppSettings();
+            if (!cur.ok()) return cur.error();
+            AppSettingsRecord s = cur.take();
+            if (p.contains("is_invisible") && p["is_invisible"].is_boolean()) s.is_invisible = p["is_invisible"].get<bool>();
+            if (p.contains("is_sleep") && p["is_sleep"].is_boolean()) s.is_sleep = p["is_sleep"].get<bool>();
+            if (p.contains("theme_mode") && p["theme_mode"].is_string()) s.theme_mode = p["theme_mode"].get<std::string>();
+            if (p.contains("palette") && p["palette"].is_string()) s.palette = p["palette"].get<std::string>();
+            if (p.contains("wallpaper") && p["wallpaper"].is_string()) s.wallpaper = p["wallpaper"].get<std::string>();
+            if (p.contains("surface_alpha") && p["surface_alpha"].is_number()) s.surface_alpha = p["surface_alpha"].get<double>();
+            if (p.contains("lock_screen_privacy") && p["lock_screen_privacy"].is_string()) {
+                s.lock_screen_privacy = p["lock_screen_privacy"].get<std::string>();
+            }
+            if (p.contains("notification_sounds_json") && p["notification_sounds_json"].is_string()) {
+                s.notification_sounds_json = p["notification_sounds_json"].get<std::string>();
+            }
+            if (p.contains("exif_strip") && p["exif_strip"].is_boolean()) s.exif_strip = p["exif_strip"].get<bool>();
+            return svc->service->saveAppSettings(s);
+        }
+
+        if (act == "wipe_device") {
+            return svc->service->wipeDevice();
+        }
+
         if (act == "set_presence") {
             if (!p.contains("state") || !p["state"].is_string()) {
                 return invalidArg("set_presence: missing state");
@@ -844,6 +1040,11 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             ContactRecord rec;
             rec.user_fp       = fp.value();
             rec.display_name  = p.value("display_name", std::string{});
+            rec.nickname      = p.value("nickname", std::string{});
+            rec.company       = p.value("company", std::string{});
+            rec.email         = p.value("email", std::string{});
+            rec.phone         = p.value("phone", std::string{});
+            rec.key_verified  = p.value("key_verified", false);
             rec.notify_online = p.value("notify_online", false);
             rec.blocked       = p.value("blocked", false);
             if (p.contains("visibility") && p["visibility"].is_string()) {
@@ -874,13 +1075,13 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             return svc->service->blockContact(fp.value(), p["blocked"].get<bool>());
         }
 
-        if (act == "delete_contact") {
+        if (act == "delete_contact" || act == "contact_remove") {
             if (!p.contains("user_fp") || !p["user_fp"].is_string()) {
-                return invalidArg("delete_contact: missing user_fp");
+                return invalidArg(std::string(act) + ": missing user_fp");
             }
             auto fp = parseHexFixed<32>(p["user_fp"].get<std::string>(), "user_fp");
             if (!fp.ok()) return fp.error();
-            return svc->service->deleteContact(fp.value());
+            return svc->service->removeContact(fp.value());
         }
 
         if (act == "define_custom_attr") {
@@ -1086,9 +1287,9 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             return okStatus();
         }
 
-        if (act == "invite_verify") {
+        if (act == "invite_verify" || act == "invite_fetch") {
             if (!p.contains("code") || !p["code"].is_string()) {
-                return invalidArg("invite_verify: missing code");
+                return invalidArg(std::string(act) + ": missing code");
             }
             std::vector<uint8_t> box_a;
             if (p.contains("box_a_hex") && !p["box_a_hex"].is_null()) {
@@ -1124,9 +1325,97 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
                     out["user_public_key_hex"]    = hexOf(v.bundle->user_public_key);
                     out["signed_device_list_hex"] = hexOf(v.bundle->signed_device_list);
                 }
+                Json devs = Json::array();
+                for (const auto& d : v.peer_devices) {
+                    devs.push_back(Json{
+                        {"device_id", hexOf(d.device_id)},
+                        {"signing_public_key_hex", hexOf(d.signing_public_key)},
+                    });
+                }
+                out["peer_devices"] = std::move(devs);
                 return giveJson(out_json, out);
             }
             return okStatus();
+        }
+
+        if (act == "invite_accept") {
+            if (!p.contains("code") || !p["code"].is_string() ||
+                !p.contains("box_a_hex") || !p["box_a_hex"].is_string()) {
+                return invalidArg("invite_accept: missing code or box_a_hex");
+            }
+            auto box_a = ithaca::ap::codec::fromHex(p["box_a_hex"].get<std::string>());
+            if (!box_a.ok()) return invalidArg("invite_accept: invalid box_a_hex");
+            const std::string name = p.value("name", std::string{});
+            std::vector<uint8_t> sdl;
+            if (p.contains("signed_device_list_hex") && !p["signed_device_list_hex"].is_null()) {
+                if (!p["signed_device_list_hex"].is_string()) {
+                    return invalidArg("invite_accept: signed_device_list_hex must be string");
+                }
+                auto decoded = ithaca::ap::codec::fromHex(p["signed_device_list_hex"].get<std::string>());
+                if (!decoded.ok()) return invalidArg("invite_accept: invalid signed_device_list_hex");
+                sdl = decoded.take();
+            }
+            auto acc = svc->service->acceptInvite(p["code"].get<std::string>(), box_a.value(), name, sdl);
+            if (!acc.ok()) return acc.error();
+            if (out_json != nullptr) {
+                Json out{
+                    {"handle_hex", hexOf(acc.value().handle)},
+                    {"box_b_hex", hexOf(acc.value().box_b)},
+                    {"peer_user_fp", hexOf(acc.value().peer_user_fp)},
+                    {"peer_name", acc.value().peer_name},
+                    {"safety_code_hex", hexOf(acc.value().safety_code)},
+                    {"safety_code_formatted", acc.value().safety_code_formatted},
+                };
+                return giveJson(out_json, out);
+            }
+            return okStatus();
+        }
+
+        if (act == "invite_done" || act == "invite_complete") {
+            if (!p.contains("handle_hex") || !p["handle_hex"].is_string()) {
+                return invalidArg(std::string(act) + ": missing handle_hex");
+            }
+            auto handle = parseHexFixed<8>(p["handle_hex"].get<std::string>(), "handle_hex");
+            if (!handle.ok()) return handle.error();
+            std::vector<uint8_t> box_b;
+            if (p.contains("box_b_hex") && !p["box_b_hex"].is_null()) {
+                if (!p["box_b_hex"].is_string()) return invalidArg("invite_done: box_b_hex must be string");
+                auto decoded = ithaca::ap::codec::fromHex(p["box_b_hex"].get<std::string>());
+                if (!decoded.ok()) return invalidArg("invite_done: invalid box_b_hex");
+                box_b = decoded.take();
+            }
+            auto done = svc->service->completeInvite(handle.value(), box_b);
+            if (!done.ok()) return done.error();
+            if (out_json != nullptr) {
+                Json out{
+                    {"handle_hex", hexOf(done.value().handle)},
+                    {"peer_user_fp", hexOf(done.value().contact.user_fp)},
+                    {"peer_name", done.value().contact.display_name},
+                    {"device_count", done.value().peer_devices.size()},
+                    {"safety_code_hex", hexOf(done.value().safety_code)},
+                    {"safety_code_formatted", done.value().safety_code_formatted},
+                };
+                return giveJson(out_json, out);
+            }
+            return okStatus();
+        }
+
+        if (act == "invite_cancel") {
+            if (!p.contains("handle_hex") || !p["handle_hex"].is_string()) {
+                return invalidArg("invite_cancel: missing handle_hex");
+            }
+            auto handle = parseHexFixed<8>(p["handle_hex"].get<std::string>(), "handle_hex");
+            if (!handle.ok()) return handle.error();
+            return svc->service->cancelInvite(handle.value());
+        }
+
+        if (act == "invite_reject") {
+            if (!p.contains("handle_hex") || !p["handle_hex"].is_string()) {
+                return invalidArg("invite_reject: missing handle_hex");
+            }
+            auto handle = parseHexFixed<8>(p["handle_hex"].get<std::string>(), "handle_hex");
+            if (!handle.ok()) return handle.error();
+            return svc->service->rejectInvite(handle.value());
         }
 
         if (act == "call_start") {
@@ -1340,7 +1629,10 @@ int apchat_v2_blob_reader_read_at(apchat_v2_blob_reader* reader, uint64_t offset
 }
 
 void apchat_v2_blob_reader_close(apchat_v2_blob_reader* reader) {
-    delete reader;
+    try {
+        delete reader;
+    } catch (...) {
+    }
 }
 
 }  // extern "C"

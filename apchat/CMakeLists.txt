@@ -87,7 +87,7 @@ set_target_properties(apchat_modules PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(apchat_modules PUBLIC cxx_std_20)
 target_include_directories(apchat_modules PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(apchat_modules
-    PUBLIC  apchat_protocol_v2 ithaca::ap_codec)
+    PUBLIC  apchat_protocol_v2 ithaca::ap_codec ithaca::ap_identity)
 
 # --- apchat_store_v2: sifrovane uloziste (SQLite 3 AES-256-GCM VFS + BlobStoreV2) ------------------
 add_library(apchat_store_v2 STATIC
@@ -111,7 +111,8 @@ endforeach()
 
 # --- apchat_service_v2: Single-Actor jadro v2 (Core Worker, QoS P0..P4, token-bucket, EWMA ETA) ----
 add_library(apchat_service_v2 STATIC
-    src/v2/service.cpp)
+    src/v2/service.cpp
+    src/v2/migration.cpp)
 ithaca_target_defaults(apchat_service_v2)
 set_target_properties(apchat_service_v2 PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(apchat_service_v2 PUBLIC cxx_std_20)
@@ -326,6 +327,11 @@ if(APCHAT_BUILD_TESTS)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_c_api.cpp"
         apchat_v2_shared ithaca::json)
     target_include_directories(test_apchat_v2_c_api PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include")
+    ithaca_add_test(test_apchat_v2_persistence_and_migration
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_persistence_and_migration.cpp"
+        apchat_transport_v2 apchat_v2_shared ithaca::ap_codec ithaca::ap_identity ithaca::crypto ithaca::io ithaca::json)
+    target_include_directories(test_apchat_v2_persistence_and_migration PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include")
     ithaca_add_test(test_apchat_totp
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/totp/test_totp.cpp"

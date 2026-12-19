@@ -396,4 +396,12 @@ size_t ScratchpadEngine::padCount(const ConversationId& conv_id) const noexcept 
     return cit == conversations_.end() ? 0 : cit->second.size();
 }
 
+void ScratchpadEngine::restorePad(const ConversationId& conv_id, ScratchpadState state) {
+    while (state.revisions.size() > kMaxPadRevisions) {
+        state.revisions.pop_front();
+    }
+    const PadId pid = state.pad_id;
+    conversations_[conv_id][pid] = std::move(state);
+}
+
 }  // namespace apchat::v2
