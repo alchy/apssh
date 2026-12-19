@@ -38,8 +38,8 @@ const TEXTS = {
     "nav.devices": "Devices",
     "nav.sessions": "Connections",
     "nav.map": "Map",
-    "map.intro": "Routers between your computers and the relay, with the response time seen by the computer that measured it. Each computer measures every 5 minutes and shares the result with your other computers. Balls show the data moving now. Drag a router to pin it, double-click to release.",
-    "map.label": "Map of the routes to the relay",
+    "map.intro": "Routers between your computers and the relay, plus direct (P2P) paths when devices talk without the relay. Each computer measures every 5 minutes and shares the result with your other computers. Balls show the data moving now (directly or via the relay). Drag a router to pin it, double-click to release.",
+    "map.label": "Map of the routes (relay and direct)",
     "map.silent": "no answer",
     "map.offline": "offline",
     "map.measuring": "Measuring the route to the relay, this can take a minute …",
@@ -539,8 +539,8 @@ const TEXTS = {
     "nav.devices": "Zařízení",
     "nav.sessions": "Spojení",
     "nav.map": "Mapa",
-    "map.intro": "Routery mezi tvými počítači a relay s odezvou, jak ji vidí počítač, který měřil. Každý počítač měří jednou za 5 minut a výsledek pošle ostatním tvým počítačům. Kuličky ukazují data, která právě tečou. Router přetažením přichytíš, dvojklikem uvolníš.",
-    "map.label": "Mapa cest k relay",
+    "map.intro": "Routery mezi tvými počítači a relay i přímé (P2P) cesty, když zařízení komunikují napřímo. Každý počítač měří jednou za 5 minut a výsledek pošle ostatním tvým počítačům. Kuličky ukazují data, která právě tečou (napřímo nebo přes relay). Router přetažením přichytíš, dvojklikem uvolníš.",
+    "map.label": "Mapa cest (relay i napřímo)",
     "map.silent": "neodpovídá",
     "map.offline": "nepřipojen",
     "map.measuring": "Měřím cestu k relay, může to trvat i minutu …",
@@ -2281,7 +2281,7 @@ function map_model() {
   const state = S();
   const devices = state.devices.filter((device) => device.device_class === "computer")
     .sort((a, b) => (b.this_device - a.this_device) || a.name.localeCompare(b.name, language));
-  return { devices, routes: state.routes || {} };
+  return { devices, routes: state.routes || {}, sessions: state.sessions || [] };
 }
 
 function map_radii(canvas) {
@@ -2289,15 +2289,18 @@ function map_radii(canvas) {
 }
 
 function map_build(canvas) {
-  const { devices, routes } = map_model();
+  const { devices, routes, sessions } = map_model();
   const relay_name = (S().status.settings.relay || "relay").replace(/:\d+$/, "");
+  const session_paths = sessions.map((s) => [s.peer_device_id, s.path || "relay"]);
   const signature = JSON.stringify([relay_name, devices.map((d) => [d.device_id, d.name, d.this_device || d.online]),
-    Object.entries(routes).map(([id, route]) => [id, route.reached, route.hops.map((h) => [h.ip, h.name, h.ms])])]);
+    Object.entries(routes).map(([id, route]) => [id, route.reached, route.path || "none", route.direct_endpoint || "", Boolean(route.direct_active),
+      route.hops.map((h) => [h.ip, h.name, h.ms]), (route.direct_hops || []).map((h) => [h.ip, h.name, h.ms])]),
+    session_paths]);
   if (signature === map_view.signature && map_view.graph) return;
   map_view.signature = signature;
   const [rx, ry] = map_radii(canvas);
   const orbit = (angle) => ({ x: Math.cos(angle) * rx, y: Math.sin(angle) * ry });
-  const nodes = new Map(), edges = new Map(), paths = new Map();
+  const nodes = new Map(), edges = new Map(), paths = new Map(), direct_links = new Map();
   const node = (key, init) => {
     if (!nodes.has(key)) {
       const old = map_view.nodes.get(key);
@@ -2308,9 +2311,11 @@ function map_build(canvas) {
   const computers = devices.map((device, index) => {
     const angle = Math.PI + index * 2 * Math.PI / Math.max(1, devices.length);
     const pc = node("pc:" + device.device_id, { kind: "pc", ...orbit(angle) });
-    Object.assign(pc, { angle, name: device.name, device_id: device.device_id, me: device.this_device, online: device.this_device || device.online });
+    Object.assign(pc, { angle, name: device.name, device_id: device.device_id, me: device.this_device, online: device.this_device || device.online,
+      direct_path: "none", direct_endpoint: "", direct_active: false });
     return pc;
   });
+  const mine = computers.find((pc) => pc.me);
   const relay = node("relay", { kind: "relay", x: 0, y: 0 });
   Object.assign(relay, { name: relay_name, ip: "", ms: null, times: new Map() });
   const link = (chain, known) => chain.slice(1).forEach((next, i) => {
@@ -2322,37 +2327,62 @@ function map_build(canvas) {
     if (!route) {
       // Online pocitac, ktery cestu (jeste) neposlal: prima carkovana cara; offline bez cary.
       if (pc.online) { paths.set(pc.device_id, [pc, relay]); link([pc, relay], false); }
-      continue;
+    } else {
+      const hops = route.hops.slice();
+      if (route.reached && hops.length) {
+        const last = hops.pop();
+        relay.ip = last.ip;
+        relay.host = last.name;
+        relay.times.set(pc.device_id, last.ms);
+      }
+      const internet = hops.findIndex((hop) => hop.ip && map_public(hop.ip));
+      const inner = internet < 0 ? hops.length : internet;
+      const chain = [pc, ...hops.map((hop, i) => {
+        const u = (i + 1) / (hops.length + 1);
+        const key = hop.ip && map_public(hop.ip) ? "ip:" + hop.ip : pc.device_id + ":" + hop.ttl;
+        const point = node(key, { kind: "hop", x: pc.x * (1 - u) + (i % 3 - 1) * 8, y: pc.y * (1 - u) + (i % 2 ? 9 : -9) });
+        point.ring = i < inner ? i + 1 : 0;
+        if (i === 0) point.from = pc;
+        point.ip = hop.ip;
+        point.host = hop.name;
+        if (hop.ip) point.times.set(pc.device_id, hop.ms);
+        return point;
+      }), relay].filter((n, i, all) => !i || n !== all[i - 1]);
+      paths.set(pc.device_id, chain);
+      link(chain, true);
     }
-    const hops = route.hops.slice();
-    if (route.reached && hops.length) {
-      const last = hops.pop();
-      relay.ip = last.ip;
-      relay.host = last.name;
-      relay.times.set(pc.device_id, last.ms);
+    if (!pc.me && mine) {
+      const live_direct = sessions.find((s) => s.peer_device_id === pc.device_id && (s.path || "").startsWith("direct"));
+      const live_relay = sessions.find((s) => s.peer_device_id === pc.device_id && !(s.path || "").startsWith("direct"));
+      const is_direct = Boolean(live_direct) || Boolean(route && route.path === "direct");
+      if (is_direct) {
+        pc.direct_path = "direct";
+        pc.direct_active = Boolean(live_direct) || Boolean(route && route.direct_active);
+        pc.direct_endpoint = (route && route.direct_endpoint) || (live_direct && live_direct.path.length > 7 ? live_direct.path.slice(7) : "");
+        const dhops = (route && route.direct_hops ? route.direct_hops : []).slice();
+        if (route && route.direct_reached && dhops.length) dhops.pop();
+        const dchain = [mine, ...dhops.map((hop, i) => {
+          const u = (i + 1) / (dhops.length + 1);
+          const key = hop.ip && map_public(hop.ip) ? "ip:" + hop.ip : "direct:" + pc.device_id + ":" + hop.ttl;
+          const point = node(key, { kind: "hop", x: mine.x * (1 - u) + pc.x * u, y: mine.y * (1 - u) + pc.y * u });
+          point.ip = hop.ip;
+          point.host = hop.name;
+          if (hop.ip) point.times.set("direct:" + pc.device_id, hop.ms);
+          return point;
+        }), pc].filter((n, i, all) => !i || n !== all[i - 1]);
+        direct_links.set(pc.device_id, { chain: dchain, active: pc.direct_active, endpoint: pc.direct_endpoint });
+      } else if (live_relay || (route && route.path === "relay")) {
+        pc.direct_path = "relay";
+        pc.direct_active = Boolean(live_relay) || Boolean(route && route.direct_active);
+      }
     }
-    const internet = hops.findIndex((hop) => hop.ip && map_public(hop.ip));
-    const inner = internet < 0 ? hops.length : internet;
-    const chain = [pc, ...hops.map((hop, i) => {
-      const u = (i + 1) / (hops.length + 1);
-      const key = hop.ip && map_public(hop.ip) ? "ip:" + hop.ip : pc.device_id + ":" + hop.ttl;
-      const point = node(key, { kind: "hop", x: pc.x * (1 - u) + (i % 3 - 1) * 8, y: pc.y * (1 - u) + (i % 2 ? 9 : -9) });
-      point.ring = i < inner ? i + 1 : 0;
-      if (i === 0) point.from = pc;
-      point.ip = hop.ip;
-      point.host = hop.name;
-      if (hop.ip) point.times.set(pc.device_id, hop.ms);
-      return point;
-    }), relay].filter((n, i, all) => !i || n !== all[i - 1]);
-    paths.set(pc.device_id, chain);
-    link(chain, true);
   }
   const list = [...nodes.values()];
   const rings = Math.max(0, ...list.map((n) => n.ring || 0));
   const adjacent = new Map(list.map((n) => [n, []]));
   for (const edge of edges.values()) { adjacent.get(edge.a).push(edge.b); adjacent.get(edge.b).push(edge.a); }
   const fresh = !map_view.graph;
-  map_view.graph = { rings, nodes: list, edges: [...edges.values()], paths, adjacent, computers };
+  map_view.graph = { rings, nodes: list, edges: [...edges.values()], paths, direct_links, adjacent, computers };
   map_view.nodes = nodes;
   map_view.balls = [];
   if (fresh) for (let i = 0; i < 400; i++) map_physics(canvas, 0.02);
@@ -2557,7 +2587,7 @@ function map_frame(now) {
     ctx.textAlign = "center";
     ctx.fillText(value, x, y);
   };
-  const { nodes, edges, paths, computers } = map_view.graph;
+  const { nodes, edges, paths, direct_links, computers } = map_view.graph;
 
   for (const edge of edges) {
     ctx.save();
@@ -2571,13 +2601,31 @@ function map_frame(now) {
     ctx.restore();
   }
 
-  // Kulicky: ke me po ceste protejsku od nej ke me, ode me opacne (pres relay).
+  // Prime (P2P) cesty mezi timto pocitacem a protejsky: zvyraznena cara bez relay.
+  for (const info of direct_links.values()) {
+    ctx.save();
+    ctx.strokeStyle = colors.accent;
+    ctx.globalAlpha = info.active ? 0.85 : 0.45;
+    ctx.lineWidth = info.active ? 2 : 1.5;
+    if (!info.active) ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    const pts = map_path(canvas, info.chain).points;
+    pts.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p));
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Kulicky: po prime ceste (pokud existuje), jinak pres relay.
   const mine = computers.find((pc) => pc.me);
   const rates = new Map(computers.filter((pc) => !pc.me).map((pc) => [pc.device_id, map_rates(pc.device_id)]));
   const routes_to = new Map();
   for (const [id, chain] of paths) {
     const my_chain = mine && paths.get(mine.device_id);
-    if (my_chain && id !== mine.device_id) routes_to.set(id, map_path(canvas, my_chain.concat(chain.slice(0, -1).reverse())));
+    if (direct_links.has(id)) {
+      routes_to.set(id, map_path(canvas, direct_links.get(id).chain));
+    } else if (my_chain && id !== mine.device_id) {
+      routes_to.set(id, map_path(canvas, my_chain.concat(chain.slice(0, -1).reverse())));
+    }
   }
   const per_second = (bytes) => bytes < 50 ? 0 : Math.min(14, Math.pow(Math.log10(bytes / 50), 2) * 0.6);
   for (const [id, path] of routes_to) {
@@ -2635,9 +2683,12 @@ function map_frame(now) {
       const above = Math.sin(n.angle) < -0.5;
       text(n.name, x, above ? y - 32 : y + 27, colors.ink, 13, true);
       const rate = rates.get(n.device_id);
+      const path_note = n.direct_path === "direct" ? (t("path.direct") + (n.direct_endpoint ? " " + n.direct_endpoint : ""))
+        : n.direct_path === "relay" ? t("path.relay") : "";
+      const rate_note = rate && (rate.in || rate.out) ? "↓ " + bytes_text(rate.in) + "/s   ↑ " + bytes_text(rate.out) + "/s" : "";
       const note = n.me ? t("card.this_device") : !n.online ? t("map.offline")
-        : rate && (rate.in || rate.out) ? "↓ " + bytes_text(rate.in) + "/s   ↑ " + bytes_text(rate.out) + "/s" : "";
-      if (note) text(note, x, above ? y - 17 : y + 42, colors.mute, 11, false);
+        : [path_note, rate_note].filter(Boolean).join(" · ");
+      if (note) text(note, x, above ? y - 17 : y + 42, n.direct_path === "direct" ? colors.accent : colors.mute, 11, false);
       ctx.restore();
     }
   }

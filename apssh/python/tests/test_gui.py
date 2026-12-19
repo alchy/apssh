@@ -299,9 +299,11 @@ class GuiFlow(unittest.TestCase):
         wait_until(lambda: any(d["device_id"] == pc_id and d["status_known"] and d["online"] for d in mac.state()["devices"]),
                    "pc online for mac")
 
-        # --- cesty k relay: kazdy zmeri svou a posle ji druhemu (aplikace `route`, bez zadosti) ---
+        # --- cesty k relay i prima cesta (P2P): kazdy zmeri svou a posle ji druhemu (aplikace `route`, bez zadosti) ---
         wait_until(lambda: len(pc.state()["routes"]) == 2 and len(mac.state()["routes"]) == 2, "routes exchanged")
         self.assertEqual(pc.state()["routes"][mac_id]["hops"], mac.state()["routes"][mac_id]["hops"])
+        self.assertIn(pc.state()["routes"][mac_id]["path"], ("none", "relay", "direct"))
+        self.assertIsInstance(pc.state()["routes"][mac_id]["direct_hops"], list)
         self.assertEqual(pc.state()["pending_incoming"], [])
         self.assertEqual(pc.state()["sessions"], [])
 
@@ -314,6 +316,10 @@ class GuiFlow(unittest.TestCase):
                           "test finished", timeout=90)
         self.assertEqual(test["phase"], "done", test)
         self.assertEqual(test["bytes"], 128 * 1024)
+        # Po relaci je v sjednocenem snimku routes znamy stav prime cesty (direct nebo relay).
+        mac_route_to_pc = mac.state()["routes"][pc_id]
+        self.assertIn(mac_route_to_pc["path"], ("direct", "relay"))
+        self.assertGreater(mac_route_to_pc["direct_updated_at"], 0)
         mac.act("devices/test", {"device_id": pc_id, "size": 0})
         incoming = wait_until(lambda: pc.state()["pending_incoming"], "second incoming session")
         pc.act("incoming/reject", {"session_id": incoming[0]["session_id"]})

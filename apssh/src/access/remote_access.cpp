@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <list>
 #include <mutex>
@@ -66,6 +67,7 @@ struct AccessService::Impl {
     };
 
     Options                                    options;
+    ap::device::Device*                        device = nullptr;
     log::Logger*                               logger = nullptr;
     std::string                                directory;
     std::string                                account;
@@ -144,6 +146,10 @@ struct AccessService::Impl {
 };
 
 bool AccessPassword::set(crypto::SecretBytes password) {
+    if (password.empty() || password.size() > kAccessPasswordMaxBytes ||
+        std::memchr(password.data(), 0, password.size()) != nullptr) {
+        return false;
+    }
     size_t characters = 0;
     for (size_t index = 0; index < password.size(); ++index) {
         if ((password.data()[index] & 0xC0u) != 0x80u) ++characters;   // pocet kodovych bodu UTF-8
@@ -172,6 +178,7 @@ AccessService::~AccessService() { shutdown(); }
 
 Result<std::unique_ptr<AccessService>> AccessService::open(ap::device::Device& device, Options options) {
     auto impl = std::make_unique<Impl>(std::move(options));
+    impl->device = &device;
     impl->logger = device.logger();
     impl->directory = device.status().directory;
     impl->allow_exec = impl->options.allow_exec;
@@ -249,6 +256,20 @@ void AccessService::setAllowExec(bool allow) {
 Status AccessService::serve(std::unique_ptr<ap::device::Session> session) {
     if (session == nullptr || session->application() != kApplication) {
         return makeError(ErrorCode::InvalidArgument, "the session is not a remote access session");
+    }
+    // Defense-in-depth: vzdaleny pristup patri vyhradne zarizenim z vlastniho podepsaneho seznamu uctu.
+    const ap::secure::DeviceId peer_id = session->peerDeviceId();
+    const std::vector<ap::device::DeviceRecord> own_devices = impl_->device->devices();
+    bool is_own_device = false;
+    for (const ap::device::DeviceRecord& record : own_devices) {
+        if (record.device_id == peer_id) {
+            is_own_device = true;
+            break;
+        }
+    }
+    if (!is_own_device) {
+        session->close();
+        return makeError(ErrorCode::VerificationFailed, "the peer device is not in the signed device list of this account");
     }
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->reapLocked();

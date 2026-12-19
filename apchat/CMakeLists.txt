@@ -23,6 +23,19 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # EXCLUDE_FROM_ALL: stavi se jen cile, ktere apchat pouzije (ne priklady knihovny).
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib" ithaca-lib EXCLUDE_FROM_ALL)
 
+# Hardening priznaky prekladace a linkeru pro Release buildy.
+if(MSVC)
+    add_compile_options($<$<CONFIG:Release>:/GS> $<$<CONFIG:Release>:/guard:cf>)
+    add_link_options($<$<CONFIG:Release>:/DYNAMICBASE> $<$<CONFIG:Release>:/NXCOMPAT>
+                     $<$<CONFIG:Release>:/HIGHENTROPYVA> $<$<CONFIG:Release>:/guard:cf>)
+else()
+    add_compile_options($<$<CONFIG:Release>:-fstack-protector-strong>)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_compile_options($<$<CONFIG:Release>:-U_FORTIFY_SOURCE> $<$<CONFIG:Release>:-D_FORTIFY_SOURCE=2>)
+        add_link_options($<$<CONFIG:Release>:-Wl,-z,relro,-z,now> $<$<CONFIG:Release>:-Wl,-z,noexecstack>)
+    endif()
+endif()
+
 option(APCHAT_BUILD_TESTS "Stavet testy apchat" ${PROJECT_IS_TOP_LEVEL})
 
 # --- apchat_core: ramce, uloziste, automat relace, sluzba, log ---------------------------------------

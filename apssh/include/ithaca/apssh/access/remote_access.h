@@ -52,8 +52,9 @@ inline constexpr const char* kAttemptsFile = "apssh.ssh_attempts.json";
 
 // ---- Cil ----------------------------------------------------------------------------------------------
 
-// Nejmensi delka pristupoveho hesla apssh ve znacich (kodovych bodech).
+// Nejmensi delka pristupoveho hesla apssh ve znacich (kodovych bodech) a nejvetsi delka v bajtech.
 inline constexpr size_t kAccessPasswordMin = 6;
+inline constexpr size_t kAccessPasswordMaxBytes = 4096;
 
 // Pristupove heslo apssh: vlastni heslo, ktere si majitel cile zvoli po startu programu a ktere pak
 // volajici zarizeni zadava pred prvnim prikazem. Neni to heslo ani PIN operacniho systemu. Zije jen
@@ -62,7 +63,8 @@ inline constexpr size_t kAccessPasswordMin = 6;
 class AccessPassword final : public osauth::PasswordVerifier {
 public:
     const char* adapterName() const noexcept override { return "apssh_password"; }
-    // false = heslo ma mene nez kAccessPasswordMin znaku (puvodni zustava).
+    // false = heslo ma mene nez kAccessPasswordMin znaku, vice nez kAccessPasswordMaxBytes bajtu
+    // nebo obsahuje nulovy bajt (puvodni zustava).
     bool set(crypto::SecretBytes password);
     bool isSet() const;
     osauth::VerifyResult verify(const crypto::SecretBytes& password) override;
@@ -114,8 +116,9 @@ public:
     void setAllowExec(bool allow);
 
     // Prevezme prijatou relaci (Device::acceptIncoming) a obslouzi ji ve vlastnim vlakne.
-    // Chyba: InvalidArgument (relace neni aplikace "apssh"), Busy (prilis mnoho relaci; relace se
-    // zavre), Io (vlakno).
+    // Explicitne overi, ze protejsek patri do podepsaneho seznamu zarizeni vlastniho uctu.
+    // Chyba: InvalidArgument (relace neni aplikace "apssh"), VerificationFailed (protejsek neni
+    // v seznamu zarizeni vlastniho uctu), Busy (prilis mnoho relaci; relace se zavre), Io (vlakno).
     Status serve(std::unique_ptr<ap::device::Session> session);
 
     // Zarizeni, ktera maji povoleni (uz zadala heslo).

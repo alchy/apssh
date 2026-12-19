@@ -40,7 +40,18 @@ TEST_CASE("osauth: adapter systemu odmitne prazdne heslo, aniz se systemu zepta"
     const osauth::VerifyResult empty = verifier->verify(crypto::SecretBytes());
     CHECK(empty.verdict == osauth::Verdict::Rejected);
     CHECK(empty.reason == "empty_password");
-    // Pozn.: neprazdne heslo se tu adapteru systemu zamerne nedava - kazdy pokus je skutecny
+    // Nulovy bajt a prilis dlouhe heslo (> 4096 B) se odmitnou jeste pred volanim OS (nezapocitavaji se do zamceni uctu).
+    if (adapter != "none") {
+        const std::string with_nul = std::string("abc") + '\0' + "def";
+        const osauth::VerifyResult nul_res = verifier->verify(secret(with_nul));
+        CHECK(nul_res.verdict == osauth::Verdict::Rejected);
+        CHECK(nul_res.reason == "bad_password");
+        const std::string too_long(4097, 'a');
+        const osauth::VerifyResult long_res = verifier->verify(secret(too_long));
+        CHECK(long_res.verdict == osauth::Verdict::Rejected);
+        CHECK(long_res.reason == "bad_password");
+    }
+    // Pozn.: platne neprazdne heslo se tu adapteru systemu zamerne nedava - kazdy pokus je skutecny
     // pokus o prihlaseni k uctu, pod kterym testy bezi.
 }
 

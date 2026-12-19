@@ -237,9 +237,11 @@ TEST_CASE("local_ui: snimek a kontrola vstupu akci bez relay") {
     CHECK(act("nothing", "{}").status == 404);
     if (LocalService::accessAvailable()) {
         CHECK(act("access/allow", R"({"allow":"ano"})").body.find("invalid_allow") != std::string::npos);
-        // Bez pristupoveho hesla prikazy povolit nejde; kratke heslo se neprijme.
+        // Bez pristupoveho hesla prikazy povolit nejde; kratke, s NUL nebo > 4096 B heslo se neprijme.
         CHECK(act("access/allow", R"({"allow":true})").body.find("no_access_password") != std::string::npos);
         CHECK(act("access/password", R"({"password":"12345"})").body.find("invalid_access_password") != std::string::npos);
+        CHECK_FALSE(fixture.service->setAccessPassword(std::string("abcde") + '\0' + "fgh"));
+        CHECK_FALSE(fixture.service->setAccessPassword(std::string(4097, 'x')));
         CHECK(fixture.service->snapshot().find("\"password_set\":false") != std::string::npos);
         CHECK(act("access/password", R"({"password":"heslo1"})").status == 200);
         CHECK(fixture.service->snapshot().find("\"password_set\":true") != std::string::npos);

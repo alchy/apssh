@@ -9,6 +9,7 @@
 // jen z konzole"); prazdne heslo navic odmitame sami driv, nez se systemu zeptame.
 #include <ithaca/osauth/password_verifier.h>
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,10 @@ public:
 
     VerifyResult verify(const crypto::SecretBytes& password) override {
         if (password.empty()) return {Verdict::Rejected, "empty_password"};
+        // Nula uvnitr hesla by LogonUserW heslo zkratila na jiny retezec; prilis dlouhe heslo odmitame hned.
+        if (password.size() > 4096 || std::memchr(password.data(), 0, password.size()) != nullptr) {
+            return {Verdict::Rejected, "bad_password"};
+        }
         const std::wstring sam = samName();
         if (sam.empty()) return {Verdict::Unavailable, "system_error"};
         std::wstring domain;

@@ -70,9 +70,10 @@ profil, návratový kód 0. Druhý program nad stejným profilem skončí kódem
   zařízení, log), Zařízení, akce (Soubory, Tunely, Spojení, Příchozí, Mapa), Nastavení. Průvodce a přesné
   důvody zakázaných tlačítek: [gui-flow.md](gui-flow.md). Terminál v okně zatím není; interaktivní
   terminál je v příkazové řádce `apssh shell <zařízení>`.
-- `APSSH_TEST_ACCESS_PASSWORD` je **jen pro testy**: hesla příkazů pak ověřuje testovací ověřovač
-  knihovny (přijme přesně tuto hodnotu), ne systém. Program to vypíše jako varování a proměnnou
-  z prostředí procesu smaže (příkazy ji nezdědí).
+- `APSSH_TEST_ACCESS_PASSWORD` je **jen pro testy** a je aktivní pouze v sestavení s
+  `-DAPSSH_ENABLE_TEST_HOOKS=ON` (v produkčním sestavení je vypnutá): hesla příkazů pak ověřuje
+  testovací ověřovač knihovny (přijme přesně tuto hodnotu), ne systém. Program to vypíše jako
+  varování a proměnnou z prostředí procesu smaže (příkazy ji nezdědí).
 
 ## Příkaz na jiném zařízení (`exec`)
 
@@ -107,8 +108,9 @@ volající:  apssh exec PC-pracovna -- hostname
 | 4 | profil nejde otevřít nebo zapsat (i `Busy` – profil drží jiný proces) |
 | 5 | vypršel čas |
 
-Proměnná `APSSH_TEST_ROOT_FILE` (cesta k certifikátu) je **jen pro testy**: certifikát relay se
-ověřuje tímto kořenem místo úložiště systému a program to vypíše jako varování.
+Proměnná `APSSH_TEST_ROOT_FILE` (cesta k certifikátu) je **jen pro testy** a je aktivní pouze
+v sestavení s `-DAPSSH_ENABLE_TEST_HOOKS=ON` (v produkčním sestavení je vypnutá): certifikát relay
+se ověřuje tímto kořenem místo úložiště systému a program to vypíše jako varování.
 
 ## Testy
 

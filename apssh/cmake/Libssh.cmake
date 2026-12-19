@@ -8,7 +8,7 @@
 # apssh/CMakeLists.txt preda knihovne v ITHACA_LIB_MBEDTLS_USER_CONFIG) - dve kopie by se pri statickem
 # linkovani stretly. Licence LGPL-2.1: co z toho plyne pro sireni, je v docs/third_party.md.
 # Vlastni CMake libssh se nepouziva (neni zkopirovan): seznam zdroju odpovida jeho
-# src/CMakeLists.txt pro WITH_MBEDTLS, WITH_SERVER, WITH_SFTP a bez zlib, GSSAPI, GEX a NaCl;
+# src/CMakeLists.txt pro WITH_MBEDTLS, WITH_SERVER a bez SFTP, SCP, pcap, zlib, GSSAPI, GEX a NaCl;
 # config.h je rucne psany v src/ssh/libssh/.
 set(_libssh_dir "${APSSH_SOURCE_DIR}/3rd-party/libssh")
 set(_libssh_glue "${APSSH_SOURCE_DIR}/src/ssh/libssh")
@@ -20,15 +20,15 @@ endif()
 set(_libssh_names
     agent auth base64 bignum buffer callbacks channels client config connect connector crypto_common
     curve25519 sntrup761 dh ecdh error getpass gzip hybrid_mlkem init kdf kex known_hosts knownhosts legacy
-    log match messages misc mlkem options packet packet_cb packet_crypt pcap pki pki_context
-    pki_container_openssh poll session scp socket string threads ttyopts wrapper config_parser token
+    log match messages misc mlkem options packet packet_cb packet_crypt pki pki_context
+    pki_container_openssh poll session socket string threads ttyopts wrapper config_parser token
     pki_ed25519_common external/bcrypt_pbkdf external/blowfish
     # backend mbedTLS (threads/mbedtls.c nahrazuje src/ssh/libssh/threads_mbedtls.c)
     threads/noop libmbedcrypto mbedcrypto_missing pki_mbedcrypto ecdh_mbedcrypto getrandom_mbedcrypto
     md_mbedcrypto dh_key pki_ed25519 curve25519_mbedcrypto external/ed25519 external/fe25519
     external/ge25519 external/sc25519 external/sntrup761 mlkem_native external/libcrux_mlkem768_sha3
-    # sftp a server
-    sftp sftp_common sftp_aio sftpserver server bind bind_config)
+    # server (bez sftp/scp/pcap)
+    server bind bind_config)
 if(WIN32)
     list(APPEND _libssh_names threads/winlocks)
 else()

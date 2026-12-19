@@ -178,6 +178,7 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
      "  gui [--port N] [--no-browser] [--no-connect]   web interface on 127.0.0.1 (opens the browser)\n"
      "  reset-account [--yes]           delete the account from the profile\n"
      "  route [host]                    routers on the way to the relay (or to the given host)\n"
+     "  route --device <device>         relay route and direct (P2P) path to a device of the account\n"
      "  punch <device>                  test whether a direct path (UDP through NAT) to the device works\n"
      "  forget-service-key              forget the pinned service key of the relay\n",
      "použití: apssh [--profile <složka>] [--relay <jméno>] [--realm <realm>] [--name <jméno>] [--lang en|cs] [--proxy <p>] [--direct auto|off]\n"
@@ -197,13 +198,16 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
      "  gui [--port N] [--no-browser] [--no-connect]   webové rozhraní na 127.0.0.1 (otevře prohlížeč)\n"
      "  reset-account [--yes]           smaže účet z profilu\n"
      "  route [počítač]                 routery na cestě k relay (nebo k zadanému počítači)\n"
+     "  route --device <zařízení>       cesta přes relay i přímá (P2P) cesta k zařízení účtu\n"
      "  punch <zařízení>                vyzkouší, jestli funguje přímá cesta (UDP přes NAT) k zařízení\n"
      "  forget-service-key              zapomene připnutý klíč služby relay\n"},
     {"wrong option or its value: %s", "špatná volba nebo její hodnota: %s"},
     {"unknown command: %s", "neznámý příkaz: %s"},
     {"--lang must be en or cs", "--lang musí být en nebo cs"},
+#if defined(APSSH_ENABLE_TEST_HOOKS)
     {"WARNING: APSSH_TEST_ROOT_FILE - the relay certificate is verified with a test root, not the system store\n",
      "POZOR: APSSH_TEST_ROOT_FILE – certifikát relay se ověřuje testovacím kořenem, ne úložištěm systému\n"},
+#endif
     {"the profile cannot be opened", "profil nejde otevřít"},
     {"the profile is open in another process (is apssh already running on the same folder?)",
      "profil má otevřený jiný proces (běží už apssh nad stejnou složkou?)"},
@@ -360,10 +364,18 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
     {"service key", "klíč služby"},
     {"The pinned service key is forgotten; the next connection pins the key the relay shows.\n",
      "Připnutý klíč služby je zapomenut; příští spojení připne klíč, který relay ukáže.\n"},
+#if defined(APSSH_ENABLE_TEST_HOOKS)
     {"WARNING: APSSH_TEST_ACCESS_PASSWORD - passwords of commands from my devices are verified by a TEST verifier, not the system (tests only)\n",
      "varování: APSSH_TEST_ACCESS_PASSWORD – hesla příkazů z mých zařízení ověřuje TESTOVACÍ ověřovač, ne systém (jen pro testy)\n"},
+#endif
     {"shell <device>", "shell <zařízení>"},
     {"route [host]", "route [počítač]"},
+    {"route [host] | route --device <device>", "route [počítač] | route --device <zařízení>"},
+    {"Relay route (%s):\n", "Cesta přes relay (%s):\n"},
+    {"Direct path (P2P) to %s:\n", "Přímá cesta (P2P) k %s:\n"},
+    {"  path: direct (%s, %u ms)\n", "  cesta: napřímo (%s, %u ms)\n"},
+    {"  path: relay (direct path unavailable)\n", "  cesta: přes relay (přímá cesta nefunguje)\n"},
+    {"  path: relay (%s)\n", "  cesta: přes relay (%s)\n"},
     {"punch <device>", "punch <zařízení>"},
     {"testing the direct path to %s, this takes about 15 s ...\n", "zkouším přímou cestu k %s, trvá to asi 15 s ...\n"},
     {"error: direct path test: %s\n", "chyba: zkouška přímé cesty: %s\n"},
@@ -475,6 +487,7 @@ struct Arguments {
     bool                     no_connect = false;
     std::string              remote_command;   // exec: vse za "--"
     std::string              send_file;
+    std::string              route_device;     // route --device <zarizeni>
     long long                size = -1;
     std::string              command;
     std::vector<std::string> positional;
@@ -500,6 +513,7 @@ int usage(const std::string& problem = std::string()) {
                    "  gui [--port N] [--no-browser] [--no-connect]   web interface on 127.0.0.1 (opens the browser)\n"
                    "  reset-account [--yes]           delete the account from the profile\n"
                    "  route [host]                    routers on the way to the relay (or to the given host)\n"
+                   "  route --device <device>         relay route and direct (P2P) path to a device of the account\n"
      "  punch <device>                  test whether a direct path (UDP through NAT) to the device works\n"
                    "  forget-service-key              forget the pinned service key of the relay\n"));
     return kExitUsage;
@@ -557,6 +571,7 @@ bool parseArguments(int argc, char** argv, Arguments& out) {
         else if (argument == "--direct") ok = value(out.direct);
         else if (argument == "--lang") ok = value(out.language) && (out.language == "en" || out.language == "cs");
         else if (argument == "--send") ok = value(out.send_file);
+        else if (argument == "--device") ok = value(out.route_device);
         else if (argument == "--timeout") { ok = number(parsed) && parsed > 0 && parsed <= 86400; out.timeout_s = static_cast<int>(parsed); }
         else if (argument == "--wait") { ok = number(parsed) && parsed <= 86400 * 30; out.wait_s = static_cast<int>(parsed); }
         else if (argument == "--size") { ok = number(parsed) && parsed > 0; out.size = parsed; }
@@ -765,6 +780,7 @@ struct Program {
         options.directory = arguments.profile.empty() ? defaultProfile() : arguments.profile;
         options.log_to_profile = true;
         options.default_realm = access::kRealm;
+#if defined(APSSH_ENABLE_TEST_HOOKS)
         const std::string test_root = environmentValue("APSSH_TEST_ROOT_FILE");
         if (!test_root.empty()) {
             std::ifstream file(test_root, std::ios::binary);
@@ -774,8 +790,14 @@ struct Program {
             options.transport.trust = trust.take();
             std::fprintf(stderr, "%s", T("WARNING: APSSH_TEST_ROOT_FILE - the relay certificate is verified with a test root, not the system store\n"));
         }
-        // Heslo k proxy z prostredi se precte a hned z nej smaze: prikazy z jinych zarizeni prostredi dedi.
-        const std::string proxy_password = environmentValue("APSSH_PROXY_PASSWORD");
+#endif
+        // Heslo k proxy z prostredi se precte, hned z nej smaze (prikazy z jinych zarizeni prostredi
+        // dedi) a pri odchodu z funkce se bezpecne vynuluje v pameti.
+        std::string proxy_password = environmentValue("APSSH_PROXY_PASSWORD");
+        struct ZeroStringGuard {
+            std::string& value;
+            ~ZeroStringGuard() { crypto::secureZero(value.data(), value.size()); }
+        } wipe_proxy_password{proxy_password};
         forgetEnvironment("APSSH_PROXY_PASSWORD");
         have_proxy_password = !proxy_password.empty();
         Result<std::unique_ptr<ap::device::Device>> opened = ap::device::Device::open(std::move(options));
@@ -818,7 +840,9 @@ struct Program {
         if (have_proxy_password || device->status().settings.proxy.find('@') == std::string::npos || !inputIsTerminal()) return;
         const std::optional<crypto::SecretBytes> password = readPassword(T("Password for the HTTP proxy: "));
         if (password) {
-            device->setProxyPassword(std::string(reinterpret_cast<const char*>(password->data()), password->size()));
+            std::string plain(reinterpret_cast<const char*>(password->data()), password->size());
+            device->setProxyPassword(plain);
+            crypto::secureZero(plain.data(), plain.size());
             have_proxy_password = true;
         }
     }
@@ -1635,7 +1659,33 @@ int Program::punch() {
 }
 
 int Program::route() {
-    if (arguments.positional.size() > 1) return usage(T("route [host]"));
+    if (!arguments.route_device.empty()) {
+        if (!arguments.positional.empty()) return usage(T("route [host] | route --device <device>"));
+        if (const int account = requireAccount(); account != kExitOk) return account;
+        if (const int connected = connect(); connected != kExitOk) return connected;
+        const std::optional<ap::device::DeviceRecord> target = findDevice(arguments.route_device);
+        if (!target.has_value()) return kExitFailed;
+        const Result<ap::transport::RelayAddress> relay = ap::transport::RelayAddress::parse(device->status().settings.relay);
+        if (relay.ok()) {
+            std::printf(T("Relay route (%s):\n"), relay.value().host.c_str());
+            (void)printRoute(relay.value().host);
+        }
+        std::printf(T("Direct path (P2P) to %s:\n"), target->name.c_str());
+        const ap::device::PunchReport report = ap::device::punchDevice(*device, target->device_id);
+        if (!report.error.empty()) {
+            std::printf(T("  path: relay (%s)\n"), report.error.c_str());
+            return kExitOk;
+        }
+        if (report.result.connected) {
+            std::printf(T("  path: direct (%s, %u ms)\n"), report.result.peer.text().c_str(), report.result.rtt_ms);
+            const std::string peer_ip = net::addressText(report.result.peer.address);
+            if (!peer_ip.empty()) (void)printRoute(peer_ip);
+        } else {
+            std::printf("%s", T("  path: relay (direct path unavailable)\n"));
+        }
+        return kExitOk;
+    }
+    if (arguments.positional.size() > 1) return usage(T("route [host] | route --device <device>"));
     if (!arguments.positional.empty()) return printRoute(arguments.positional[0]);
     const Result<ap::transport::RelayAddress> relay = ap::transport::RelayAddress::parse(device->status().settings.relay);
     if (!relay.ok()) {
@@ -1649,13 +1699,15 @@ int Program::route() {
 int Program::gui() {
     if (!arguments.positional.empty()) return usage("gui [--port N] [--no-browser] [--no-connect]");
     local_ui::LocalService::Options service_options;
+#if defined(APSSH_ENABLE_TEST_HOOKS)
     // Jen pro testy: hesla prikazu z mych zarizeni overuje testovaci overovac knihovny (prijme presne
     // tuto hodnotu), ne operacni system. Hodnota se nikam nevypisuje a z prostredi procesu se smaze
     // (prikazy cile ji nezdedi).
-    const std::string test_password = environmentValue("APSSH_TEST_ACCESS_PASSWORD");
+    std::string test_password = environmentValue("APSSH_TEST_ACCESS_PASSWORD");
     const bool service_options_test = std::getenv("APSSH_TEST_ACCESS_PASSWORD") != nullptr;   // NOLINT(concurrency-mt-unsafe)
     if (service_options_test) {
         service_options.access_test_password = test_password;
+        crypto::secureZero(test_password.data(), test_password.size());
 #if defined(_WIN32)
         (void)_putenv_s("APSSH_TEST_ACCESS_PASSWORD", "");
         SetEnvironmentVariableW(L"APSSH_TEST_ACCESS_PASSWORD", nullptr);
@@ -1665,12 +1717,21 @@ int Program::gui() {
         std::fprintf(stderr, "%s",
                      T("WARNING: APSSH_TEST_ACCESS_PASSWORD - passwords of commands from my devices are verified by a TEST verifier, not the system (tests only)\n"));
     }
+#else
+    const bool service_options_test = false;
+#endif
     Result<std::unique_ptr<local_ui::LocalService>> service = local_ui::LocalService::open(*device, std::move(service_options));
     if (!service.ok()) return report(T("the interface service"), service.error(), kExitUsage);
+    const std::filesystem::path launcher = util::u8path(device->status().directory) / "apssh.launch.html";
     local_ui::LocalUi::Options ui_options;
     ui_options.port = static_cast<uint16_t>(arguments.port);
     ui_options.assets = local_ui::apsshPage().data();
     ui_options.asset_count = local_ui::apsshPage().size();
+    // Jakmile prohlizec nacte "/", spousteci soubor s #token= uz neni potreba - hned ho smazat.
+    ui_options.on_first_visit = [launcher] {
+        std::error_code ignored;
+        std::filesystem::remove(launcher, ignored);
+    };
     // Pristupove heslo: zada se v terminalu po kazdem startu a chce ho stranka i ostatni zarizeni.
     if (!service_options_test && local_ui::LocalService::accessAvailable()) {
         std::optional<crypto::SecretBytes> first = readPassword(
@@ -1701,7 +1762,6 @@ int Program::gui() {
     std::printf("%s", T("apssh: the link carries the session token - do not share it. Quit: Ctrl+C.\n"));
     // Prohlizec dostane cestu ke spousteci (soubor jen pro vlastnika), ne odkaz s tokenem: argumenty
     // procesu (xdg-open / open / prohlizec) vidi na Linuxu a macOS i ostatni uzivatele pocitace.
-    const std::filesystem::path launcher = util::u8path(device->status().directory) / "apssh.launch.html";
     if (!arguments.no_browser) {
         const Status written = local_ui::writeLauncher(util::u8str(launcher), url);
         if (!written.ok() || !openBrowser(util::u8str(launcher))) {
@@ -1775,7 +1835,8 @@ int main(int argc, char** argv) {
                        command == "forget-service-key" || command == "route" || command == "punch";
     if (!known) return usage(formatted(T("unknown command: %s"), command));
     // `route <pocitac>` nepotrebuje profil, takze jde pustit i vedle bezici `apssh gui`.
-    if (command == "route" && program.arguments.positional.size() == 1) return printRoute(program.arguments.positional[0]);
+    if (command == "route" && program.arguments.route_device.empty() && program.arguments.positional.size() == 1)
+        return printRoute(program.arguments.positional[0]);
     const int opened = program.open();
     if (opened != kExitOk) return opened;
 

@@ -7,10 +7,12 @@
 //   - Po prvnim spravnem hesle dostane VOLAJICI ZARIZENI povoleni; dalsi spojeni tehoz zarizeni
 //     SSH prijme bez hesla. Povoleni je jen v pameti: konci odvolanim (volajici `access-end@apssh`,
 //     nebo cil) a koncem programu. Nikam se neuklada.
-//   - Spatna hesla se pocitaji na dvojici volajici zarizeni x ucet: po `max_failures` (3) je
-//     dvojice na `block_ms` (15 min) zablokovana driv, nez by ucet zamkl operacni system. Stav
-//     pokusu a blokaci jde vyvezt (exportState) a nacist (importState) - fasada ho drzi v profilu,
-//     aby blokace prezila restart.
+//   - Spatna hesla se pocitaji na dvojici volajici zarizeni x ucet (po `max_failures`, vychozi 3, je
+//     dvojice na `block_ms`, vychozi 15 min, zablokovana) a zaroven globalne na cely ucet napric
+//     vsemi zarizenimi (po `max_account_failures`, vychozi 5, je ucet na `block_ms` zablokovany pro
+//     vsechna zarizeni), aby dve a vice zarizeni nezamkla ucet operacniho systemu. Stav pokusu a
+//     blokaci jde vyvezt (exportState) a nacist (importState) - fasada ho drzi v profilu, aby blokace
+//     prezila restart.
 //
 // Trida nema hodiny, disk ani vlakna: cas (ms od 1. 1. 1970 UTC) se predava. Vlakna: vsechny
 // metody smi volat libovolne vlakno (vnitrni zamek). NENI RT-SAFE.
@@ -35,7 +37,8 @@ namespace ithaca::apssh::ssh {
 class AccessControl {
 public:
     struct Options {
-        int      max_failures = 3;                 // tolikate spatne heslo blokuje
+        int      max_failures = 3;                 // tolikate spatne heslo blokuje dvojici zarizeni x ucet
+        int      max_account_failures = 5;         // tolikate spatne heslo napric vsemi zarizenimi blokuje cely ucet
         uint64_t block_ms = 15ull * 60 * 1000;     // delka blokace; po teze dobe bez pokusu se pocitadlo nuluje
     };
     struct Grant {
@@ -71,16 +74,18 @@ public:
     FailureResult recordFailure(const ap::secure::DeviceId& device_id, std::string_view account, uint64_t now_ms);
     // Spravne heslo: pocitadlo dvojice se nuluje.
     void          recordSuccess(const ap::secure::DeviceId& device_id, std::string_view account);
-    // Overeni hesla dvojice jedno po druhem: overeni (pomale, system) a zapocteni vysledku musi byt
-    // jeden krok, jinak by soubezna spojeni teze dvojice prosla kontrolou blokace drive, nez se
-    // zapocte prvni spatne heslo. Ceka nejdele wait_ms, dokud bezi jine overeni teze dvojice;
-    // pak zkontroluje blokaci. Vraci started = false pri blokaci (blocked_until_ms) nebo po
-    // vyprseni cekani (blocked_until_ms == 0). Po started = true volat endVerification.
+    // Overeni hesla uctu jedno po druhem: overeni (pomale, system) a zapocteni vysledku musi byt
+    // jeden krok, jinak by soubezna spojeni k temuz uctu (i z ruznych zarizeni) prosla kontrolou
+    // blokace drive, nez se zapocte prvni spatne heslo. Ceka nejdele wait_ms, dokud bezi jine
+    // overeni tehoz uctu; pak zkontroluje blokaci dvojice i globalni blokaci uctu. Vraci started =
+    // false pri blokaci (blocked_until_ms) nebo po vyprseni cekani (blocked_until_ms == 0). Po
+    // started = true volat endVerification.
     VerificationSlot beginVerification(const ap::secure::DeviceId& device_id, std::string_view account, uint64_t now_ms, int wait_ms);
     void             endVerification(const ap::secure::DeviceId& device_id, std::string_view account);
 
     // ---- Ulozeni stavu pokusu ----
-    // JSON: {"version":1,"entries":[{"device_id":"<hex>","account":"..","failures":N,
+    // JSON: {"version":2,"entries":[{"device_id":"<hex>","account":"..","failures":N,
+    // "last_failure_at":<ms>,"blocked_until":<ms>}],"accounts":[{"account":"..","failures":N,
     // "last_failure_at":<ms>,"blocked_until":<ms>}]}; jen zive zaznamy, poradi podle klice.
     std::string exportState(uint64_t now_ms);
     // Nahradi stav pokusu ulozenym. Blokace delsi nez `block_ms` od ted se zkrati (posunute
@@ -98,13 +103,15 @@ private:
     };
     using Key = std::pair<ap::secure::DeviceId, std::string>;
 
-    Attempts* liveEntry(const Key& key, uint64_t now_ms);   // pod zamkem; vyprsele zaznamy maze
+    Attempts* liveEntry(const Key& key, uint64_t now_ms);                    // pod zamkem; vyprsele zaznamy maze
+    Attempts* liveAccountEntry(const std::string& account, uint64_t now_ms); // pod zamkem; vyprsele zaznamy maze
 
     Options                                   options_;
     mutable std::mutex                        mutex_;
     std::map<ap::secure::DeviceId, uint64_t>      grants_;
     std::map<Key, Attempts>                   attempts_;
-    std::set<Key>                             verifying_;    // dvojice, jejichz heslo se prave overuje
+    std::map<std::string, Attempts>           account_attempts_;
+    std::set<std::string>                     verifying_;    // ucty, jejichz heslo se prave overuje
     std::condition_variable                   verified_;
     std::function<void()>                     changed_;
 };

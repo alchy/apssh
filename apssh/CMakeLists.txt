@@ -29,6 +29,7 @@ set(APSSH_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib")
 # na jinem zarizeni hlasi jako nedostupne a apssh_access_* vraceji AP_UNSUPPORTED.
 option(APSSH_WITH_SSH "Vzdaleny pristup: SSH nad relaci (libssh, LGPL-2.1, staticky)" ON)
 option(APSSH_BUILD_TESTS "Stavet testy apssh" ${PROJECT_IS_TOP_LEVEL})
+option(APSSH_ENABLE_TEST_HOOKS "Povolit testovaci promenne prostredi a testovaci C API (nikdy v produkci)" OFF)
 
 # Knihovna: jen protokol, bez okna, zvuku a MIDI.
 set(ITHACA_LIB_WITH_AP ON CACHE BOOL "" FORCE)
@@ -48,6 +49,19 @@ else()
 endif()
 # EXCLUDE_FROM_ALL: stavi se jen cile, ktere apssh pouzije (ne priklady knihovny).
 add_subdirectory("${APSSH_LIB_DIR}" ithaca-lib EXCLUDE_FROM_ALL)
+
+# Hardening priznaky prekladace a linkeru pro Release buildy.
+if(MSVC)
+    add_compile_options($<$<CONFIG:Release>:/GS> $<$<CONFIG:Release>:/guard:cf>)
+    add_link_options($<$<CONFIG:Release>:/DYNAMICBASE> $<$<CONFIG:Release>:/NXCOMPAT>
+                     $<$<CONFIG:Release>:/HIGHENTROPYVA> $<$<CONFIG:Release>:/guard:cf>)
+else()
+    add_compile_options($<$<CONFIG:Release>:-fstack-protector-strong>)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_compile_options($<$<CONFIG:Release>:-U_FORTIFY_SOURCE> $<$<CONFIG:Release>:-D_FORTIFY_SOURCE=2>)
+        add_link_options($<$<CONFIG:Release>:-Wl,-z,relro,-z,now> $<$<CONFIG:Release>:-Wl,-z,noexecstack>)
+    endif()
+endif()
 
 set(_apssh_include "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
@@ -165,6 +179,9 @@ if(APSSH_WITH_SSH)
     target_compile_definitions(ithaca_apssh_c_access PRIVATE APSSH_WITH_SSH)
     target_link_libraries(ithaca_apssh_c_access PUBLIC ithaca::apssh_access ithaca::apssh_ssh ithaca::osauth)
 endif()
+if(APSSH_ENABLE_TEST_HOOKS)
+    target_compile_definitions(ithaca_apssh_c_access PRIVATE APSSH_ENABLE_TEST_HOOKS=1)
+endif()
 
 # Sdilena knihovna `apssh` aplikace (apssh.dll / libapssh.so / libapssh.dylib) pro balicek Pythonu
 # apssh_app (a ithaca.ap). Exportuji se jen ap_* (C API knihovny) a apssh_* (vzdaleny pristup aplikace).
@@ -208,6 +225,9 @@ if(APSSH_WITH_SSH)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                 "${CMAKE_CURRENT_SOURCE_DIR}/3rd-party/libssh/COPYING" "$<TARGET_FILE_DIR:apssh>/LICENSE-libssh.txt"
         VERBATIM)
+endif()
+if(APSSH_ENABLE_TEST_HOOKS)
+    target_compile_definitions(apssh PRIVATE APSSH_ENABLE_TEST_HOOKS=1)
 endif()
 
 # --- testy ----------------------------------------------------------------------------------------------
@@ -253,22 +273,27 @@ if(APSSH_BUILD_TESTS)
 
     # C API vzdaleneho pristupu proti sdilene knihovne apssh (dll vedle testu, pro jistotu i v PATH).
     ithaca_add_test(test_apssh_c_access "${CMAKE_CURRENT_SOURCE_DIR}/tests/c_api/test_apssh_c_access.cpp" apssh_shared)
+    if(APSSH_ENABLE_TEST_HOOKS)
+        target_compile_definitions(test_apssh_c_access PRIVATE APSSH_ENABLE_TEST_HOOKS=1)
+    endif()
     set_tests_properties(test_apssh_c_access PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:apssh_shared>")
 
     # Testy Pythonu (balicek apssh_app nad ithaca.ap knihovny): vzdaleny pristup, `apssh gui` a program.
     # Bez balicku cffi se test preskoci (kod 77). Pomocny relay a testovaci server jsou v testech
-    # Pythonu knihovny (python/tests/ap_api; jen cteni).
+    # Pythonu knihovny (python/tests/ap_api; jen cteni). End-to-end testy vyzaduji APSSH_ENABLE_TEST_HOOKS=ON.
     ithaca_find_python(APSSH_PYTHON)
     if(APSSH_PYTHON)
-        add_test(NAME test_apssh_app_python
-            COMMAND "${APSSH_PYTHON}" "${ITHACA_LIB_SOURCE_DIR}/python/tests/run_with_python.py" -m unittest discover -v
-                    -s "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -t "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -p "test_*.py")
-        set_tests_properties(test_apssh_app_python PROPERTIES
-            SKIP_RETURN_CODE 77
-            TIMEOUT 300
-            ENVIRONMENT "ITHACA_PYTHON_REQUIRES=cffi;ITHACA_PYTHON_INSTALL=python3 -m pip install -r deps/ithaca-lib/python/ithaca/ap/requirements.txt;APSSH_LIBRARY=$<TARGET_FILE:apssh_shared>;AP_LIBRARY=$<TARGET_FILE:apssh_shared>;AP_HEADER=${ITHACA_LIB_SOURCE_DIR}/include/ithaca/ap/ap_c.h;APSSH_ACCESS_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apssh/apssh_access_c.h;ITHACA_LIB_ROOT=${ITHACA_LIB_SOURCE_DIR};APSSH_PROGRAM=$<TARGET_FILE:apssh>"
-            ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/python;PYTHONPATH=path_list_prepend:${ITHACA_LIB_SOURCE_DIR}/python/tests/ap_api")
+        if(APSSH_ENABLE_TEST_HOOKS)
+            add_test(NAME test_apssh_app_python
+                COMMAND "${APSSH_PYTHON}" "${ITHACA_LIB_SOURCE_DIR}/python/tests/run_with_python.py" -m unittest discover -v
+                        -s "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -t "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -p "test_*.py")
+            set_tests_properties(test_apssh_app_python PROPERTIES
+                SKIP_RETURN_CODE 77
+                TIMEOUT 300
+                ENVIRONMENT "ITHACA_PYTHON_REQUIRES=cffi;ITHACA_PYTHON_INSTALL=python3 -m pip install -r deps/ithaca-lib/python/ithaca/ap/requirements.txt;APSSH_LIBRARY=$<TARGET_FILE:apssh_shared>;AP_LIBRARY=$<TARGET_FILE:apssh_shared>;AP_HEADER=${ITHACA_LIB_SOURCE_DIR}/include/ithaca/ap/ap_c.h;APSSH_ACCESS_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apssh/apssh_access_c.h;ITHACA_LIB_ROOT=${ITHACA_LIB_SOURCE_DIR};APSSH_PROGRAM=$<TARGET_FILE:apssh>"
+                ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/python;PYTHONPATH=path_list_prepend:${ITHACA_LIB_SOURCE_DIR}/python/tests/ap_api")
+        endif()
         # Hlavicky souboru a pravidla vrstev aplikace (nastroj codemap.py knihovny, docs/layers.json).
         add_test(NAME test_apssh_layers
             COMMAND "${APSSH_PYTHON}" "${ITHACA_LIB_SOURCE_DIR}/tools/codemap.py"
@@ -279,4 +304,4 @@ if(APSSH_BUILD_TESTS)
     endif()
 endif()
 
-message(STATUS "apssh: SSH=${APSSH_WITH_SSH} TESTS=${APSSH_BUILD_TESTS}")
+message(STATUS "apssh: SSH=${APSSH_WITH_SSH} TESTS=${APSSH_BUILD_TESTS} TEST_HOOKS=${APSSH_ENABLE_TEST_HOOKS}")

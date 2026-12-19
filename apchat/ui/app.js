@@ -1,3 +1,6 @@
+// @component apchat
+// @purpose   Okno apchat v prohlizeci: snimek stavu z proudu /api/events, akce POST /api/<akce> s tokenem sezeni.
+// @depends   -
 // ---------------------------------------------------------------------------------------------
 // Okno apchat. Snimek stavu z proudu /api/events, akce POST /api/<akce> s tokenem sezeni.
 // Seznam vlevo jsou LIDE: zatim "ja (Poznamky)" (konverzace self pres moje zarizeni); konverzace

@@ -119,7 +119,7 @@ jen vracejí `AP_UNSUPPORTED` a `apssh_access_available()` vrací 0. Funkce: `ap
 
 Cíl: `apssh_access_service_open(device, options_json)` s `{"allow_exec", "failure_delay_ms",
 "max_failures", "block_seconds", "max_connections"}` (vše volitelné; **`allow_exec` je výchozí
-`false`** – cíl pak každý příkaz odmítne). U události `incoming_session` s `"application":"apssh"`
+`false`** – cíl pak každý příkaz odmítne; `block_seconds` ≤ 86400, `max_connections` ≤ 256). U události `incoming_session` s `"application":"apssh"`
 aplikace zavolá `apssh_access_service_accept(service, session_id)`; relaci pak obslouží vlákno
 služby. `apssh_access_service_info` → `{"account","host_key_fingerprint","allow_exec","verifier",
 "verifier_available","verifier_test_only","connections"}`, `apssh_access_service_grants` →
@@ -147,9 +147,11 @@ kterou po použití nuluje, a nikam ho nepíše. Aplikace volá nejdřív bez he
 | `AP_VERIFICATION_FAILED` | `host_key_mismatch` | SSH se prokázalo jiným klíčem než ověřená relace |
 | `AP_BUSY` | `blocked:<sekund>` | příliš mnoho špatných hesel |
 
-`apssh_access_service_open_for_tests` je **jen pro testy**: heslo neověřuje operační systém, přijme
-se přesně předané testovací heslo (služba hlásí `"verifier_test_only": true`). Žádný program ji
-nevolá; existuje, aby testy nikdy nepotřebovaly skutečné heslo účtu.
+`apssh_access_service_open_for_tests` je **jen pro testy** a funguje pouze v sestavení s
+`-DAPSSH_ENABLE_TEST_HOOKS=ON` (v produkčním sestavení vždy vrací `AP_UNSUPPORTED`): heslo
+neověřuje operační systém, přijme se přesně předané testovací heslo (služba hlásí
+`"verifier_test_only": true`). Žádný program ji nevolá; existuje, aby testy nikdy nepotřebovaly
+skutečné heslo účtu.
 
 ## Testy
 

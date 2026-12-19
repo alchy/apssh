@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -19,7 +20,9 @@
 
 #if defined(APSSH_WITH_SSH)
 #  include <ithaca/apssh/access/remote_access.h>
-#  include <ithaca/osauth/test_password_verifier.h>
+#  if defined(APSSH_ENABLE_TEST_HOOKS)
+#    include <ithaca/osauth/test_password_verifier.h>
+#  endif
 #endif
 
 using namespace ithaca;
@@ -66,6 +69,7 @@ Status openService(ap_device* device, const uint8_t* options_json, size_t option
     if (out_service == nullptr) return invalid("out_service is NULL");
     *out_service = nullptr;
     if (device == nullptr) return invalid("device is NULL");
+    if (options_json == nullptr && options_size != 0) return invalid("options_json is NULL");
     access::AccessService::Options options;
     options.verifier = std::move(verifier);
     if (options_json != nullptr && options_size != 0) {
@@ -73,16 +77,20 @@ Status openService(ap_device* device, const uint8_t* options_json, size_t option
         if (!parsed.ok()) return parsed.error();
         ObjectReader reader(parsed.value(), "options");
         options.allow_exec = reader.booleanOr("allow_exec", false);
-        options.failure_delay_ms = static_cast<int>(reader.numberOr("failure_delay_ms", 1000));
-        options.limits.max_failures = static_cast<int>(reader.numberOr("max_failures", 3));
-        options.limits.block_ms = reader.numberOr("block_seconds", 900) * 1000;
-        options.max_connections = static_cast<size_t>(reader.numberOr("max_connections", 16));
+        const uint64_t failure_delay_ms = reader.numberOr("failure_delay_ms", 1000);
+        const uint64_t max_failures = reader.numberOr("max_failures", 3);
+        const uint64_t block_seconds = reader.numberOr("block_seconds", 900);
+        const uint64_t max_connections = reader.numberOr("max_connections", 16);
         const Status status = reader.finish();
         if (!status.ok()) return status;
-        if (options.failure_delay_ms < 0 || options.failure_delay_ms > 60000 || options.limits.max_failures < 1 ||
-            options.limits.max_failures > 100 || options.limits.block_ms == 0 || options.max_connections == 0) {
+        if (failure_delay_ms > 60000 || max_failures < 1 || max_failures > 100 || block_seconds < 1 ||
+            block_seconds > 86400 || max_connections < 1 || max_connections > 256) {
             return invalid("options are out of range");
         }
+        options.failure_delay_ms = static_cast<int>(failure_delay_ms);
+        options.limits.max_failures = static_cast<int>(max_failures);
+        options.limits.block_ms = block_seconds * 1000ull;
+        options.max_connections = static_cast<size_t>(max_connections);
     }
     Result<std::unique_ptr<access::AccessService>> opened = access::AccessService::open(*ext::deviceOf(device), std::move(options));
     if (!opened.ok()) return opened.error();
@@ -107,12 +115,24 @@ int32_t apssh_access_service_open(ap_device* device, const uint8_t* options_json
 int32_t apssh_access_service_open_for_tests(ap_device* device, const uint8_t* options_json, size_t options_size,
                                             const uint8_t* test_password, size_t test_password_size,
                                             apssh_access_service** out_service) {
+#if defined(APSSH_ENABLE_TEST_HOOKS)
     return guardedCall([&]() -> Status {
         if (out_service != nullptr) *out_service = nullptr;
         if (test_password == nullptr || test_password_size < 8) return invalid("test_password must have at least 8 bytes");
         const std::string expected(reinterpret_cast<const char*>(test_password), test_password_size);
         return openService(device, options_json, options_size, std::make_shared<osauth::TestPasswordVerifier>(expected), out_service);
     });
+#else
+    (void)device;
+    (void)options_json;
+    (void)options_size;
+    (void)test_password;
+    (void)test_password_size;
+    if (out_service != nullptr) *out_service = nullptr;
+    return guardedCall([]() -> Status {
+        return makeError(ErrorCode::Unsupported, "test hooks are disabled in this build (APSSH_ENABLE_TEST_HOOKS is off)");
+    });
+#endif
 }
 
 void apssh_access_service_free(apssh_access_service* service) {
@@ -200,6 +220,7 @@ int32_t apssh_device_exec(ap_device* device, const uint8_t* device_id, size_t si
     return guardedCall([&]() -> Status {
         if (device == nullptr) return invalid("device is NULL");
         if (out_result_json == nullptr || out_stdout == nullptr || out_stderr == nullptr) return invalid("an output buffer is NULL");
+        if (request_json == nullptr) return invalid("request_json is NULL");
         if (input == nullptr && input_size != 0) return invalid("input is NULL");
         if (password == nullptr && password_size != 0) return invalid("password is NULL");
         const Result<ap::secure::DeviceId> target = fixedArray<32>(device_id, size, "device_id");
@@ -210,15 +231,18 @@ int32_t apssh_device_exec(ap_device* device, const uint8_t* device_id, size_t si
         ssh::ExecRequest request;
         access::ConnectOptions options;
         request.command = reader.text("command");
-        request.timeout_ms = static_cast<int>(reader.numberOr("timeout_ms", 0));
-        options.timeout_ms = static_cast<int>(reader.numberOr("connect_timeout_ms", 30000));
-        const int64_t max_output = static_cast<int64_t>(reader.numberOr("max_output_bytes", static_cast<int64_t>(ssh::kDefaultMaxOutputBytes)));
+        const uint64_t timeout_ms = reader.numberOr("timeout_ms", 0);
+        const uint64_t connect_timeout_ms = reader.numberOr("connect_timeout_ms", 30000);
+        const uint64_t max_output_bytes = reader.numberOr("max_output_bytes", static_cast<uint64_t>(ssh::kDefaultMaxOutputBytes));
         const Status read = reader.finish();
         if (!read.ok()) return read;
         if (request.command.empty() || request.command.find('\0') != std::string::npos) return invalid("command is empty or contains a NUL");
-        if (request.timeout_ms < 0 || options.timeout_ms <= 0) return invalid("a timeout is out of range");
-        if (max_output < 0) return invalid("max_output_bytes is negative");
-        request.max_output_bytes = static_cast<size_t>(max_output);
+        constexpr uint64_t kMaxInt = static_cast<uint64_t>(std::numeric_limits<int>::max());
+        if (timeout_ms > kMaxInt || connect_timeout_ms == 0 || connect_timeout_ms > kMaxInt) return invalid("a timeout is out of range");
+        if (max_output_bytes > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) return invalid("max_output_bytes is out of range");
+        request.timeout_ms = static_cast<int>(timeout_ms);
+        options.timeout_ms = static_cast<int>(connect_timeout_ms);
+        request.max_output_bytes = static_cast<size_t>(max_output_bytes);
         if (input_size != 0) request.input.assign(input, input + input_size);
         if (password != nullptr) {
             // Jedina kopie hesla; pri prvnim dotazu cile se vyda a zahodi. Jedno volani = jeden pokus.

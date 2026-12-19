@@ -5,7 +5,7 @@
 // libssh si tento soubor jinak generuje vlastnim CMake (config.h.cmake). Zdroje v 3rd-party/libssh
 // se neupravuji a jejich CMake se nepouziva (cil definuje cmake/ThirdParty.cmake), proto je seznam
 // schopnosti systemu tady - pro Windows (MSVC), Linux (glibc) a macOS.
-// Stavi se: klient i server SSH, sftp, backend mbedTLS. Nestavi se: zlib, GSSAPI, pcap, FIDO2,
+// Stavi se: klient i server SSH, backend mbedTLS. Nestavi se: sftp, scp, zlib, GSSAPI, pcap, FIDO2,
 // PKCS#11, vymena klice DH-GEX a spousteni prikazu z konfigurace (ProxyCommand).
 // Konfiguracni soubory systemu (ssh_config, known_hosts) knihovna necte: cesty nize vedou do
 // neexistujici slozky a komponenta apssh_ssh cteni konfigurace vypina (SSH_OPTIONS_PROCESS_CONFIG).
@@ -22,7 +22,7 @@
 #define HAVE_ECC 1
 #define HAVE_MBEDTLS_CURVE25519 1
 #define WITH_SERVER 1
-#define WITH_SFTP 1
+/* WITH_SFTP je zamerne vypnute (nedefinovane), protoze apssh SFTP nepouziva. */
 
 #define HAVE_STDINT_H 1
 #define HAVE_SNPRINTF 1

@@ -1,5 +1,9 @@
 # sestavení a běh
-build/
+/build/
+/build-apssh/
+/build-apchat/
+/build-relay/
+/dist/
 logs/
 .ithaca-lib-cache/
 

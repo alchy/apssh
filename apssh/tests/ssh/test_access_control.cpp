@@ -47,7 +47,7 @@ TEST_CASE("access_control: povoleni je na zarizeni, jen v pameti, rusi se odvola
     CHECK(access.grants().empty());
     // Povoleni se nevyvazi: stav pokusu je prazdny.
     access.grant(first, 1);
-    CHECK(access.exportState(10) == "{\"version\":1,\"entries\":[]}");
+    CHECK(access.exportState(10) == "{\"version\":2,\"entries\":[],\"accounts\":[]}");
 }
 
 TEST_CASE("access_control: treti spatne heslo blokuje dvojici zarizeni x ucet na 15 minut") {
@@ -125,11 +125,12 @@ TEST_CASE("access_control: stav pokusu jde ulozit a nacist; zmenu hlasi zpetne v
 
     // Poskozeny stav nic nezmeni.
     CHECK(restarted.importState("{", start).code == ErrorCode::Format);
-    CHECK(restarted.importState("{\"version\":2,\"entries\":[]}", start).code == ErrorCode::Format);
-    CHECK(restarted.importState("{\"version\":1,\"entries\":[{\"device_id\":\"zz\"}]}", start).code == ErrorCode::Format);
+    CHECK(restarted.importState("{\"version\":1,\"entries\":[],\"accounts\":[]}", start).code == ErrorCode::Format);
+    CHECK(restarted.importState("{\"version\":3,\"entries\":[],\"accounts\":[]}", start).code == ErrorCode::Format);
+    CHECK(restarted.importState("{\"version\":2,\"entries\":[{\"device_id\":\"zz\"}],\"accounts\":[]}", start).code == ErrorCode::Format);
     CHECK(restarted.blockedUntil(device, "ucet", start + kMinute) == start + 15 * kMinute);
     // Vyprsele zaznamy se nevyvazeji (a pri vyvozu se zahodi).
-    CHECK(restarted.exportState(start + 16 * kMinute) == "{\"version\":1,\"entries\":[]}");
+    CHECK(restarted.exportState(start + 16 * kMinute) == "{\"version\":2,\"entries\":[],\"accounts\":[]}");
     access.recordSuccess(device, "ucet");
     CHECK(changes == 5);
     access.recordSuccess(device, "ucet");   // nic k nulovani = zadna zmena
@@ -208,20 +209,57 @@ TEST_CASE("access_control: ucet, ktery neni platne UTF-8, vyvoz stavu neshodi") 
     CHECK(restored.importState(state, 1000).ok());
 }
 
-TEST_CASE("access_control: overeni hesla dvojice jedno po druhem - cekajici vidi blokaci od predchoziho") {
+TEST_CASE("access_control: globalni limit na ucet napric vice zarizenimi brani zamceni uctu OS") {
+    ssh::AccessControl access;   // max_failures = 3, max_account_failures = 5
+    const ap::secure::DeviceId first = deviceId(0x11);
+    const ap::secure::DeviceId second = deviceId(0x22);
+    const ap::secure::DeviceId third = deviceId(0x33);
+    const uint64_t start = 1'700'000'000'000ull;
+
+    // Prvni zarizeni vycerpa sve 3 pokusy -> blokovano, ale ucet ma jeste 2 globalni pokusy.
+    access.recordFailure(first, "ucet", start);
+    access.recordFailure(first, "ucet", start + 1000);
+    const auto r3 = access.recordFailure(first, "ucet", start + 2000);
+    CHECK(r3.blocked_until_ms == start + 2000 + 15 * kMinute);
+    CHECK(access.blockedUntil(second, "ucet", start + 3000) == 0);
+    CHECK(access.attemptsLeft(second, "ucet", start + 3000) == 2);
+
+    // Druhe zarizeni udela 2 dalsi chyby (celkem 5 na "ucet") -> ucet je globalne blokovany i pro treti zarizeni.
+    const auto r4 = access.recordFailure(second, "ucet", start + 3000);
+    CHECK(r4.attempts_left == 1);
+    CHECK(r4.blocked_until_ms == 0);
+    const auto r5 = access.recordFailure(second, "ucet", start + 4000);
+    CHECK(r5.attempts_left == 0);
+    CHECK(r5.blocked_until_ms == start + 4000 + 15 * kMinute);
+    CHECK(access.blockedUntil(third, "ucet", start + 5000) == start + 4000 + 15 * kMinute);
+    CHECK(access.attemptsLeft(third, "ucet", start + 5000) == 0);
+    // Jiny ucet blokovany neni.
+    CHECK(access.blockedUntil(third, "jiny", start + 5000) == 0);
+
+    // Globalni blokace prezije export/import.
+    const std::string exported = access.exportState(start + 5000);
+    ssh::AccessControl restored;
+    REQUIRE(restored.importState(exported, start + 6000).ok());
+    CHECK(restored.blockedUntil(third, "ucet", start + 6000) == start + 4000 + 15 * kMinute);
+    // Po vyprseni okna je ucet zase volny.
+    CHECK(restored.blockedUntil(third, "ucet", start + 4000 + 15 * kMinute) == 0);
+}
+
+TEST_CASE("access_control: overeni hesla uctu jedno po druhem - cekajici vidi blokaci od predchoziho") {
     ssh::AccessControl::Options options;
     options.max_failures = 1;
+    options.max_account_failures = 2;
     ssh::AccessControl access(options);
     const ap::secure::DeviceId first = deviceId(1);
     const ap::secure::DeviceId second = deviceId(2);
     const ssh::AccessControl::VerificationSlot own = access.beginVerification(first, "ucet", 1000, 0);
     REQUIRE(own.started);
-    // Jina dvojice neceka.
-    const ssh::AccessControl::VerificationSlot other = access.beginVerification(second, "ucet", 1000, 0);
-    CHECK(other.started);
-    access.endVerification(second, "ucet");
-    // Tataz dvojice: bez cekani nedostane slot, a neni to blokace.
-    const ssh::AccessControl::VerificationSlot busy = access.beginVerification(first, "ucet", 1000, 0);
+    // Jiny ucet neceka.
+    const ssh::AccessControl::VerificationSlot other_account = access.beginVerification(second, "jiny", 1000, 0);
+    CHECK(other_account.started);
+    access.endVerification(second, "jiny");
+    // Stejny ucet (i jine zarizeni): bez cekani nedostane slot, a neni to blokace.
+    const ssh::AccessControl::VerificationSlot busy = access.beginVerification(second, "ucet", 1000, 0);
     CHECK_FALSE(busy.started);
     CHECK(busy.blocked_until_ms == 0);
 

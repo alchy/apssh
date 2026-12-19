@@ -1,6 +1,6 @@
 // @component apchat
 // @purpose   C API apchat: sluzba apchat_* nad ap_device (rozsireni C API knihovny), prevod zprav, udalosti a ramcu mezi C++ a JSON, id konverzaci podle uctu.
-// @depends   apchat, ap_c, ap_device, ap_codec
+// @depends   ap_c, ap_device, ap_codec
 // @thread    any
 //
 // Text zprav jde jen do JSON vystupu volajicimu, nikdy do logu ani do textu chyby.

@@ -15,12 +15,16 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #include <security/pam_appl.h>
 
 namespace ithaca::osauth {
 
 namespace {
+
+// Linux-PAM ani OpenPAM nejsou thread-safe; volani pam_* se proto serializuji v ramci procesu.
+std::mutex g_pam_mutex;
 
 // Rozhovor PAM: na kazdou vyzvu bez echa odpovi heslem; na vyzvu s echem (jmeno) jmenem uctu.
 struct Conversation {
@@ -92,11 +96,14 @@ public:
 
     VerifyResult verify(const crypto::SecretBytes& password) override {
         if (password.empty()) return {Verdict::Rejected, "empty_password"};
-        // Nula uvnitr hesla by PAM heslo zkratila na jiny retezec.
-        if (std::memchr(password.data(), 0, password.size()) != nullptr) return {Verdict::Rejected, "bad_password"};
+        // Nula uvnitr hesla by PAM heslo zkratila na jiny retezec; prilis dlouhe heslo odmitame hned.
+        if (password.size() > 4096 || std::memchr(password.data(), 0, password.size()) != nullptr) {
+            return {Verdict::Rejected, "bad_password"};
+        }
         const std::string account = detail::posixAccountName();
         if (account.empty() || service_.empty()) return {Verdict::Unavailable, "system_error"};
 
+        const std::lock_guard<std::mutex> lock(g_pam_mutex);
         Conversation conversation{&password, &account};
         pam_conv     conv{};
         conv.conv = &converse;   // Linux-PAM i OpenPAM: zpravy jako pole ukazatelu

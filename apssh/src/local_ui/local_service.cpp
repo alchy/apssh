@@ -731,15 +731,29 @@ struct LocalService::Impl {
         }
         state["traffic"] = std::move(traffic_map);
         Json route_map = Json::object();
-        for (const ap::device::RouteShare::Known& known : routes->routes()) {
-            Json hops = Json::array();
-            for (const net::RouteHop& hop : known.report.hops) {
-                hops.push_back({{"ttl", hop.ttl},
-                                {"ip", net::addressText(hop.address)},
-                                {"name", hop.address.empty() ? std::string() : routes->name(hop.address)},
-                                {"ms", hop.rtt_ms}});
+        const auto hopsJson = [&](const std::vector<net::RouteHop>& list) {
+            Json out = Json::array();
+            for (const net::RouteHop& hop : list) {
+                out.push_back({{"ttl", hop.ttl},
+                               {"ip", net::addressText(hop.address)},
+                               {"name", hop.address.empty() ? std::string() : routes->name(hop.address)},
+                               {"ms", hop.rtt_ms}});
             }
-            route_map[hexOf(known.device_id)] = {{"measured_at", known.report.measured_at}, {"reached", known.report.reached}, {"hops", std::move(hops)}};
+            return out;
+        };
+        for (const ap::device::RouteShare::Known& known : routes->routes()) {
+            route_map[hexOf(known.device_id)] = {{"measured_at", known.report.measured_at},
+                                                 {"reached", known.report.reached},
+                                                 {"hops", hopsJson(known.report.hops)},
+                                                 {"path", known.direct.path},
+                                                 {"direct_endpoint", known.direct.endpoint},
+                                                 {"direct_reason", known.direct.reason},
+                                                 {"direct_detail", known.direct.detail},
+                                                 {"direct_active", known.direct.active},
+                                                 {"direct_updated_at", known.direct.updated_at},
+                                                 {"direct_measured_at", known.direct.measured_at},
+                                                 {"direct_reached", known.direct.reached},
+                                                 {"direct_hops", hopsJson(known.direct.hops)}};
         }
         state["routes"] = std::move(route_map);
         state["registration_code"] = registration_code;
