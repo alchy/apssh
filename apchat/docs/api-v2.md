@@ -80,3 +80,23 @@ Knihovna `apchat_totp_shared` (`libapchat_totp.dylib` / `libapchat_totp.so` / `a
 - `apchat_totp_list_codes(vault, now_sec, out_json)` (v zamčeném stavu vrací `AP_VERIFICATION_FAILED`)
 - `apchat_totp_buffer_free(buf)` (nuluje výstup přes `crypto::secureZero` a uvolní paměť)
 - `apchat_totp_last_error(out_text)`
+
+---
+
+## 5. Sans-I/O moduly `CallModule` (`call.1`) a `ReminderEngine` (`reminder.1`)
+
+Oba moduly jsou součástí `apchat_modules` (100 % sans-I/O, bez jakéhokoli napojení na `apchat_totp`):
+
+### `CallEngine` (`include/apchat/v2/call.h`)
+- **Stavový automat:** `Idle`, `OutgoingRinging`, `IncomingRinging`, `Connecting`, `Active`, `Ended` (`startOutgoingCall`, `acceptIncomingCall`, `declineIncomingCall`, `markConnected`, `changeMode`, `hangup`, `resetToIdle`, `onRemoteSignal`).
+- **0-RTT klíče a hygiena:** z `local_salt` + `remote_salt` (32 B) a `call_id` (16 B) odvozuje přes `HKDF-SHA256` oddělené směrové klíče (`mediaKeyTx()`, `mediaKeyRx()`); při ukončení hovoru nebo destrukci jsou `media_salt` i klíče okamžitě vynulovány přes `crypto::secureZero`.
+- **Audio profily a porty:** `AudioProfile::VoiceOpus`, `AudioProfile::MusicOpusHq`, `AudioProfile::MusicPcm48k`; platform-agnostic porty `AudioCodecPort`, `VideoCodecPort`, `PlatformCallPort` (CallKit / Android Telecom) a vestavěný bezztrátový `PcmPassThroughCodec` (48 kHz 16-bit LE PCM mono/stereo, 5–10 ms rámce).
+- **EWMA `BandwidthEstimator`:** sleduje EWMA throughput, RTT a ztrátovost; s 3s hysterezí pro upgrade a okamžitým downgradem při `loss_pct > 5 %` nebo poklesu pásma vrací `CallMediaDecision` (v hudebním režimu s absolutní prioritou audia před videem a automatickým fallbackem na `MusicOpusHq` s upozorněním při pásmu `< 850 kbps` mono / `< 1650 kbps` stereo).
+- **Video NAL paketizace:** `NalPacketizer::fragment()` (datagramy `<= 1160 B`) a `NalReassembler::onDatagram()` s detekcí ztráty paketu a automatickým `VideoCodecPort::requestKeyframe()` (PLI).
+
+### `ReminderEngine` (`include/apchat/v2/reminder.h`)
+- **Opakování `Po–Ne`:** `repeat_weekdays_mask` (`0..0x7F`, bity `0..6` = `Po..Ne`, `0` = jednorázový budík) v `ReminderPayload` i `ReminderRecord` (`Reminder`), plus pomocná funkce `nextRepeatFireAtMs()`.
+- **Vyzvánění, odložení a horní lišta GUI:**
+  - `tick(now_ms)` převede splatné `Accepted` budíky do `ReminderState::Ringing`.
+  - `snooze(id, now_ms, snooze_ms = 300000)` vrátí budík z `Ringing` do `Accepted` s novým `fire_at_ms = now_ms + snooze_ms`.
+  - `nextActiveReminder()` vrací nejbližší aktivní nebo vyzvánějící budík (`Ringing` má vždy přednost, jinak nejmenší `fire_at_ms`).

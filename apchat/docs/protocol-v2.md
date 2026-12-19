@@ -85,7 +85,7 @@ Dekodér `decodeFrameV2` extrahuje `payload_raw_cbor` přímo z příchozího ba
 
 | Priorita | Rámce |
 |---|---|
-| **P0** (nejvyšší) | `bye`, `hello`, `call_invite`, `call_answer`, `call_reject`, `call_hangup`, `call_candidates`, `call_stats` |
+| **P0** (nejvyšší) | `bye`, `hello`, signalizace modulu `call.1` (a starší nahrazené rámce `call_*`) |
 | **P1** | `ack`, `sync`, `message` |
 | **P2** | `presence`, `typing`, `read` |
 | **P3** | `blob_request`, `blob_chunk`, `blob_cancel` pro `direct` (`<= 8 MiB`) |
@@ -98,7 +98,7 @@ Dekodér `decodeFrameV2` extrahuje `payload_raw_cbor` přímo z příchozího ba
 - `presence`: stavy `"available"`, `"away"`, `"busy"`, `"sleep"` (zprávy se doručují, uživatel nesleduje zařízení), `"unavailable"` + poznámka `<= 128 B` a `changed_at`.
 - `typing`: indikace psaní v `conversation_id`.
 - `read`: kurzor přečtení `(conversation_id, origin_device_id, stream, seq, read_at_ms)`.
-- `call_*`: signalizace 1:1 hovorů (`call_invite`, `call_answer`, `call_reject`, `call_hangup`, `call_candidates`, `call_stats`). Samotná média běží mimo tento kanál přes `NoiseDatagramLink`.
+- `call.1` (efemérní signalizace 1:1 hovorů s prioritou `P0`, neukládá se trvale do historie chatu): autoritativní signalizace hovorů (`offer`, `answer`, `mode_change`, `probe_ack`, `hangup`, `decline`, `busy`). Starší rámce `call_invite` / `call_answer` / `call_reject` / `call_hangup` / `call_candidates` / `call_stats` jsou modulem `call.1` nahrazeny. Samotná média běží mimo tento kanál přes `NoiseDatagramLink`.
 
 ---
 
@@ -107,7 +107,18 @@ Dekodér `decodeFrameV2` extrahuje `payload_raw_cbor` přímo z příchozího ba
 1. **`text.1`:** textové zprávy (`1..8192 B` UTF-8 bez zakázaných řídicích znaků) s volitelným deskriptorem přílohy.
 2. **`scratchpad.1`:** až **32** sdílených poznámkových bloků na konverzaci, max **48 KiB** (`49152 B`) textu na pad (zaručí, že se celý pad vždy vejde do jednoho `65519 B` rámce v2), přejmenování oběma stranami, commit na hranici slov, oddělené per-field Lamportovy LWW registry (`title`, `text`, `deleted`) s deterministickým řešením souběžných konfliktů a kruhovým bufferem až **32 revizí** na pad.
 3. **`group_roster.1`:** verzovaný seznam členů skupiny (max **32** členů, min. 1 admin, každý člen má ověřenou vazbu `user_fp == SHA-256(pub)` a unikátní klíč), řetězený přes `prev_hash = SHA-256("apchat-roster-v2\0" ‖ canonical_cbor_without_sig)`, podepsaný adminem předchozí verze (`admin_sig`). Skupinové zprávy nesou `roster_ver` a při přijímání gossipu se vyžaduje `roster_ver == latest_version` a aktivní členství autora v aktuálním rosteru (ochrana proti downgrade útoku odvolaného člena).
-4. **`reminder.1`:** časová připomínka / budík (`reminder_id` 16 B, `op: "offer" | "accept" | "decline" | "ack" | "cancel"`, `fire_at_ms` UTC ms, `text` 1..256 B UTF-8 bez řídicích znaků). Striktní stavový automat: `offer` vytvoří vždy stav `pending` (nikdy rovnou `accepted`), pouze příjemce smí `accept` / `decline` / `ack`, pouze odesílatel smí `cancel`; strop proti spamu je max. **16** aktivních (`pending` + `accepted`) připomínek na konverzaci.
+4. **`reminder.1`:** časová připomínka / budík (`reminder_id` 16 B, `op: "offer" | "accept" | "decline" | "ack" | "cancel"`, `fire_at_ms` UTC ms, `text` 1..256 B UTF-8 bez řídicích znaků, `repeat_weekdays_mask` `0..0x7F` kde bity `0..6` = `Po..Ne`, `0` = jednorázový budík). Striktní stavový automat: `offer` vytvoří vždy stav `pending` (nikdy rovnou `accepted`), pouze příjemce smí `accept` / `decline` / `ack`, pouze odesílatel smí `cancel` (v `self` konverzaci „Já – Poznámky“ je odesílatel i příjemce týž účet, takže uživatel smí přijmout i potvrdit vlastní budík); `tick(now_ms)` převede `accepted` budíky po termínu do `ringing`, `snooze(id, now_ms, snooze_ms = 300000)` (max. 24 h) vrátí `ringing` do `accepted` s novým časem `now_ms + snooze_ms` při zachování původního `base_time_of_day_ms` pro opakování a `nextActiveReminder()` vrací aktivní budík pro horní lištu GUI (`ringing` má vždy přednost, jinak nejmenší `fire_at_ms`). Strop proti spamu je max. **16** aktivních (`pending` + `accepted` + `ringing`) a max. **64** celkem uchovávaných připomínek na konverzaci (při překročení se mažou nejstarší terminální záznamy).
+5. **`call.1` (autoritativní signalizace hovorů, QoS P0, efemérní bez ukládání do chatu):** 1:1 Direct Call (hlas, hudební režim 48 kHz / PCM bez komprese a adaptivní video).
+   - **Stavový automat (`CallState`):** `idle` → `outgoing_ringing` / `incoming_ringing` → `connecting` → `active` → `ended`. Striktní validace přechodů, shody `(call_id, conversation_id, sender_user_fp)` a deterministický glare tie-breaker podle vyššího `call_id`; okamžité nulování `media_salt` a dočasných 0-RTT klíčů přes `crypto::secureZero` po přechodu do `ended`.
+   - **Autentizované signalizační payloady (`call.1`, deterministické CBOR):**
+     - `offer`: `call_id` (16 B, nenulové), `audio_profile` (`"voice_opus" | "music_opus_hq" | "music_pcm_48k"`), `video_enabled`, `relay_fallback_allowed`, `media_salt` (32 B nenulové, musí se lišit od `media_salt` protistrany pro HKDF-SHA256 odvození 0-RTT mediálních klíčů).
+     - `answer`: `call_id`, `accepted_profile`, `video_enabled`, `media_salt` (32 B nenulové, odlišné od `offer.media_salt`).
+     - `mode_change`: `call_id`, `audio_profile`, `video_enabled` (živé přepnutí za běhu hovoru, např. `voice_opus` ↔ `music_pcm_48k`).
+     - `probe_ack`: `call_id`, `rtt_ms`, `loss_pct_x100` (`0..10000`), `estimated_kbps`, `probe_seq` (přísně rostoucí), `timestamp_ms`.
+     - `hangup` / `decline` / `busy`: `call_id`, `reason` (`0..64 B` UTF-8).
+   - **Audio profily:** `voice_opus` (Opus 24–48 kbps, 48 kHz, 20 ms, FEC+DTX), `music_opus_hq` (Opus 128–192 kbps fullband bez voice-bandpass filtru a bez DTX), `music_pcm_48k` (nekomprimované 48 kHz 16-bit PCM mono 10 ms / stereo 5 ms = 960 B `<= 1160 B` bez fragmentace a bez ořezu frekvencí).
+   - **EWMA odhad pásma s hysterezí (`BandwidthEstimator`):** upgrade až po 3 s stabilního nadbytku pásma, downgrade ihned při ztrátovosti `> 5 %` nebo nedostatku pásma (`< 250 kbps` `VoiceOpus`, `250–900 kbps` `+ Video360p`, `>= 900 kbps` `+ Video720p`; v hudebním režimu má audio absolutní prioritu před videem: `>= 850 kbps` mono / `>= 1650 kbps` stereo → `MusicPcm48k`, jinak automaticky `MusicOpusHq` 160 kbps s upozorněním uživatele).
+   - **Video NAL paketizace:** fragmentace NAL jednotek do datagramů `<= 1160 B` (12 B hlavička + max 1148 B payload, předem autentizováno `NoiseDatagramLink`) + wraparound-safe reassembly (RFC 1982) a okamžité `requestKeyframe()` (PLI) při detekci ztráty paketu.
 
 ---
 

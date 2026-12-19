@@ -66,12 +66,13 @@ else()
     endif()
 endif()
 
-# --- apchat_modules: 100 % sans-I/O funkcni moduly (scratchpad.1, group_roster.1, invite, reminder.1) ---
+# --- apchat_modules: 100 % sans-I/O funkcni moduly (scratchpad.1, group_roster.1, invite, reminder.1, call.1) ---
 add_library(apchat_modules STATIC
     src/v2/scratchpad.cpp
     src/v2/group_roster.cpp
     src/v2/invite.cpp
-    src/v2/reminder.cpp)
+    src/v2/reminder.cpp
+    src/v2/call.cpp)
 ithaca_target_defaults(apchat_modules)
 set_target_properties(apchat_modules PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(apchat_modules PUBLIC cxx_std_20)
@@ -204,7 +205,7 @@ foreach(_totp_tgt IN ITEMS apchat_totp apchat_totp_shared)
         endif()
     endforeach()
 endforeach()
-foreach(_chat_tgt IN ITEMS apchat_core apchat_service_v2 apchat_v2_shared)
+foreach(_chat_tgt IN ITEMS apchat_core apchat_modules apchat_service_v2 apchat_v2_shared)
     get_target_property(_chat_links ${_chat_tgt} LINK_LIBRARIES)
     foreach(_forbidden IN ITEMS apchat_totp apchat_totp_c apchat_totp_shared)
         if(_forbidden IN_LIST _chat_links)
@@ -289,6 +290,9 @@ if(APCHAT_BUILD_TESTS)
     ithaca_add_test(test_apchat_v2_reminder
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_reminder.cpp"
         apchat_modules ithaca::ap_codec)
+    ithaca_add_test(test_apchat_v2_call
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_call.cpp"
+        apchat_modules ithaca::ap_codec ithaca::crypto)
     ithaca_add_test(test_apchat_v2_store
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_store.cpp"
         apchat_store_v2 ithaca::ap_codec ithaca::crypto ithaca::io)

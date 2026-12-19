@@ -42,7 +42,7 @@ time_sec        = 0..253402300799
 
 conversation_kind = "self" / "contact" / "group"
 
-; --- P0: rizeni relace a signalizace hovoru ---
+; --- P0: rizeni relace (starsi call_* ramce jsou nahrazeny modulem call.1) ---
 
 hello_frame = {
   "type": "hello",
@@ -254,12 +254,65 @@ group_roster_payload = {
 }
 
 ; kind = "reminder.1"
-; Max. 16 aktivnich (pending + accepted) pripominek na konverzaci.
+; Max. 16 aktivnich (pending + accepted + ringing) a max. 64 celkem ulozenych pripominek na konverzaci.
+; V `self` konverzaci je odesilatel i prijemce tyz ucet (smí accept/ack vlastni nabidky).
 reminder_op = "offer" / "accept" / "decline" / "ack" / "cancel"
 
 reminder_payload = {
   "reminder_id": reminder_id,
   "op": reminder_op,
   "fire_at_ms": time_ms,
-  "text": tstr .size (1..256)           ; UTF-8 bez ridicich znaku
+  "text": tstr .size (1..256),          ; UTF-8 bez ridicich znaku
+  ? "repeat_weekdays_mask": 0..127      ; bity 0..6 = Po..Ne; 0 = jednorazovy
+}
+
+; kind = "call.1" (autoritativni efemerni signalizace hovoru, QoS P0, neuklada se do chatu)
+; call_id i media_salt musi byt nenulove; local_salt a remote_salt se musi lisit.
+audio_profile = "voice_opus" / "music_opus_hq" / "music_pcm_48k"
+media_salt    = bstr .size 32
+
+call_signal_payload = call_signal_offer
+                    / call_signal_answer
+                    / call_signal_mode_change
+                    / call_signal_probe_ack
+                    / call_signal_end
+
+call_signal_offer = {
+  "op": "offer",
+  "call_id": call_id,
+  "audio_profile": audio_profile,
+  "video_enabled": bool,
+  "relay_fallback_allowed": bool,
+  "media_salt": media_salt
+}
+
+call_signal_answer = {
+  "op": "answer",
+  "call_id": call_id,
+  "accepted_profile": audio_profile,
+  "video_enabled": bool,
+  "media_salt": media_salt
+}
+
+call_signal_mode_change = {
+  "op": "mode_change",
+  "call_id": call_id,
+  "audio_profile": audio_profile,
+  "video_enabled": bool
+}
+
+call_signal_probe_ack = {
+  "op": "probe_ack",
+  "call_id": call_id,
+  "rtt_ms": 0..60000,
+  "loss_pct_x100": 0..10000,
+  "estimated_kbps": 0..1000000,
+  "probe_seq": uint,
+  "timestamp_ms": time_ms
+}
+
+call_signal_end = {
+  "op": "hangup" / "decline" / "busy",
+  "call_id": call_id,
+  "reason": tstr .size (0..64)
 }
