@@ -4,6 +4,9 @@ import APCoreBridge
 
 public struct ScratchpadView: View {
     @Environment(\.apTheme) private var theme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @Bindable private var viewModel: AppViewModel
 
     @State private var editorText: String = ""
@@ -12,6 +15,7 @@ public struct ScratchpadView: View {
     @State private var isRenamingPad: Bool = false
     @State private var renameText: String = ""
     @State private var showRevisions: Bool = true
+    @State private var isShowingCompactRevisions: Bool = false
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -27,6 +31,26 @@ public struct ScratchpadView: View {
                     conflictBanner(banner)
                 }
 
+                #if os(iOS)
+                if horizontalSizeClass == .compact {
+                    NavigationStack {
+                        editorPane(pad)
+                            .navigationDestination(isPresented: $isShowingCompactRevisions) {
+                                revisionsPane(pad)
+                                    .navigationTitle("Historie revizí")
+                            }
+                    }
+                } else {
+                    HStack(spacing: 0) {
+                        editorPane(pad)
+                        if showRevisions {
+                            Divider().overlay(theme.borderSubtle)
+                            revisionsPane(pad)
+                                .frame(width: 280)
+                        }
+                    }
+                }
+                #else
                 HStack(spacing: 0) {
                     editorPane(pad)
                     if showRevisions {
@@ -35,6 +59,7 @@ public struct ScratchpadView: View {
                             .frame(width: 280)
                     }
                 }
+                #endif
             } else {
                 emptyPadState
             }
@@ -112,11 +137,21 @@ public struct ScratchpadView: View {
                 Spacer()
 
                 Button {
+                    #if os(iOS)
+                    if horizontalSizeClass == .compact {
+                        isShowingCompactRevisions = true
+                    } else {
+                        showRevisions.toggle()
+                    }
+                    #else
                     showRevisions.toggle()
+                    #endif
                 } label: {
                     Label("Revize", systemImage: "clock.arrow.circlepath")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(theme.textSecondary)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
             }
@@ -212,10 +247,10 @@ public struct ScratchpadView: View {
                     viewModel.commitScratchpadWordBoundary(padId: pad.id, newContent: editorText)
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(theme.bubbleOutText)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
                 .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
             }
         }
@@ -277,9 +312,9 @@ public struct ScratchpadView: View {
             }
             .buttonStyle(.plain)
             .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .foregroundStyle(theme.bubbleOutText)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
             .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

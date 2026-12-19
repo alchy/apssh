@@ -30,6 +30,8 @@ public final class APSSHAppViewModel {
     public var wallpaperKind: APSSHWallpaperKind = .outline
     public var isBusy: Bool = false
     public var statusBanner: String?
+    public var diagnosticState: APSSHDiagnosticState?
+    public private(set) var diagnosticLockoutUntil: Date?
 
     public init(core: any APSSHCorePort = PreviewAPSSHAdapter()) {
         self.core = core
@@ -267,5 +269,36 @@ public final class APSSHAppViewModel {
     public func runStunNatTest() async {
         gwState = await core.runStunNatTest()
         statusBanner = "STUN/NAT test úspěšný ✓"
+    }
+
+    // MARK: - 6-State R1/R2 Diagnostics
+
+    public func applyDiagnosticState(_ state: APSSHDiagnosticState?, now: Date = Date()) {
+        diagnosticState = state
+        if case .totpLockout(let seconds, _) = state {
+            diagnosticLockoutUntil = now.addingTimeInterval(TimeInterval(max(1, seconds)))
+        } else {
+            diagnosticLockoutUntil = nil
+        }
+    }
+
+    @discardableResult
+    public func dismissDiagnosticBanner() -> Bool {
+        guard let current = diagnosticState, current.canDismissOrIgnore else {
+            return false
+        }
+        diagnosticState = nil
+        diagnosticLockoutUntil = nil
+        return true
+    }
+
+    public func diagnosticLockoutRemainingSeconds(at date: Date = Date()) -> Int {
+        guard let until = diagnosticLockoutUntil else {
+            if case .totpLockout(let seconds, _) = diagnosticState {
+                return max(0, seconds)
+            }
+            return 0
+        }
+        return max(0, Int(ceil(until.timeIntervalSince(date))))
     }
 }

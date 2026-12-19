@@ -4,8 +4,73 @@ import Foundation
 
 public enum APGatewayState: Sendable, Equatable {
     case connected(latencyMs: Int, relayName: String)
+    case failover(latencyMs: Int, primaryRelay: String, secondaryRelay: String)
     case connecting
     case offline
+}
+
+/// Strukturovana chyba z `apchat_v2_last_error_json`.
+public struct APStructuredCoreError: Sendable, Equatable {
+    public let code: String
+    public let category: String
+    public let relayError: String
+    public let retryAfterSec: Int
+
+    public init(code: String, category: String, relayError: String = "", retryAfterSec: Int = 0) {
+        self.code = code
+        self.category = category
+        self.relayError = relayError
+        self.retryAfterSec = retryAfterSec
+    }
+}
+
+/// 6stavova R1/R2 diagnostika pro APChat a APSSH.
+public enum APDiagnosticState: Sendable, Equatable {
+    case dnsOffline(detail: String)
+    /// Cerveny MITM banner pri X25519 pin mismatch — NIKDY nema tlacitko "Ignorovat".
+    case mitmPinMismatch(relayAddress: String, detail: String)
+    /// Zivy odpocet TOTP lockoutu dle `retry_after_sec`.
+    case totpLockout(retryAfterSeconds: Int, detail: String)
+    /// Aktivni sekundarni failover relay (primarni se periodicky testuje).
+    case secondaryRelayFailover(primaryRelay: String, secondaryRelay: String)
+    /// Chyba Secure Enclave / HW keystore.
+    case secureEnclaveError(detail: String)
+    /// Poskozena DB nebo plny disk.
+    case storageCorruptOrFull(detail: String)
+
+    /// Pravidlo bezpecnosti: MITM banner nesmi jit nikdy ignorovat.
+    public var canDismissOrIgnore: Bool {
+        switch self {
+        case .mitmPinMismatch:
+            return false
+        case .dnsOffline, .totpLockout, .secondaryRelayFailover, .secureEnclaveError, .storageCorruptOrFull:
+            return true
+        }
+    }
+
+    public static func from(
+        structuredError: APStructuredCoreError,
+        relayAddress: String = ""
+    ) -> APDiagnosticState? {
+        let detail = structuredError.relayError.isEmpty ? structuredError.code : structuredError.relayError
+        switch structuredError.category.lowercased() {
+        case "mitm":
+            return .mitmPinMismatch(
+                relayAddress: relayAddress.isEmpty ? "primární relay" : relayAddress,
+                detail: detail
+            )
+        case "network":
+            return .dnsOffline(detail: detail)
+        case "totp_lockout":
+            return .totpLockout(retryAfterSeconds: max(1, structuredError.retryAfterSec), detail: detail)
+        case "keystore":
+            return .secureEnclaveError(detail: detail)
+        case "storage":
+            return .storageCorruptOrFull(detail: detail)
+        default:
+            return nil
+        }
+    }
 }
 
 public enum APPresenceState: String, Sendable, Equatable, CaseIterable {
@@ -359,7 +424,11 @@ public struct APActiveCall: Identifiable, Sendable, Equatable {
 
 public struct APPairingSession: Identifiable, Sendable, Equatable {
     public let id: String
+    public let handleHex: String
     public let qrPayload: String
+    /// 41znakovy Crockford Base32 kod pro rucni fallback bez kamery.
+    public let manualCode: String
+    /// 64znakovy hex safetyCode pro osobni overeni obou stran.
     public let safetyCode: String
     /// Name proposed by the remote peer (untrusted display hint; user must set their own `alias`).
     public let proposedName: String
@@ -370,7 +439,9 @@ public struct APPairingSession: Identifiable, Sendable, Equatable {
 
     public init(
         id: String = UUID().uuidString,
+        handleHex: String = "",
         qrPayload: String,
+        manualCode: String = "",
         safetyCode: String,
         proposedName: String = "Jakub Marek",
         alias: String = "",
@@ -378,7 +449,9 @@ public struct APPairingSession: Identifiable, Sendable, Equatable {
         safetyCodeConfirmed: Bool = false
     ) {
         self.id = id
+        self.handleHex = handleHex
         self.qrPayload = qrPayload
+        self.manualCode = manualCode
         self.safetyCode = safetyCode
         self.proposedName = proposedName
         self.alias = alias
@@ -634,7 +707,11 @@ public protocol APChatCorePort: Sendable {
     func addCustomAttribute(contactId: String, key: String, value: String)
     func createGroupConversation(title: String, memberCount: Int) -> APConversation
     func createPairingSession() -> APPairingSession
+    func verifyInviteCode(_ code: String) -> APPairingSession?
     func completePairing(sessionId: String, alias: String) -> APContact?
+    func rejectPairing(sessionId: String)
+    func lastStructuredError() -> APStructuredCoreError?
+    func wipeDevice() throws
 
     func startCall(peerName: String, kind: APCallKind) -> APActiveCall
     func toggleCallMusicMode() -> APActiveCall?
@@ -660,6 +737,10 @@ public extension APChatCorePort {
     func onForeground() {}
     func onBackground() {}
     func onNetworkChanged() {}
+    func verifyInviteCode(_ code: String) -> APPairingSession? { nil }
+    func rejectPairing(sessionId: String) {}
+    func lastStructuredError() -> APStructuredCoreError? { nil }
+    func wipeDevice() throws {}
 
     func sendReminder(conversationId: String, fireAt: Date, text: String) -> APReminder {
         sendReminder(conversationId: conversationId, fireAt: fireAt, text: text, repeatWeekdaysMask: 0)
@@ -1233,12 +1314,19 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
         lock.unlock()
     }
 
+    public private(set) var rejectedSessionIds: [String] = []
+    public private(set) var wipeCount: Int = 0
+
     public func createPairingSession() -> APPairingSession {
         lock.lock()
         defer { lock.unlock() }
+        let manualCode = "AP2-7K4M9Q2W-8X5N3P6R-4T7V2Y9Z-5C8D3F6H-2J4K9"
+        let safetyHex = "6194830217459028a4f1b8c3d7e2095f1c6b8e4a3d9270f5e8a1c4b7d2093f6e"
         let session = APPairingSession(
-            qrPayload: "apchat://pair/v2?fp=9e2b4d8810a7f1c0&nonce=4f8a92c1&exp=300",
-            safetyCode: "6194 · 8302 · 1745 · 9028",
+            handleHex: "0123456789abcdef",
+            qrPayload: "apchat://pair/v2?code=\(manualCode)&exp=300",
+            manualCode: manualCode,
+            safetyCode: safetyHex,
             proposedName: "Jakub Marek",
             alias: "",
             expiresAt: Date().addingTimeInterval(300),
@@ -1246,6 +1334,44 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
         )
         pendingPairingSessions[session.id] = session
         return session
+    }
+
+    public func verifyInviteCode(_ code: String) -> APPairingSession? {
+        let normalized = code
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .uppercased()
+        guard normalized.count >= 32 else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        let safetyHex = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        let session = APPairingSession(
+            handleHex: "fedcba9876543210",
+            qrPayload: "apchat://pair/v2?code=\(normalized)",
+            manualCode: normalized,
+            safetyCode: safetyHex,
+            proposedName: "Ověřený protějšek",
+            alias: "",
+            expiresAt: Date().addingTimeInterval(300),
+            safetyCodeConfirmed: false
+        )
+        pendingPairingSessions[session.id] = session
+        return session
+    }
+
+    public func rejectPairing(sessionId: String) {
+        lock.lock()
+        pendingPairingSessions.removeValue(forKey: sessionId)
+        rejectedSessionIds.append(sessionId)
+        lock.unlock()
+    }
+
+    public func wipeDevice() throws {
+        lock.lock()
+        wipeCount += 1
+        pendingPairingSessions.removeAll()
+        lock.unlock()
     }
 
     public func completePairing(sessionId: String, alias: String) -> APContact? {

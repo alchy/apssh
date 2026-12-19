@@ -16,6 +16,7 @@ public struct APChatRootView: View {
     @Bindable private var totpViewModel: TotpVaultViewModel
     @State private var isShowingAlarmSheet: Bool = false
     @State private var wizardModel: APDeviceRegistrationWizardModel?
+    @State private var migrationModel: APZeroBrickMigrationModel?
 
     public init(viewModel: AppViewModel, totpViewModel: TotpVaultViewModel) {
         self.viewModel = viewModel
@@ -78,6 +79,24 @@ public struct APChatRootView: View {
                             onToggleSleep: { viewModel.toggleSleepMode() }
                         )
                         Divider().overlay(theme.borderSubtle)
+                        if let diag = viewModel.diagnosticState {
+                            APDiagnosticBannerView(
+                                state: diag,
+                                lockoutRemainingSeconds: { now in
+                                    viewModel.diagnosticLockoutRemainingSeconds(at: now)
+                                },
+                                onRetry: {
+                                    viewModel.onNetworkChanged()
+                                    viewModel.syncDiagnosticsFromCore()
+                                },
+                                onOpenRelayConfig: {
+                                    wizardModel = APDeviceRegistrationWizardModel(realm: "apchat")
+                                },
+                                onDismiss: {
+                                    _ = viewModel.dismissDiagnosticBanner()
+                                }
+                            )
+                        }
                         adaptiveLayout
                     }
 
@@ -117,6 +136,23 @@ public struct APChatRootView: View {
             alarmQuickActionSheet
                 .environment(\.apTheme, theme)
                 .preferredColorScheme(viewModel.colorScheme)
+        }
+        .sheet(isPresented: Binding(
+            get: { migrationModel != nil },
+            set: { if !$0 { migrationModel = nil } }
+        )) {
+            if let mModel = migrationModel {
+                ZeroBrickMigrationWizardView(
+                    model: mModel,
+                    viewModel: viewModel,
+                    totpEnclave: totpViewModel.enclavePort,
+                    onClose: {
+                        migrationModel = nil
+                    }
+                )
+                .environment(\.apTheme, theme)
+                .preferredColorScheme(viewModel.colorScheme)
+            }
         }
         .sheet(isPresented: Binding(
             get: { wizardModel != nil },
@@ -497,6 +533,19 @@ public struct APChatRootView: View {
 
                     Divider().overlay(theme.borderSubtle)
 
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Tapeta pozadí (APWallpaperLayer)")
+                            .font(APTypography.headline)
+                            .foregroundStyle(theme.textPrimary)
+                        HStack(spacing: 6) {
+                            wallpaperButton("Obrys", id: "outline", icon: "squareshape.split.2x2")
+                            wallpaperButton("Mřížka", id: "grid", icon: "grid")
+                            wallpaperButton("Žádná", id: "none", icon: "rectangle.slash")
+                        }
+                    }
+
+                    Divider().overlay(theme.borderSubtle)
+
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Průsvitnost povrchů nad tapetou (\(Int(theme.surfaceAlpha * 100)) %)")
@@ -537,8 +586,37 @@ public struct APChatRootView: View {
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(theme.bubbleOutText)
                                 .padding(.horizontal, 12)
-                                .frame(minHeight: 40)
+                                .frame(minHeight: 44)
                                 .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Divider().overlay(theme.borderSubtle)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Zero-Brick migrace A → B (5 kroků)")
+                                .font(APTypography.headline)
+                                .foregroundStyle(theme.textPrimary)
+                            Text("Export .aptotp / multi-QR, povinné porovnání 1. 6místného TOTP kódu před wipeDevice().")
+                                .font(APTypography.caption)
+                                .foregroundStyle(theme.textMuted)
+                        }
+                        Spacer()
+                        Button {
+                            migrationModel = APZeroBrickMigrationModel()
+                        } label: {
+                            Label("Spustit migraci A → B", systemImage: "arrow.left.arrow.right.circle.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
+                                .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                        .strokeBorder(theme.borderStrong, lineWidth: 1)
+                                )
                         }
                         .buttonStyle(.plain)
                     }
@@ -622,6 +700,24 @@ public struct APChatRootView: View {
         .background(theme.bgCanvas)
     }
 
+    private func wallpaperButton(_ title: String, id: String, icon: String) -> some View {
+        let active = viewModel.wallpaperId == id
+        return Button {
+            viewModel.wallpaperId = id
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? theme.bubbleOutText : theme.textSecondary)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(
+                    active ? theme.accent : theme.bgSubtle,
+                    in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
     private func appearanceButton(_ title: String, scheme: ColorScheme, icon: String) -> some View {
         let active = viewModel.colorScheme == scheme
         return Button {
@@ -629,9 +725,9 @@ public struct APChatRootView: View {
         } label: {
             Label(title, systemImage: icon)
                 .font(.system(size: 12, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? theme.textInverse : theme.textSecondary)
+                .foregroundStyle(active ? theme.bubbleOutText : theme.textSecondary)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .frame(minHeight: 44)
                 .background(
                     active ? theme.accent : Color.clear,
                     in: RoundedRectangle(cornerRadius: 5, style: .continuous)

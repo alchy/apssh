@@ -120,9 +120,14 @@ public final class AppViewModel {
     public var contacts: [APContact]
     public var selectedContactId: String?
     public var activePairingSession: APPairingSession?
+    public var pairingRejectionNotice: String?
 
     public var activeCall: APActiveCall?
     public var notificationPreferences: APNotificationPreferences
+
+    /// 6stavova R1/R2 diagnostika (DNS/offline, MITM bez Ignorovat, TOTP lockout, failover, SE, DB/disk).
+    public var diagnosticState: APDiagnosticState?
+    public private(set) var diagnosticLockoutUntil: Date?
 
     /// First-run onboarding gate: `true` for registered devices / preview tests,
     /// `false` when production core reports an unregistered device.
@@ -266,6 +271,74 @@ public final class AppViewModel {
 
     public func toggleColorScheme() {
         colorScheme = (colorScheme == .dark) ? .light : .dark
+    }
+
+    // MARK: - 6-State R1/R2 Diagnostics & Zero-Brick Device Wipe
+
+    public func applyDiagnosticState(_ state: APDiagnosticState?, now: Date = Date()) {
+        diagnosticState = state
+        if case .totpLockout(let seconds, _) = state {
+            diagnosticLockoutUntil = now.addingTimeInterval(TimeInterval(max(1, seconds)))
+        } else {
+            diagnosticLockoutUntil = nil
+        }
+    }
+
+    public func applyStructuredError(
+        _ error: APStructuredCoreError,
+        relayAddress: String = "",
+        now: Date = Date()
+    ) {
+        if let mapped = APDiagnosticState.from(structuredError: error, relayAddress: relayAddress) {
+            applyDiagnosticState(mapped, now: now)
+        }
+    }
+
+    /// Zavre diagnosticky banner pouze pokud to stav dovoluje.
+    /// MITM pin mismatch banner (`mitmPinMismatch`) NIKDY nelze ignorovat ani zavrit.
+    @discardableResult
+    public func dismissDiagnosticBanner() -> Bool {
+        guard let current = diagnosticState, current.canDismissOrIgnore else {
+            return false
+        }
+        diagnosticState = nil
+        diagnosticLockoutUntil = nil
+        return true
+    }
+
+    public func diagnosticLockoutRemainingSeconds(at date: Date = Date()) -> Int {
+        guard let until = diagnosticLockoutUntil else {
+            if case .totpLockout(let seconds, _) = diagnosticState {
+                return max(0, seconds)
+            }
+            return 0
+        }
+        return max(0, Int(ceil(until.timeIntervalSince(date))))
+    }
+
+    public func syncDiagnosticsFromCore(now: Date = Date()) {
+        gatewayState = core.gatewayState()
+        if case .failover(_, let primary, let secondary) = gatewayState {
+            applyDiagnosticState(.secondaryRelayFailover(primaryRelay: primary, secondaryRelay: secondary), now: now)
+            return
+        }
+        if let err = core.lastStructuredError() {
+            applyStructuredError(err, now: now)
+        }
+    }
+
+    @discardableResult
+    public func wipeDevice() -> Bool {
+        do {
+            try core.wipeDevice()
+            isRegistered = false
+            registrationResult = nil
+            activePairingSession = nil
+            return true
+        } catch {
+            applyDiagnosticState(.storageCorruptOrFull(detail: error.localizedDescription))
+            return false
+        }
     }
 
     // MARK: - Device Registration / First-Run Onboarding
@@ -479,7 +552,34 @@ public final class AppViewModel {
     }
 
     public func startPairingSession() {
+        pairingRejectionNotice = nil
         activePairingSession = core.createPairingSession()
+    }
+
+    public func refreshPairingSession() {
+        if let current = activePairingSession {
+            core.rejectPairing(sessionId: current.id)
+        }
+        pairingRejectionNotice = nil
+        activePairingSession = core.createPairingSession()
+    }
+
+    @discardableResult
+    public func verifyManualInviteCode(_ code: String) -> Bool {
+        guard let verified = core.verifyInviteCode(code) else {
+            return false
+        }
+        pairingRejectionNotice = nil
+        activePairingSession = verified
+        return true
+    }
+
+    /// Odmitne parovani pri nesouladu 64-hex safetyCode (`invite_reject`).
+    public func rejectPairingSession() {
+        guard let session = activePairingSession else { return }
+        core.rejectPairing(sessionId: session.id)
+        activePairingSession = nil
+        pairingRejectionNotice = "Párování bylo zamítnuto (nesoulad kódu bezpečnosti · invite_reject)."
     }
 
     public func updatePairingAlias(_ alias: String) {

@@ -52,6 +52,26 @@ public enum DeviceStatus: String, Sendable, Equatable {
     case offline
 }
 
+/// 6stavova R1/R2 diagnostika pro APSSH (shodny kontrakt s APChat).
+public enum APSSHDiagnosticState: Sendable, Equatable {
+    case dnsOffline(detail: String)
+    /// Cerveny MITM banner pri X25519 pin mismatch — NIKDY nema tlacitko "Ignorovat".
+    case mitmPinMismatch(relayAddress: String, detail: String)
+    case totpLockout(retryAfterSeconds: Int, detail: String)
+    case secondaryRelayFailover(primaryRelay: String, secondaryRelay: String)
+    case secureEnclaveError(detail: String)
+    case storageCorruptOrFull(detail: String)
+
+    public var canDismissOrIgnore: Bool {
+        switch self {
+        case .mitmPinMismatch:
+            return false
+        case .dnsOffline, .totpLockout, .secondaryRelayFailover, .secureEnclaveError, .storageCorruptOrFull:
+            return true
+        }
+    }
+}
+
 public struct APSSHDevice: Identifiable, Sendable, Equatable {
     public let id: String
     public let name: String

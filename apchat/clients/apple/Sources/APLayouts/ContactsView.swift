@@ -9,7 +9,11 @@ import UIKit
 
 public struct ContactsView: View {
     @Environment(\.apTheme) private var theme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @Bindable private var viewModel: AppViewModel
+    @State private var isShowingCompactDetail: Bool = false
 
     @State private var isEditingContact: Bool = false
     @State private var draftFirstName: String = ""
@@ -33,12 +37,7 @@ public struct ContactsView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            contactListPane
-                .frame(minWidth: 260, idealWidth: 290, maxWidth: 320)
-            Divider().overlay(theme.borderSubtle)
-            contactDetailPane
-        }
+        adaptiveContactsLayout
         .background(theme.bgCanvas)
         .onChange(of: viewModel.selectedContactId) { _, _ in
             isEditingContact = false
@@ -52,6 +51,15 @@ public struct ContactsView: View {
                 },
                 onConfirmToggle: {
                     viewModel.togglePairingSafetyConfirmed()
+                },
+                onRefresh: {
+                    viewModel.refreshPairingSession()
+                },
+                onVerifyManualCode: { code in
+                    viewModel.verifyManualInviteCode(code)
+                },
+                onRejectMismatch: {
+                    viewModel.rejectPairingSession()
                 },
                 onApprove: {
                     viewModel.completePairing()
@@ -132,6 +140,35 @@ public struct ContactsView: View {
         }
     }
 
+    @ViewBuilder
+    private var adaptiveContactsLayout: some View {
+        #if os(iOS)
+        if horizontalSizeClass == .compact {
+            NavigationStack {
+                contactListPane
+                    .navigationTitle("Kontakty")
+                    .navigationDestination(isPresented: $isShowingCompactDetail) {
+                        contactDetailPane
+                    }
+            }
+        } else {
+            HStack(spacing: 0) {
+                contactListPane
+                    .frame(minWidth: 260, idealWidth: 290, maxWidth: 320)
+                Divider().overlay(theme.borderSubtle)
+                contactDetailPane
+            }
+        }
+        #else
+        HStack(spacing: 0) {
+            contactListPane
+                .frame(minWidth: 260, idealWidth: 290, maxWidth: 320)
+            Divider().overlay(theme.borderSubtle)
+            contactDetailPane
+        }
+        #endif
+    }
+
     private var filteredContacts: [APContact] {
         let q = contactSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return viewModel.contacts }
@@ -181,6 +218,7 @@ public struct ContactsView: View {
                         let isSelected = viewModel.selectedContactId == contact.id
                         Button {
                             viewModel.selectedContactId = contact.id
+                            isShowingCompactDetail = true
                         } label: {
                             HStack(spacing: theme.spacing.sm) {
                                 PresenceBadge(contact.presence.displayKind, compact: true)
@@ -475,7 +513,7 @@ public struct ContactsView: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(theme.statusDanger)
                                 .padding(.horizontal, 14)
-                                .frame(minHeight: 40)
+                                .frame(minHeight: 44)
                                 .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
@@ -496,7 +534,7 @@ public struct ContactsView: View {
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(contact.isBlocked ? theme.statusOnline : theme.textSecondary)
                             .padding(.horizontal, 14)
-                            .frame(minHeight: 40)
+                            .frame(minHeight: 44)
                             .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
@@ -626,15 +664,37 @@ public struct ContactsView: View {
     }
 }
 
-// MARK: - QR Pairing Sheet (5-min countdown + Proposed Name + Mandatory Alias + Safety Code)
+// MARK: - QR Pairing Sheet (CoreImage QR + AVFoundation Scanner + 41-char Crockford Base32 + 5-min timer + Refresh + 64-hex Safety Code + Reject)
+
+private enum PairingInputMode: String, CaseIterable, Identifiable {
+    case showQR
+    case scanQR
+    case manualCode
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .showQR: return "Zobrazit QR"
+        case .scanQR: return "Skenovat QR"
+        case .manualCode: return "Ruční 41zn. kód"
+        }
+    }
+}
 
 private struct PairingSheetView: View {
     @Environment(\.apTheme) private var theme
     let session: APPairingSession
     let onAliasChange: (String) -> Void
     let onConfirmToggle: () -> Void
+    let onRefresh: () -> Void
+    let onVerifyManualCode: (String) -> Bool
+    let onRejectMismatch: () -> Void
     let onApprove: () -> Void
     let onCancel: () -> Void
+
+    @State private var mode: PairingInputMode = .showQR
+    @State private var manualCodeInput: String = ""
+    @State private var manualError: String?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -645,115 +705,232 @@ private struct PairingSheetView: View {
             let hasAlias = !session.alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let canApprove = session.safetyCodeConfirmed && hasAlias && remaining > 0
 
-            VStack(spacing: theme.spacing.lg) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Párování nového kontaktu (QR)")
-                            .font(APTypography.title)
-                            .foregroundStyle(theme.textPrimary)
-                        Text("Platnost jednorázové pozvánky je omezena na 5 minut.")
-                            .font(APTypography.caption)
-                            .foregroundStyle(theme.textMuted)
-                    }
-                    Spacer()
-                    StatusPill("Platí \(countdownText)", tone: remaining > 60 ? .accent : .danger, systemImage: "timer")
-                }
-
-                // Stylized QR placeholder matrix (ready for CoreImage CIQRCodeGenerator)
-                VStack(spacing: theme.spacing.sm) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous)
-                            .fill(theme.textInverse)
-                            .frame(width: 156, height: 156)
-                        Image(systemName: "qrcode")
-                            .resizable()
-                            .interpolation(.none)
-                            .scaledToFit()
-                            .frame(width: 128, height: 128)
-                            .foregroundStyle(Color.black)
-                    }
-                    Text(session.qrPayload)
-                        .font(APTypography.mono(10.5, weight: .regular))
-                        .foregroundStyle(theme.textMuted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                // Untrusted peer-proposed name + mandatory local alias
-                VStack(alignment: .leading, spacing: theme.spacing.sm) {
-                    HStack {
-                        Text("Navržené jméno (zadal protějšek):")
-                            .font(APTypography.caption)
-                            .foregroundStyle(theme.textMuted)
-                        Text(session.proposedName)
-                            .font(APTypography.headline)
-                            .foregroundStyle(theme.textSecondary)
+            ScrollView {
+                VStack(spacing: theme.spacing.lg) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Párování nového kontaktu (QR)")
+                                .font(APTypography.title)
+                                .foregroundStyle(theme.textPrimary)
+                            Text("Platnost jednorázové pozvánky je omezena na 5 minut.")
+                                .font(APTypography.caption)
+                                .foregroundStyle(theme.textMuted)
+                        }
                         Spacer()
+                        HStack(spacing: theme.spacing.xs) {
+                            StatusPill("Platí \(countdownText)", tone: remaining > 60 ? .accent : .danger, systemImage: "timer")
+                            Button {
+                                onRefresh()
+                            } label: {
+                                Label("Obnovit", systemImage: "arrow.clockwise")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(theme.accent)
+                                    .padding(.horizontal, 10)
+                                    .frame(minHeight: 44)
+                                    .background(theme.accentSoft, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Vlastní místní alias (povinné)")
-                            .font(APTypography.caption)
+                    // Mode switcher: Zobrazit QR / Skenovat QR / Rucni 41zn. kod
+                    HStack(spacing: 4) {
+                        ForEach(PairingInputMode.allCases) { item in
+                            let selected = mode == item
+                            Button {
+                                mode = item
+                                manualError = nil
+                            } label: {
+                                Text(item.title)
+                                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? theme.bubbleOutText : theme.textSecondary)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(
+                                        selected ? theme.accent : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(3)
+                    .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+
+                    switch mode {
+                    case .showQR:
+                        VStack(spacing: theme.spacing.sm) {
+                            APQRCodeImage(payload: session.qrPayload, size: 176)
+                            if !session.manualCode.isEmpty {
+                                Text("41zn. Crockford Base32 kód:")
+                                    .font(APTypography.caption)
+                                    .foregroundStyle(theme.textMuted)
+                                MonospaceCodeView(session.manualCode, fontSize: 11.5, weight: .semibold)
+                            }
+                        }
+
+                    case .scanQR:
+                        APQRScannerView(
+                            onScanned: { scanned in
+                                if onVerifyManualCode(scanned) {
+                                    mode = .showQR
+                                    manualError = nil
+                                } else {
+                                    manualError = "Naskenovaný QR kód není platná pozvánka APChat v2."
+                                }
+                            },
+                            onSwitchToManual: {
+                                mode = .manualCode
+                            }
+                        )
+
+                    case .manualCode:
+                        VStack(alignment: .leading, spacing: theme.spacing.sm) {
+                            Text("Zadejte 41znakový Crockford Base32 kód pozvánky:")
+                                .font(APTypography.caption)
+                                .foregroundStyle(theme.textSecondary)
+                            TextField("AP2-XXXX-XXXX-...", text: $manualCodeInput)
+                                .textFieldStyle(.plain)
+                                .font(APTypography.mono(13, weight: .medium))
+                                .foregroundStyle(theme.textPrimary)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 44)
+                                .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                        .strokeBorder(theme.borderStrong, lineWidth: 1)
+                                )
+                            if let manualError {
+                                Text(manualError)
+                                    .font(APTypography.caption)
+                                    .foregroundStyle(theme.statusDanger)
+                            }
+                            Button("Ověřit ruční kód") {
+                                if onVerifyManualCode(manualCodeInput) {
+                                    manualError = nil
+                                    mode = .showQR
+                                } else {
+                                    manualError = "Neplatný 41znakový Crockford Base32 kód."
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(theme.bubbleOutText)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                        }
+                        .padding(theme.spacing.sm)
+                        .apCard(subtle: true)
+                    }
+
+                    // Untrusted peer-proposed name + mandatory local alias
+                    VStack(alignment: .leading, spacing: theme.spacing.sm) {
+                        if !session.proposedName.isEmpty {
+                            HStack {
+                                Text("Navržené jméno (zadal protějšek):")
+                                    .font(APTypography.caption)
+                                    .foregroundStyle(theme.textMuted)
+                                Text(session.proposedName)
+                                    .font(APTypography.headline)
+                                    .foregroundStyle(theme.textSecondary)
+                                Spacer()
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Vlastní místní alias (povinné)")
+                                .font(APTypography.caption)
+                                .foregroundStyle(theme.textPrimary)
+                            TextField("Např. Jakub – Studio", text: Binding(
+                                get: { session.alias },
+                                set: { onAliasChange($0) }
+                            ))
+                            .textFieldStyle(.plain)
+                            .font(APTypography.body)
                             .foregroundStyle(theme.textPrimary)
-                        TextField("Např. Jakub – Studio", text: Binding(
-                            get: { session.alias },
-                            set: { onAliasChange($0) }
-                        ))
-                        .textFieldStyle(.plain)
-                        .font(APTypography.body)
-                        .foregroundStyle(theme.textPrimary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
-                                .strokeBorder(hasAlias ? theme.borderSubtle : theme.accentBorder, lineWidth: 1)
-                        )
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 44)
+                            .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                    .strokeBorder(hasAlias ? theme.borderSubtle : theme.accentBorder, lineWidth: 1)
+                            )
+                        }
+                    }
+                    .padding(theme.spacing.sm)
+                    .apCard(subtle: true)
+
+                    // 64-hex safetyCode + tlacitko "Kod nesouhlasi" (invite_reject)
+                    VStack(alignment: .leading, spacing: theme.spacing.sm) {
+                        SectionHeader("Kód bezpečnosti (64-hex) pro osobní ověření")
+                        MonospaceCodeView(formattedSafetyCode(session.safetyCode), fontSize: 13, weight: .bold, highlighted: true)
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { session.safetyCodeConfirmed },
+                        set: { _ in onConfirmToggle() }
+                    )) {
+                        Text("Potvrzuji, že 64-hex kód bezpečnosti na obou zařízeních přesně souhlasí.")
+                            .font(APTypography.subheadline)
+                            .foregroundStyle(theme.textPrimary)
+                    }
+                    .tint(theme.accent)
+                    .padding(theme.spacing.sm)
+                    .apCard(subtle: true)
+
+                    // Destruktivni akce ("Kod nesouhlasi") VZDY VLEVO
+                    HStack(spacing: theme.spacing.sm) {
+                        Button(action: onRejectMismatch) {
+                            Label("Kód nesouhlasí", systemImage: "xmark.shield.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(theme.statusDanger)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
+                                .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                        .strokeBorder(theme.statusDangerBorder, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button("Zrušit", action: onCancel)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(theme.textSecondary)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+
+                        Spacer()
+
+                        Button("Schválit / Dokončit", action: onApprove)
+                            .buttonStyle(.plain)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(theme.bubbleOutText)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 44)
+                            .background(
+                                canApprove ? theme.accent : theme.borderStrong,
+                                in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                            )
+                            .disabled(!canApprove)
                     }
                 }
-                .padding(theme.spacing.sm)
-                .apCard(subtle: true)
-
-                VStack(spacing: theme.spacing.sm) {
-                    SectionHeader("Kód bezpečnosti pro osobní ověření")
-                    MonospaceCodeView(session.safetyCode, fontSize: 17, weight: .bold, highlighted: true)
-                }
-
-                Toggle(isOn: Binding(
-                    get: { session.safetyCodeConfirmed },
-                    set: { _ in onConfirmToggle() }
-                )) {
-                    Text("Potvrzuji, že kód bezpečnosti na obou zařízeních přesně souhlasí.")
-                        .font(APTypography.subheadline)
-                        .foregroundStyle(theme.textPrimary)
-                }
-                .tint(theme.accent)
-                .padding(theme.spacing.sm)
-                .apCard(subtle: true)
-
-                HStack {
-                    Button("Zrušit", action: onCancel)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(theme.textSecondary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                    Spacer()
-                    Button("Schválit / Dokončit párování", action: onApprove)
-                        .buttonStyle(.plain)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.textInverse)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 9)
-                        .background(
-                            canApprove ? theme.accent : theme.borderStrong,
-                            in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
-                        )
-                        .disabled(!canApprove)
-                }
+                .padding(theme.spacing.xl)
             }
-            .padding(theme.spacing.xl)
             .frame(minWidth: 460)
             .background(theme.bgSurface)
         }
+    }
+
+    private func formattedSafetyCode(_ raw: String) -> String {
+        let clean = raw.replacingOccurrences(of: " ", with: "")
+        guard clean.count >= 16 else { return raw }
+        var chunks: [String] = []
+        var idx = clean.startIndex
+        while idx < clean.endIndex {
+            let next = clean.index(idx, offsetBy: 8, limitedBy: clean.endIndex) ?? clean.endIndex
+            chunks.append(String(clean[idx..<next]))
+            idx = next
+        }
+        return chunks.joined(separator: " ")
     }
 }

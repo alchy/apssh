@@ -33,7 +33,9 @@ let apchatTotpLinkerSettings: [LinkerSetting] = [
         "-L\(nativeLibDir)",
         "-lapchat_totp",
         "-Xlinker", "-rpath", "-Xlinker", nativeLibDir
-    ])
+    ]),
+    .linkedFramework("LocalAuthentication"),
+    .linkedFramework("Security")
 ]
 
 // Support running `swift test` on macOS CommandLineTools without full Xcode installed.
@@ -111,7 +113,8 @@ let package = Package(
         .executableTarget(
             name: "APChatApp",
             dependencies: ["APDesignSystem", "APCoreBridge", "APTotpContract", "APTotpBridge", "APLayouts"],
-            path: "Sources/APChatApp"
+            path: "Sources/APChatApp",
+            exclude: ["Info.plist"]
         ),
         .testTarget(
             name: "APChatClientTests",

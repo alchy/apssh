@@ -3,6 +3,7 @@ import Testing
 @testable import APCoreBridge
 @testable import APTotpContract
 @testable import APTotpBridge
+@testable import APLayouts
 
 private final class AtomicFlag: @unchecked Sendable {
     private let lock = NSLock()
@@ -332,5 +333,259 @@ struct LiveBridgeTests {
 
         vm.toggleSleepMode()
         #expect(vm.myPresence == .available)
+    }
+
+    @Test("6-state R1/R2 diagnostics: MITM pin mismatch cannot be ignored, TOTP lockout countdown, failover & structured error JSON")
+    @MainActor
+    func sixStateDiagnosticsAndStructuredErrors() throws {
+        let vm = AppViewModel(core: PreviewCoreAdapter())
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // 1. DNS / offline
+        vm.applyStructuredError(
+            APStructuredCoreError(code: "DNS_FAIL", category: "network", relayError: "NXDOMAIN"),
+            now: t0
+        )
+        #expect(vm.diagnosticState == .dnsOffline(detail: "NXDOMAIN"))
+        #expect(vm.dismissDiagnosticBanner() == true)
+        #expect(vm.diagnosticState == nil)
+
+        // 2. MITM pin mismatch — STRICTLY cannot be dismissed/ignored
+        vm.applyStructuredError(
+            APStructuredCoreError(code: "X25519_PIN_MISMATCH", category: "mitm", relayError: "pin mismatch"),
+            relayAddress: "eu-relay.example:443",
+            now: t0
+        )
+        if case .mitmPinMismatch(let addr, _) = vm.diagnosticState {
+            #expect(addr == "eu-relay.example:443")
+        } else {
+            Issue.record("Expected mitmPinMismatch state")
+        }
+        #expect(vm.diagnosticState?.canDismissOrIgnore == false)
+        #expect(vm.dismissDiagnosticBanner() == false)
+        #expect(vm.diagnosticState != nil)
+
+        // 3. TOTP lockout with live retry_after countdown
+        vm.applyStructuredError(
+            APStructuredCoreError(code: "TOTP_LOCKED", category: "totp_lockout", relayError: "backoff", retryAfterSec: 45),
+            now: t0
+        )
+        #expect(vm.diagnosticLockoutRemainingSeconds(at: t0) == 45)
+        #expect(vm.diagnosticLockoutRemainingSeconds(at: t0.addingTimeInterval(20)) == 25)
+        #expect(vm.diagnosticLockoutRemainingSeconds(at: t0.addingTimeInterval(50)) == 0)
+
+        // 4. Secondary relay failover
+        vm.applyDiagnosticState(.secondaryRelayFailover(primaryRelay: "r1:443", secondaryRelay: "r2:443"), now: t0)
+        #expect(vm.diagnosticState == .secondaryRelayFailover(primaryRelay: "r1:443", secondaryRelay: "r2:443"))
+
+        // 5. Secure Enclave error
+        vm.applyStructuredError(APStructuredCoreError(code: "SE_ERR", category: "keystore", relayError: "locked"), now: t0)
+        #expect(vm.diagnosticState == .secureEnclaveError(detail: "locked"))
+
+        // 6. Storage corrupt / disk full
+        vm.applyStructuredError(APStructuredCoreError(code: "ENOSPC", category: "storage", relayError: "disk full"), now: t0)
+        #expect(vm.diagnosticState == .storageCorruptOrFull(detail: "disk full"))
+
+        // LiveAPChatCoreAdapter gatewayState() primary + secondary failover
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apchat-v2-gw-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let liveCore = try LiveAPChatCoreAdapter(
+            config: LiveAPChatCoreConfig(storeDir: tempDir.path, masterKeyHex: String(repeating: "11", count: 32))
+        )
+        liveCore.configureRelays(primary: "primary.ap:443", secondary: "backup.ap:443", activeIsSecondary: false, latencyMs: 14)
+        #expect(liveCore.gatewayState() == .connected(latencyMs: 14, relayName: "primary.ap:443"))
+
+        liveCore.configureRelays(primary: "primary.ap:443", secondary: "backup.ap:443", activeIsSecondary: true, latencyMs: 39)
+        #expect(liveCore.gatewayState() == .failover(latencyMs: 39, primaryRelay: "primary.ap:443", secondaryRelay: "backup.ap:443"))
+        try liveCore.close()
+        #expect(liveCore.gatewayState() == .offline)
+    }
+
+    @Test("QR generation, safetyCode mismatch reject (invite_reject), and manual 41-char Crockford Base32 fallback")
+    @MainActor
+    func pairingSafetyCodeRejectAndQR() throws {
+        let preview = PreviewCoreAdapter()
+        let vm = AppViewModel(core: preview)
+
+        vm.startPairingSession()
+        let session = try #require(vm.activePairingSession)
+        #expect(session.safetyCode.count == 64)
+        #expect(!session.manualCode.isEmpty)
+
+        // CoreImage CIQRCodeGenerator produces a real CGImage
+        let qrImage = APQRCodeImage.generateQRCodeCGImage(from: session.qrPayload)
+        #expect(qrImage != nil)
+
+        // Clicking "Kod nesouhlasi" triggers invite_reject and clears activePairingSession
+        vm.rejectPairingSession()
+        #expect(vm.activePairingSession == nil)
+        #expect(preview.rejectedSessionIds.contains(session.id))
+        #expect(vm.pairingRejectionNotice != nil)
+
+        // Manual 41-char Crockford Base32 fallback verifies and opens session
+        #expect(!vm.verifyManualInviteCode("short"))
+        #expect(vm.verifyManualInviteCode("AP2-7K4M9Q2W-8X5N3P6R-4T7V2Y9Z-5C8D3F6H-2J4K9"))
+        #expect(vm.activePairingSession != nil)
+    }
+
+    @Test("SecureEnclaveAdapter key separation (signing vs agreement) and deleteKey")
+    func secureEnclaveKeySeparationAndDelete() throws {
+        let baseTag = "com.ithaca.apchat.test.\(UUID().uuidString)"
+        let pair = try SecureEnclaveKeyPair.loadOrCreate(
+            baseTag: baseTag,
+            storagePolicy: .allowSoftwareFallback
+        )
+
+        #expect(pair.signing.purpose == .signing)
+        #expect(pair.agreement.purpose == .agreement)
+        #expect(pair.signing.applicationTag == "\(baseTag).signing")
+        #expect(pair.agreement.applicationTag == "\(baseTag).agreement")
+
+        let sigPub = try pair.signing.publicKeyX963()
+        let agrPub = try pair.agreement.publicKeyX963()
+        #expect(sigPub != agrPub)
+
+        // Signing key works for ECDSA signing, but MUST reject ECDH keyAgreement
+        let sig = try pair.signing.signRawP256(message: Data("test-payload".utf8))
+        #expect(sig.count == 64)
+        #expect(throws: APSecureEnclaveError.self) {
+            _ = try pair.signing.keyAgreement(peerPublicKeyX963: agrPub)
+        }
+
+        // Agreement key works for ECDH keyAgreement, but MUST reject ECDSA signing
+        let peer = try SecureEnclaveAdapter(purpose: .agreement, storagePolicy: .allowSoftwareFallback)
+        let shared = try pair.agreement.keyAgreement(peerPublicKeyX963: try peer.publicKeyX963())
+        #expect(shared.count == 32)
+        #expect(throws: APSecureEnclaveError.self) {
+            _ = try pair.agreement.signRawP256(message: Data("forbidden".utf8))
+        }
+
+        // Canonical device_id is 64-char hex derived from signing key
+        let deviceId = try pair.canonicalDeviceIdSha256()
+        #expect(deviceId.count == 64)
+
+        // deleteKey & deleteKeyPair succeed idempotently
+        try SecureEnclaveKeyPair.deleteKeyPair(baseTag: baseTag)
+        try SecureEnclaveAdapter.deleteKey(applicationTag: "\(baseTag).signing")
+    }
+
+    @Test("APTotpBridge: .aptotp export/import, multi-QR, generatePassphrase, exportEntryUri & biometric unlock")
+    func liveTotpBridgeMultiQrPassphraseAndBiometrics() throws {
+        struct MockBiometrics: TotpBiometricAuthorizer {
+            let allow: Bool
+            func authenticate(reason: String) -> Bool { allow }
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apchat-totp-w4a-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let vaultA = try LiveTotpEnclaveAdapter(
+            vaultPath: tempDir.appendingPathComponent("vaultA.totp").path,
+            kdfIterations: 1000,
+            biometricAuthorizer: MockBiometrics(allow: true)
+        )
+        try vaultA.createPin("246810")
+        vaultA.enrollBiometricUnlock(pin: "246810", allowMemoryFallbackForTests: true)
+
+        let entryId = try vaultA.addUri("otpauth://totp/APChat:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=APChat")
+        #expect(entryId.count == 32)
+
+        // generatePassphrase returns 24 Crockford Base32 chars grouped by 4 with hyphens (29 chars total)
+        let passphrase = try vaultA.generatePassphrase()
+        #expect(passphrase.count == 29)
+        #expect(passphrase.split(separator: "-").count == 6)
+
+        // exportEntryUri exports valid otpauth://totp/... URI containing the secret
+        let exportedUri = try vaultA.exportEntryUri(id: entryId)
+        #expect(exportedUri.hasPrefix("otpauth://totp/"))
+        #expect(exportedUri.contains("secret=JBSWY3DPEHPK3PXP"))
+
+        // .aptotp export -> import into vault B
+        let aptotpData = try vaultA.exportAptotp(passphrase: passphrase)
+        #expect(!aptotpData.isEmpty)
+
+        let vaultB = try LiveTotpEnclaveAdapter(
+            vaultPath: tempDir.appendingPathComponent("vaultB.totp").path,
+            kdfIterations: 1000
+        )
+        try vaultB.createPin("135790")
+        let aptotpSummary = try vaultB.importAptotp(data: aptotpData, passphrase: passphrase)
+        #expect(aptotpSummary.added == 1)
+        #expect(aptotpSummary.skippedDuplicates == 0)
+
+        // Multi-QR export -> import into vault C (both one-shot and incremental assembler)
+        let multiQr = try vaultA.exportMultiQr(pin6: "654321")
+        #expect(multiQr.qrKeyHex.count == 64)
+        #expect(!multiQr.frames.isEmpty)
+
+        let vaultC = try LiveTotpEnclaveAdapter(
+            vaultPath: tempDir.appendingPathComponent("vaultC.totp").path,
+            kdfIterations: 1000
+        )
+        try vaultC.createPin("112233")
+        let qrSummary = try vaultC.importMultiQr(frames: multiQr.frames, qrKeyHex: multiQr.qrKeyHex, pin6: "654321")
+        #expect(qrSummary.added == 1)
+        #expect(qrSummary.skippedDuplicates == 0)
+
+        // Incremental assembler deduplicates already imported entry
+        let assembler = try LiveTotpMultiQrAssembler()
+        var lastProgress = APTotpMultiQrProgress(received: 0, total: 0, complete: false)
+        for frame in multiQr.frames {
+            lastProgress = try assembler.feed(frame: frame)
+        }
+        #expect(lastProgress.complete)
+        let dupSummary = try assembler.finalizeImport(into: vaultC, qrKeyHex: multiQr.qrKeyHex, pin6: "654321")
+        #expect(dupSummary.added == 0)
+        #expect(dupSummary.skippedDuplicates == 1)
+
+        // Lock & biometric unlock
+        vaultA.lock()
+        #expect(!vaultA.isUnlocked)
+        try vaultA.unlockWithBiometrics()
+        #expect(vaultA.isUnlocked)
+        #expect(vaultA.backoffStatus().failedAttempts == 0)
+    }
+
+    @Test("Zero-Brick Migration A -> B blocks wipeDevice() until 1st 6-digit TOTP code matches")
+    @MainActor
+    func zeroBrickMigrationRequiresFirstTotpCodeMatch() throws {
+        let previewCore = PreviewCoreAdapter()
+        let appVM = AppViewModel(core: previewCore)
+        let enclave = PreviewTotpEnclaveAdapter(expectedPin: "123456")
+        try enclave.unlockWithPin("123456")
+
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let expectedCode = try #require(enclave.currentCodes(at: now).first?.currentCode)
+
+        let migration = APZeroBrickMigrationModel()
+        #expect(migration.prepareAptotpBackup(using: enclave))
+        #expect(migration.advanceFromStep1())
+        migration.deviceBImportedConfirmed = true
+        #expect(migration.advanceFromStep2(using: enclave, at: now))
+
+        // Mismatched 6-digit TOTP code MUST block wipeDevice()
+        migration.enteredDeviceBFirstTotpCode = "000000"
+        if expectedCode == "000000" {
+            migration.enteredDeviceBFirstTotpCode = "999999"
+        }
+        #expect(!migration.verifyFirstTotpCodeMatch())
+        #expect(!migration.canExecuteWipe)
+        #expect(!migration.executeSafeWipe(using: appVM))
+        #expect(previewCore.wipeCount == 0)
+
+        // Exact 6-digit TOTP code match unlocks step 4 & 5 and allows wipeDevice()
+        migration.enteredDeviceBFirstTotpCode = expectedCode
+        #expect(migration.verifyFirstTotpCodeMatch())
+        #expect(migration.currentStep == 4)
+        migration.wipeUnderstoodConfirmed = true
+        #expect(migration.advanceFromStep4())
+        #expect(migration.canExecuteWipe)
+        #expect(migration.executeSafeWipe(using: appVM))
+        #expect(previewCore.wipeCount == 1)
     }
 }

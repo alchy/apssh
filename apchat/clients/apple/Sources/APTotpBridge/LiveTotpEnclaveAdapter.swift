@@ -1,7 +1,125 @@
 import Foundation
 import Darwin
+import Security
 import APTotpContract
 import CAPChatTotp
+#if canImport(LocalAuthentication)
+import LocalAuthentication
+#endif
+
+// MARK: - Biometric Evaluator (LAContext, 100 % isolated inside APTotpBridge)
+
+/// Protokol pro overeni biometriky (Face ID / Touch ID) bez vazby na chatovaci jadro.
+public protocol TotpBiometricAuthorizer: Sendable {
+    func authenticate(reason: String) -> Bool
+}
+
+public struct LocalAuthenticationBiometricAuthorizer: TotpBiometricAuthorizer, Sendable {
+    public init() {}
+
+    public func authenticate(reason: String) -> Bool {
+        #if canImport(LocalAuthentication)
+        let context = LAContext()
+        var authError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) else {
+            return false
+        }
+        let semaphore = DispatchSemaphore(value: 0)
+        final class BoolBox: @unchecked Sendable {
+            var value: Bool = false
+        }
+        let resultBox = BoolBox()
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { success, _ in
+            resultBox.value = success
+            semaphore.signal()
+        }
+        semaphore.wait()
+        context.invalidate()
+        return resultBox.value
+        #else
+        return false
+        #endif
+    }
+}
+
+// MARK: - Incremental Multi-QR Assembler (libapchat_totp.dylib)
+
+public struct APTotpMultiQrProgress: Sendable, Equatable {
+    public let received: Int
+    public let total: Int
+    public let complete: Bool
+
+    public init(received: Int, total: Int, complete: Bool) {
+        self.received = received
+        self.total = total
+        self.complete = complete
+    }
+}
+
+public final class LiveTotpMultiQrAssembler: @unchecked Sendable {
+    private let lockObj = NSLock()
+    private var handle: OpaquePointer?
+
+    public init() throws {
+        var outPtr: OpaquePointer?
+        let rc = apchat_totp_multi_qr_create(&outPtr)
+        guard rc == AP_OK, let created = outPtr else {
+            throw LiveTotpEnclaveAdapter.makeLastError(code: rc)
+        }
+        self.handle = created
+    }
+
+    deinit {
+        lockObj.lock()
+        let h = handle
+        handle = nil
+        if let h {
+            apchat_totp_multi_qr_destroy(h)
+        }
+        lockObj.unlock()
+    }
+
+    public func feed(frame: String) throws -> APTotpMultiQrProgress {
+        lockObj.lock()
+        defer { lockObj.unlock() }
+        guard let h = handle else {
+            throw LiveTotpError(code: AP_INVALID_ARGUMENT, message: "multi_qr assembler is closed")
+        }
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_totp_buffer_free(&outBuf) }
+
+        let frameBytes = Array(frame.utf8)
+        let rc: Int32 = frameBytes.withUnsafeBufferPointer { buf in
+            let ptr = UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: CChar.self)
+            return apchat_totp_multi_qr_feed(h, ptr, buf.count, &outBuf)
+        }
+        guard rc == AP_OK else {
+            throw LiveTotpEnclaveAdapter.makeLastError(code: rc)
+        }
+        let data = LiveTotpEnclaveAdapter.copyBuffer(outBuf)
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return APTotpMultiQrProgress(
+                received: (obj["received"] as? Int) ?? 0,
+                total: (obj["total"] as? Int) ?? 0,
+                complete: (obj["complete"] as? Bool) ?? false
+            )
+        }
+        return APTotpMultiQrProgress(received: 0, total: 0, complete: false)
+    }
+
+    public func finalizeImport(
+        into adapter: LiveTotpEnclaveAdapter,
+        qrKeyHex: String,
+        pin6: String
+    ) throws -> APTotpImportSummary {
+        lockObj.lock()
+        defer { lockObj.unlock() }
+        guard let h = handle else {
+            throw LiveTotpError(code: AP_INVALID_ARGUMENT, message: "multi_qr assembler is closed")
+        }
+        return try adapter.finalizeMultiQrAssembler(h, qrKeyHex: qrKeyHex, pin6: pin6)
+    }
+}
 
 // MARK: - Live TOTP Enclave Error
 
@@ -28,6 +146,11 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
     private var vault: OpaquePointer?
     private var attempts: Int = 0
     private let maxAttemptsHint: Int
+    private let biometricAuthorizer: any TotpBiometricAuthorizer
+    private let biometricKeychainService = "com.ithaca.apchat.totp.biometric"
+    private let biometricAccount: String
+    // V pripade bez-Keychain testovaciho prostredi lze mit biometricky PIN v pameti pouze po explicitni registraci
+    private var ephemeralBiometricPin: [UInt8]?
 
     /// Strict character set for `otpauth://totp/<issuer>:<label>` path components,
     /// explicitly excluding URI/query delimiters `/:?&=#%+`.
@@ -44,8 +167,15 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
     /// Opens a handle to an encrypted `apchat.totp.vault` file.
     /// Pass `kdfIterations == 0` for production OWASP default (600,000 PBKDF2-HMAC-SHA256 iterations),
     /// or `>= 1000` (e.g. `1000`) for fast test runs.
-    public init(vaultPath: String, kdfIterations: UInt32 = 0, maxAttemptsHint: Int = 5) throws {
+    public init(
+        vaultPath: String,
+        kdfIterations: UInt32 = 0,
+        maxAttemptsHint: Int = 5,
+        biometricAuthorizer: any TotpBiometricAuthorizer = LocalAuthenticationBiometricAuthorizer()
+    ) throws {
         self.maxAttemptsHint = maxAttemptsHint
+        self.biometricAuthorizer = biometricAuthorizer
+        self.biometricAccount = "vault:\(vaultPath.hashValue)"
         var outVault: OpaquePointer?
         let rc = vaultPath.withCString { pathPtr in
             apchat_totp_open(pathPtr, kdfIterations, &outVault)
@@ -60,11 +190,73 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
         lockObj.lock()
         let v = vault
         vault = nil
+        if var pin = ephemeralBiometricPin {
+            Self.secureZero(&pin)
+            ephemeralBiometricPin = nil
+        }
         if let v {
             _ = apchat_totp_lock(v)
             apchat_totp_free(v)
         }
         lockObj.unlock()
+    }
+
+    /// Ulozi PIN pro biometricke odemknuti (Touch ID / Face ID) do lokalni klicenky (kSecAttrAccessibleWhenUnlockedThisDeviceOnly).
+    /// Pokud klicenka neni dostupna (napr. nepodepsane CLI testy), lze pouzit `allowMemoryFallbackForTests: true`.
+    public func enrollBiometricUnlock(pin: String, allowMemoryFallbackForTests: Bool = false) {
+        var pinData = Data(pin.utf8)
+        defer {
+            let count = pinData.count
+            if count > 0 {
+                pinData.withUnsafeMutableBytes { raw in
+                    if let base = raw.baseAddress {
+                        _ = memset_s(base, count, 0, count)
+                    }
+                }
+            }
+        }
+
+        let deleteQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: biometricKeychainService,
+            kSecAttrAccount as String: biometricAccount
+        ]
+        _ = SecItemDelete(deleteQuery as CFDictionary)
+
+        let addQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: biometricKeychainService,
+            kSecAttrAccount as String: biometricAccount,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: pinData
+        ]
+        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        if status != errSecSuccess && allowMemoryFallbackForTests {
+            lockObj.lock()
+            if var old = ephemeralBiometricPin {
+                Self.secureZero(&old)
+            }
+            ephemeralBiometricPin = Array(pin.utf8)
+            lockObj.unlock()
+        }
+    }
+
+    private func loadBiometricPinBytes() -> [UInt8]? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: biometricKeychainService,
+            kSecAttrAccount as String: biometricAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+           let data = item as? Data, !data.isEmpty {
+            return Array(data)
+        }
+        lockObj.lock()
+        defer { lockObj.unlock() }
+        return ephemeralBiometricPin
     }
 
     // MARK: - Synchronized Vault Access
@@ -188,7 +380,32 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
     }
 
     public func unlockWithBiometrics() throws {
-        throw APTotpUnlockError.biometryUnavailable
+        guard biometricAuthorizer.authenticate(reason: "Odemknout izolovaný TOTP trezor") else {
+            throw APTotpUnlockError.biometryUnavailable
+        }
+        guard var pinBytes = loadBiometricPinBytes(), !pinBytes.isEmpty else {
+            throw APTotpUnlockError.biometryUnavailable
+        }
+        defer { Self.secureZero(&pinBytes) }
+
+        try withVault { v in
+            let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000.0)))
+            let rc: Int32 = pinBytes.withUnsafeBufferPointer { buf in
+                let ptr = UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: CChar.self)
+                return apchat_totp_unlock_pin(v, ptr, buf.count, nowMs)
+            }
+            if rc == AP_OK {
+                attempts = 0
+                return
+            }
+            if rc == AP_BUSY {
+                let status = Self.readBackoffStatus(v)
+                attempts = max(attempts + 1, status.failedAttempts)
+                let retry = max(1, status.remainingLockoutSeconds(at: Date()))
+                throw APTotpUnlockError.lockedOut(retryAfterSeconds: retry)
+            }
+            throw APTotpUnlockError.biometryUnavailable
+        }
     }
 
     public func unlockWithPin(_ pin: String) throws {
@@ -212,10 +429,13 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
 
             switch rc {
             case AP_BUSY:
-                attempts += 1
-                throw APTotpUnlockError.lockedOut(retryAfterSeconds: 30)
+                let status = Self.readBackoffStatus(v)
+                attempts = max(attempts + 1, status.failedAttempts)
+                let retry = max(1, status.remainingLockoutSeconds(at: date))
+                throw APTotpUnlockError.lockedOut(retryAfterSeconds: retry)
             case AP_VERIFICATION_FAILED, AP_INVALID_ARGUMENT:
-                attempts += 1
+                let status = Self.readBackoffStatus(v)
+                attempts = max(attempts + 1, status.failedAttempts)
                 let remaining = max(0, maxAttemptsHint - attempts)
                 throw APTotpUnlockError.invalidPin(remainingAttempts: remaining)
             default:
@@ -299,9 +519,198 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
         }
     }
 
+    // MARK: - .aptotp Export/Import, Multi-QR, Passphrase & Entry URI (totp_c.h)
+
+    public func exportAptotp(passphrase: String) throws -> Data {
+        var passBytes = Array(passphrase.utf8)
+        defer { Self.secureZero(&passBytes) }
+
+        return try withVault { v in
+            var outBuf = ap_buffer(data: nil, size: 0)
+            defer { apchat_totp_buffer_free(&outBuf) }
+
+            let rc: Int32 = passBytes.withUnsafeBufferPointer { buf in
+                let ptr = UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: CChar.self)
+                return apchat_totp_export_aptotp(v, ptr, buf.count, &outBuf)
+            }
+            guard rc == AP_OK else {
+                throw Self.makeLastError(code: rc)
+            }
+            return Self.copyBuffer(outBuf)
+        }
+    }
+
+    public func importAptotp(data: Data, passphrase: String) throws -> APTotpImportSummary {
+        var passBytes = Array(passphrase.utf8)
+        defer { Self.secureZero(&passBytes) }
+
+        return try withVault { v in
+            var outBuf = ap_buffer(data: nil, size: 0)
+            defer { apchat_totp_buffer_free(&outBuf) }
+
+            let rc: Int32 = data.withUnsafeBytes { dataRaw in
+                let dataPtr = dataRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                return passBytes.withUnsafeBufferPointer { passBuf in
+                    let passPtr = UnsafeRawPointer(passBuf.baseAddress)?.assumingMemoryBound(to: CChar.self)
+                    return apchat_totp_import_aptotp(v, dataPtr, dataRaw.count, passPtr, passBuf.count, &outBuf)
+                }
+            }
+            guard rc == AP_OK else {
+                throw Self.makeLastError(code: rc)
+            }
+            return Self.parseImportSummary(Self.copyBuffer(outBuf))
+        }
+    }
+
+    public func exportMultiQr(pin6: String) throws -> APTotpMultiQrExport {
+        var pinBytes = Array(pin6.utf8)
+        defer { Self.secureZero(&pinBytes) }
+
+        return try withVault { v in
+            var outBuf = ap_buffer(data: nil, size: 0)
+            defer { apchat_totp_buffer_free(&outBuf) }
+
+            let rc: Int32 = pinBytes.withUnsafeBufferPointer { buf in
+                let ptr = UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: CChar.self)
+                return apchat_totp_export_multi_qr(v, ptr, buf.count, &outBuf)
+            }
+            guard rc == AP_OK else {
+                throw Self.makeLastError(code: rc)
+            }
+            let data = Self.copyBuffer(outBuf)
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let transferId = obj["transfer_id"] as? String,
+                  let qrKeyHex = obj["qr_key_hex"] as? String,
+                  let frames = obj["frames"] as? [String] else {
+                throw LiveTotpError(code: AP_FORMAT, message: "export_multi_qr returned invalid JSON")
+            }
+            return APTotpMultiQrExport(transferId: transferId, qrKeyHex: qrKeyHex, frames: frames)
+        }
+    }
+
+    public func importMultiQr(frames: [String], qrKeyHex: String, pin6: String) throws -> APTotpImportSummary {
+        var pinBytes = Array(pin6.utf8)
+        defer { Self.secureZero(&pinBytes) }
+
+        return try withVault { v in
+            var outBuf = ap_buffer(data: nil, size: 0)
+            defer { apchat_totp_buffer_free(&outBuf) }
+
+            let cStrings: [UnsafeMutablePointer<CChar>?] = frames.map { strdup($0) }
+            defer {
+                for ptr in cStrings {
+                    if let ptr { free(ptr) }
+                }
+            }
+            let constPtrs: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
+
+            let rc: Int32 = constPtrs.withUnsafeBufferPointer { frameBuf in
+                qrKeyHex.withCString { keyPtr in
+                    pinBytes.withUnsafeBufferPointer { pBuf in
+                        let pPtr = UnsafeRawPointer(pBuf.baseAddress)?.assumingMemoryBound(to: CChar.self)
+                        return apchat_totp_import_multi_qr(
+                            v,
+                            frameBuf.baseAddress,
+                            frameBuf.count,
+                            keyPtr,
+                            pPtr,
+                            pBuf.count,
+                            &outBuf
+                        )
+                    }
+                }
+            }
+            guard rc == AP_OK else {
+                throw Self.makeLastError(code: rc)
+            }
+            return Self.parseImportSummary(Self.copyBuffer(outBuf))
+        }
+    }
+
+    internal func finalizeMultiQrAssembler(
+        _ assembler: OpaquePointer,
+        qrKeyHex: String,
+        pin6: String
+    ) throws -> APTotpImportSummary {
+        var pinBytes = Array(pin6.utf8)
+        defer { Self.secureZero(&pinBytes) }
+
+        return try withVault { v in
+            var outBuf = ap_buffer(data: nil, size: 0)
+            defer { apchat_totp_buffer_free(&outBuf) }
+
+            let rc: Int32 = qrKeyHex.withCString { keyPtr in
+                pinBytes.withUnsafeBufferPointer { pBuf in
+                    let pPtr = UnsafeRawPointer(pBuf.baseAddress)?.assumingMemoryBound(to: CChar.self)
+                    return apchat_totp_multi_qr_finalize_import(assembler, v, keyPtr, pPtr, pBuf.count, &outBuf)
+                }
+            }
+            guard rc == AP_OK else {
+                throw Self.makeLastError(code: rc)
+            }
+            return Self.parseImportSummary(Self.copyBuffer(outBuf))
+        }
+    }
+
+    public func generatePassphrase() throws -> String {
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_totp_buffer_free(&outBuf) }
+
+        let rc = apchat_totp_generate_passphrase(&outBuf)
+        guard rc == AP_OK, let ptr = outBuf.data, outBuf.size > 0 else {
+            throw Self.makeLastError(code: rc)
+        }
+        return String(decoding: UnsafeBufferPointer(start: ptr, count: outBuf.size), as: UTF8.self)
+    }
+
+    public func exportEntryUri(id: String) throws -> String {
+        try withVault { v in
+            var outBuf = ap_buffer(data: nil, size: 0)
+            defer { apchat_totp_buffer_free(&outBuf) }
+
+            let rc = id.withCString { idPtr in
+                apchat_totp_export_entry_uri(v, idPtr, &outBuf)
+            }
+            guard rc == AP_OK, let ptr = outBuf.data, outBuf.size > 0 else {
+                throw Self.makeLastError(code: rc)
+            }
+            return String(decoding: UnsafeBufferPointer(start: ptr, count: outBuf.size), as: UTF8.self)
+        }
+    }
+
+    public func backoffStatus() -> APTotpBackoffStatus {
+        (try? withVault { v in Self.readBackoffStatus(v) })
+            ?? APTotpBackoffStatus(failedAttempts: failedPinAttempts, lockoutUntilMs: 0)
+    }
+
     // MARK: - Internal Helpers
 
-    private static func makeLastError(code: Int32) -> LiveTotpError {
+    private static func readBackoffStatus(_ vault: OpaquePointer) -> APTotpBackoffStatus {
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_totp_buffer_free(&outBuf) }
+        guard apchat_totp_backoff_status(vault, &outBuf) == AP_OK else {
+            return APTotpBackoffStatus(failedAttempts: 0, lockoutUntilMs: 0)
+        }
+        let data = copyBuffer(outBuf)
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let failed = (obj["failed_attempts"] as? Int) ?? 0
+            let untilMs = (obj["lockout_until_ms"] as? NSNumber)?.uint64Value ?? 0
+            return APTotpBackoffStatus(failedAttempts: failed, lockoutUntilMs: untilMs)
+        }
+        return APTotpBackoffStatus(failedAttempts: 0, lockoutUntilMs: 0)
+    }
+
+    private static func parseImportSummary(_ data: Data) -> APTotpImportSummary {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return APTotpImportSummary(
+                added: (obj["added"] as? Int) ?? 0,
+                skippedDuplicates: (obj["skipped_duplicates"] as? Int) ?? 0
+            )
+        }
+        return APTotpImportSummary(added: 0, skippedDuplicates: 0)
+    }
+
+    internal static func makeLastError(code: Int32) -> LiveTotpError {
         var buf = ap_buffer(data: nil, size: 0)
         defer { apchat_totp_buffer_free(&buf) }
         if apchat_totp_last_error(&buf) == AP_OK, let ptr = buf.data, buf.size > 0 {
@@ -311,7 +720,7 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
         return LiveTotpError(code: code, message: "apchat_totp error \(code)")
     }
 
-    private static func copyBuffer(_ buf: ap_buffer) -> Data {
+    internal static func copyBuffer(_ buf: ap_buffer) -> Data {
         guard let ptr = buf.data, buf.size > 0 else { return Data() }
         return Data(bytes: ptr, count: buf.size)
     }

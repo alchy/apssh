@@ -6,6 +6,8 @@ import Security
 
 public enum APSecureEnclaveError: Error, Sendable, Equatable, CustomStringConvertible {
     case keyGenerationFailed(String)
+    case keyDeletionFailed(String)
+    case keyPurposeMismatch(String)
     case publicKeyExportFailed(String)
     case signingFailed(String)
     case keyAgreementFailed(String)
@@ -15,12 +17,67 @@ public enum APSecureEnclaveError: Error, Sendable, Equatable, CustomStringConver
     public var description: String {
         switch self {
         case .keyGenerationFailed(let msg): return "Key generation failed: \(msg)"
+        case .keyDeletionFailed(let msg): return "Key deletion failed: \(msg)"
+        case .keyPurposeMismatch(let msg): return "Key purpose mismatch: \(msg)"
         case .publicKeyExportFailed(let msg): return "Public key export failed: \(msg)"
         case .signingFailed(let msg): return "Signing failed: \(msg)"
         case .keyAgreementFailed(let msg): return "ECDH key agreement failed: \(msg)"
         case .invalidPeerPublicKey(let msg): return "Invalid peer P-256 X9.63 public key: \(msg)"
         case .invalidDerSignature(let msg): return "Invalid ASN.1 DER ECDSA signature: \(msg)"
         }
+    }
+}
+
+public enum APKeyPurpose: String, Sendable, Equatable {
+    /// Klic urceny vyhradne pro ECDSA P-256 podpisy.
+    case signing
+    /// Klic urceny vyhradne pro ECDH P-256 vymenu klicu.
+    case agreement
+    /// Zpetna kompatibilita pro obecne testy.
+    case general
+}
+
+/// Oddeleny par hardwarovych P-256 klicu (signing + agreement) pod spolecnym zakladnim tagem.
+public struct SecureEnclaveKeyPair: Sendable {
+    public let baseTag: String
+    public let signing: SecureEnclaveAdapter
+    public let agreement: SecureEnclaveAdapter
+
+    public static func signingTag(for baseTag: String) -> String {
+        "\(baseTag).signing"
+    }
+
+    public static func agreementTag(for baseTag: String) -> String {
+        "\(baseTag).agreement"
+    }
+
+    public static func loadOrCreate(
+        baseTag: String,
+        storagePolicy: KeyStoragePolicy = .requireSecureEnclave
+    ) throws -> SecureEnclaveKeyPair {
+        guard !baseTag.isEmpty else {
+            throw APSecureEnclaveError.keyGenerationFailed("baseTag must be non-empty")
+        }
+        let signingKey = try SecureEnclaveAdapter.loadOrCreate(
+            applicationTag: signingTag(for: baseTag),
+            purpose: .signing,
+            storagePolicy: storagePolicy
+        )
+        let agreementKey = try SecureEnclaveAdapter.loadOrCreate(
+            applicationTag: agreementTag(for: baseTag),
+            purpose: .agreement,
+            storagePolicy: storagePolicy
+        )
+        return SecureEnclaveKeyPair(baseTag: baseTag, signing: signingKey, agreement: agreementKey)
+    }
+
+    public static func deleteKeyPair(baseTag: String) throws {
+        try SecureEnclaveAdapter.deleteKey(applicationTag: signingTag(for: baseTag))
+        try SecureEnclaveAdapter.deleteKey(applicationTag: agreementTag(for: baseTag))
+    }
+
+    public func canonicalDeviceIdSha256() throws -> String {
+        try signing.canonicalDeviceIdSha256()
     }
 }
 
@@ -40,6 +97,8 @@ public enum KeyStoragePolicy: Sendable, Equatable {
 public final class SecureEnclaveAdapter: @unchecked Sendable {
     private let privateKey: SecKey
     public let isHardwareBacked: Bool
+    public let purpose: APKeyPurpose
+    public let applicationTag: String?
 
     /// NIST P-256 curve order `n` (big-endian, 32 bytes):
     /// `FFFFFFFF 00000000 FFFFFFFF FFFFFFFF BCE6FAAD A7179E84 F3B9CAC2 FC632551`
@@ -53,8 +112,11 @@ public final class SecureEnclaveAdapter: @unchecked Sendable {
     /// Creates a new P-256 key pair under `storagePolicy` (default: `.requireSecureEnclave`, fail-closed).
     public init(
         applicationTag: String? = nil,
+        purpose: APKeyPurpose = .general,
         storagePolicy: KeyStoragePolicy = .requireSecureEnclave
     ) throws {
+        self.purpose = purpose
+        self.applicationTag = applicationTag
         switch Self.tryGenerateSecureEnclaveKey(applicationTag: applicationTag) {
         case .success(let seKey):
             self.privateKey = seKey
@@ -86,15 +148,18 @@ public final class SecureEnclaveAdapter: @unchecked Sendable {
         self.isHardwareBacked = false
     }
 
-    private init(privateKey: SecKey, isHardwareBacked: Bool) {
+    private init(privateKey: SecKey, isHardwareBacked: Bool, purpose: APKeyPurpose, applicationTag: String?) {
         self.privateKey = privateKey
         self.isHardwareBacked = isHardwareBacked
+        self.purpose = purpose
+        self.applicationTag = applicationTag
     }
 
     /// Loads an existing persistent Secure Enclave P-256 key identified by `applicationTag` via `SecItemCopyMatching`,
     /// or creates a new one ONLY on `errSecItemNotFound` (no duplicates, no ephemeral discarded keys).
     public static func loadOrCreate(
         applicationTag: String,
+        purpose: APKeyPurpose = .general,
         storagePolicy: KeyStoragePolicy = .requireSecureEnclave
     ) throws -> SecureEnclaveAdapter {
         guard !applicationTag.isEmpty, let tagData = applicationTag.data(using: .utf8) else {
@@ -115,7 +180,12 @@ public final class SecureEnclaveAdapter: @unchecked Sendable {
         if status == errSecSuccess, let existingRef = item, CFGetTypeID(existingRef) == SecKeyGetTypeID() {
             // swiftlint:disable:next force_cast
             let existingKey = existingRef as! SecKey
-            return SecureEnclaveAdapter(privateKey: existingKey, isHardwareBacked: true)
+            return SecureEnclaveAdapter(
+                privateKey: existingKey,
+                isHardwareBacked: true,
+                purpose: purpose,
+                applicationTag: applicationTag
+            )
         }
 
         if status != errSecItemNotFound && storagePolicy == .requireSecureEnclave {
@@ -124,7 +194,43 @@ public final class SecureEnclaveAdapter: @unchecked Sendable {
             )
         }
 
-        return try SecureEnclaveAdapter(applicationTag: applicationTag, storagePolicy: storagePolicy)
+        return try SecureEnclaveAdapter(
+            applicationTag: applicationTag,
+            purpose: purpose,
+            storagePolicy: storagePolicy
+        )
+    }
+
+    /// Smaze perzistentni P-256 klic z Keychain / Secure Enclave dle `applicationTag`.
+    /// Uspeje jak pri `errSecSuccess`, tak pri `errSecItemNotFound` (idempotentni wipe).
+    public static func deleteKey(applicationTag: String) throws {
+        guard !applicationTag.isEmpty, let tagData = applicationTag.data(using: .utf8) else {
+            throw APSecureEnclaveError.keyDeletionFailed("applicationTag must be non-empty UTF-8")
+        }
+
+        let seQuery: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+            kSecAttrApplicationTag as String: tagData
+        ]
+        let seStatus = SecItemDelete(seQuery as CFDictionary)
+        if seStatus != errSecSuccess && seStatus != errSecItemNotFound {
+            // Pokud Secure Enclave neni v danem prostredi dostupna, zkusime obecny klic bez tokenID
+            let genericQuery: [String: Any] = [
+                kSecClass as String: kSecClassKey,
+                kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+                kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+                kSecAttrApplicationTag as String: tagData
+            ]
+            let genStatus = SecItemDelete(genericQuery as CFDictionary)
+            if genStatus != errSecSuccess && genStatus != errSecItemNotFound {
+                throw APSecureEnclaveError.keyDeletionFailed(
+                    "SecItemDelete failed for tag '\(applicationTag)' (SE: \(seStatus), Keychain: \(genStatus))"
+                )
+            }
+        }
     }
 
     /// Computes canonical `device_id` matching `ithaca::ap::secure::deviceIdOf`:
@@ -213,6 +319,9 @@ public final class SecureEnclaveAdapter: @unchecked Sendable {
 
     /// Signs `message` using ECDSA P-256 (SHA-256) and returns the raw 64-byte `r || s` signature.
     public func signRawP256(message: Data) throws -> Data {
+        guard purpose != .agreement else {
+            throw APSecureEnclaveError.keyPurposeMismatch("Agreement-only key cannot be used for ECDSA signing")
+        }
         var cfError: Unmanaged<CFError>?
         guard let derSig = SecKeyCreateSignature(
             privateKey,
@@ -231,6 +340,9 @@ public final class SecureEnclaveAdapter: @unchecked Sendable {
 
     /// Computes a 32-byte ECDH P-256 shared secret with a peer's 65-byte uncompressed X9.63 public key.
     public func keyAgreement(peerPublicKeyX963: Data) throws -> Data {
+        guard purpose != .signing else {
+            throw APSecureEnclaveError.keyPurposeMismatch("Signing-only key cannot be used for ECDH key agreement")
+        }
         guard peerPublicKeyX963.count == 65, peerPublicKeyX963.first == 0x04 else {
             throw APSecureEnclaveError.invalidPeerPublicKey("expected 65 bytes starting with 0x04")
         }

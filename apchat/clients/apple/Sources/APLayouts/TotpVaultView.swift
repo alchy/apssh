@@ -87,9 +87,9 @@ public struct TotpVaultView: View {
             } label: {
                 Label("Odemknout biometrikou (Touch ID / Face ID)", systemImage: "touchid")
                     .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(theme.textInverse)
+                    .foregroundStyle(theme.bubbleOutText)
                     .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
                     .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
             }
             .buttonStyle(.plain)
@@ -124,7 +124,21 @@ public struct TotpVaultView: View {
                 }
                 .padding(.vertical, 6)
 
-                if let error = viewModel.errorMessage {
+                if viewModel.lockoutUntilDate != nil {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        let rem = viewModel.lockoutRemainingSeconds(at: ctx.date)
+                        if rem > 0 {
+                            StatusPill(
+                                "Trezor uzamčen · zkusit za \(rem) s",
+                                tone: .danger,
+                                systemImage: "clock.badge.exclamationmark"
+                            )
+                        } else {
+                            Color.clear.frame(height: 0)
+                                .onAppear { viewModel.clearLockoutIfExpired(at: ctx.date) }
+                        }
+                    }
+                } else if let error = viewModel.errorMessage {
                     Text(error)
                         .font(APTypography.caption)
                         .foregroundStyle(theme.statusDanger)
@@ -203,7 +217,7 @@ public struct TotpVaultView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(theme.textPrimary)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
+                            .frame(minHeight: 44)
                             .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
@@ -237,7 +251,7 @@ public struct TotpVaultView: View {
         let isUrgent = account.secondsRemaining <= 5
 
         return HStack(spacing: theme.spacing.md) {
-            // Destructive action ALWAYS on the LEFT (DRY §1 & §2.8)
+            // Destructive action ALWAYS on the LEFT (DRY §1 & §2.8, tap target >= 44 pt)
             Button {
                 viewModel.recordActivity()
                 entryPendingDeletion = account
@@ -245,7 +259,7 @@ public struct TotpVaultView: View {
                 Image(systemName: "trash")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(theme.statusDanger)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
                     .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
@@ -279,7 +293,7 @@ public struct TotpVaultView: View {
                         Image(systemName: viewModel.copiedAccountId == account.id ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(viewModel.copiedAccountId == account.id ? theme.statusOnline : theme.textSecondary)
-                            .frame(width: 36, height: 36)
+                            .frame(width: 44, height: 44)
                             .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
                     }
                     .buttonStyle(.plain)

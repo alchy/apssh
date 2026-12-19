@@ -211,6 +211,10 @@ public struct APSSHRootView: View {
     @ViewBuilder
     private func detailContent(theme: APSSHTheme) -> some View {
         VStack(spacing: 0) {
+            if let diag = viewModel.diagnosticState {
+                diagnosticBanner(diag, theme: theme)
+            }
+
             if let banner = viewModel.statusBanner {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
@@ -254,5 +258,95 @@ public struct APSSHRootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(theme.bgCanvas)
+    }
+
+    @ViewBuilder
+    private func diagnosticBanner(_ diag: APSSHDiagnosticState, theme: APSSHTheme) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let isDanger: Bool = {
+                switch diag {
+                case .mitmPinMismatch, .secureEnclaveError, .storageCorruptOrFull: return true
+                default: return false
+                }
+            }()
+            let fg = isDanger ? theme.statusDanger : theme.statusSleep
+            let bg = isDanger ? theme.statusDangerBg : theme.statusSleepBg
+            let border = isDanger ? theme.statusDangerBorder : theme.statusSleepBorder
+
+            HStack(spacing: 10) {
+                Image(systemName: isDanger ? "exclamationmark.shield.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(fg)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(diagnosticTitle(diag))
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(fg)
+                    Text(diagnosticDetail(diag, now: ctx.date))
+                        .font(APSSHTypography.caption)
+                        .foregroundStyle(theme.textPrimary)
+                }
+
+                Spacer()
+
+                if case .mitmPinMismatch = diag {
+                    // MITM banner NIKDY nema tlacitko "Ignorovat"
+                    Button("Zkontrolovat GW piny") {
+                        viewModel.selectedSection = .gatewayWizard
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.statusDanger)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 44)
+                    .background(theme.bgSurface, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                } else {
+                    Button {
+                        _ = viewModel.dismissDiagnosticBanner()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(theme.textSecondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, theme.spacing.lg)
+            .padding(.vertical, 8)
+            .background(bg)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(border).frame(height: 1)
+            }
+        }
+    }
+
+    private func diagnosticTitle(_ diag: APSSHDiagnosticState) -> String {
+        switch diag {
+        case .dnsOffline: return "Offline · DNS / síť nedostupná"
+        case .mitmPinMismatch: return "Detekován možný MITM útok (X25519 pin mismatch)"
+        case .totpLockout: return "TOTP ochranný zámek"
+        case .secondaryRelayFailover: return "Aktivní sekundární relay (Failover)"
+        case .secureEnclaveError: return "Chyba Secure Enclave"
+        case .storageCorruptOrFull: return "Poškozená databáze nebo plný disk"
+        }
+    }
+
+    private func diagnosticDetail(_ diag: APSSHDiagnosticState, now: Date) -> String {
+        switch diag {
+        case .dnsOffline(let detail):
+            return "Síťové spojení selhalo (\(detail))."
+        case .mitmPinMismatch(let relay, let detail):
+            return "X25519 service_key pro \(relay) nesouhlasí (\(detail)). Spojení zablokováno, nelze ignorovat."
+        case .totpLockout(_, let detail):
+            let rem = viewModel.diagnosticLockoutRemainingSeconds(at: now)
+            return "TOTP lockout (\(detail)) · další pokus za \(rem) s."
+        case .secondaryRelayFailover(let primary, let secondary):
+            return "Aktivní záložní relay \(secondary), primární (\(primary)) je testován."
+        case .secureEnclaveError(let detail):
+            return "Hardwarový klíč v Secure Enclave selhal (\(detail))."
+        case .storageCorruptOrFull(let detail):
+            return "Chyba lokálního úložiště (\(detail))."
+        }
     }
 }

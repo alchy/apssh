@@ -214,4 +214,25 @@ struct APSSHViewModelTests {
             #expect(wizard.deviceIdSha256.count == 64)
         }
     }
+
+    @Test("APSSH 6-state R1/R2 diagnostics: MITM pin mismatch cannot be dismissed, TOTP lockout countdown works")
+    @MainActor
+    func apsshSixStateDiagnostics() {
+        let vm = APSSHAppViewModel()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        vm.applyDiagnosticState(.mitmPinMismatch(relayAddress: "eu-central.ap.local:443", detail: "pin mismatch"), now: t0)
+        #expect(vm.diagnosticState?.canDismissOrIgnore == false)
+        #expect(vm.dismissDiagnosticBanner() == false)
+        #expect(vm.diagnosticState != nil)
+
+        vm.applyDiagnosticState(.totpLockout(retryAfterSeconds: 30, detail: "backoff"), now: t0)
+        #expect(vm.diagnosticLockoutRemainingSeconds(at: t0.addingTimeInterval(12)) == 18)
+        #expect(vm.dismissDiagnosticBanner() == true)
+        #expect(vm.diagnosticState == nil)
+
+        vm.applyDiagnosticState(.secondaryRelayFailover(primaryRelay: "r1:443", secondaryRelay: "r2:443"), now: t0)
+        #expect(vm.diagnosticState?.canDismissOrIgnore == true)
+        #expect(vm.dismissDiagnosticBanner() == true)
+    }
 }

@@ -58,6 +58,8 @@ public struct ConversationListView: View {
         switch viewModel.gatewayState {
         case .connected(let latencyMs, _):
             StatusPill("GW · \(latencyMs) ms", tone: .online, showDot: true)
+        case .failover(let latencyMs, _, _):
+            StatusPill("Failover · \(latencyMs) ms", tone: .sleep, showDot: true)
         case .connecting:
             StatusPill("GW · Připojování…", tone: .sleep, showDot: true)
         case .offline:
