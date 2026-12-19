@@ -681,11 +681,39 @@ Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeFree(
     }
 }
 
+JNIEXPORT jint JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeWipeDevice(
+    JNIEnv* env, jclass, jlong handle) {
+    try {
+        apchat_v2_service* svc = toServiceHandle(handle);
+        if (svc == nullptr) {
+            return static_cast<jint>(AP_INVALID_ARGUMENT);
+        }
+        unregisterAndReleaseWakeContext(env, svc);
+        return static_cast<jint>(apchat_v2_wipe_device(svc));
+    } catch (...) {
+        return static_cast<jint>(AP_INTERNAL);
+    }
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeLastError(JNIEnv* env, jclass) {
     try {
         ScopedV2Buffer out;
         if (apchat_v2_last_error(&out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeLastErrorJson(JNIEnv* env, jclass) {
+    try {
+        ScopedV2Buffer out;
+        if (apchat_v2_last_error_json(&out.buf) != AP_OK) {
             return nullptr;
         }
         return out.toJavaByteArray(env);

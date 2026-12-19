@@ -1,5 +1,6 @@
 package com.autumnpartials.apchat.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -74,7 +75,8 @@ fun ChatsScreen(
     onAddAlarm: (String, Long, Int, String?) -> Unit,
     onCancelAlarm: (String) -> Unit,
     onAcknowledgeAlarm: (String) -> Unit,
-    onSectionTitleChange: (String) -> Unit
+    onSectionTitleChange: (String) -> Unit,
+    onVerifyKeyInContacts: () -> Unit = {}
 ) {
     val colors = LocalAPColors.current
     var searchQuery by remember { mutableStateOf("") }
@@ -88,6 +90,21 @@ fun ChatsScreen(
     var showGroupDetail by remember { mutableStateOf(false) }
 
     val activeConversation = state.conversations.find { it.id == activeConversationId }
+
+    BackHandler(
+        enabled = showNewAlarmModal || confirmDeleteNote != null || showGroupDetail ||
+            editingNoteId != null || inSharedScratchpads || inSelfSpace || activeConversationId != null
+    ) {
+        when {
+            confirmDeleteNote != null -> confirmDeleteNote = null
+            showNewAlarmModal -> showNewAlarmModal = false
+            showGroupDetail -> showGroupDetail = false
+            editingNoteId != null -> editingNoteId = null
+            inSharedScratchpads -> inSharedScratchpads = false
+            inSelfSpace -> inSelfSpace = false
+            activeConversationId != null -> activeConversationId = null
+        }
+    }
 
     when {
         editingNoteId != null -> {
@@ -171,7 +188,8 @@ fun ChatsScreen(
                     val next = if (activeConversation.mutedUntilLabel == null) "8 h" else null
                     onSetMute(activeConversation.id, next)
                 },
-                onOpenGroupDetail = { showGroupDetail = true }
+                onOpenGroupDetail = { showGroupDetail = true },
+                onVerifyKeyInContacts = onVerifyKeyInContacts
             )
         }
 
@@ -199,7 +217,7 @@ fun ChatsScreen(
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 36.dp)
+                                        .heightIn(min = 44.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable { filter = f }
                                 ) {
@@ -364,7 +382,7 @@ private fun SelfSpaceScreen(
                         color = if (active) colors.accentSoft else colors.bgSubtle,
                         border = BorderStroke(1.dp, if (active) colors.accentBorder else colors.borderSubtle),
                         modifier = Modifier
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = 44.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { selectedTab = tab }
                     ) {
@@ -536,7 +554,8 @@ private fun ConversationDetailScreen(
     onOpenScratchpads: () -> Unit,
     onOpenNewAlarm: () -> Unit,
     onToggleMute: () -> Unit,
-    onOpenGroupDetail: () -> Unit
+    onOpenGroupDetail: () -> Unit,
+    onVerifyKeyInContacts: () -> Unit
 ) {
     val colors = LocalAPColors.current
     var draft by remember { mutableStateOf("") }
@@ -572,7 +591,10 @@ private fun ConversationDetailScreen(
         ) {
             if (conversation.keyChangedWarning) {
                 item {
-                    APKeyChangedBanner(contactName = conversation.title, onVerifyQr = { })
+                    APKeyChangedBanner(
+                        contactName = conversation.title,
+                        onVerifyQr = onVerifyKeyInContacts
+                    )
                 }
             }
             items(messages, key = { it.id }) { msg ->
@@ -683,7 +705,7 @@ private fun NewAlarmModal(
                     val selected = (repeatMask and bit) != 0
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(if (selected) colors.accent else colors.bgSubtle)
                             .clickable { repeatMask = repeatMask xor bit },

@@ -125,14 +125,20 @@ class AndroidKeystoreAdapter(
         }
     }
 
-    /** Stabilni per-realm alias hardwaroveho klice zarizeni. */
+    /** Stabilni per-realm alias podpisoveho hardwaroveho klice zarizeni (ECDSA P-256). */
     fun primaryAlias(): String = "ap.$realm.device.ecdsa_p256.primary"
+
+    /** Oddeleny per-realm alias pro hardwarovou dohodu klice ECDH P-256 (API 31+ PURPOSE_AGREE_KEY). */
+    fun agreementAlias(): String = "ap.$realm.device.ecdh_p256.agreement"
+
+    /** Vraci true, pokud zarizeni podporuje hardwarovy `KeyProperties.PURPOSE_AGREE_KEY` (Android 12+ / API 31+). */
+    fun supportsHardwareKeyAgreement(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     fun generateOrLoadHardwareKey(): HardwareKeyResult {
         val alias = primaryAlias()
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         if (!ks.containsAlias(alias)) {
-            val level = generateKeyFailClosed(alias)
+            val level = generateKeyFailClosed(alias, KeyProperties.PURPOSE_SIGN)
             val cert = ks.getCertificate(alias)
                 ?: throw SecurityException("Chybí veřejný klíč pro alias $alias")
             val ecPub = cert.publicKey as? ECPublicKey
@@ -159,6 +165,74 @@ class AndroidKeystoreAdapter(
         )
     }
 
+    /**
+     * Vygeneruje nebo nacte druhy oddeleny HW klic s ucelem `KeyProperties.PURPOSE_AGREE_KEY` (API 31+, ECDH P-256)
+     * pod aliasem `ap.<realm>.device.ecdh_p256.agreement` se stejnou fail-closed politikou (StrongBox -> TEE).
+     */
+    fun generateOrLoadAgreementKey(): HardwareKeyResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            throw UnsupportedOperationException(
+                "Hardwarový PURPOSE_AGREE_KEY (ECDH P-256) vyžaduje Android 12+ (API 31+)."
+            )
+        }
+        val alias = agreementAlias()
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        if (!ks.containsAlias(alias)) {
+            val level = generateKeyFailClosed(alias, KeyProperties.PURPOSE_AGREE_KEY)
+            val cert = ks.getCertificate(alias)
+                ?: throw SecurityException("Chybí veřejný klíč pro alias $alias")
+            val ecPub = cert.publicKey as? ECPublicKey
+                ?: throw SecurityException("Veřejný klíč pro alias $alias není ECPublicKey")
+            return HardwareKeyResult(
+                alias = alias,
+                realm = realm,
+                securityLevel = level,
+                publicKeySpkiDer = ecPub.encoded,
+                deviceId = canonicalDeviceId(ecPub)
+            )
+        }
+        val entry = ks.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
+            ?: throw SecurityException("Alias $alias není PrivateKeyEntry")
+        val level = verifyHardwareBackingFailClosed(ks, alias, entry.privateKey)
+        val ecPub = entry.certificate.publicKey as? ECPublicKey
+            ?: throw SecurityException("Veřejný klíč pro alias $alias není ECPublicKey")
+        return HardwareKeyResult(
+            alias = alias,
+            realm = realm,
+            securityLevel = level,
+            publicKeySpkiDer = ecPub.encoded,
+            deviceId = canonicalDeviceId(ecPub)
+        )
+    }
+
+    /**
+     * Bezpecne smaze klic z Android Keystore v ramci daneho realmu (napr. pri wipeDevice nebo rotaci).
+     * Zakazuje krizove mazani klice z jineho realmu.
+     */
+    fun deleteKey(alias: String): Boolean {
+        require(alias.startsWith("ap.$realm.")) {
+            "Křížové mazání klíče z jiného realmu je zakázáno ($alias vs $realm)"
+        }
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        if (!ks.containsAlias(alias)) {
+            return false
+        }
+        ks.deleteEntry(alias)
+        return true
+    }
+
+    /** Smaze oba HW klice tohoto realmu (podpisovy i dohodovy) pri wipe zarizeni. */
+    fun deleteAllRealmKeys() {
+        try {
+            deleteKey(primaryAlias())
+        } catch (_: Throwable) {
+        }
+        try {
+            deleteKey(agreementAlias())
+        } catch (_: Throwable) {
+        }
+    }
+
     fun signCanonicalRaw64(alias: String, payload: ByteArray): ByteArray {
         require(alias.startsWith("ap.$realm.")) {
             "Křížové použití klíče z jiného realmu je zakázáno ($alias vs $realm)"
@@ -175,12 +249,12 @@ class AndroidKeystoreAdapter(
         return EcDsaDerCodec.derToRaw64(der, normalizeLowS = true)
     }
 
-    private fun generateKeyFailClosed(alias: String): HardwareSecurityLevel {
+    private fun generateKeyFailClosed(alias: String, purposes: Int): HardwareSecurityLevel {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
-                generateWithSpec(alias, useStrongBox = true)
+                generateWithSpec(alias, purposes, useStrongBox = true)
                 val key = ks.getKey(alias, null) as PrivateKey
                 return verifyHardwareBackingFailClosed(ks, alias, key)
             } catch (_: StrongBoxUnavailableException) {
@@ -188,16 +262,18 @@ class AndroidKeystoreAdapter(
             }
         }
 
-        generateWithSpec(alias, useStrongBox = false)
+        generateWithSpec(alias, purposes, useStrongBox = false)
         val key = ks.getKey(alias, null) as PrivateKey
         return verifyHardwareBackingFailClosed(ks, alias, key)
     }
 
-    private fun generateWithSpec(alias: String, useStrongBox: Boolean) {
+    private fun generateWithSpec(alias: String, purposes: Int, useStrongBox: Boolean) {
         val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE)
-        val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+        val builder = KeyGenParameterSpec.Builder(alias, purposes)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_SHA256)
+        if ((purposes and KeyProperties.PURPOSE_SIGN) != 0) {
+            builder.setDigests(KeyProperties.DIGEST_SHA256)
+        }
         if (useStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             builder.setIsStrongBoxBacked(true)
         }

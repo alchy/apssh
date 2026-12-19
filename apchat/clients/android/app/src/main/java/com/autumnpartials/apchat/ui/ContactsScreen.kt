@@ -1,8 +1,10 @@
 package com.autumnpartials.apchat.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,7 +27,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,7 +40,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.autumnpartials.apchat.bridge.APChatUiState
+import com.autumnpartials.apchat.bridge.APChatViewModel
 import com.autumnpartials.apchat.bridge.APContact
+import com.autumnpartials.apchat.bridge.APInviteSession
 import com.autumnpartials.apchat.design.APActionPillButton
 import com.autumnpartials.apchat.design.APBottomActionDock
 import com.autumnpartials.apchat.design.APDockAction
@@ -47,6 +54,7 @@ import com.autumnpartials.apchat.design.APNavPillButton
 import com.autumnpartials.apchat.design.APReadOnlyFieldCard
 import com.autumnpartials.apchat.design.APSearchHeader
 import com.autumnpartials.apchat.design.LocalAPColors
+import kotlinx.coroutines.delay
 
 @Composable
 fun ContactsScreen(
@@ -56,7 +64,13 @@ fun ContactsScreen(
     onCreateGroup: (String, List<String>) -> Unit,
     onOpenChatWithContact: (APContact) -> Unit,
     onCopyText: (String) -> Unit,
-    onSecureScreenChanged: (Boolean) -> Unit
+    onSecureScreenChanged: (Boolean) -> Unit,
+    onCreatePersonalInvite: () -> Unit = {},
+    onSubmitInviteCode: (String) -> Unit = {},
+    onConfirmInviteSafety: (String) -> Unit = {},
+    onRejectInviteSafety: () -> Unit = {},
+    onCancelPersonalInvite: () -> Unit = {},
+    onStartCall: (APContact) -> Unit = {}
 ) {
     val colors = LocalAPColors.current
     var searchQuery by remember { mutableStateOf("") }
@@ -69,13 +83,31 @@ fun ContactsScreen(
 
     val selectedContact = state.contacts.find { it.id == selectedContactId }
 
-    // Aktivuje FLAG_SECURE pri otevrenem QR parovani / overeni klice
-    DisposableEffect(showQrVerifyModal) {
-        onSecureScreenChanged(showQrVerifyModal)
+    // Aktivuje FLAG_SECURE pri otevrenem QR parovani (+ Pridat novy kontakt) i overeni klice
+    val secureActive = showAddContactModal || showQrVerifyModal
+    DisposableEffect(secureActive) {
+        onSecureScreenChanged(secureActive)
         onDispose {
-            if (showQrVerifyModal) {
+            if (secureActive) {
                 onSecureScreenChanged(false)
             }
+        }
+    }
+
+    BackHandler(
+        enabled = showAddContactModal || showNewGroupModal || showQrVerifyModal ||
+            confirmRemoveContact != null || selectedContact != null
+    ) {
+        when {
+            confirmRemoveContact != null -> confirmRemoveContact = null
+            showQrVerifyModal -> showQrVerifyModal = false
+            showNewGroupModal -> showNewGroupModal = false
+            showAddContactModal -> {
+                onCancelPersonalInvite()
+                showAddContactModal = false
+            }
+            isEditing -> isEditing = false
+            selectedContact != null -> selectedContactId = null
         }
     }
 
@@ -103,7 +135,8 @@ fun ContactsScreen(
             },
             onToggleVisibility = { visible ->
                 onUpsertContact(selectedContact.copy(visibleToContact = visible))
-            }
+            },
+            onStartCall = { onStartCall(selectedContact) }
         )
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -156,7 +189,10 @@ fun ContactsScreen(
                 ),
                 primaryAction = APDockAction(
                     label = "+ Přidat nový kontakt",
-                    onClick = { showAddContactModal = true }
+                    onClick = {
+                        onCreatePersonalInvite()
+                        showAddContactModal = true
+                    }
                 ),
                 layout = APDockLayout.Stack2
             )
@@ -164,49 +200,24 @@ fun ContactsScreen(
     }
 
     if (showAddContactModal) {
-        var name by remember { mutableStateOf("") }
-        var nick by remember { mutableStateOf("") }
-        var company by remember { mutableStateOf("") }
-        APInFrameModal(
-            title = "Přidat nový kontakt",
-            onDismiss = { showAddContactModal = false },
-            confirmLabel = "Přidat",
-            onConfirm = {
-                if (name.isNotBlank()) {
-                    onUpsertContact(
-                        APContact(
-                            id = "c-${System.currentTimeMillis()}",
-                            displayName = name.trim(),
-                            nickname = nick.trim(),
-                            company = company.trim()
-                        )
-                    )
-                    showAddContactModal = false
-                }
+        PersonalQrPairingModal(
+            invite = state.activeInvite,
+            onRefreshInvite = onCreatePersonalInvite,
+            onSubmitInviteCode = onSubmitInviteCode,
+            onConfirmSafety = { peerName ->
+                onConfirmInviteSafety(peerName)
+                showAddContactModal = false
+            },
+            onRejectSafety = {
+                onRejectInviteSafety()
+                showAddContactModal = false
+            },
+            onCopyText = onCopyText,
+            onDismiss = {
+                onCancelPersonalInvite()
+                showAddContactModal = false
             }
-        ) {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("Jméno") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = nick,
-                onValueChange = { nick = it },
-                label = { Text("Přezdívka") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = company,
-                onValueChange = { company = it },
-                label = { Text("Firma (volitelné)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        )
     }
 
     if (showNewGroupModal) {
@@ -257,21 +268,191 @@ fun ContactsScreen(
     }
 
     if (showQrVerifyModal && selectedContact != null) {
-        var qrTab by remember { mutableStateOf("my") }
         APInFrameModal(
-            title = "QR párování & bezpečnostní kód",
+            title = "Ověření bezpečnostního kódu",
             onDismiss = { showQrVerifyModal = false }
         ) {
-            // Plynula casova lista bez ciselneho counteru
-            LinearProgressIndicator(
-                progress = { 0.72f },
-                color = colors.accent,
-                trackColor = colors.bgSubtle,
+            Text(
+                text = "Porovnejte 64hex bezpečnostní kód (256 bitů) osobně s kontaktem ${selectedContact.displayName}:",
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+            val safetyHex = selectedContact.safetyCode64Hex.ifBlank { "0".repeat(64) }
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                APQrCodeCard(payload = "apchat://safety/v2/$safetyHex", size = 160.dp)
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = colors.bgCode,
+                border = BorderStroke(1.dp, colors.borderStrong),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = safetyHex.chunked(4).joinToString(" "),
+                    color = colors.textPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Destruktivni akce vlevo: Kod nesouhlasi -> invite_reject
+                OutlinedButton(
+                    onClick = {
+                        onRejectInviteSafety()
+                        onUpsertContact(selectedContact.copy(keyVerified = false))
+                        showQrVerifyModal = false
+                    },
+                    border = BorderStroke(1.dp, colors.statusDangerBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.statusDangerBg,
+                        contentColor = colors.statusDanger
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) { Text("Kód nesouhlasí", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                Button(
+                    onClick = {
+                        onUpsertContact(selectedContact.copy(keyVerified = true))
+                        showQrVerifyModal = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) { Text("Kód souhlasí", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersonalQrPairingModal(
+    invite: APInviteSession?,
+    onRefreshInvite: () -> Unit,
+    onSubmitInviteCode: (String) -> Unit,
+    onConfirmSafety: (String) -> Unit,
+    onRejectSafety: () -> Unit,
+    onCopyText: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalAPColors.current
+    var qrTab by remember { mutableStateOf("my") } // my | scan | manual
+    var manualCodeInput by remember { mutableStateOf("") }
+    var peerDisplayNameDraft by remember(invite?.inviteId) {
+        mutableStateOf(invite?.peerDisplayName.orEmpty())
+    }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // Zivy 5min odpocet platnosti osobni pozvanky
+    LaunchedEffect(invite?.inviteId, invite?.expiresAtMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+
+    val remainingMs = ((invite?.expiresAtMs ?: 0L) - nowMs).coerceAtLeast(0L)
+    val totalMs = APInviteSession.INVITE_TTL_MS
+    val progress = (remainingMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    val remSec = (remainingMs / 1000L).toInt()
+    val countdownLabel = "%02d:%02d".format(remSec / 60, remSec % 60)
+
+    APInFrameModal(
+        title = "Osobní QR párování (+ Přidat kontakt)",
+        onDismiss = onDismiss
+    ) {
+        // Pokud mame 64-hex safetyCode ke schvaleni, zobrazime povinne porovnani kodu
+        if (invite != null && invite.awaitSafetyConfirm && invite.safetyCode64Hex.isNotBlank()) {
+            Text(
+                text = "Porovnejte 64hex bezpečnostní kód (256 bitů) osobně s protějškem:",
+                color = colors.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = colors.bgCode,
+                border = BorderStroke(1.dp, colors.accentBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = invite.safetyCode64Hex.chunked(4).joinToString(" "),
+                    color = colors.textPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+            OutlinedTextField(
+                value = peerDisplayNameDraft,
+                onValueChange = { peerDisplayNameDraft = it },
+                label = { Text("Jméno kontaktu") },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Destruktivni akce vlevo: "Kod nesouhlasi" vola invite_reject
+                OutlinedButton(
+                    onClick = onRejectSafety,
+                    border = BorderStroke(1.dp, colors.statusDangerBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.statusDangerBg,
+                        contentColor = colors.statusDanger
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
+                    Text("Kód nesouhlasí", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                    onClick = { onConfirmSafety(peerDisplayNameDraft) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
+                    Text("Potvrdit", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        } else {
+            // 5min zivy odpocet + plynula lista
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (remSec > 0) "Platnost pozvánky: $countdownLabel" else "Pozvánka vypršela",
+                    color = if (remSec < 30) colors.statusDanger else colors.textSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                OutlinedButton(
+                    onClick = onRefreshInvite,
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) { Text("Obnovit", fontSize = 12.sp) }
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                color = if (remSec < 30) colors.statusDanger else colors.accent,
+                trackColor = colors.bgSubtle,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 APActionPillButton(
                     label = if (qrTab == "my") "● Můj QR" else "Můj QR",
@@ -279,51 +460,89 @@ fun ContactsScreen(
                     modifier = Modifier.weight(1f)
                 )
                 APActionPillButton(
-                    label = if (qrTab == "scan") "● Naskenovat QR" else "Naskenovat QR",
+                    label = if (qrTab == "scan") "● Skenovat" else "Skenovat",
                     onClick = { qrTab = "scan" },
                     modifier = Modifier.weight(1f)
                 )
-            }
-            APEnclaveCard(
-                primaryTitle = "Crockford Base32 fallback (41 znaků)",
-                secondarySubtitle = "FLAG_SECURE aktivní · 256-bit bezpečnostní kód",
-                monoValue = "7F83-B165"
-            ) {
-                Text(
-                    text = "Base32: 7J4M8-K2P9Q-R5T6V-W8X9Y-Z2A3B-C4D5E-F6G7H-8",
-                    color = colors.textSecondary,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "64-hex: ${selectedContact.safetyCode64Hex.ifBlank { "0".repeat(64) }}",
-                    color = colors.textMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp
+                APActionPillButton(
+                    label = if (qrTab == "manual") "● Base32" else "Base32",
+                    onClick = { qrTab = "manual" },
+                    modifier = Modifier.weight(1f)
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { },
-                    modifier = Modifier.weight(1f).heightIn(min = 40.dp)
-                ) { Text("Obnovit", fontSize = 12.sp) }
-                OutlinedButton(
-                    onClick = { showQrVerifyModal = false },
-                    modifier = Modifier.weight(1f).heightIn(min = 40.dp)
-                ) { Text("Zrušit", fontSize = 12.sp) }
-                Button(
-                    onClick = {
-                        onUpsertContact(selectedContact.copy(keyVerified = true))
-                        showQrVerifyModal = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                    modifier = Modifier.weight(1f).heightIn(min = 40.dp)
-                ) { Text("Potvrdit", fontSize = 12.sp) }
+
+            when (qrTab) {
+                "my" -> {
+                    val token41 = invite?.base32Token41.orEmpty()
+                    val qrPayload = invite?.qrPayload.orEmpty()
+                    if (qrPayload.isNotBlank()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            APQrCodeCard(payload = qrPayload, size = 188.dp)
+                        }
+                    }
+                    APEnclaveCard(
+                        primaryTitle = "Crockford Base32 (41 znaků)",
+                        secondarySubtitle = "FLAG_SECURE aktivní · ruční záložní kód",
+                        monoValue = token41.take(8).ifBlank { "--------" },
+                        onPrimaryTapRight = if (token41.isNotBlank()) {
+                            { onCopyText(APChatViewModel.formatCrockfordBase32Grouped(token41)) }
+                        } else null,
+                        primaryActionLabel = "Kopírovat"
+                    ) {
+                        Text(
+                            text = APChatViewModel.formatCrockfordBase32Grouped(token41),
+                            color = colors.textSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                "scan" -> {
+                    APCameraQrScanner(
+                        onQrScanned = { scanned -> onSubmitInviteCode(scanned) },
+                        onManualFallback = { qrTab = "manual" }
+                    )
+                }
+
+                "manual" -> {
+                    val normalizedPreview = APChatViewModel.normalizeCrockfordBase32Token(manualCodeInput)
+                    OutlinedTextField(
+                        value = manualCodeInput,
+                        onValueChange = { manualCodeInput = it },
+                        label = { Text("41zn. Crockford Base32 kód pozvánky") },
+                        placeholder = { Text("XXXXX-XXXXX-XXXXX-… (41 znaků)") },
+                        singleLine = false,
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Rozpoznáno: ${normalizedPreview.length} / 41 znaků",
+                        color = if (normalizedPreview.length == 41) colors.statusOnline else colors.textMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    )
+                    Button(
+                        enabled = normalizedPreview.length == 41,
+                        onClick = { onSubmitInviteCode(manualCodeInput) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accent,
+                            contentColor = colors.onAccent
+                        ),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                    ) {
+                        Text("Načíst pozvánku & zobrazit 64hex kód", fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
+
+            OutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+            ) { Text("Zavřít", fontSize = 12.sp) }
         }
     }
 }
@@ -342,7 +561,8 @@ private fun ContactDetailView(
     onWriteMessage: () -> Unit,
     onRequestRemove: () -> Unit,
     onToggleBlock: () -> Unit,
-    onToggleVisibility: (Boolean) -> Unit
+    onToggleVisibility: (Boolean) -> Unit,
+    onStartCall: () -> Unit
 ) {
     val colors = LocalAPColors.current
     var draftName by remember(contact, isEditing) { mutableStateOf(contact.displayName) }
@@ -450,11 +670,15 @@ private fun ContactDetailView(
                             shape = RoundedCornerShape(8.dp),
                             color = colors.statusDangerBg,
                             border = BorderStroke(1.dp, colors.statusDangerBorder),
-                            modifier = Modifier.clickable {
-                                draftAttrs = draftAttrs - k
-                            }
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clickable {
+                                    draftAttrs = draftAttrs - k
+                                }
                         ) {
-                            Text("🗑", modifier = Modifier.padding(10.dp))
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("🗑")
+                            }
                         }
                         OutlinedTextField(
                             value = v,
@@ -569,7 +793,7 @@ private fun ContactDetailView(
         if (!isEditing) {
             APBottomActionDock(
                 primaryAction = APDockAction("Napsat zprávu", onWriteMessage),
-                secondaryAction = APDockAction("Zavolat", { }),
+                secondaryAction = APDockAction("Zavolat", onStartCall),
                 layout = APDockLayout.Grid2
             )
         }

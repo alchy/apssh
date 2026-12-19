@@ -26,7 +26,16 @@ class TotpEnclaveService : Service() {
 
     private val vaultLock = Any()
     private var vaultHandle: Long = 0L
+    private var multiQrHandle: Long = 0L
     private var lastErrorMessage: String = ""
+
+    private fun resetMultiQrLocked() {
+        val prev = multiQrHandle
+        multiQrHandle = 0L
+        if (prev != 0L) {
+            nativeMultiQrDestroy(prev)
+        }
+    }
 
     private fun requireSameUid() {
         if (Binder.getCallingUid() != Process.myUid()) {
@@ -130,6 +139,7 @@ class TotpEnclaveService : Service() {
         override fun lockVault(): Int {
             requireSameUid()
             synchronized(vaultLock) {
+                resetMultiQrLocked()
                 if (vaultHandle == 0L) return 0
                 val rc = nativeLock(vaultHandle)
                 if (rc != 0) captureLastErrorLocked() else lastErrorMessage = ""
@@ -196,6 +206,212 @@ class TotpEnclaveService : Service() {
             }
         }
 
+        override fun exportAptotp(passphraseUtf8: ByteArray): ByteArray? {
+            requireSameUid()
+            return try {
+                synchronized(vaultLock) {
+                    if (vaultHandle == 0L) {
+                        lastErrorMessage = "TOTP trezor není otevřen"
+                        return null
+                    }
+                    val bytes = nativeExportAptotp(vaultHandle, passphraseUtf8)
+                    if (bytes == null) {
+                        captureLastErrorLocked()
+                        null
+                    } else {
+                        lastErrorMessage = ""
+                        bytes
+                    }
+                }
+            } finally {
+                Arrays.fill(passphraseUtf8, 0.toByte())
+            }
+        }
+
+        override fun importAptotp(data: ByteArray, passphraseUtf8: ByteArray): String? {
+            requireSameUid()
+            return try {
+                synchronized(vaultLock) {
+                    if (vaultHandle == 0L) {
+                        lastErrorMessage = "TOTP trezor není otevřen"
+                        return null
+                    }
+                    val bytes = nativeImportAptotp(vaultHandle, data, passphraseUtf8)
+                    if (bytes == null) {
+                        captureLastErrorLocked()
+                        null
+                    } else {
+                        lastErrorMessage = ""
+                        String(bytes, Charsets.UTF_8)
+                    }
+                }
+            } finally {
+                Arrays.fill(passphraseUtf8, 0.toByte())
+            }
+        }
+
+        override fun exportMultiQr(pin6Utf8: ByteArray): String? {
+            requireSameUid()
+            return try {
+                synchronized(vaultLock) {
+                    if (vaultHandle == 0L) {
+                        lastErrorMessage = "TOTP trezor není otevřen"
+                        return null
+                    }
+                    val bytes = nativeExportMultiQr(vaultHandle, pin6Utf8)
+                    if (bytes == null) {
+                        captureLastErrorLocked()
+                        null
+                    } else {
+                        lastErrorMessage = ""
+                        String(bytes, Charsets.UTF_8)
+                    }
+                }
+            } finally {
+                Arrays.fill(pin6Utf8, 0.toByte())
+            }
+        }
+
+        override fun importMultiQr(
+            frames: Array<String>,
+            qrKeyHexUtf8: ByteArray,
+            pin6Utf8: ByteArray
+        ): String? {
+            requireSameUid()
+            return try {
+                synchronized(vaultLock) {
+                    if (vaultHandle == 0L) {
+                        lastErrorMessage = "TOTP trezor není otevřen"
+                        return null
+                    }
+                    val bytes = nativeImportMultiQr(vaultHandle, frames, qrKeyHexUtf8, pin6Utf8)
+                    if (bytes == null) {
+                        captureLastErrorLocked()
+                        null
+                    } else {
+                        lastErrorMessage = ""
+                        String(bytes, Charsets.UTF_8)
+                    }
+                }
+            } finally {
+                Arrays.fill(qrKeyHexUtf8, 0.toByte())
+                Arrays.fill(pin6Utf8, 0.toByte())
+            }
+        }
+
+        override fun multiQrReset(): Int {
+            requireSameUid()
+            synchronized(vaultLock) {
+                resetMultiQrLocked()
+                multiQrHandle = nativeMultiQrCreate()
+                if (multiQrHandle == 0L) {
+                    captureLastErrorLocked()
+                    return -1
+                }
+                lastErrorMessage = ""
+                return 0
+            }
+        }
+
+        override fun multiQrFeed(frame: String): String? {
+            requireSameUid()
+            synchronized(vaultLock) {
+                if (multiQrHandle == 0L) {
+                    multiQrHandle = nativeMultiQrCreate()
+                    if (multiQrHandle == 0L) {
+                        captureLastErrorLocked()
+                        return null
+                    }
+                }
+                val bytes = nativeMultiQrFeed(multiQrHandle, frame)
+                if (bytes == null) {
+                    captureLastErrorLocked()
+                    return null
+                }
+                lastErrorMessage = ""
+                return String(bytes, Charsets.UTF_8)
+            }
+        }
+
+        override fun multiQrFinalizeImport(qrKeyHexUtf8: ByteArray, pin6Utf8: ByteArray): String? {
+            requireSameUid()
+            return try {
+                synchronized(vaultLock) {
+                    if (vaultHandle == 0L) {
+                        lastErrorMessage = "TOTP trezor není otevřen"
+                        return null
+                    }
+                    if (multiQrHandle == 0L) {
+                        lastErrorMessage = "Nebyl naskenován žádný multi-QR rámec"
+                        return null
+                    }
+                    val bytes = nativeMultiQrFinalizeImport(
+                        multiQrHandle,
+                        vaultHandle,
+                        qrKeyHexUtf8,
+                        pin6Utf8
+                    )
+                    if (bytes == null) {
+                        captureLastErrorLocked()
+                        null
+                    } else {
+                        resetMultiQrLocked()
+                        lastErrorMessage = ""
+                        String(bytes, Charsets.UTF_8)
+                    }
+                }
+            } finally {
+                Arrays.fill(qrKeyHexUtf8, 0.toByte())
+                Arrays.fill(pin6Utf8, 0.toByte())
+            }
+        }
+
+        override fun generatePassphrase(): ByteArray? {
+            requireSameUid()
+            synchronized(vaultLock) {
+                val bytes = nativeGeneratePassphrase()
+                if (bytes == null) {
+                    captureLastErrorLocked()
+                    return null
+                }
+                lastErrorMessage = ""
+                return bytes
+            }
+        }
+
+        override fun exportEntryUri(entryIdHex: String): ByteArray? {
+            requireSameUid()
+            synchronized(vaultLock) {
+                if (vaultHandle == 0L || !nativeIsUnlocked(vaultHandle)) {
+                    lastErrorMessage = "TOTP trezor musí být odemčený pro jednorázový export"
+                    return null
+                }
+                val bytes = nativeExportEntryUri(vaultHandle, entryIdHex)
+                if (bytes == null) {
+                    captureLastErrorLocked()
+                    return null
+                }
+                lastErrorMessage = ""
+                return bytes
+            }
+        }
+
+        override fun backoffStatus(): String? {
+            requireSameUid()
+            synchronized(vaultLock) {
+                if (vaultHandle == 0L) {
+                    return null
+                }
+                val bytes = nativeBackoffStatus(vaultHandle)
+                if (bytes == null) {
+                    captureLastErrorLocked()
+                    return null
+                }
+                lastErrorMessage = ""
+                return String(bytes, Charsets.UTF_8)
+            }
+        }
+
         override fun lastError(): String {
             requireSameUid()
             synchronized(vaultLock) {
@@ -220,6 +436,7 @@ class TotpEnclaveService : Service() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         synchronized(vaultLock) {
+            resetMultiQrLocked()
             if (vaultHandle != 0L) {
                 nativeLock(vaultHandle)
             }
@@ -229,6 +446,7 @@ class TotpEnclaveService : Service() {
 
     override fun onDestroy() {
         synchronized(vaultLock) {
+            resetMultiQrLocked()
             val h = vaultHandle
             vaultHandle = 0L
             if (h != 0L) {
@@ -284,6 +502,53 @@ class TotpEnclaveService : Service() {
 
         @JvmStatic
         private external fun nativeListCodes(handle: Long, nowSec: Long): ByteArray?
+
+        @JvmStatic
+        private external fun nativeExportAptotp(handle: Long, passphraseUtf8: ByteArray): ByteArray?
+
+        @JvmStatic
+        private external fun nativeImportAptotp(
+            handle: Long,
+            dataBytes: ByteArray,
+            passphraseUtf8: ByteArray
+        ): ByteArray?
+
+        @JvmStatic
+        private external fun nativeExportMultiQr(handle: Long, pin6Utf8: ByteArray): ByteArray?
+
+        @JvmStatic
+        private external fun nativeImportMultiQr(
+            handle: Long,
+            framesArray: Array<String>,
+            qrKeyHexUtf8: ByteArray,
+            pin6Utf8: ByteArray
+        ): ByteArray?
+
+        @JvmStatic
+        private external fun nativeMultiQrCreate(): Long
+
+        @JvmStatic
+        private external fun nativeMultiQrDestroy(assemblerHandle: Long)
+
+        @JvmStatic
+        private external fun nativeMultiQrFeed(assemblerHandle: Long, frameStr: String): ByteArray?
+
+        @JvmStatic
+        private external fun nativeMultiQrFinalizeImport(
+            assemblerHandle: Long,
+            vaultHandle: Long,
+            qrKeyHexUtf8: ByteArray,
+            pin6Utf8: ByteArray
+        ): ByteArray?
+
+        @JvmStatic
+        private external fun nativeGeneratePassphrase(): ByteArray?
+
+        @JvmStatic
+        private external fun nativeExportEntryUri(handle: Long, entryIdHex: String): ByteArray?
+
+        @JvmStatic
+        private external fun nativeBackoffStatus(handle: Long): ByteArray?
 
         @JvmStatic
         private external fun nativeFree(handle: Long)

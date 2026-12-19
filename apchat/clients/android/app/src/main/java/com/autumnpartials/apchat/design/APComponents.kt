@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -29,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -127,7 +130,7 @@ fun APGlobalVisibilityBar(
                         if (isInvisible) colors.statusOfflineBorder else colors.statusOnlineBorder
                     ),
                     modifier = Modifier
-                        .heightIn(min = 38.dp)
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onToggleInvisible)
                 ) {
@@ -163,7 +166,7 @@ fun APGlobalVisibilityBar(
                             if (isRinging) colors.statusDangerBorder else colors.accentBorder
                         ),
                         modifier = Modifier
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = 44.dp)
                             .graphicsLayer { alpha = blinkAlpha }
                             .clip(RoundedCornerShape(999.dp))
                             .clickable { onOpenAlarm(nextActiveAlarm) }
@@ -207,7 +210,7 @@ fun APGlobalVisibilityBar(
                     if (isSleep) colors.statusSleepBorder else colors.borderSubtle
                 ),
                 modifier = Modifier
-                    .heightIn(min = 38.dp)
+                    .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .clickable(onClick = onToggleSleep)
             ) {
@@ -285,7 +288,7 @@ fun APSearchHeader(
             if (query.isNotEmpty()) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(colors.bgHover)
                         .clickable { onQueryChange("") },
@@ -434,7 +437,7 @@ fun APNavPillButton(
         color = colors.bgSubtle,
         border = BorderStroke(1.dp, colors.borderStrong),
         modifier = modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
     ) {
@@ -474,7 +477,7 @@ fun APActionPillButton(
         color = colors.accentSoft,
         border = BorderStroke(1.dp, colors.accentBorder),
         modifier = modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
     ) {
@@ -687,7 +690,7 @@ fun APRoundedNoteCard(
                 color = colors.statusDangerBg,
                 border = BorderStroke(1.dp, colors.statusDangerBorder),
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(44.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onRequestDelete)
             ) {
@@ -821,42 +824,49 @@ fun APLinedNotebookEditor(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 280.dp)
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
             ) {
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val step = 32.dp.toPx()
-                    var y = step
-                    while (y < size.height) {
-                        drawLine(
-                            color = colors.notepadRule,
-                            start = Offset(0f, y),
-                            end = Offset(size.width, y),
-                            strokeWidth = 1.dp.toPx()
-                        )
-                        y += step
-                    }
-                }
-                BasicTextField(
-                    value = body,
-                    onValueChange = onBodyChange,
-                    textStyle = TextStyle(
-                        color = colors.textPrimary,
-                        fontSize = 15.sp,
-                        lineHeight = 32.sp
-                    ),
-                    cursorBrush = SolidColor(colors.accent),
-                    decorationBox = { inner ->
-                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            if (body.isEmpty()) {
-                                Text("Začněte psát…", color = colors.textMuted, fontSize = 15.sp)
-                            }
-                            inner()
-                        }
-                    },
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 280.dp)
-                )
+                ) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        val step = 32.dp.toPx()
+                        var y = step
+                        while (y < size.height) {
+                            drawLine(
+                                color = colors.notepadRule,
+                                start = Offset(0f, y),
+                                end = Offset(size.width, y),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                            y += step
+                        }
+                    }
+                    BasicTextField(
+                        value = body,
+                        onValueChange = onBodyChange,
+                        textStyle = TextStyle(
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            lineHeight = 32.sp
+                        ),
+                        cursorBrush = SolidColor(colors.accent),
+                        decorationBox = { inner ->
+                            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                if (body.isEmpty()) {
+                                    Text("Začněte psát…", color = colors.textMuted, fontSize = 15.sp)
+                                }
+                                inner()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 280.dp)
+                    )
+                }
             }
         }
     }
@@ -994,7 +1004,7 @@ fun APEnclaveCard(
                         color = colors.statusDangerBg,
                         border = BorderStroke(1.dp, colors.statusDangerBorder),
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onDeleteLeft)
                     ) {
@@ -1305,7 +1315,7 @@ fun APReadOnlyFieldCard(
                     color = colors.bgSubtle,
                     border = BorderStroke(1.dp, colors.borderStrong),
                     modifier = Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { onCopy(value) }
                 ) {
@@ -1419,12 +1429,16 @@ fun APInFrameModal(
             color = colors.bgSurface,
             border = BorderStroke(1.dp, colors.borderStrong),
             modifier = Modifier
-                .padding(horizontal = 16.dp)
+                .safeDrawingPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
                 .widthIn(max = 344.dp)
                 .fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(

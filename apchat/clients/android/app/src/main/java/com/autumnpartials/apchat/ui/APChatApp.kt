@@ -3,6 +3,7 @@ package com.autumnpartials.apchat.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,12 +15,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,15 +57,32 @@ import kotlinx.coroutines.delay
 fun APChatApp(
     viewModel: APChatViewModel,
     totpEnclave: TotpEnclavePort?,
-    onSecureScreenChanged: (Boolean) -> Unit
+    onSecureScreenChanged: (Boolean) -> Unit,
+    onCleanupHardwareKeys: () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     var dynamicSectionTitle by remember { mutableStateOf(state.activeTab.title) }
     var showOnboardingWizard by remember { mutableStateOf(false) }
+    var pendingSettingsCategoryId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(state.activeTab) {
         dynamicSectionTitle = state.activeTab.title
+        if (state.activeTab != APMainTab.Settings) {
+            pendingSettingsCategoryId = null
+        }
+    }
+
+    // Systemovy BackHandler pro modaly, pruvodce a navrat z jinych zalozek na Chaty
+    BackHandler(
+        enabled = state.ringingAlarmModal != null || showOnboardingWizard ||
+            (state.isRegistered && state.activeTab != APMainTab.Chats)
+    ) {
+        when {
+            state.ringingAlarmModal != null -> viewModel.dismissAlarmModal()
+            showOnboardingWizard -> showOnboardingWizard = false
+            state.isRegistered && state.activeTab != APMainTab.Chats -> viewModel.selectTab(APMainTab.Chats)
+        }
     }
 
     // Periodicky tick fronty budicku (1x za 5 s)
@@ -89,11 +110,37 @@ fun APChatApp(
 
         APWallpaperLayer(wallpaperKind = state.wallpaperKind) {
             if (!state.isRegistered) {
-                FirstRunOnboardingScreen(
-                    onStartRegistration = { showOnboardingWizard = true }
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .imePadding()
+                ) {
+                    if (state.isCoreStarting) {
+                        LinearProgressIndicator(
+                            color = colors.accent,
+                            trackColor = colors.bgSubtle,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    APDiagnosticsBanner(
+                        diagnostics = state.diagnostics,
+                        onRetryNetwork = viewModel::onNetworkChanged,
+                        onOpenRelaySettings = { showOnboardingWizard = true },
+                        onDismissKeystoreReason = viewModel::clearKeystoreDiagnostic,
+                        onDismissStorageReason = viewModel::clearStorageDiagnostic
+                    )
+                    FirstRunOnboardingScreen(
+                        onStartRegistration = { showOnboardingWizard = true }
+                    )
+                }
             } else {
-                Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .imePadding()
+                ) {
                 // 1. Pevna horni lista viditelnosti + chronologicky budicek
                 APGlobalVisibilityBar(
                     isInvisible = state.visibility.isInvisible,
@@ -105,6 +152,56 @@ fun APChatApp(
                     onToggleSleep = viewModel::toggleSleep,
                     reducedMotion = state.reducedMotion
                 )
+
+                // 6stavova produkcni diagnostika (vc. cerveneho MITM banneru BEZ tlacitka Ignorovat)
+                APDiagnosticsBanner(
+                    diagnostics = state.diagnostics,
+                    onRetryNetwork = viewModel::onNetworkChanged,
+                    onOpenRelaySettings = {
+                        pendingSettingsCategoryId = "relay"
+                        viewModel.selectTab(APMainTab.Settings)
+                    },
+                    onDismissKeystoreReason = viewModel::clearKeystoreDiagnostic,
+                    onDismissStorageReason = viewModel::clearStorageDiagnostic
+                )
+
+                // Aktivni E2EE hovor
+                val call = state.activeCall
+                if (call != null) {
+                    Surface(
+                        color = colors.statusOnlineBg,
+                        border = BorderStroke(1.dp, colors.statusOnlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "🎙 ${call.peerName} · ${call.statusLabel}",
+                                color = colors.statusOnline,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = viewModel::hangupCall,
+                                border = BorderStroke(1.dp, colors.statusDangerBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colors.statusDangerBg,
+                                    contentColor = colors.statusDanger
+                                ),
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) {
+                                Text("Zavěsit", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
 
                 // 2. Obsah aktualni zalozky
                 Box(modifier = Modifier.weight(1f)) {
@@ -119,7 +216,13 @@ fun APChatApp(
                                 copyPlainText(context, value)
                                 viewModel.showToast("Zkopírováno do schránky")
                             },
-                            onSecureScreenChanged = onSecureScreenChanged
+                            onSecureScreenChanged = onSecureScreenChanged,
+                            onCreatePersonalInvite = viewModel::createPersonalInvite,
+                            onSubmitInviteCode = viewModel::submitScannedOrManualInvite,
+                            onConfirmInviteSafety = viewModel::confirmInviteSafetyCode,
+                            onRejectInviteSafety = viewModel::rejectInviteSafetyCode,
+                            onCancelPersonalInvite = viewModel::cancelPersonalInvite,
+                            onStartCall = { contact -> viewModel.startCall(contact) }
                         )
 
                         APMainTab.Chats -> ChatsScreen(
@@ -131,7 +234,8 @@ fun APChatApp(
                             onAddAlarm = viewModel::addAlarm,
                             onCancelAlarm = viewModel::cancelAlarm,
                             onAcknowledgeAlarm = viewModel::acknowledgeAlarm,
-                            onSectionTitleChange = { dynamicSectionTitle = it }
+                            onSectionTitleChange = { dynamicSectionTitle = it },
+                            onVerifyKeyInContacts = { viewModel.selectTab(APMainTab.Contacts) }
                         )
 
                         APMainTab.Settings -> SettingsScreen(
@@ -148,7 +252,10 @@ fun APChatApp(
                                 copyPlainText(context, value)
                                 viewModel.showToast("Zkopírováno do schránky")
                             },
-                            onSecureScreenChanged = onSecureScreenChanged
+                            onSecureScreenChanged = onSecureScreenChanged,
+                            initialCategoryId = pendingSettingsCategoryId,
+                            onKeystoreFailure = viewModel::reportKeystoreFailure,
+                            onWipeDevice = { viewModel.wipeDevice(onCleanupHardwareKeys) }
                         )
 
                         APMainTab.Totp -> TotpVaultScreen(
@@ -157,7 +264,9 @@ fun APChatApp(
                             reducedMotion = state.reducedMotion,
                             onBackFromLocked = { viewModel.selectTab(APMainTab.Chats) },
                             onSecureScreenChanged = onSecureScreenChanged,
-                            onToast = viewModel::showToast
+                            onToast = viewModel::showToast,
+                            onWipeDevice = { viewModel.wipeDevice(onCleanupHardwareKeys) },
+                            onTotpLockoutChanged = viewModel::reportTotpLockout
                         )
                     }
 
@@ -232,7 +341,8 @@ fun APChatApp(
                 onCompleted = { device, primary, secondary ->
                     viewModel.registerDevice(device, primary, secondary)
                     showOnboardingWizard = false
-                }
+                },
+                onKeystoreFailure = viewModel::reportKeystoreFailure
             )
         }
 

@@ -102,6 +102,10 @@ class LiveAPChatCoreAdapter : APChatCorePort {
         if (handle == 0L) 0 else nativeClose(handle)
     }
 
+    override fun wipeDevice(): Int = handleLock.read {
+        if (handle == 0L) -1 else nativeWipeDevice(handle)
+    }
+
     override fun free() {
         val toFree = handleLock.write {
             val current = handle
@@ -115,6 +119,11 @@ class LiveAPChatCoreAdapter : APChatCorePort {
 
     override fun lastError(): String {
         val bytes = nativeLastError() ?: return ""
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    override fun lastErrorJson(): String {
+        val bytes = nativeLastErrorJson() ?: return ""
         return String(bytes, Charsets.UTF_8)
     }
 
@@ -179,9 +188,15 @@ class LiveAPChatCoreAdapter : APChatCorePort {
         private external fun nativeClose(handle: Long): Int
 
         @JvmStatic
+        private external fun nativeWipeDevice(handle: Long): Int
+
+        @JvmStatic
         private external fun nativeFree(handle: Long)
 
         @JvmStatic
         private external fun nativeLastError(): ByteArray?
+
+        @JvmStatic
+        private external fun nativeLastErrorJson(): ByteArray?
     }
 }

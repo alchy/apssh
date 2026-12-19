@@ -16,6 +16,7 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="APSSH"
         android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="false">
 
         <activity

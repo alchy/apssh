@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import android.os.PersistableBundle
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -39,10 +40,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -75,7 +79,11 @@ import com.autumnpartials.apchat.design.APInFrameModal
 import com.autumnpartials.apchat.design.APNavPillButton
 import com.autumnpartials.apchat.design.APSearchHeader
 import com.autumnpartials.apchat.design.LocalAPColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Arrays
 import kotlin.math.hypot
 
 enum class TotpAuthMode {
@@ -136,17 +144,22 @@ fun TotpVaultScreen(
     reducedMotion: Boolean,
     onBackFromLocked: () -> Unit,
     onSecureScreenChanged: (Boolean) -> Unit,
-    onToast: (String) -> Unit
+    onToast: (String) -> Unit,
+    onWipeDevice: () -> Unit = {},
+    onTotpLockoutChanged: (Int) -> Unit = {}
 ) {
     val colors = LocalAPColors.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val fragmentActivity = context as? FragmentActivity
+    val coroutineScope = rememberCoroutineScope()
 
     // H4: Reaktivni stav ze StateFlow — po ON_STOP se UI ihned vrati na zamcenou obrazovku.
     val isUnlocked by autoLock.isUnlockedFlow.collectAsState()
     var authMode by remember { mutableStateOf(TotpAuthMode.Pin) }
     var isCreateMode by remember { mutableStateOf(false) }
+    var isKdfBusy by remember { mutableStateOf(false) }
+    var lockoutRemainingSec by remember { mutableIntStateOf(0) }
     var pinInput by remember { mutableStateOf("") }
     var confirmPinInput by remember { mutableStateOf("") }
     var pendingConfirmPattern by remember { mutableStateOf<ByteArray?>(null) }
@@ -162,6 +175,35 @@ fun TotpVaultScreen(
     var biometryEnrolled by remember(context) { mutableStateOf(BiometricTotpUnlocker.isEnrolled(context)) }
     var biometricAutoPrompted by remember { mutableStateOf(false) }
     var pendingBiometricSecret by remember { mutableStateOf<ByteArray?>(null) }
+
+    // Zivy odpocet TOTP lockoutu (diagnostika stav 3)
+    LaunchedEffect(lockoutRemainingSec) {
+        if (lockoutRemainingSec > 0) {
+            delay(1000L)
+            lockoutRemainingSec = (lockoutRemainingSec - 1).coerceAtLeast(0)
+        }
+    }
+
+    // Pri otevreni zamcene obrazovky nacte aktualni stav backoffu na Dispatchers.IO
+    LaunchedEffect(isUnlocked, totpEnclave) {
+        if (!isUnlocked && totpEnclave != null) {
+            val status = withContext(Dispatchers.IO) { totpEnclave.backoffStatus() }
+            val rem = status.remainingLockoutSec()
+            lockoutRemainingSec = rem
+            if (rem > 0) {
+                onTotpLockoutChanged(rem)
+            }
+        }
+    }
+
+    BackHandler(enabled = !isUnlocked || showAddTotpModal || showMigrationModal || confirmDeleteEntry != null) {
+        when {
+            confirmDeleteEntry != null -> confirmDeleteEntry = null
+            showAddTotpModal -> showAddTotpModal = false
+            showMigrationModal -> showMigrationModal = false
+            !isUnlocked -> onBackFromLocked()
+        }
+    }
 
     fun wipePendingBiometricSecret() {
         pendingBiometricSecret?.fill(0)
@@ -186,18 +228,35 @@ fun TotpVaultScreen(
         BiometricTotpUnlocker.unlockWithBiometry(
             activity = activity,
             onPinDecrypted = { decryptedSecret ->
-                val nowMs = System.currentTimeMillis()
-                val ok = if (totpEnclave != null) {
-                    totpEnclave.unlockPin(decryptedSecret, nowMs) == 0
-                } else {
-                    true
-                }
-                if (ok) {
-                    unlockError = null
-                    autoLock.onUnlocked(nowMs)
-                } else {
-                    unlockError = totpEnclave?.lastError()
-                        ?: "Biometrické odemčení trezoru selhalo. Zadejte prosím PIN nebo gesto."
+                val secretCopy = decryptedSecret.copyOf()
+                isKdfBusy = true
+                coroutineScope.launch {
+                    val nowMs = System.currentTimeMillis()
+                    val (ok, errMsg, backoffRem) = withContext(Dispatchers.IO) {
+                        try {
+                            if (totpEnclave != null) {
+                                val unlocked = totpEnclave.unlockPin(secretCopy, nowMs) == 0
+                                val rem = if (!unlocked) totpEnclave.backoffStatus().remainingLockoutSec() else 0
+                                Triple(unlocked, if (!unlocked) totpEnclave.lastError() else "", rem)
+                            } else {
+                                Triple(true, "", 0)
+                            }
+                        } finally {
+                            Arrays.fill(secretCopy, 0.toByte())
+                        }
+                    }
+                    isKdfBusy = false
+                    if (ok) {
+                        unlockError = null
+                        lockoutRemainingSec = 0
+                        autoLock.onUnlocked(nowMs)
+                    } else {
+                        lockoutRemainingSec = backoffRem
+                        if (backoffRem > 0) onTotpLockoutChanged(backoffRem)
+                        unlockError = errMsg.ifBlank {
+                            "Biometrické odemčení trezoru selhalo. Zadejte prosím PIN nebo gesto."
+                        }
+                    }
                 }
             },
             onError = { err ->
@@ -257,7 +316,11 @@ fun TotpVaultScreen(
                 break
             }
             nowSec = nowMs / 1000L
-            entries = totpEnclave?.listCodes(nowSec) ?: demoCodesForPreview(nowSec)
+            entries = if (totpEnclave != null) {
+                withContext(Dispatchers.IO) { totpEnclave.listCodes(nowSec) }
+            } else {
+                demoCodesForPreview(nowSec)
+            }
             delay(1000L)
         }
     }
@@ -279,46 +342,60 @@ fun TotpVaultScreen(
         } else {
             null
         }
-        val ok = try {
-            if (totpEnclave != null) {
-                if (createNew) {
-                    val createRc = totpEnclave.createPin(secretBytes.copyOf())
-                    if (createRc == 0) {
-                        totpEnclave.unlockPin(secretBytes, nowMs) == 0
+        val secretWorkCopy = secretBytes.copyOf()
+        Arrays.fill(secretBytes, 0.toByte())
+
+        // 600k PBKDF2 unlockPin/createPin bezi vyhradne na Dispatchers.IO (bez ANR)
+        isKdfBusy = true
+        unlockError = null
+        coroutineScope.launch {
+            val (ok, errMsg, backoffRem) = withContext(Dispatchers.IO) {
+                try {
+                    if (totpEnclave != null) {
+                        val success = if (createNew) {
+                            val createRc = totpEnclave.createPin(secretWorkCopy.copyOf())
+                            createRc == 0 && totpEnclave.unlockPin(secretWorkCopy, nowMs) == 0
+                        } else {
+                            totpEnclave.unlockPin(secretWorkCopy, nowMs) == 0
+                        }
+                        val rem = if (!success) totpEnclave.backoffStatus().remainingLockoutSec() else 0
+                        Triple(success, if (!success) totpEnclave.lastError() else "", rem)
                     } else {
-                        false
+                        Triple(true, "", 0)
                     }
-                } else {
-                    totpEnclave.unlockPin(secretBytes, nowMs) == 0
+                } finally {
+                    Arrays.fill(secretWorkCopy, 0.toByte())
+                }
+            }
+            isKdfBusy = false
+
+            if (ok) {
+                unlockError = null
+                lockoutRemainingSec = 0
+                isCreateMode = false
+                wipePendingConfirmPattern()
+                if (createNew) {
+                    BiometricTotpUnlocker.clearEnrollment(context)
+                    biometryEnrolled = false
+                }
+                if (secretForBiometry != null) {
+                    wipePendingBiometricSecret()
+                    pendingBiometricSecret = secretForBiometry
+                }
+                autoLock.onUnlocked(nowMs)
+                if (createNew) {
+                    onToast("Zabezpečení TOTP trezoru bylo nastaveno")
                 }
             } else {
-                true
+                secretForBiometry?.fill(0)
+                lockoutRemainingSec = backoffRem
+                if (backoffRem > 0) {
+                    onTotpLockoutChanged(backoffRem)
+                }
+                unlockError = errMsg.ifBlank {
+                    if (createNew) "Nepodařilo se nastavit zabezpečení trezoru" else "Neplatný PIN nebo gesto"
+                }
             }
-        } finally {
-            // L2: Explicitni vynulovani PIN / gesto bajtu i pri vyjimce.
-            secretBytes.fill(0)
-        }
-
-        if (ok) {
-            unlockError = null
-            isCreateMode = false
-            wipePendingConfirmPattern()
-            if (createNew) {
-                BiometricTotpUnlocker.clearEnrollment(context)
-                biometryEnrolled = false
-            }
-            if (secretForBiometry != null) {
-                wipePendingBiometricSecret()
-                pendingBiometricSecret = secretForBiometry
-            }
-            autoLock.onUnlocked(nowMs)
-            if (createNew) {
-                onToast("Zabezpečení TOTP trezoru bylo nastaveno")
-            }
-        } else {
-            secretForBiometry?.fill(0)
-            unlockError = totpEnclave?.lastError()
-                ?: if (createNew) "Nepodařilo se nastavit zabezpečení trezoru" else "Neplatný PIN nebo gesto"
         }
     }
 
@@ -376,6 +453,37 @@ fun TotpVaultScreen(
                         color = colors.textSecondary,
                         fontSize = 12.sp
                     )
+
+                    if (isKdfBusy) {
+                        LinearProgressIndicator(
+                            color = colors.accent,
+                            trackColor = colors.bgSubtle,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Odvozování klíče v :totp enklávě (PBKDF2 600k iterací)…",
+                            color = colors.textSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    if (lockoutRemainingSec > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.statusSleepBg,
+                            border = BorderStroke(1.dp, colors.statusSleepBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "⏳ Trezor dočasně uzamčen — další pokus za $lockoutRemainingSec s",
+                                color = colors.statusSleep,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
 
                     // Prepinac PIN | Gesto (3x3)
                     Row(
@@ -473,6 +581,7 @@ fun TotpVaultScreen(
                             Text(unlockError!!, color = colors.statusDanger, fontSize = 12.sp)
                         }
                         Button(
+                            enabled = !isKdfBusy && lockoutRemainingSec == 0,
                             onClick = {
                                 if (pinInput.length < 6) {
                                     unlockError = "PIN musí mít alespoň 6 číslic."
@@ -557,7 +666,7 @@ fun TotpVaultScreen(
                                         unlockError = null
                                     },
                                     shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.heightIn(min = 38.dp)
+                                    modifier = Modifier.heightIn(min = 44.dp)
                                 ) {
                                     Text("Začít gesto znovu", fontSize = 12.sp)
                                 }
@@ -735,17 +844,27 @@ fun TotpVaultScreen(
                 autoLock.recordUserActivity(System.currentTimeMillis())
                 val bytes = uriInput.trim().toByteArray(Charsets.UTF_8)
                 uriInput = ""
-                val added = try {
-                    totpEnclave?.addUri(bytes)
-                } finally {
-                    // L2: Explicitni vynulovani otpauth:// URI bajtu i pri vyjimce.
+                if (totpEnclave == null) {
                     bytes.fill(0)
-                }
-                if (added != null || totpEnclave == null) {
                     onToast("TOTP záznam přidán do :totp enklávy")
                     showAddTotpModal = false
-                } else {
-                    onToast("Chyba: ${totpEnclave.lastError()}")
+                    return@APInFrameModal
+                }
+                coroutineScope.launch {
+                    val (added, err) = withContext(Dispatchers.IO) {
+                        val res = try {
+                            totpEnclave.addUri(bytes)
+                        } finally {
+                            bytes.fill(0)
+                        }
+                        res to if (res == null) totpEnclave.lastError() else ""
+                    }
+                    if (added != null) {
+                        onToast("TOTP záznam přidán do :totp enklávy")
+                        showAddTotpModal = false
+                    } else {
+                        onToast("Chyba: $err")
+                    }
                 }
             }
         ) {
@@ -765,18 +884,13 @@ fun TotpVaultScreen(
     }
 
     if (showMigrationModal) {
-        APInFrameModal(
-            title = "TOTP Migrace (výhradně v :totp enklávě)",
+        MigrationWizardModal(
+            totpEnclave = totpEnclave,
+            firstTotpEntry = entries.firstOrNull(),
             onDismiss = { showMigrationModal = false },
-            confirmLabel = "Zavřít",
-            onConfirm = { showMigrationModal = false }
-        ) {
-            Text(
-                text = "Export/Import šifrovaného balíčku .aptotp, offline multi-QR přenosu a jednorázových otpauth:// QR probíhá výhradně uvnitř izolovaného procesu :totp.",
-                color = colors.textSecondary,
-                fontSize = 12.sp
-            )
-        }
+            onWipePhoneA = onWipeDevice,
+            onToast = onToast
+        )
     }
 
     if (confirmDeleteEntry != null) {

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace {
@@ -162,6 +163,88 @@ apchat_totp_vault* toVaultHandle(jlong handle) noexcept {
     return reinterpret_cast<apchat_totp_vault*>(static_cast<uintptr_t>(handle));
 }
 
+apchat_totp_multi_qr* toMultiQrHandle(jlong handle) noexcept {
+    return reinterpret_cast<apchat_totp_multi_qr*>(static_cast<uintptr_t>(handle));
+}
+
+// Bezpecna NUL-terminovana kopie citliveho jbyteArray (napr. qr_key_hex) bez pouziti Java String.
+struct ScopedSecretCString {
+    std::vector<char> data;
+    bool ok = true;
+
+    ScopedSecretCString(JNIEnv* env, jbyteArray array) {
+        if (array == nullptr) {
+            data.push_back('\0');
+            return;
+        }
+        const jsize len = env->GetArrayLength(array);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            ok = false;
+            return;
+        }
+        if (len <= 0) {
+            data.push_back('\0');
+            return;
+        }
+        data.resize(static_cast<size_t>(len) + 1);
+        env->GetByteArrayRegion(array, 0, len, reinterpret_cast<jbyte*>(data.data()));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            secureZeroMem(data.data(), data.size());
+            data.clear();
+            ok = false;
+            return;
+        }
+        data[static_cast<size_t>(len)] = '\0';
+
+        std::vector<jbyte> zeros(static_cast<size_t>(len), 0);
+        env->SetByteArrayRegion(array, 0, len, zeros.data());
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+    }
+
+    ~ScopedSecretCString() {
+        if (!data.empty()) {
+            secureZeroMem(data.data(), data.size());
+        }
+    }
+
+    const char* c_str() const noexcept { return data.empty() ? "" : data.data(); }
+};
+
+// Kopie binarniho jbyteArray (napr. sifrovany .aptotp soubor) bez mazani vstupniho Java pole.
+struct ScopedBinaryBytes {
+    std::vector<uint8_t> data;
+    bool ok = true;
+
+    ScopedBinaryBytes(JNIEnv* env, jbyteArray array) {
+        if (array == nullptr) {
+            return;
+        }
+        const jsize len = env->GetArrayLength(array);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            ok = false;
+            return;
+        }
+        if (len <= 0) {
+            return;
+        }
+        data.resize(static_cast<size_t>(len));
+        env->GetByteArrayRegion(array, 0, len, reinterpret_cast<jbyte*>(data.data()));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            data.clear();
+            ok = false;
+        }
+    }
+
+    const uint8_t* ptr() const noexcept { return data.empty() ? nullptr : data.data(); }
+    size_t size() const noexcept { return data.size(); }
+};
+
 }  // namespace
 
 extern "C" {
@@ -286,6 +369,247 @@ Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeListCodes(
         ScopedTotpBuffer out;
         const uint64_t ts = nowSec >= 0 ? static_cast<uint64_t>(nowSec) : 0ULL;
         const int rc = apchat_totp_list_codes(toVaultHandle(handle), ts, &out.buf);
+        if (rc != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeExportAptotp(
+    JNIEnv* env, jclass, jlong handle, jbyteArray passphraseUtf8) {
+    try {
+        ScopedSecretBytes pass(env, passphraseUtf8);
+        if (!pass.ok) {
+            return nullptr;
+        }
+        ScopedTotpBuffer out;
+        const int rc = apchat_totp_export_aptotp(
+            toVaultHandle(handle), pass.ptr(), pass.size(), &out.buf);
+        if (rc != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeImportAptotp(
+    JNIEnv* env, jclass, jlong handle, jbyteArray dataBytes, jbyteArray passphraseUtf8) {
+    try {
+        ScopedBinaryBytes data(env, dataBytes);
+        ScopedSecretBytes pass(env, passphraseUtf8);
+        if (!data.ok || !pass.ok) {
+            return nullptr;
+        }
+        ScopedTotpBuffer out;
+        const int rc = apchat_totp_import_aptotp(
+            toVaultHandle(handle), data.ptr(), data.size(), pass.ptr(), pass.size(), &out.buf);
+        if (rc != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeExportMultiQr(
+    JNIEnv* env, jclass, jlong handle, jbyteArray pin6Utf8) {
+    try {
+        ScopedSecretBytes pin(env, pin6Utf8);
+        if (!pin.ok) {
+            return nullptr;
+        }
+        ScopedTotpBuffer out;
+        const int rc = apchat_totp_export_multi_qr(
+            toVaultHandle(handle), pin.ptr(), pin.size(), &out.buf);
+        if (rc != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeImportMultiQr(
+    JNIEnv* env, jclass, jlong handle, jobjectArray framesArray,
+    jbyteArray qrKeyHexUtf8, jbyteArray pin6Utf8) {
+    try {
+        ScopedSecretCString qrKey(env, qrKeyHexUtf8);
+        ScopedSecretBytes pin(env, pin6Utf8);
+        if (!qrKey.ok || !pin.ok || framesArray == nullptr) {
+            return nullptr;
+        }
+        const jsize count = env->GetArrayLength(framesArray);
+        if (env->ExceptionCheck() || count <= 0) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            return nullptr;
+        }
+        std::vector<std::string> ownedFrames;
+        ownedFrames.reserve(static_cast<size_t>(count));
+        for (jsize i = 0; i < count; ++i) {
+            auto* elem = static_cast<jstring>(env->GetObjectArrayElement(framesArray, i));
+            if (env->ExceptionCheck() || elem == nullptr) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                return nullptr;
+            }
+            ScopedUtfChars chars(env, elem);
+            if (!chars.ok || chars.c_str() == nullptr) {
+                env->DeleteLocalRef(elem);
+                return nullptr;
+            }
+            ownedFrames.emplace_back(chars.c_str());
+            env->DeleteLocalRef(elem);
+        }
+        std::vector<const char*> cFrames;
+        cFrames.reserve(ownedFrames.size());
+        for (const auto& s : ownedFrames) {
+            cFrames.push_back(s.c_str());
+        }
+        ScopedTotpBuffer out;
+        const int rc = apchat_totp_import_multi_qr(
+            toVaultHandle(handle),
+            cFrames.data(),
+            cFrames.size(),
+            qrKey.c_str(),
+            pin.ptr(),
+            pin.size(),
+            &out.buf);
+        if (rc != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeMultiQrCreate(JNIEnv*, jclass) {
+    try {
+        apchat_totp_multi_qr* assembler = nullptr;
+        const int rc = apchat_totp_multi_qr_create(&assembler);
+        if (rc != AP_OK || assembler == nullptr) {
+            return 0L;
+        }
+        return static_cast<jlong>(reinterpret_cast<uintptr_t>(assembler));
+    } catch (...) {
+        return 0L;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeMultiQrDestroy(
+    JNIEnv*, jclass, jlong assemblerHandle) {
+    try {
+        apchat_totp_multi_qr* assembler = toMultiQrHandle(assemblerHandle);
+        if (assembler != nullptr) {
+            apchat_totp_multi_qr_destroy(assembler);
+        }
+    } catch (...) {
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeMultiQrFeed(
+    JNIEnv* env, jclass, jlong assemblerHandle, jstring frameStr) {
+    try {
+        ScopedUtfChars frame(env, frameStr);
+        if (!frame.ok || frame.c_str() == nullptr) {
+            return nullptr;
+        }
+        ScopedTotpBuffer out;
+        const int rc = apchat_totp_multi_qr_feed(
+            toMultiQrHandle(assemblerHandle),
+            frame.c_str(),
+            std::strlen(frame.c_str()),
+            &out.buf);
+        if (rc != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeMultiQrFinalizeImport(
+    JNIEnv* env, jclass, jlong assemblerHandle, jlong vaultHandle,
+    jbyteArray qrKeyHexUtf8, jbyteArray pin6Utf8) {
+    try {
+        ScopedSecretCString qrKey(env, qrKeyHexUtf8);
+        ScopedSecretBytes pin(env, pin6Utf8);
+        if (!qrKey.ok || !pin.ok) {
+            return nullptr;
+        }
+        ScopedTotpBuffer out;
+        const int rc = apchat_totp_multi_qr_finalize_import(
+            toMultiQrHandle(assemblerHandle),
+            toVaultHandle(vaultHandle),
+            qrKey.c_str(),
+            pin.ptr(),
+            pin.size(),
+            &out.buf);
+        if (rc != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeGeneratePassphrase(
+    JNIEnv* env, jclass) {
+    try {
+        ScopedTotpBuffer out;
+        const int rc = apchat_totp_generate_passphrase(&out.buf);
+        if (rc != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeExportEntryUri(
+    JNIEnv* env, jclass, jlong handle, jstring entryIdHex) {
+    try {
+        ScopedUtfChars entryId(env, entryIdHex);
+        if (!entryId.ok || entryId.c_str() == nullptr) {
+            return nullptr;
+        }
+        ScopedTotpBuffer out;
+        const int rc = apchat_totp_export_entry_uri(
+            toVaultHandle(handle), entryId.c_str(), &out.buf);
+        if (rc != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeBackoffStatus(
+    JNIEnv* env, jclass, jlong handle) {
+    try {
+        ScopedTotpBuffer out;
+        const int rc = apchat_totp_backoff_status(toVaultHandle(handle), &out.buf);
         if (rc != AP_OK) {
             return nullptr;
         }

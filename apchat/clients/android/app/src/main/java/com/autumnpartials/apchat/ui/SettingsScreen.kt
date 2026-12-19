@@ -1,5 +1,6 @@
 package com.autumnpartials.apchat.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -101,12 +102,28 @@ fun SettingsScreen(
     onRevokeDevice: (String) -> Unit,
     onNavigateToTotp: () -> Unit,
     onCopyText: (String) -> Unit,
-    onSecureScreenChanged: (Boolean) -> Unit
+    onSecureScreenChanged: (Boolean) -> Unit,
+    initialCategoryId: String? = null,
+    onKeystoreFailure: (String) -> Unit = {},
+    onWipeDevice: () -> Unit = {}
 ) {
     val colors = LocalAPColors.current
-    var selectedCategoryId by remember { mutableStateOf<String?>(null) }
+    var selectedCategoryId by remember(initialCategoryId) { mutableStateOf(initialCategoryId) }
     var showRegistrationWizard by remember { mutableStateOf(false) }
     var confirmRevokeDevice by remember { mutableStateOf<APRegisteredDevice?>(null) }
+    var confirmWipeDevice by remember { mutableStateOf(false) }
+
+    BackHandler(
+        enabled = showRegistrationWizard || confirmRevokeDevice != null ||
+            confirmWipeDevice || selectedCategoryId != null
+    ) {
+        when {
+            confirmWipeDevice -> confirmWipeDevice = false
+            confirmRevokeDevice != null -> confirmRevokeDevice = null
+            showRegistrationWizard -> showRegistrationWizard = false
+            selectedCategoryId != null -> selectedCategoryId = null
+        }
+    }
 
     if (selectedCategoryId == null) {
         LazyColumn(
@@ -188,7 +205,7 @@ fun SettingsScreen(
                                                     containerColor = colors.statusDangerBg,
                                                     contentColor = colors.statusDanger
                                                 ),
-                                                modifier = Modifier.heightIn(min = 40.dp)
+                                                modifier = Modifier.heightIn(min = 44.dp)
                                             ) {
                                                 Text("Odvolat", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                             }
@@ -335,6 +352,7 @@ fun SettingsScreen(
                                         border = BorderStroke(1.dp, if (selected) colors.accentBorder else colors.borderSubtle),
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .heightIn(min = 44.dp)
                                             .clickable { onSetPalette(palette) }
                                     ) {
                                         Text(
@@ -359,6 +377,7 @@ fun SettingsScreen(
                                         border = BorderStroke(1.dp, if (selected) colors.accentBorder else colors.borderSubtle),
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .heightIn(min = 44.dp)
                                             .clickable { onSetWallpaper(kind) }
                                     ) {
                                         Text(
@@ -422,6 +441,23 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                        item {
+                            // Destruktivni wipe zarizeni VLEVO + potvrzovaci modal
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = { confirmWipeDevice = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, colors.statusDangerBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = colors.statusDangerBg,
+                                        contentColor = colors.statusDanger
+                                    ),
+                                    modifier = Modifier.heightIn(min = 44.dp)
+                                ) {
+                                    Text("Bezpečně smazat zařízení (wipeDevice)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -437,8 +473,28 @@ fun SettingsScreen(
             onCompleted = { device, primary, secondary ->
                 onRegisterDevice(device, primary, secondary)
                 showRegistrationWizard = false
-            }
+            },
+            onKeystoreFailure = onKeystoreFailure
         )
+    }
+
+    if (confirmWipeDevice) {
+        APInFrameModal(
+            title = "Opravdu bezpečně smazat zařízení?",
+            onDismiss = { confirmWipeDevice = false },
+            confirmLabel = "Smazat (wipeDevice)",
+            isDestructive = true,
+            onConfirm = {
+                confirmWipeDevice = false
+                onWipeDevice()
+            }
+        ) {
+            Text(
+                text = "Provede se crypto-shred lokální šifrované databáze, odhlášení ze serveru, zamknutí :totp enklávy a smazání hardwarových klíčů z Android Keystore.",
+                color = colors.textSecondary,
+                fontSize = 13.sp
+            )
+        }
     }
 
     if (confirmRevokeDevice != null) {

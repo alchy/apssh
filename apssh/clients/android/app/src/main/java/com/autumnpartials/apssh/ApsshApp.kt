@@ -8,7 +8,9 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,7 +22,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +60,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -200,6 +209,7 @@ private object ApsshKeystoreAdapter {
 
 class ApsshMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
             ApsshApp(onSecureScreenChanged = ::setSecureFlag)
@@ -304,6 +314,8 @@ fun ApsshApp(onSecureScreenChanged: (Boolean) -> Unit = {}) {
             modifier = Modifier
                 .fillMaxSize()
                 .background(bgCanvas)
+                .safeDrawingPadding()
+                .imePadding()
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -335,7 +347,7 @@ fun ApsshApp(onSecureScreenChanged: (Boolean) -> Unit = {}) {
                     OutlinedButton(
                         onClick = { darkMode = !darkMode },
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.heightIn(min = 40.dp)
+                        modifier = Modifier.heightIn(min = 44.dp)
                     ) {
                         Text(if (darkMode) "Světlý" else "Tmavý", fontSize = 12.sp)
                     }
@@ -355,7 +367,7 @@ fun ApsshApp(onSecureScreenChanged: (Boolean) -> Unit = {}) {
                         border = BorderStroke(1.dp, if (selected) accent else borderSubtle),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 36.dp)
+                            .heightIn(min = 44.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { palette = p }
                     ) {
@@ -455,12 +467,14 @@ private fun ApsshDeviceRegistrationWizard(
     onRegistered: (ApsshNode) -> Unit
 ) {
     val realm = "apssh"
+    val scope = rememberCoroutineScope()
     DisposableEffect(Unit) {
         onSecureScreenChanged(true)
         onDispose { onSecureScreenChanged(false) }
     }
 
     var step by remember { mutableIntStateOf(1) }
+    var isBusy by remember { mutableStateOf(false) }
     var primaryRelay by remember { mutableStateOf("") }
     var primaryPin by remember { mutableStateOf("") }
     var secondaryRelay by remember { mutableStateOf("") }
@@ -471,6 +485,10 @@ private fun ApsshDeviceRegistrationWizard(
     var deviceIdHex by remember { mutableStateOf("") }
     var hwLevel by remember { mutableStateOf("Android Keystore") }
     var keystoreError by remember { mutableStateOf<String?>(null) }
+
+    BackHandler {
+        if (step > 1) step -= 1 else onDismiss()
+    }
 
     fun validateStep1(): String? {
         if (!isValidApsshHostPort(primaryRelay)) {
@@ -510,6 +528,8 @@ private fun ApsshDeviceRegistrationWizard(
             color = bgSurface,
             border = BorderStroke(1.dp, borderSubtle),
             modifier = Modifier
+                .safeDrawingPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .widthIn(max = 344.dp)
                 .fillMaxWidth()
@@ -520,6 +540,13 @@ private fun ApsshDeviceRegistrationWizard(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (isBusy) {
+                    LinearProgressIndicator(
+                        color = accent,
+                        trackColor = borderSubtle,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 Text(
                     text = "APDeviceRegistrationWizard · realm [$realm]",
                     color = textPrimary,
@@ -639,6 +666,7 @@ private fun ApsshDeviceRegistrationWizard(
                         Text(if (step == 1) "Zrušit" else "‹ Zpět")
                     }
                     Button(
+                        enabled = !isBusy,
                         onClick = {
                             when (step) {
                                 1 -> {
@@ -652,16 +680,24 @@ private fun ApsshDeviceRegistrationWizard(
                                 }
                                 2 -> step = 3
                                 3 -> {
-                                    try {
-                                        val (canonicalId, level) = ApsshKeystoreAdapter.generateOrLoadCanonicalDeviceId()
-                                        deviceIdHex = canonicalId.joinToString("") { "%02x".format(it) }
-                                        hwLevel = level
-                                        keystoreError = null
-                                        step = 4
-                                    } catch (e: SecurityException) {
-                                        keystoreError = e.message ?: "Fail-closed: hardware Keystore není dostupný."
-                                    } catch (e: Exception) {
-                                        keystoreError = "Chyba Android Keystore: ${e.message}"
+                                    isBusy = true
+                                    keystoreError = null
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching { ApsshKeystoreAdapter.generateOrLoadCanonicalDeviceId() }
+                                        }
+                                        isBusy = false
+                                        res.onSuccess { (canonicalId, level) ->
+                                            deviceIdHex = canonicalId.joinToString("") { "%02x".format(it) }
+                                            hwLevel = level
+                                            keystoreError = null
+                                            step = 4
+                                        }.onFailure { e ->
+                                            keystoreError = when (e) {
+                                                is SecurityException -> e.message ?: "Fail-closed: hardware Keystore není dostupný."
+                                                else -> "Chyba Android Keystore: ${e.message}"
+                                            }
+                                        }
                                     }
                                 }
                                 4 -> {
