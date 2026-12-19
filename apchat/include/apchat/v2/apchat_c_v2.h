@@ -1,0 +1,106 @@
+// @component apchat_c_v2
+// @purpose   Stabilni ploche C ABI v2 (APCHAT_V2_API_VERSION 20000) nad Single-Actor ChatServiceV2 pro iOS (Swift), Android (JNI), macOS, Linux a Windows.
+// @depends   ap_c
+// @thread    any
+//
+// Pravidla:
+//   - Vsechny funkce vraceji `int` (AP_OK = 0, AP_INVALID_ARGUMENT = 1, ...). Zadne vyjimky pres ABI.
+//   - (NULL, size > 0) vzdy vraci AP_INVALID_ARGUMENT.
+//   - Vystupni `ap_buffer` se uvolnuje pres `apchat_v2_buffer_free` (nuluje pamet pres crypto::secureZero).
+//   - TOTP enklava (totp_c.h) je 100 % fyzicky oddelena a NENI soucasti teto knihovny!
+#ifndef APCHAT_V2_APCHAT_C_V2_H
+#define APCHAT_V2_APCHAT_C_V2_H
+
+#include <ithaca/ap/ap_c.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(APCHAT_V2_STATIC)
+#  define APCHAT_V2_API
+#elif defined(_WIN32)
+#  if defined(APCHAT_V2_BUILDING_SHARED)
+#    define APCHAT_V2_API __declspec(dllexport)
+#  else
+#    define APCHAT_V2_API __declspec(dllimport)
+#  endif
+#else
+#  define APCHAT_V2_API __attribute__((visibility("default")))
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define APCHAT_V2_API_VERSION 20000
+
+typedef struct apchat_v2_service     apchat_v2_service;
+typedef struct apchat_v2_blob_reader apchat_v2_blob_reader;
+
+// Verze C ABI v2 (20000).
+APCHAT_V2_API uint32_t apchat_v2_api_version(void);
+
+// Uvolni pamet vystupniho `ap_buffer` a bezpecne ji vynuluje pres crypto::secureZero.
+APCHAT_V2_API void apchat_v2_buffer_free(ap_buffer* buffer);
+
+// Text posledni chyby na tomto vlakne (UTF-8). Uvolnuje apchat_v2_buffer_free.
+APCHAT_V2_API int apchat_v2_last_error(ap_buffer* out_text);
+
+// ---- Zivotni cyklus sluzby ----
+
+// Otevre Single-Actor sluzbu podle JSON konfigurace:
+// {"store_dir":"...", "master_key_hex":"<64 hex>", "device_keys_hex":"<128 hex, nepovinne>",
+//  "self_user_fp_hex":"<64 hex, nepovinne>", "big_blob_rate_bytes_per_sec":..., "big_blob_burst_bytes":...}
+APCHAT_V2_API int  apchat_v2_open(const char* config_json, size_t config_size, apchat_v2_service** out);
+APCHAT_V2_API void apchat_v2_free(apchat_v2_service* svc);
+APCHAT_V2_API int  apchat_v2_start(apchat_v2_service* svc);
+APCHAT_V2_API int  apchat_v2_close(apchat_v2_service* svc);
+
+// ---- Bez-deadlockovy udalostni model (nulovy polling) ----
+
+// Registruje wake callback volany VZDY mimo interni zamky pri nove udalosti. cb == NULL callback zrusi.
+APCHAT_V2_API int apchat_v2_set_wake_callback(apchat_v2_service* svc, void (*cb)(void*), void* ctx);
+// Neblokujici vybrani vsech cekajicich udalosti (JSON pole).
+APCHAT_V2_API int apchat_v2_drain_events(apchat_v2_service* svc, ap_buffer* out_json);
+// Blokujici cekani na udalosti (timeout_ms < 0: bez limitu, 0: neblokujici, > 0: max ms).
+APCHAT_V2_API int apchat_v2_wait_events(apchat_v2_service* svc, int timeout_ms, ap_buffer* out_json);
+
+// ---- Mobilni zivotni cyklus ----
+
+APCHAT_V2_API int apchat_v2_on_foreground(apchat_v2_service* svc);
+APCHAT_V2_API int apchat_v2_on_background(apchat_v2_service* svc);
+APCHAT_V2_API int apchat_v2_on_network_changed(apchat_v2_service* svc);
+APCHAT_V2_API int apchat_v2_on_push_wake(apchat_v2_service* svc, uint32_t budget_ms);
+
+// ---- Snapshoty a Domenove intenty ----
+
+// kind: "conversations" | "history" | "contacts" | "scratchpads" | "groups" | "self"
+// params_json smi byt NULL pouze pokud params_size == 0.
+APCHAT_V2_API int apchat_v2_snapshot(apchat_v2_service* svc, const char* kind,
+                                     const char* params_json, size_t params_size, ap_buffer* out_json);
+
+// action: "send_text" | "mark_read" | "set_presence" | "upsert_contact" | "set_contact_visibility"
+//       | "define_custom_attr" | "set_contact_custom_attr" | "scratchpad_commit" | "create_group"
+// out_json smi byt NULL, pokud volajici nepotrebuje odpoved.
+APCHAT_V2_API int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
+                                            const char* params_json, size_t params_size, ap_buffer* out_json);
+
+// ---- Streamovany import a random-access cteni priloh (zero-plaintext na disku) ----
+
+// Cte prilohu streamovane po 48 KiB blocich primo z FD (bez nacteni celeho souboru do RAM),
+// aplikuje MediaGuard (zakaz SVG, EXIF/GPS strip JPEG/PNG, sanitizace nazvu) a odesle obalku.
+APCHAT_V2_API int apchat_v2_blob_import_fd(apchat_v2_service* svc, int fd, const char* conv_id_hex,
+                                           const char* mime_hint, const char* filename, const char* caption,
+                                           ap_buffer* out_json);
+
+APCHAT_V2_API int  apchat_v2_blob_reader_open(apchat_v2_service* svc, const char* blob_id_hex,
+                                              apchat_v2_blob_reader** out);
+APCHAT_V2_API int  apchat_v2_blob_reader_read_at(apchat_v2_blob_reader* reader, uint64_t offset,
+                                                 uint8_t* dst, size_t len, size_t* out_read);
+APCHAT_V2_API void apchat_v2_blob_reader_close(apchat_v2_blob_reader* reader);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // APCHAT_V2_APCHAT_C_V2_H

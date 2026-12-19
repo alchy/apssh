@@ -1,0 +1,215 @@
+// @component apchat_service_v2
+// @purpose   Single-Actor jadro apchat v2: deterministicke Core Worker vlakno, 5stupnova QoS fronta P0..P4, token-bucket + EWMA ETA, bez-deadlockovy wake callback a mobilni zivotni cyklus.
+// @depends   core, crypto, apchat_protocol_v2, apchat_modules, apchat_store_v2
+// @thread    any
+#pragma once
+
+#include <apchat/v2/frames.h>
+#include <apchat/v2/group_roster.h>
+#include <apchat/v2/scratchpad.h>
+#include <apchat/v2/store.h>
+#include <ithaca/core/result.h>
+#include <ithaca/crypto/device_keys.h>
+#include <ithaca/crypto/secret_bytes.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace apchat::v2 {
+
+using namespace ::ithaca;
+
+inline constexpr size_t   kMaxTextMessageBytesV2    = 8192;
+inline constexpr uint64_t kDefaultBigBlobRateBps    = 512ull * 1024;   // 512 KiB/s
+inline constexpr uint64_t kDefaultBigBlobBurstBytes = 256ull * 1024;   // 256 KiB
+inline constexpr size_t   kMaxQosQueuedFrames       = 4096;
+
+struct ChatServiceV2Config {
+    std::string                         store_dir;
+    crypto::SecretBytes                 master_key;
+    std::unique_ptr<crypto::DeviceKeys> device_keys;
+    UserFp                              self_user_fp{};  // kdyz je same nuly, odvodi se z signingPublicKey
+    StoreQuotaConfig                    quota{};
+    uint64_t                            big_blob_rate_bytes_per_sec = kDefaultBigBlobRateBps;
+    uint64_t                            big_blob_burst_bytes        = kDefaultBigBlobBurstBytes;
+    size_t                              max_queued_events           = 4096;
+};
+
+struct AttachmentResult {
+    StoredMessage  message;
+    BlobMetaRecord blob;
+};
+
+struct BlobTransferProgress {
+    BlobId   blob_id{};
+    uint64_t bytes_done         = 0;
+    uint64_t total_bytes        = 0;
+    double   ewma_bytes_per_sec = 0.0;
+    uint64_t eta_ms             = 0;
+    bool     is_big             = false;
+    bool operator==(const BlobTransferProgress&) const = default;
+};
+
+struct OutboundFrameItem {
+    QosPriority          priority = QosPriority::P1;
+    FrameV2              frame;
+    std::vector<uint8_t> encoded_wire;  // 2 B BE delka + CBOR telo
+    bool                 blob_is_big    = false;
+    uint64_t             enqueued_at_ms = 0;
+};
+
+// ---- Udalosti vyzarovane ze Single-Actor jadra ----
+
+struct MessageAddedEvent {
+    StoredMessage message;
+    bool          own = true;
+};
+
+struct ConversationUpdatedEvent {
+    ConversationId conv_id{};
+};
+
+struct PresenceChangedEvent {
+    PresenceStateV2 state = PresenceStateV2::Available;
+    std::string     note;
+    uint64_t        changed_at_ms = 0;
+};
+
+struct ContactUpdatedEvent {
+    UserFp user_fp{};
+};
+
+struct ScratchpadUpdatedEvent {
+    ConversationId conv_id{};
+    PadId          pad_id{};
+    LamportVersion version;
+    bool           conflict_detected = false;
+};
+
+struct GroupUpdatedEvent {
+    ConversationId group_id{};
+    uint64_t       version = 0;
+};
+
+struct BlobProgressEvent {
+    BlobTransferProgress progress;
+};
+
+struct LifecycleChangedEvent {
+    std::string state;      // "foreground" | "background" | "network_changed" | "push_wake"
+    uint32_t    budget_ms = 0;
+};
+
+using ServiceEventV2 = std::variant<
+    MessageAddedEvent,
+    ConversationUpdatedEvent,
+    PresenceChangedEvent,
+    ContactUpdatedEvent,
+    ScratchpadUpdatedEvent,
+    GroupUpdatedEvent,
+    BlobProgressEvent,
+    LifecycleChangedEvent>;
+
+const char* serviceEventV2Name(const ServiceEventV2& ev) noexcept;
+
+// Single-Actor sluzba apchat v2.
+// Veskerou praci s ChatStoreV2, BlobStoreV2, ScratchpadEngine, GroupRosterKeeper a QoS planovacem
+// provadi jedine Core Worker vlakno. Verejne metody jsou thread-safe (Single Gate).
+class ChatServiceV2 {
+public:
+    using WakeCallback = std::function<void()>;
+
+    static Result<std::unique_ptr<ChatServiceV2>> open(ChatServiceV2Config config);
+    ~ChatServiceV2();
+
+    ChatServiceV2(const ChatServiceV2&) = delete;
+    ChatServiceV2& operator=(const ChatServiceV2&) = delete;
+
+    // Zivotni cyklus sluzby.
+    Status start();
+    Status close();
+    bool   isClosed() const noexcept;
+    bool   isStoreOpen();
+
+    // Bez-deadlockovy udalostni model (nulovy polling).
+    // Wake callback se vzdy vola MIMO vsechny interni zamky.
+    void                        setWakeCallback(WakeCallback cb);
+    std::vector<ServiceEventV2> drainEvents();
+    std::vector<ServiceEventV2> waitEvents(int timeout_ms);
+
+    // Mobilni zivotni cyklus (iOS 0xdead10cc prevence + sit + push probuzeni).
+    Status onForeground();
+    Status onBackground();
+    Status onNetworkChanged();
+    Status onPushWake(uint32_t budget_ms);
+
+    // Identita.
+    DeviceId deviceId() const noexcept;
+    UserFp   selfUserFp() const noexcept;
+
+    // ---- Domenove operace (Single Gate na Core Worker vlakne) ----
+    Result<StoredMessage>    sendText(const ConversationId& conv_id, std::string_view text);
+    Result<AttachmentResult> importAndSendAttachment(const ConversationId& conv_id, ByteView data,
+                                                     std::string_view mime_hint, std::string_view filename,
+                                                     std::string_view caption);
+    Result<AttachmentResult> importAndSendAttachmentFd(const ConversationId& conv_id, int fd,
+                                                       std::string_view mime_hint, std::string_view filename,
+                                                       std::string_view caption);
+
+    // Zero-copy random-access desifrovani prilohy bez plaintextu na disku.
+    Result<size_t> readBlobAt(const BlobId& blob_id, uint64_t offset, std::span<uint8_t> out);
+
+    // Historie a konverzace.
+    Result<HistoryPageResult>               historyPage(const ConversationId& conv_id, size_t limit,
+                                                        std::optional<MessageCursor> before_cursor = std::nullopt);
+    Result<std::vector<ConversationRecord>> conversations(bool include_archived = false);
+    Status                                  markRead(const ConversationId& conv_id);
+
+    // Pritomnost (vcetne Sleep), kontakty, per-contact viditelnost a vlastni atributy.
+    Status                                 setMyPresence(PresenceStateV2 state, std::string_view note);
+    PresenceFrameV2                        myPresence();
+    Status                                 upsertContact(const ContactRecord& contact);
+    Result<std::vector<ContactRecord>>     listContacts();
+    Status                                 setContactVisibility(const UserFp& user_fp, bool visible);
+    Status                                 defineCustomAttr(const ContactAttrDef& def);
+    Result<std::vector<ContactAttrDef>>    listCustomAttrDefs();
+    Status                                 setContactCustomAttr(const UserFp& user_fp, std::string_view attr_key,
+                                                                std::string_view value);
+    Result<std::vector<ContactAttrValue>>  getContactCustomAttrs(const UserFp& user_fp);
+
+    // Scratch-pady (Commit hranice slov + revize v ChatStoreV2).
+    Result<ScratchpadRecord>                      commitScratchpadWord(const ConversationId& conv_id,
+                                                                       const PadId& pad_id, std::string_view title,
+                                                                       std::string_view body);
+    Result<std::vector<ScratchpadRecord>>         listScratchpads(const ConversationId& conv_id);
+    Result<std::vector<ScratchpadRevisionRecord>> listScratchpadRevisions(const ConversationId& conv_id,
+                                                                          const PadId& pad_id);
+
+    // Skupiny (max 32 clenu, podepsane rostery).
+    Result<GroupRosterPayload>              createGroup(std::string_view name,
+                                                        std::vector<GroupMember> initial_members);
+    Status                                  applyGroupRoster(const GroupRosterPayload& roster);
+    Result<std::vector<GroupRosterPayload>> listGroups();
+
+    // ---- 5stupnova QoS fronta (P0..P4) + token-bucket pro big + EWMA ETA ----
+    Status                              enqueueOutboundFrame(FrameV2 frame, bool blob_is_big = false);
+    std::optional<OutboundFrameItem>    takeNextOutboundFrame(uint64_t now_ms = 0);
+    size_t                              outboundQueueSize();
+    std::optional<BlobTransferProgress> blobProgress(const BlobId& blob_id);
+
+private:
+    struct Impl;
+    explicit ChatServiceV2(std::unique_ptr<Impl> impl) noexcept;
+
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace apchat::v2

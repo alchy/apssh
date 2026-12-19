@@ -91,13 +91,52 @@ target_link_libraries(apchat_store_v2
 
 # Staticka pojistka izolace apchat_store_v2 (nikdy apchat_totp ani net/ap_device).
 get_target_property(_store_v2_links apchat_store_v2 LINK_LIBRARIES)
-foreach(_forbidden IN ITEMS apchat_totp ithaca::net ithaca_net ithaca::ap_device ithaca_ap_device)
+foreach(_forbidden IN ITEMS apchat_totp apchat_totp_shared ithaca::net ithaca_net ithaca::ap_device ithaca_ap_device)
     if(_forbidden IN_LIST _store_v2_links)
         message(FATAL_ERROR "Bezpecnostni poruseni: apchat_store_v2 nesmi linkovat ${_forbidden}!")
     endif()
 endforeach()
 
-# --- apchat_totp: fyzicky oddelena enklava TOTP (NIKDY nelinkovat do apchat_core!) -----------------
+# --- apchat_service_v2: Single-Actor jadro v2 (Core Worker, QoS P0..P4, token-bucket, EWMA ETA) ----
+add_library(apchat_service_v2 STATIC
+    src/v2/service.cpp)
+ithaca_target_defaults(apchat_service_v2)
+set_target_properties(apchat_service_v2 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(apchat_service_v2 PUBLIC cxx_std_20)
+target_include_directories(apchat_service_v2 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(apchat_service_v2
+    PUBLIC  apchat_store_v2 apchat_modules apchat_protocol_v2 ithaca::core ithaca::crypto ithaca::ap_secure
+    PRIVATE ithaca::ap_codec ithaca::3p_mbedtls)
+
+# --- apchat_v2_shared: stabilni sdilene C ABI v2 (libapchat_v2) ------------------------------------
+add_library(apchat_v2_shared SHARED
+    src/v2/apchat_c_v2.cpp)
+ithaca_target_defaults(apchat_v2_shared)
+target_compile_definitions(apchat_v2_shared PRIVATE APCHAT_V2_BUILDING_SHARED)
+target_compile_features(apchat_v2_shared PUBLIC cxx_std_20)
+target_include_directories(apchat_v2_shared PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set_target_properties(apchat_v2_shared PROPERTIES
+    OUTPUT_NAME apchat_v2
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib"
+    ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib")
+target_link_libraries(apchat_v2_shared
+    PRIVATE apchat_service_v2 ithaca::ap_codec ithaca::json)
+if(APPLE)
+    target_link_options(apchat_v2_shared PRIVATE
+        "LINKER:-exported_symbol,_apchat_v2_*")
+elseif(UNIX)
+    set(_apchat_v2_exports "${CMAKE_CURRENT_BINARY_DIR}/apchat_v2_exports.map")
+    file(WRITE "${_apchat_v2_exports}" "{ global: apchat_v2_*; local: *; };\n")
+    target_link_options(apchat_v2_shared PRIVATE
+        "LINKER:--exclude-libs,ALL"
+        "LINKER:--version-script=${_apchat_v2_exports}")
+endif()
+
+# --- apchat_totp: fyzicky oddelena enklava TOTP (NIKDY nelinkovat do apchat_core/service_v2!) ------
 add_library(apchat_totp STATIC
     src/totp/totp.cpp)
 ithaca_target_defaults(apchat_totp)
@@ -107,6 +146,33 @@ target_include_directories(apchat_totp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inclu
 target_link_libraries(apchat_totp
     PUBLIC  ithaca::core ithaca::crypto
     PRIVATE ithaca::io ithaca::3p_mbedtls)
+
+# --- apchat_totp_shared: fyzicky oddelene C ABI pro TOTP enklavu (libapchat_totp) ------------------
+add_library(apchat_totp_shared SHARED
+    src/totp/totp_c.cpp)
+ithaca_target_defaults(apchat_totp_shared)
+target_compile_definitions(apchat_totp_shared PRIVATE APCHAT_TOTP_BUILDING_SHARED)
+target_compile_features(apchat_totp_shared PUBLIC cxx_std_20)
+target_include_directories(apchat_totp_shared PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set_target_properties(apchat_totp_shared PROPERTIES
+    OUTPUT_NAME apchat_totp
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib"
+    ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib")
+target_link_libraries(apchat_totp_shared
+    PRIVATE apchat_totp ithaca::core ithaca::crypto ithaca::json)
+if(APPLE)
+    target_link_options(apchat_totp_shared PRIVATE "LINKER:-exported_symbol,_apchat_totp_*")
+elseif(UNIX)
+    set(_apchat_totp_exports "${CMAKE_CURRENT_BINARY_DIR}/apchat_totp_exports.map")
+    file(WRITE "${_apchat_totp_exports}" "{ global: apchat_totp_*; local: *; };\n")
+    target_link_options(apchat_totp_shared PRIVATE
+        "LINKER:--exclude-libs,ALL"
+        "LINKER:--version-script=${_apchat_totp_exports}")
+endif()
 
 # --- apchat_core: ramce, uloziste, automat relace, sluzba, log ---------------------------------------
 add_library(apchat_core STATIC
@@ -123,17 +189,26 @@ target_link_libraries(apchat_core
     PUBLIC  ithaca::core ithaca::crypto ithaca::ap_secure ithaca::ap_control ithaca::ap_device ithaca::json
     PRIVATE ithaca::ap_codec ithaca::io)
 
-# Staticka pojistka izolace enklavy apchat_totp.
-get_target_property(_totp_links apchat_totp LINK_LIBRARIES)
-foreach(_forbidden IN ITEMS apchat_core apchat_protocol_v2 apchat_modules ithaca_ap_device ithaca::ap_device)
-    if(_forbidden IN_LIST _totp_links)
-        message(FATAL_ERROR "Bezpecnostni poruseni: apchat_totp nesmi linkovat ${_forbidden}!")
-    endif()
+# Staticke pojistky izolace enklavy apchat_totp / apchat_totp_shared.
+foreach(_totp_tgt IN ITEMS apchat_totp apchat_totp_shared)
+    get_target_property(_totp_links ${_totp_tgt} LINK_LIBRARIES)
+    foreach(_forbidden IN ITEMS apchat_core apchat_shared apchat_service_v2 apchat_v2_shared
+                                apchat_store_v2 apchat_protocol_v2 apchat_modules
+                                apchat_sqlite3 ${APCHAT_SQLITE3_TARGET} SQLite3::SQLite3 SQLite::SQLite3
+                                ithaca_ap_device ithaca::ap_device ithaca::net ithaca_net ithaca_ap_c)
+        if(_forbidden IN_LIST _totp_links)
+            message(FATAL_ERROR "Bezpecnostni poruseni: ${_totp_tgt} nesmi linkovat ${_forbidden}!")
+        endif()
+    endforeach()
 endforeach()
-get_target_property(_core_links apchat_core LINK_LIBRARIES)
-if("apchat_totp" IN_LIST _core_links)
-    message(FATAL_ERROR "Bezpecnostni poruseni: apchat_core nesmi linkovat apchat_totp!")
-endif()
+foreach(_chat_tgt IN ITEMS apchat_core apchat_service_v2 apchat_v2_shared)
+    get_target_property(_chat_links ${_chat_tgt} LINK_LIBRARIES)
+    foreach(_forbidden IN ITEMS apchat_totp apchat_totp_c apchat_totp_shared)
+        if(_forbidden IN_LIST _chat_links)
+            message(FATAL_ERROR "Bezpecnostni poruseni: ${_chat_tgt} nesmi linkovat ${_forbidden}!")
+        endif()
+    endforeach()
+endforeach()
 
 # --- sdilena knihovna apchat ------------------------------------------------------------------------
 # Objekty C API knihovny + apchat_c.cpp; exportuje ap_* a apchat_*.
@@ -208,14 +283,37 @@ if(APCHAT_BUILD_TESTS)
     ithaca_add_test(test_apchat_v2_store
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_store.cpp"
         apchat_store_v2 ithaca::ap_codec ithaca::crypto ithaca::io)
+    ithaca_add_test(test_apchat_v2_service
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_service.cpp"
+        apchat_service_v2 ithaca::ap_codec ithaca::crypto ithaca::io)
+    ithaca_add_test(test_apchat_v2_c_api
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_c_api.cpp"
+        apchat_v2_shared ithaca::json)
+    target_include_directories(test_apchat_v2_c_api PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include")
     ithaca_add_test(test_apchat_totp
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/totp/test_totp.cpp"
         apchat_totp ithaca::io)
-    # Overeni, ze test_apchat_totp nelinkuje apchat_core ani ithaca_ap_device.
-    get_target_property(_totp_test_links test_apchat_totp LINK_LIBRARIES)
-    foreach(_forbidden IN ITEMS apchat_core ithaca_ap_device ithaca::ap_device)
-        if(_forbidden IN_LIST _totp_test_links)
-            message(FATAL_ERROR "test_apchat_totp nesmi linkovat ${_forbidden}!")
+    ithaca_add_test(test_apchat_totp_c_api
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/totp/test_totp_c_api.cpp"
+        apchat_totp_shared ithaca::json)
+    target_include_directories(test_apchat_totp_c_api PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include")
+    # Overeni, ze apchat_totp testy nelinkuji apchat_core, apchat_service_v2 ani ithaca_ap_device.
+    foreach(_totp_test IN ITEMS test_apchat_totp test_apchat_totp_c_api)
+        get_target_property(_totp_test_links ${_totp_test} LINK_LIBRARIES)
+        foreach(_forbidden IN ITEMS apchat_core apchat_shared apchat_service_v2 apchat_v2_shared
+                                    ithaca_ap_device ithaca::ap_device)
+            if(_forbidden IN_LIST _totp_test_links)
+                message(FATAL_ERROR "${_totp_test} nesmi linkovat ${_forbidden}!")
+            endif()
+        endforeach()
+    endforeach()
+    # Overeni, ze apchat_shared nelinkuje apchat_totp ani apchat_totp_shared.
+    get_target_property(_shared_links apchat_shared LINK_LIBRARIES)
+    foreach(_forbidden IN ITEMS apchat_totp apchat_totp_shared)
+        if(_forbidden IN_LIST _shared_links)
+            message(FATAL_ERROR "Bezpecnostni poruseni: apchat_shared nesmi linkovat ${_forbidden}!")
         endif()
     endforeach()
     ithaca_find_python(APCHAT_PYTHON)

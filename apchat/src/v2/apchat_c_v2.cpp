@@ -1,0 +1,879 @@
+// @component apchat_c_v2
+// @purpose   Implementace stabilniho C ABI v2 (apchat_c_v2.h) nad Single-Actor ChatServiceV2: JSON serializace, NULL kontroly, bezpecne nulovani tajemstvi a streamovany FD import.
+// @depends   core, crypto, ap_c, ap_codec, apchat_service_v2
+// @thread    any
+#include <apchat/v2/apchat_c_v2.h>
+
+#include <apchat/v2/service.h>
+#include <ithaca/ap/codec/cbor.h>
+#include <ithaca/ap/codec/text.h>
+#include <ithaca/crypto/hash.h>
+#include <ithaca/crypto/secret_bytes.h>
+#include <ithaca/crypto/software_device_keys.h>
+
+#include <nlohmann/json.hpp>
+
+#include <array>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+using namespace ::ithaca;
+using namespace ::apchat::v2;
+using Json = nlohmann::json;
+
+struct apchat_v2_service {
+    std::shared_ptr<ChatServiceV2> service;
+};
+
+struct apchat_v2_blob_reader {
+    std::shared_ptr<ChatServiceV2> service;
+    BlobId                         blob_id{};
+};
+
+namespace {
+
+thread_local std::string t_last_error_v2;
+
+Error invalidArg(const std::string& msg) {
+    return makeError(ErrorCode::InvalidArgument, msg);
+}
+
+int finishCall(const Status& st) noexcept {
+    try {
+        if (st.ok()) {
+            t_last_error_v2.clear();
+            return AP_OK;
+        }
+        t_last_error_v2 = st.message;
+        return static_cast<int>(st.code);
+    } catch (...) {
+        return AP_INTERNAL;
+    }
+}
+
+template <typename Fn>
+int guardedCall(Fn&& fn) noexcept {
+    try {
+        return finishCall(fn());
+    } catch (const nlohmann::json::type_error& ex) {
+        try {
+            t_last_error_v2 = std::string("invalid JSON field type: ") + ex.what();
+        } catch (...) {
+        }
+        return AP_INVALID_ARGUMENT;
+    } catch (const std::exception& ex) {
+        try {
+            t_last_error_v2 = std::string("unexpected exception: ") + ex.what();
+        } catch (...) {
+        }
+        return AP_INTERNAL;
+    } catch (...) {
+        return AP_INTERNAL;
+    }
+}
+
+void resetBuffer(ap_buffer* out) noexcept {
+    if (out != nullptr) {
+        out->data = nullptr;
+        out->size = 0;
+    }
+}
+
+Status giveText(ap_buffer* out, std::string_view text) {
+    if (out == nullptr) return invalidArg("out_json is NULL");
+    resetBuffer(out);
+    if (text.empty()) {
+        return okStatus();
+    }
+    uint8_t* mem = static_cast<uint8_t*>(std::malloc(text.size()));
+    if (mem == nullptr) {
+        return makeError(ErrorCode::Internal, "out of memory");
+    }
+    std::memcpy(mem, text.data(), text.size());
+    out->data = mem;
+    out->size = text.size();
+    return okStatus();
+}
+
+Status giveJson(ap_buffer* out, const Json& val) {
+    std::string dumped = val.dump(-1, ' ', false, Json::error_handler_t::replace);
+    const Status st = giveText(out, dumped);
+    crypto::secureZero(dumped.data(), dumped.size());
+    return st;
+}
+
+std::string hexOf(ByteView bytes) {
+    return ithaca::ap::codec::toHexLower(bytes);
+}
+
+template <size_t N>
+Result<std::array<uint8_t, N>> parseHexFixed(std::string_view hex, const char* name) {
+    auto decoded = ithaca::ap::codec::fromHex(hex);
+    if (!decoded.ok()) return invalidArg(std::string(name) + " is not valid hex");
+    if (decoded.value().size() != N) {
+        crypto::secureZero(decoded.value().data(), decoded.value().size());
+        return invalidArg(std::string(name) + " has wrong byte length");
+    }
+    std::array<uint8_t, N> out{};
+    std::memcpy(out.data(), decoded.value().data(), N);
+    crypto::secureZero(decoded.value().data(), decoded.value().size());
+    return out;
+}
+
+Result<Json> parseJsonObjectParam(const char* ptr, size_t size, bool allow_empty, const char* what) {
+    if (ptr == nullptr && size > 0) {
+        return invalidArg(std::string(what) + " is NULL with non-zero size");
+    }
+    if (ptr == nullptr || size == 0) {
+        if (allow_empty) return Json::object();
+        return invalidArg(std::string(what) + " is empty");
+    }
+    Json parsed = Json::parse(ptr, ptr + size, nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object()) {
+        return invalidArg(std::string(what) + " is not a valid JSON object");
+    }
+    return parsed;
+}
+
+std::optional<std::string> extractPayloadText(ByteView payload_cbor) {
+    auto decoded = ithaca::ap::codec::decodeCbor(payload_cbor);
+    if (!decoded.ok() || !decoded.value().isMap()) return std::nullopt;
+    const auto* text_val = decoded.value().find("text");
+    if (text_val != nullptr && text_val->isText()) {
+        return std::string(text_val->asText());
+    }
+    return std::nullopt;
+}
+
+Json storedMessageJson(const StoredMessage& m) {
+    Json j{
+        {"conversation_id", hexOf(m.frame.conversation_id)},
+        {"origin_device_id", hexOf(m.frame.origin_device_id)},
+        {"stream", hexOf(m.frame.stream)},
+        {"seq", m.frame.seq},
+        {"sent_at_ms", m.frame.sent_at_ms},
+        {"received_at_ms", m.received_at_ms},
+        {"kind", m.frame.kind},
+        {"roster_ver", m.frame.roster_ver},
+        {"payload_cbor_hex", hexOf(m.frame.payload_cbor)},
+    };
+    if (auto txt = extractPayloadText(m.frame.payload_cbor); txt.has_value()) {
+        j["text"] = *txt;
+    }
+    return j;
+}
+
+Json blobMetaJson(const BlobMetaRecord& b) {
+    return Json{
+        {"blob_id", hexOf(b.blob_id)},
+        {"sha256", hexOf(b.sha256)},
+        {"size_bytes", b.size_bytes},
+        {"media_kind", b.media_kind},
+        {"mime", b.mime},
+        {"filename", b.filename},
+        {"mode", b.mode},
+        {"state", b.state},
+        {"bytes_done", b.bytes_done},
+        {"ref_count", b.ref_count},
+    };
+}
+
+Json conversationJson(const ConversationRecord& c) {
+    Json j{
+        {"conversation_id", hexOf(c.conv_id)},
+        {"kind", conversationKindV2Name(c.kind)},
+        {"title", c.title},
+        {"archived", c.archived},
+        {"unread_count", c.unread_count},
+        {"last_sent_at_ms", c.last_sent_at_ms},
+    };
+    if (c.peer_user_fp.has_value()) {
+        j["peer_user_fp"] = hexOf(*c.peer_user_fp);
+    }
+    return j;
+}
+
+Json contactJson(const ContactRecord& c, const std::vector<ContactAttrValue>& attrs) {
+    Json a = Json::object();
+    for (const auto& kv : attrs) {
+        a[kv.attr_key] = kv.value;
+    }
+    return Json{
+        {"user_fp", hexOf(c.user_fp)},
+        {"display_name", c.display_name},
+        {"visibility", contactVisibilityName(c.visibility)},
+        {"notify_online", c.notify_online},
+        {"last_seen_ms", c.last_seen_ms},
+        {"created_at_ms", c.created_at_ms},
+        {"updated_at_ms", c.updated_at_ms},
+        {"custom_attrs", std::move(a)},
+    };
+}
+
+Json scratchpadJson(const ScratchpadRecord& p) {
+    return Json{
+        {"conversation_id", hexOf(p.conv_id)},
+        {"pad_id", hexOf(p.pad_id)},
+        {"title", p.title},
+        {"text", p.text},
+        {"counter", p.version.counter},
+        {"parent_counter", p.version.parent_counter},
+        {"origin_device_id", hexOf(p.version.origin_device_id)},
+        {"updated_at_ms", p.updated_at_ms},
+        {"deleted", p.deleted},
+    };
+}
+
+Json groupRosterJson(const GroupRosterPayload& r) {
+    Json members = Json::array();
+    for (const auto& m : r.members) {
+        members.push_back(Json{
+            {"user_fp", hexOf(m.user_fp)},
+            {"signing_public_key", hexOf(m.signing_public_key)},
+            {"role", groupRoleName(m.role)},
+        });
+    }
+    return Json{
+        {"group_id", hexOf(r.group_id)},
+        {"version", r.version},
+        {"prev_hash", hexOf(r.prev_hash)},
+        {"name", r.name},
+        {"admin_user_fp", hexOf(r.admin_user_fp)},
+        {"members", std::move(members)},
+    };
+}
+
+template <typename... Ts>
+struct Overloaded : Ts... {
+    using Ts::operator()...;
+};
+template <typename... Ts>
+Overloaded(Ts...) -> Overloaded<Ts...>;
+
+Json serviceEventJson(const ServiceEventV2& ev) {
+    Json j = std::visit(
+        Overloaded{
+            [](const MessageAddedEvent& e) {
+                Json m = storedMessageJson(e.message);
+                m["own"] = e.own;
+                return m;
+            },
+            [](const ConversationUpdatedEvent& e) {
+                return Json{{"conversation_id", hexOf(e.conv_id)}};
+            },
+            [](const PresenceChangedEvent& e) {
+                return Json{
+                    {"state", presenceStateV2Name(e.state)},
+                    {"note", e.note},
+                    {"changed_at_ms", e.changed_at_ms},
+                };
+            },
+            [](const ContactUpdatedEvent& e) {
+                return Json{{"user_fp", hexOf(e.user_fp)}};
+            },
+            [](const ScratchpadUpdatedEvent& e) {
+                return Json{
+                    {"conversation_id", hexOf(e.conv_id)},
+                    {"pad_id", hexOf(e.pad_id)},
+                    {"counter", e.version.counter},
+                    {"conflict_detected", e.conflict_detected},
+                };
+            },
+            [](const GroupUpdatedEvent& e) {
+                return Json{
+                    {"group_id", hexOf(e.group_id)},
+                    {"version", e.version},
+                };
+            },
+            [](const BlobProgressEvent& e) {
+                return Json{
+                    {"blob_id", hexOf(e.progress.blob_id)},
+                    {"bytes_done", e.progress.bytes_done},
+                    {"total_bytes", e.progress.total_bytes},
+                    {"ewma_bytes_per_sec", e.progress.ewma_bytes_per_sec},
+                    {"eta_ms", e.progress.eta_ms},
+                    {"is_big", e.progress.is_big},
+                };
+            },
+            [](const LifecycleChangedEvent& e) {
+                return Json{
+                    {"state", e.state},
+                    {"budget_ms", e.budget_ms},
+                };
+            },
+        },
+        ev);
+    j["event"] = serviceEventV2Name(ev);
+    return j;
+}
+
+Json eventsArrayJson(const std::vector<ServiceEventV2>& events) {
+    Json arr = Json::array();
+    for (const auto& ev : events) {
+        arr.push_back(serviceEventJson(ev));
+    }
+    return arr;
+}
+
+}  // namespace
+
+extern "C" {
+
+uint32_t apchat_v2_api_version(void) {
+    return APCHAT_V2_API_VERSION;
+}
+
+void apchat_v2_buffer_free(ap_buffer* buffer) {
+    if (buffer == nullptr) return;
+    if (buffer->data != nullptr && buffer->size != 0) {
+        crypto::secureZero(buffer->data, buffer->size);
+    }
+    std::free(buffer->data);
+    buffer->data = nullptr;
+    buffer->size = 0;
+}
+
+int apchat_v2_last_error(ap_buffer* out_text) {
+    if (out_text == nullptr) return AP_INVALID_ARGUMENT;
+    resetBuffer(out_text);
+    try {
+        const std::string copy = t_last_error_v2;
+        const Status st = giveText(out_text, copy);
+        return st.ok() ? AP_OK : static_cast<int>(st.code);
+    } catch (...) {
+        return AP_INTERNAL;
+    }
+}
+
+int apchat_v2_open(const char* config_json, size_t config_size, apchat_v2_service** out) {
+    return guardedCall([&]() -> Status {
+        if (out == nullptr) return invalidArg("out is NULL");
+        *out = nullptr;
+        auto cfg_json = parseJsonObjectParam(config_json, config_size, false, "config_json");
+        if (!cfg_json.ok()) return cfg_json.error();
+        Json& j = cfg_json.value();
+
+        // RAII guard: vzdy vynuluje tajne retezce primo uvnitr nlohmann::json objektu pri odchodu ze scope.
+        struct SecretJsonWiper {
+            Json* obj = nullptr;
+            ~SecretJsonWiper() noexcept {
+                if (obj == nullptr || !obj->is_object()) return;
+                for (const char* key : {"master_key_hex", "device_keys_hex"}) {
+                    auto it = obj->find(key);
+                    if (it != obj->end() && it->is_string()) {
+                        std::string& s = it->get_ref<std::string&>();
+                        if (!s.empty()) crypto::secureZero(s.data(), s.size());
+                    }
+                }
+            }
+        } secret_wiper{&j};
+
+        if (!j.contains("store_dir") || !j["store_dir"].is_string()) {
+            return invalidArg("config_json: missing string store_dir");
+        }
+        if (!j.contains("master_key_hex") || !j["master_key_hex"].is_string()) {
+            return invalidArg("config_json: missing string master_key_hex");
+        }
+
+        ChatServiceV2Config cfg;
+        cfg.store_dir = j["store_dir"].get<std::string>();
+
+        std::string mk_hex = j["master_key_hex"].get<std::string>();
+        auto mk_arr = parseHexFixed<32>(mk_hex, "master_key_hex");
+        crypto::secureZero(mk_hex.data(), mk_hex.size());
+        if (!mk_arr.ok()) return mk_arr.error();
+        cfg.master_key = crypto::SecretBytes(mk_arr.value());
+        crypto::secureZero(mk_arr.value().data(), mk_arr.value().size());
+
+        if (j.contains("device_keys_hex") && !j["device_keys_hex"].is_null()) {
+            if (!j["device_keys_hex"].is_string()) {
+                return invalidArg("config_json: device_keys_hex must be string");
+            }
+            std::string dk_hex = j["device_keys_hex"].get<std::string>();
+            auto dk_arr = parseHexFixed<crypto::kSoftwareDeviceKeysSerializedSize>(dk_hex, "device_keys_hex");
+            crypto::secureZero(dk_hex.data(), dk_hex.size());
+            if (!dk_arr.ok()) return dk_arr.error();
+            auto keys = crypto::SoftwareDeviceKeys::fromSerialized(dk_arr.value());
+            crypto::secureZero(dk_arr.value().data(), dk_arr.value().size());
+            if (!keys.ok()) return keys.error();
+            cfg.device_keys = keys.take();
+        } else {
+            auto keys = crypto::SoftwareDeviceKeys::generate();
+            if (!keys.ok()) return keys.error();
+            cfg.device_keys = keys.take();
+        }
+
+        if (j.contains("self_user_fp_hex") && !j["self_user_fp_hex"].is_null()) {
+            if (!j["self_user_fp_hex"].is_string()) {
+                return invalidArg("config_json: self_user_fp_hex must be string");
+            }
+            auto fp = parseHexFixed<32>(j["self_user_fp_hex"].get<std::string>(), "self_user_fp_hex");
+            if (!fp.ok()) return fp.error();
+            cfg.self_user_fp = fp.value();
+        }
+
+        if (j.contains("big_blob_rate_bytes_per_sec") && j["big_blob_rate_bytes_per_sec"].is_number_unsigned()) {
+            cfg.big_blob_rate_bytes_per_sec = j["big_blob_rate_bytes_per_sec"].get<uint64_t>();
+        }
+        if (j.contains("big_blob_burst_bytes") && j["big_blob_burst_bytes"].is_number_unsigned()) {
+            cfg.big_blob_burst_bytes = j["big_blob_burst_bytes"].get<uint64_t>();
+        }
+
+        auto svc = ChatServiceV2::open(std::move(cfg));
+        if (!svc.ok()) return svc.error();
+
+        auto handle = std::make_unique<apchat_v2_service>();
+        handle->service = std::shared_ptr<ChatServiceV2>(svc.take());
+        *out = handle.release();
+        return okStatus();
+    });
+}
+
+void apchat_v2_free(apchat_v2_service* svc) {
+    if (svc == nullptr) return;
+    try {
+        if (svc->service) {
+            (void)svc->service->close();
+        }
+        delete svc;
+    } catch (...) {
+    }
+}
+
+int apchat_v2_start(apchat_v2_service* svc) {
+    return guardedCall([&]() -> Status {
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        return svc->service->start();
+    });
+}
+
+int apchat_v2_close(apchat_v2_service* svc) {
+    return guardedCall([&]() -> Status {
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        return svc->service->close();
+    });
+}
+
+int apchat_v2_set_wake_callback(apchat_v2_service* svc, void (*cb)(void*), void* ctx) {
+    return guardedCall([&]() -> Status {
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (cb == nullptr) {
+            svc->service->setWakeCallback(nullptr);
+        } else {
+            svc->service->setWakeCallback([cb, ctx]() { cb(ctx); });
+        }
+        return okStatus();
+    });
+}
+
+int apchat_v2_drain_events(apchat_v2_service* svc, ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (out_json == nullptr) return invalidArg("out_json is NULL");
+        const auto events = svc->service->drainEvents();
+        return giveJson(out_json, eventsArrayJson(events));
+    });
+}
+
+int apchat_v2_wait_events(apchat_v2_service* svc, int timeout_ms, ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (out_json == nullptr) return invalidArg("out_json is NULL");
+        const auto events = svc->service->waitEvents(timeout_ms);
+        return giveJson(out_json, eventsArrayJson(events));
+    });
+}
+
+int apchat_v2_on_foreground(apchat_v2_service* svc) {
+    return guardedCall([&]() -> Status {
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        return svc->service->onForeground();
+    });
+}
+
+int apchat_v2_on_background(apchat_v2_service* svc) {
+    return guardedCall([&]() -> Status {
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        return svc->service->onBackground();
+    });
+}
+
+int apchat_v2_on_network_changed(apchat_v2_service* svc) {
+    return guardedCall([&]() -> Status {
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        return svc->service->onNetworkChanged();
+    });
+}
+
+int apchat_v2_on_push_wake(apchat_v2_service* svc, uint32_t budget_ms) {
+    return guardedCall([&]() -> Status {
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        return svc->service->onPushWake(budget_ms);
+    });
+}
+
+int apchat_v2_snapshot(apchat_v2_service* svc, const char* kind,
+                       const char* params_json, size_t params_size, ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (kind == nullptr) return invalidArg("kind is NULL");
+        if (out_json == nullptr) return invalidArg("out_json is NULL");
+
+        auto params_res = parseJsonObjectParam(params_json, params_size, true, "params_json");
+        if (!params_res.ok()) return params_res.error();
+        const Json& p = params_res.value();
+        const std::string_view k(kind);
+
+        if (k == "conversations") {
+            const bool include_archived = p.value("include_archived", false);
+            auto convs = svc->service->conversations(include_archived);
+            if (!convs.ok()) return convs.error();
+            Json arr = Json::array();
+            for (const auto& c : convs.value()) {
+                arr.push_back(conversationJson(c));
+            }
+            return giveJson(out_json, arr);
+        }
+
+        if (k == "history") {
+            if (!p.contains("conversation_id") || !p["conversation_id"].is_string()) {
+                return invalidArg("history: missing conversation_id");
+            }
+            auto conv_id = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+            if (!conv_id.ok()) return conv_id.error();
+            const size_t limit = p.value("limit", size_t{50});
+
+            std::optional<MessageCursor> cursor;
+            if (p.contains("before") && p["before"].is_object()) {
+                const Json& b = p["before"];
+                if (!b.contains("sent_at_ms") || !b["sent_at_ms"].is_number_unsigned() ||
+                    !b.contains("origin_device_id") || !b["origin_device_id"].is_string() ||
+                    !b.contains("stream") || !b["stream"].is_string() ||
+                    !b.contains("seq") || !b["seq"].is_number_unsigned()) {
+                    return invalidArg("history: invalid before cursor");
+                }
+                auto dev = parseHexFixed<32>(b["origin_device_id"].get<std::string>(), "origin_device_id");
+                if (!dev.ok()) return dev.error();
+                auto st = parseHexFixed<8>(b["stream"].get<std::string>(), "stream");
+                if (!st.ok()) return st.error();
+                cursor = MessageCursor{b["sent_at_ms"].get<uint64_t>(), dev.value(), st.value(),
+                                       b["seq"].get<uint64_t>()};
+            }
+
+            auto page = svc->service->historyPage(conv_id.value(), limit, cursor);
+            if (!page.ok()) return page.error();
+            Json msgs = Json::array();
+            for (const auto& m : page.value().messages) {
+                msgs.push_back(storedMessageJson(m));
+            }
+            Json out{
+                {"messages", std::move(msgs)},
+                {"has_more", page.value().has_more},
+            };
+            if (page.value().next_cursor.has_value()) {
+                const auto& nc = *page.value().next_cursor;
+                out["next_cursor"] = Json{
+                    {"sent_at_ms", nc.sent_at_ms},
+                    {"origin_device_id", hexOf(nc.origin_device_id)},
+                    {"stream", hexOf(nc.stream)},
+                    {"seq", nc.seq},
+                };
+            }
+            return giveJson(out_json, out);
+        }
+
+        if (k == "contacts") {
+            auto contacts = svc->service->listContacts();
+            if (!contacts.ok()) return contacts.error();
+            Json arr = Json::array();
+            for (const auto& c : contacts.value()) {
+                auto attrs = svc->service->getContactCustomAttrs(c.user_fp);
+                arr.push_back(contactJson(c, attrs.ok() ? attrs.value() : std::vector<ContactAttrValue>{}));
+            }
+            return giveJson(out_json, arr);
+        }
+
+        if (k == "scratchpads") {
+            if (!p.contains("conversation_id") || !p["conversation_id"].is_string()) {
+                return invalidArg("scratchpads: missing conversation_id");
+            }
+            auto conv_id = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+            if (!conv_id.ok()) return conv_id.error();
+            auto pads = svc->service->listScratchpads(conv_id.value());
+            if (!pads.ok()) return pads.error();
+            Json arr = Json::array();
+            for (const auto& pad : pads.value()) {
+                arr.push_back(scratchpadJson(pad));
+            }
+            return giveJson(out_json, arr);
+        }
+
+        if (k == "groups") {
+            auto grps = svc->service->listGroups();
+            if (!grps.ok()) return grps.error();
+            Json arr = Json::array();
+            for (const auto& g : grps.value()) {
+                arr.push_back(groupRosterJson(g));
+            }
+            return giveJson(out_json, arr);
+        }
+
+        if (k == "self") {
+            const auto pres = svc->service->myPresence();
+            Json out{
+                {"device_id", hexOf(svc->service->deviceId())},
+                {"user_fp", hexOf(svc->service->selfUserFp())},
+                {"store_open", svc->service->isStoreOpen()},
+                {"presence", Json{
+                    {"state", presenceStateV2Name(pres.state)},
+                    {"note", pres.note},
+                    {"changed_at", pres.changed_at},
+                }},
+            };
+            return giveJson(out_json, out);
+        }
+
+        return invalidArg("unknown snapshot kind");
+    });
+}
+
+int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
+                              const char* params_json, size_t params_size, ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (action == nullptr) return invalidArg("action is NULL");
+
+        auto params_res = parseJsonObjectParam(params_json, params_size, false, "params_json");
+        if (!params_res.ok()) return params_res.error();
+        const Json& p = params_res.value();
+        const std::string_view act(action);
+
+        if (act == "send_text") {
+            if (!p.contains("conversation_id") || !p["conversation_id"].is_string() ||
+                !p.contains("text") || !p["text"].is_string()) {
+                return invalidArg("send_text: missing conversation_id or text");
+            }
+            auto conv_id = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+            if (!conv_id.ok()) return conv_id.error();
+            auto sent = svc->service->sendText(conv_id.value(), p["text"].get<std::string>());
+            if (!sent.ok()) return sent.error();
+            if (out_json != nullptr) {
+                return giveJson(out_json, storedMessageJson(sent.value()));
+            }
+            return okStatus();
+        }
+
+        if (act == "mark_read") {
+            if (!p.contains("conversation_id") || !p["conversation_id"].is_string()) {
+                return invalidArg("mark_read: missing conversation_id");
+            }
+            auto conv_id = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+            if (!conv_id.ok()) return conv_id.error();
+            return svc->service->markRead(conv_id.value());
+        }
+
+        if (act == "set_presence") {
+            if (!p.contains("state") || !p["state"].is_string()) {
+                return invalidArg("set_presence: missing state");
+            }
+            auto state = parsePresenceStateV2(p["state"].get<std::string>());
+            if (!state.has_value()) return invalidArg("set_presence: invalid state");
+            const std::string note = p.value("note", std::string{});
+            return svc->service->setMyPresence(*state, note);
+        }
+
+        if (act == "upsert_contact") {
+            if (!p.contains("user_fp") || !p["user_fp"].is_string()) {
+                return invalidArg("upsert_contact: missing user_fp");
+            }
+            auto fp = parseHexFixed<32>(p["user_fp"].get<std::string>(), "user_fp");
+            if (!fp.ok()) return fp.error();
+            ContactRecord rec;
+            rec.user_fp       = fp.value();
+            rec.display_name  = p.value("display_name", std::string{});
+            rec.notify_online = p.value("notify_online", false);
+            if (p.contains("visibility") && p["visibility"].is_string()) {
+                auto vis = parseContactVisibility(p["visibility"].get<std::string>());
+                if (!vis.has_value()) return invalidArg("upsert_contact: invalid visibility");
+                rec.visibility = *vis;
+            }
+            return svc->service->upsertContact(rec);
+        }
+
+        if (act == "set_contact_visibility") {
+            if (!p.contains("user_fp") || !p["user_fp"].is_string() ||
+                !p.contains("visible") || !p["visible"].is_boolean()) {
+                return invalidArg("set_contact_visibility: missing user_fp or visible");
+            }
+            auto fp = parseHexFixed<32>(p["user_fp"].get<std::string>(), "user_fp");
+            if (!fp.ok()) return fp.error();
+            return svc->service->setContactVisibility(fp.value(), p["visible"].get<bool>());
+        }
+
+        if (act == "define_custom_attr") {
+            if (!p.contains("attr_key") || !p["attr_key"].is_string() ||
+                !p.contains("label") || !p["label"].is_string()) {
+                return invalidArg("define_custom_attr: missing attr_key or label");
+            }
+            ContactAttrDef def;
+            def.attr_key   = p["attr_key"].get<std::string>();
+            def.label      = p["label"].get<std::string>();
+            def.value_type = p.value("value_type", std::string("text"));
+            def.sort_order = p.value("sort_order", 0);
+            return svc->service->defineCustomAttr(def);
+        }
+
+        if (act == "set_contact_custom_attr") {
+            if (!p.contains("user_fp") || !p["user_fp"].is_string() ||
+                !p.contains("attr_key") || !p["attr_key"].is_string() ||
+                !p.contains("value") || !p["value"].is_string()) {
+                return invalidArg("set_contact_custom_attr: missing fields");
+            }
+            auto fp = parseHexFixed<32>(p["user_fp"].get<std::string>(), "user_fp");
+            if (!fp.ok()) return fp.error();
+            return svc->service->setContactCustomAttr(fp.value(),
+                                                      p["attr_key"].get<std::string>(),
+                                                      p["value"].get<std::string>());
+        }
+
+        if (act == "scratchpad_commit") {
+            if (!p.contains("conversation_id") || !p["conversation_id"].is_string() ||
+                !p.contains("pad_id") || !p["pad_id"].is_string() ||
+                !p.contains("body") || !p["body"].is_string()) {
+                return invalidArg("scratchpad_commit: missing conversation_id, pad_id or body");
+            }
+            auto conv_id = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
+            if (!conv_id.ok()) return conv_id.error();
+            auto pad_id = parseHexFixed<16>(p["pad_id"].get<std::string>(), "pad_id");
+            if (!pad_id.ok()) return pad_id.error();
+            const std::string title = p.value("title", std::string{});
+            auto rec = svc->service->commitScratchpadWord(conv_id.value(), pad_id.value(),
+                                                          title, p["body"].get<std::string>());
+            if (!rec.ok()) return rec.error();
+            if (out_json != nullptr) {
+                return giveJson(out_json, scratchpadJson(rec.value()));
+            }
+            return okStatus();
+        }
+
+        if (act == "create_group") {
+            if (!p.contains("name") || !p["name"].is_string()) {
+                return invalidArg("create_group: missing name");
+            }
+            std::vector<GroupMember> members;
+            if (p.contains("members")) {
+                if (!p["members"].is_array()) return invalidArg("create_group: members must be array");
+                for (const auto& item : p["members"]) {
+                    if (!item.is_object() ||
+                        !item.contains("user_fp") || !item["user_fp"].is_string() ||
+                        !item.contains("signing_public_key") || !item["signing_public_key"].is_string()) {
+                        return invalidArg("create_group: invalid member object");
+                    }
+                    auto fp = parseHexFixed<32>(item["user_fp"].get<std::string>(), "user_fp");
+                    if (!fp.ok()) return fp.error();
+                    auto pk = parseHexFixed<65>(item["signing_public_key"].get<std::string>(), "signing_public_key");
+                    if (!pk.ok()) return pk.error();
+                    GroupMember gm;
+                    gm.user_fp            = fp.value();
+                    gm.signing_public_key = pk.value();
+                    if (item.contains("role") && item["role"].is_string()) {
+                        auto r = parseGroupRole(item["role"].get<std::string>());
+                        if (!r.has_value()) return invalidArg("create_group: invalid role");
+                        gm.role = *r;
+                    }
+                    members.push_back(gm);
+                }
+            }
+            auto roster = svc->service->createGroup(p["name"].get<std::string>(), std::move(members));
+            if (!roster.ok()) return roster.error();
+            if (out_json != nullptr) {
+                return giveJson(out_json, groupRosterJson(roster.value()));
+            }
+            return okStatus();
+        }
+
+        return invalidArg("unknown intent action");
+    });
+}
+
+int apchat_v2_blob_import_fd(apchat_v2_service* svc, int fd, const char* conv_id_hex,
+                             const char* mime_hint, const char* filename, const char* caption,
+                             ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (fd < 0) return invalidArg("fd is negative");
+        if (conv_id_hex == nullptr) return invalidArg("conv_id_hex is NULL");
+
+        auto conv_id = parseHexFixed<16>(conv_id_hex, "conv_id_hex");
+        if (!conv_id.ok()) return conv_id.error();
+
+        const std::string_view mime_sv = mime_hint != nullptr ? std::string_view(mime_hint) : std::string_view{};
+        const std::string_view file_sv = filename != nullptr ? std::string_view(filename) : std::string_view{};
+        const std::string_view cap_sv  = caption != nullptr ? std::string_view(caption) : std::string_view{};
+
+        auto res = svc->service->importAndSendAttachmentFd(conv_id.value(), fd, mime_sv, file_sv, cap_sv);
+        if (!res.ok()) return res.error();
+
+        if (out_json != nullptr) {
+            Json out{
+                {"message", storedMessageJson(res.value().message)},
+                {"blob", blobMetaJson(res.value().blob)},
+            };
+            return giveJson(out_json, out);
+        }
+        return okStatus();
+    });
+}
+
+int apchat_v2_blob_reader_open(apchat_v2_service* svc, const char* blob_id_hex,
+                               apchat_v2_blob_reader** out) {
+    return guardedCall([&]() -> Status {
+        if (out == nullptr) return invalidArg("out is NULL");
+        *out = nullptr;
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (blob_id_hex == nullptr) return invalidArg("blob_id_hex is NULL");
+
+        auto bid = parseHexFixed<32>(blob_id_hex, "blob_id_hex");
+        if (!bid.ok()) return bid.error();
+
+        auto reader = std::make_unique<apchat_v2_blob_reader>();
+        reader->service = svc->service;
+        reader->blob_id = bid.value();
+        *out = reader.release();
+        return okStatus();
+    });
+}
+
+int apchat_v2_blob_reader_read_at(apchat_v2_blob_reader* reader, uint64_t offset,
+                                  uint8_t* dst, size_t len, size_t* out_read) {
+    return guardedCall([&]() -> Status {
+        if (out_read != nullptr) *out_read = 0;
+        if (reader == nullptr || !reader->service) return invalidArg("reader is NULL");
+        if (dst == nullptr && len > 0) return invalidArg("dst is NULL with non-zero len");
+        if (out_read == nullptr) return invalidArg("out_read is NULL");
+        if (len == 0) return okStatus();
+
+        auto n = reader->service->readBlobAt(reader->blob_id, offset, std::span<uint8_t>(dst, len));
+        if (!n.ok()) return n.error();
+        *out_read = n.value();
+        return okStatus();
+    });
+}
+
+void apchat_v2_blob_reader_close(apchat_v2_blob_reader* reader) {
+    delete reader;
+}
+
+}  // extern "C"

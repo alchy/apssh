@@ -1,0 +1,298 @@
+// @component apchat_totp_c
+// @purpose   Implementace izolovaneho C ABI enklavy TOTP (libapchat_totp): zadna sit, zadny ChatStoreV2, nulovani pameti pres secureZero.
+// @depends   core, crypto, ap_c, apchat_totp
+// @thread    any
+#include <apchat/totp/totp_c.h>
+
+#include <apchat/totp/totp.h>
+#include <ithaca/crypto/secret_bytes.h>
+
+#include <nlohmann/json.hpp>
+
+#include <array>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <string>
+#include <string_view>
+
+using namespace ::ithaca;
+using namespace ::apchat::totp;
+using Json = nlohmann::json;
+
+struct apchat_totp_vault {
+    std::unique_ptr<TotpVault> vault;
+};
+
+namespace {
+
+thread_local std::string t_last_error_totp;
+
+Error invalidArg(const std::string& msg) {
+    return makeError(ErrorCode::InvalidArgument, msg);
+}
+
+int finishCall(const Status& st) noexcept {
+    try {
+        if (st.ok()) {
+            t_last_error_totp.clear();
+            return AP_OK;
+        }
+        t_last_error_totp = st.message;
+        return static_cast<int>(st.code);
+    } catch (...) {
+        return AP_INTERNAL;
+    }
+}
+
+template <typename Fn>
+int guardedCall(Fn&& fn) noexcept {
+    try {
+        return finishCall(fn());
+    } catch (const nlohmann::json::type_error& ex) {
+        try {
+            t_last_error_totp = std::string("invalid JSON field type: ") + ex.what();
+        } catch (...) {
+        }
+        return AP_INVALID_ARGUMENT;
+    } catch (const std::exception& ex) {
+        try {
+            t_last_error_totp = std::string("unexpected exception: ") + ex.what();
+        } catch (...) {
+        }
+        return AP_INTERNAL;
+    } catch (...) {
+        return AP_INTERNAL;
+    }
+}
+
+void resetBuffer(ap_buffer* out) noexcept {
+    if (out != nullptr) {
+        out->data = nullptr;
+        out->size = 0;
+    }
+}
+
+Status giveText(ap_buffer* out, std::string_view text) {
+    if (out == nullptr) return invalidArg("out_json is NULL");
+    resetBuffer(out);
+    if (text.empty()) return okStatus();
+    uint8_t* mem = static_cast<uint8_t*>(std::malloc(text.size()));
+    if (mem == nullptr) return makeError(ErrorCode::Internal, "out of memory");
+    std::memcpy(mem, text.data(), text.size());
+    out->data = mem;
+    out->size = text.size();
+    return okStatus();
+}
+
+Status giveJson(ap_buffer* out, const Json& val) {
+    std::string dumped = val.dump(-1, ' ', false, Json::error_handler_t::replace);
+    const Status st = giveText(out, dumped);
+    crypto::secureZero(dumped.data(), dumped.size());
+    return st;
+}
+
+std::string toHexLower(ByteView bytes) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size() * 2);
+    for (uint8_t b : bytes) {
+        out.push_back(kHex[(b >> 4) & 0x0Fu]);
+        out.push_back(kHex[b & 0x0Fu]);
+    }
+    return out;
+}
+
+int hexNibble(char c) noexcept {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+Result<TotpEntryId> parseEntryIdHex(const char* hex) {
+    if (hex == nullptr) return invalidArg("entry_id_hex is NULL");
+    const std::string_view sv(hex);
+    if (sv.size() != 32) return invalidArg("entry_id_hex must be 32 hex chars");
+    TotpEntryId out{};
+    for (size_t i = 0; i < 16; ++i) {
+        const int hi = hexNibble(sv[i * 2]);
+        const int lo = hexNibble(sv[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return invalidArg("entry_id_hex contains non-hex char");
+        out[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    return out;
+}
+
+}  // namespace
+
+extern "C" {
+
+uint32_t apchat_totp_api_version(void) {
+    return APCHAT_TOTP_API_VERSION;
+}
+
+void apchat_totp_buffer_free(ap_buffer* buffer) {
+    if (buffer == nullptr) return;
+    if (buffer->data != nullptr && buffer->size != 0) {
+        crypto::secureZero(buffer->data, buffer->size);
+    }
+    std::free(buffer->data);
+    buffer->data = nullptr;
+    buffer->size = 0;
+}
+
+int apchat_totp_last_error(ap_buffer* out_text) {
+    if (out_text == nullptr) return AP_INVALID_ARGUMENT;
+    resetBuffer(out_text);
+    try {
+        const std::string copy = t_last_error_totp;
+        const Status st = giveText(out_text, copy);
+        return st.ok() ? AP_OK : static_cast<int>(st.code);
+    } catch (...) {
+        return AP_INTERNAL;
+    }
+}
+
+int apchat_totp_open(const char* vault_path, uint32_t kdf_iterations, apchat_totp_vault** out) {
+    return guardedCall([&]() -> Status {
+        if (out == nullptr) return invalidArg("out is NULL");
+        *out = nullptr;
+        if (vault_path == nullptr || vault_path[0] == '\0') {
+            return invalidArg("vault_path is empty");
+        }
+        VaultOptions opts;
+        if (kdf_iterations != 0) {
+            if (kdf_iterations < kMinPinKdfIterations) {
+                return invalidArg("kdf_iterations below minimum");
+            }
+            opts.pin_kdf_iterations = kdf_iterations;
+        }
+        auto handle = std::make_unique<apchat_totp_vault>();
+        handle->vault = std::make_unique<TotpVault>(std::string(vault_path), opts);
+        *out = handle.release();
+        return okStatus();
+    });
+}
+
+void apchat_totp_free(apchat_totp_vault* vault) {
+    if (vault == nullptr) return;
+    if (vault->vault) {
+        vault->vault->lock();
+    }
+    delete vault;
+}
+
+int apchat_totp_create_pin(apchat_totp_vault* vault, const char* pin, size_t pin_len) {
+    return guardedCall([&]() -> Status {
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (pin == nullptr && pin_len > 0) return invalidArg("pin is NULL with non-zero length");
+        if (pin == nullptr || pin_len == 0) return invalidArg("pin is empty");
+        return vault->vault->createWithPin(std::string_view(pin, pin_len));
+    });
+}
+
+int apchat_totp_unlock_pin(apchat_totp_vault* vault, const char* pin, size_t pin_len, uint64_t now_ms) {
+    return guardedCall([&]() -> Status {
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (pin == nullptr && pin_len > 0) return invalidArg("pin is NULL with non-zero length");
+        if (pin == nullptr || pin_len == 0) return invalidArg("pin is empty");
+        return vault->vault->unlockWithPin(std::string_view(pin, pin_len), now_ms);
+    });
+}
+
+int apchat_totp_lock(apchat_totp_vault* vault) {
+    return guardedCall([&]() -> Status {
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        vault->vault->lock();
+        return okStatus();
+    });
+}
+
+int apchat_totp_is_unlocked(const apchat_totp_vault* vault, int* out_unlocked) {
+    return guardedCall([&]() -> Status {
+        if (out_unlocked != nullptr) *out_unlocked = 0;
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (out_unlocked == nullptr) return invalidArg("out_unlocked is NULL");
+        *out_unlocked = vault->vault->isUnlocked() ? 1 : 0;
+        return okStatus();
+    });
+}
+
+int apchat_totp_add_uri(apchat_totp_vault* vault, const char* otpauth_uri, size_t uri_len,
+                        ap_buffer* out_entry_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_entry_json);
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (otpauth_uri == nullptr && uri_len > 0) return invalidArg("otpauth_uri is NULL with non-zero length");
+        if (otpauth_uri == nullptr || uri_len == 0) return invalidArg("otpauth_uri is empty");
+
+        auto parsed = parseOtpAuthUri(std::string_view(otpauth_uri, uri_len));
+        if (!parsed.ok()) return parsed.error();
+
+        TotpEntry entry = parsed.take();
+        const TotpEntryInfo info{entry.id, entry.issuer, entry.account,
+                                 entry.algorithm, entry.digits, entry.period};
+
+        if (const Status st = vault->vault->addEntry(std::move(entry)); !st.ok()) return st;
+        if (const Status st = vault->vault->save(); !st.ok()) return st;
+
+        if (out_entry_json != nullptr) {
+            Json j{
+                {"id", toHexLower(info.id)},
+                {"issuer", info.issuer},
+                {"account", info.account},
+                {"algorithm", totpAlgorithmName(info.algorithm)},
+                {"digits", info.digits},
+                {"period", info.period},
+            };
+            return giveJson(out_entry_json, j);
+        }
+        return okStatus();
+    });
+}
+
+int apchat_totp_remove_entry(apchat_totp_vault* vault, const char* entry_id_hex) {
+    return guardedCall([&]() -> Status {
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        auto id = parseEntryIdHex(entry_id_hex);
+        if (!id.ok()) return id.error();
+        if (const Status st = vault->vault->removeEntry(id.value()); !st.ok()) return st;
+        return vault->vault->save();
+    });
+}
+
+int apchat_totp_list_codes(const apchat_totp_vault* vault, uint64_t now_sec, ap_buffer* out_json) {
+    return guardedCall([&]() -> Status {
+        resetBuffer(out_json);
+        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (out_json == nullptr) return invalidArg("out_json is NULL");
+
+        auto entries = vault->vault->listEntries();
+        if (!entries.ok()) return entries.error();
+
+        Json arr = Json::array();
+        for (const auto& info : entries.value()) {
+            auto code = vault->vault->generateCode(info.id, now_sec);
+            if (!code.ok()) return code.error();
+            const uint32_t rem = info.period > 0
+                ? static_cast<uint32_t>(info.period - (now_sec % info.period))
+                : 0;
+            arr.push_back(Json{
+                {"id", toHexLower(info.id)},
+                {"issuer", info.issuer},
+                {"account", info.account},
+                {"algorithm", totpAlgorithmName(info.algorithm)},
+                {"digits", info.digits},
+                {"period", info.period},
+                {"code", code.value()},
+                {"remaining_sec", rem},
+            });
+            crypto::secureZero(code.value().data(), code.value().size());
+        }
+        return giveJson(out_json, arr);
+    });
+}
+
+}  // extern "C"
