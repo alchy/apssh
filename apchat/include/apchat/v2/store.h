@@ -92,15 +92,24 @@ const char*                      contactVisibilityName(ContactVisibility vis) no
 std::optional<ContactVisibility> parseContactVisibility(std::string_view name) noexcept;
 
 struct ContactRecord {
-    UserFp            user_fp{};
-    std::string       display_name;
-    ContactVisibility visibility    = ContactVisibility::Visible;
-    bool              notify_online = false;
-    bool              blocked       = false;
-    uint64_t          last_seen_ms  = 0;
-    uint64_t          created_at_ms = 0;
-    uint64_t          updated_at_ms = 0;
+    UserFp               user_fp{};
+    std::string          display_name;
+    ContactVisibility    visibility    = ContactVisibility::Visible;
+    bool                 notify_online = false;
+    bool                 blocked       = false;
+    uint64_t             last_seen_ms  = 0;
+    uint64_t             created_at_ms = 0;
+    uint64_t             updated_at_ms = 0;
+    std::vector<uint8_t> user_public_key;     // volitelny 65 B SEC1 verejny klic kontaktu
+    std::vector<uint8_t> signed_device_list;  // volitelny podepsany seznam zarizeni kontaktu (CBOR)
     bool operator==(const ContactRecord&) const = default;
+};
+
+struct ContactDeviceRecord {
+    UserFp                user_fp{};
+    DeviceId              device_id{};
+    crypto::P256PublicKey signing_public_key{};
+    bool operator==(const ContactDeviceRecord&) const = default;
 };
 
 struct ContactAttrDef {
@@ -209,6 +218,9 @@ public:
     Status                                 setContactAttrValue(const UserFp& user_fp, std::string_view attr_key,
                                                                std::string_view value);
     Result<std::vector<ContactAttrValue>>  getContactAttrValues(const UserFp& user_fp);
+    Status                                 setContactDevices(const UserFp& user_fp,
+                                                             const std::vector<ContactDeviceRecord>& devices);
+    Result<std::vector<ContactDeviceRecord>> listAllContactDevices();
 
     // --- Scratch-pady a kruhovy buffer revizi (max 32 revizi / pad) ---
     Status                                        upsertScratchpad(const ScratchpadRecord& pad);

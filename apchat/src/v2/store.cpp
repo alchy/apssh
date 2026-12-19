@@ -194,15 +194,25 @@ CREATE TABLE IF NOT EXISTS peer_have (
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS contacts (
-    user_fp       BLOB PRIMARY KEY,
-    display_name  TEXT NOT NULL DEFAULT '',
-    visibility    TEXT NOT NULL DEFAULT 'visible' CHECK (visibility IN ('visible', 'invisible')),
-    notify_online INTEGER NOT NULL DEFAULT 0,
-    blocked       INTEGER NOT NULL DEFAULT 0,
-    last_seen_ms  INTEGER NOT NULL DEFAULT 0,
-    created_at_ms INTEGER NOT NULL DEFAULT 0,
-    updated_at_ms INTEGER NOT NULL DEFAULT 0
+    user_fp            BLOB PRIMARY KEY,
+    display_name       TEXT NOT NULL DEFAULT '',
+    visibility         TEXT NOT NULL DEFAULT 'visible' CHECK (visibility IN ('visible', 'invisible')),
+    notify_online      INTEGER NOT NULL DEFAULT 0,
+    blocked            INTEGER NOT NULL DEFAULT 0,
+    last_seen_ms       INTEGER NOT NULL DEFAULT 0,
+    created_at_ms      INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms      INTEGER NOT NULL DEFAULT 0,
+    user_public_key    BLOB NOT NULL DEFAULT X'',
+    signed_device_list BLOB NOT NULL DEFAULT X''
 );
+
+CREATE TABLE IF NOT EXISTS contact_devices (
+    user_fp            BLOB NOT NULL,
+    device_id          BLOB NOT NULL,
+    signing_public_key BLOB NOT NULL,
+    PRIMARY KEY (user_fp, device_id),
+    FOREIGN KEY (user_fp) REFERENCES contacts(user_fp) ON DELETE CASCADE
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS contact_attr_defs (
     attr_key      TEXT PRIMARY KEY,
@@ -465,24 +475,40 @@ struct ChatStoreV2::Impl {
             return schema_st;
         }
 
-        // Dopredna migrace pro existujici DB bez sloupce contacts.blocked.
+        // Dopredna migrace pro existujici DB bez sloupcu contacts.blocked / user_public_key / signed_device_list.
         {
             auto info_res = prepareStmt(db, "PRAGMA table_info(contacts);");
             if (!info_res.ok()) {
                 closeDb();
                 return info_res.error();
             }
-            bool has_blocked = false;
+            bool has_blocked            = false;
+            bool has_user_public_key    = false;
+            bool has_signed_device_list = false;
             sqlite3_stmt* s = info_res.value().get();
             while (sqlite3_step(s) == SQLITE_ROW) {
-                if (readText(s, 1) == "blocked") {
-                    has_blocked = true;
-                    break;
-                }
+                const std::string col_name = readText(s, 1);
+                if (col_name == "blocked") has_blocked = true;
+                else if (col_name == "user_public_key") has_user_public_key = true;
+                else if (col_name == "signed_device_list") has_signed_device_list = true;
             }
             info_res.value().reset();
             if (!has_blocked) {
                 Status mig_st = execSql(db, "ALTER TABLE contacts ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;");
+                if (!mig_st.ok()) {
+                    closeDb();
+                    return mig_st;
+                }
+            }
+            if (!has_user_public_key) {
+                Status mig_st = execSql(db, "ALTER TABLE contacts ADD COLUMN user_public_key BLOB NOT NULL DEFAULT X'';");
+                if (!mig_st.ok()) {
+                    closeDb();
+                    return mig_st;
+                }
+            }
+            if (!has_signed_device_list) {
+                Status mig_st = execSql(db, "ALTER TABLE contacts ADD COLUMN signed_device_list BLOB NOT NULL DEFAULT X'';");
                 if (!mig_st.ok()) {
                     closeDb();
                     return mig_st;
@@ -967,15 +993,20 @@ Result<std::vector<PeerHaveRecord>> ChatStoreV2::listPeerHave(const Conversation
 Status ChatStoreV2::upsertContact(const ContactRecord& contact) {
     Status st = impl_->requireOpen();
     if (!st.ok()) return st;
+    if (!contact.user_public_key.empty() && contact.user_public_key.size() != 65) {
+        return makeError(ErrorCode::InvalidArgument, "ChatStoreV2: user_public_key must be 65 B SEC1 or empty");
+    }
 
     auto stmt_res = prepareStmt(impl_->db,
-        "INSERT INTO contacts (user_fp, display_name, visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms) "
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) "
+        "INSERT INTO contacts (user_fp, display_name, visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms, user_public_key, signed_device_list) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) "
         "ON CONFLICT(user_fp) DO UPDATE SET "
         "display_name = excluded.display_name, visibility = excluded.visibility, "
         "notify_online = excluded.notify_online, blocked = excluded.blocked, "
         "last_seen_ms = MAX(contacts.last_seen_ms, excluded.last_seen_ms), "
-        "updated_at_ms = excluded.updated_at_ms;");
+        "updated_at_ms = excluded.updated_at_ms, "
+        "user_public_key = CASE WHEN length(excluded.user_public_key) > 0 THEN excluded.user_public_key ELSE contacts.user_public_key END, "
+        "signed_device_list = CASE WHEN length(excluded.signed_device_list) > 0 THEN excluded.signed_device_list ELSE contacts.signed_device_list END;");
     if (!stmt_res.ok()) return stmt_res.error();
     sqlite3_stmt* s = stmt_res.value().get();
 
@@ -987,6 +1018,8 @@ Status ChatStoreV2::upsertContact(const ContactRecord& contact) {
     sqlite3_bind_int64(s, 6, static_cast<sqlite3_int64>(contact.last_seen_ms));
     sqlite3_bind_int64(s, 7, static_cast<sqlite3_int64>(contact.created_at_ms));
     sqlite3_bind_int64(s, 8, static_cast<sqlite3_int64>(contact.updated_at_ms));
+    bindBlob(s, 9, contact.user_public_key);
+    bindBlob(s, 10, contact.signed_device_list);
 
     const int rc = sqlite3_step(s);
     if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "upsertContact");
@@ -998,7 +1031,7 @@ Result<std::optional<ContactRecord>> ChatStoreV2::getContact(const UserFp& user_
     if (!st.ok()) return st;
 
     auto stmt_res = prepareStmt(impl_->db,
-        "SELECT user_fp, display_name, visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms "
+        "SELECT user_fp, display_name, visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms, user_public_key, signed_device_list "
         "FROM contacts WHERE user_fp = ?1;");
     if (!stmt_res.ok()) return stmt_res.error();
     sqlite3_stmt* s = stmt_res.value().get();
@@ -1010,14 +1043,16 @@ Result<std::optional<ContactRecord>> ChatStoreV2::getContact(const UserFp& user_
 
     ContactRecord c;
     if (!readFixedBlob(s, 0, c.user_fp)) return makeError(ErrorCode::Format, "invalid contact user_fp");
-    c.display_name  = readText(s, 1);
-    auto vis        = parseContactVisibility(readText(s, 2));
-    c.visibility    = vis.value_or(ContactVisibility::Visible);
-    c.notify_online = sqlite3_column_int(s, 3) != 0;
-    c.blocked       = sqlite3_column_int(s, 4) != 0;
-    c.last_seen_ms  = static_cast<uint64_t>(sqlite3_column_int64(s, 5));
-    c.created_at_ms = static_cast<uint64_t>(sqlite3_column_int64(s, 6));
-    c.updated_at_ms = static_cast<uint64_t>(sqlite3_column_int64(s, 7));
+    c.display_name       = readText(s, 1);
+    auto vis             = parseContactVisibility(readText(s, 2));
+    c.visibility         = vis.value_or(ContactVisibility::Visible);
+    c.notify_online      = sqlite3_column_int(s, 3) != 0;
+    c.blocked            = sqlite3_column_int(s, 4) != 0;
+    c.last_seen_ms       = static_cast<uint64_t>(sqlite3_column_int64(s, 5));
+    c.created_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 6));
+    c.updated_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 7));
+    c.user_public_key    = readVarBlob(s, 8);
+    c.signed_device_list = readVarBlob(s, 9);
     return std::optional<ContactRecord>(std::move(c));
 }
 
@@ -1026,7 +1061,7 @@ Result<std::vector<ContactRecord>> ChatStoreV2::listContacts() {
     if (!st.ok()) return st;
 
     auto stmt_res = prepareStmt(impl_->db,
-        "SELECT user_fp, display_name, visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms "
+        "SELECT user_fp, display_name, visibility, notify_online, blocked, last_seen_ms, created_at_ms, updated_at_ms, user_public_key, signed_device_list "
         "FROM contacts ORDER BY display_name ASC, user_fp ASC;");
     if (!stmt_res.ok()) return stmt_res.error();
     sqlite3_stmt* s = stmt_res.value().get();
@@ -1036,14 +1071,16 @@ Result<std::vector<ContactRecord>> ChatStoreV2::listContacts() {
     while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
         ContactRecord c;
         if (!readFixedBlob(s, 0, c.user_fp)) return makeError(ErrorCode::Format, "invalid contact user_fp");
-        c.display_name  = readText(s, 1);
-        auto vis        = parseContactVisibility(readText(s, 2));
-        c.visibility    = vis.value_or(ContactVisibility::Visible);
-        c.notify_online = sqlite3_column_int(s, 3) != 0;
-        c.blocked       = sqlite3_column_int(s, 4) != 0;
-        c.last_seen_ms  = static_cast<uint64_t>(sqlite3_column_int64(s, 5));
-        c.created_at_ms = static_cast<uint64_t>(sqlite3_column_int64(s, 6));
-        c.updated_at_ms = static_cast<uint64_t>(sqlite3_column_int64(s, 7));
+        c.display_name       = readText(s, 1);
+        auto vis             = parseContactVisibility(readText(s, 2));
+        c.visibility         = vis.value_or(ContactVisibility::Visible);
+        c.notify_online      = sqlite3_column_int(s, 3) != 0;
+        c.blocked            = sqlite3_column_int(s, 4) != 0;
+        c.last_seen_ms       = static_cast<uint64_t>(sqlite3_column_int64(s, 5));
+        c.created_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 6));
+        c.updated_at_ms      = static_cast<uint64_t>(sqlite3_column_int64(s, 7));
+        c.user_public_key    = readVarBlob(s, 8);
+        c.signed_device_list = readVarBlob(s, 9);
         out.push_back(std::move(c));
     }
     if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "listContacts");
@@ -1221,6 +1258,97 @@ Result<std::vector<ContactAttrValue>> ChatStoreV2::getContactAttrValues(const Us
         out.push_back(ContactAttrValue{readText(s, 0), readText(s, 1)});
     }
     if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "getContactAttrValues");
+    return out;
+}
+
+Status ChatStoreV2::setContactDevices(const UserFp& user_fp, const std::vector<ContactDeviceRecord>& devices) {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    for (const auto& d : devices) {
+        const bool fp_is_zero = std::all_of(d.user_fp.begin(), d.user_fp.end(), [](uint8_t b) { return b == 0; });
+        if (!fp_is_zero && d.user_fp != user_fp) {
+            return makeError(ErrorCode::InvalidArgument, "ChatStoreV2: contact device user_fp mismatch");
+        }
+    }
+
+    st = execSql(impl_->db, "BEGIN IMMEDIATE;");
+    if (!st.ok()) return st;
+    auto rollback = [&]() { (void)execSql(impl_->db, "ROLLBACK;"); };
+
+    {
+        auto del_res = prepareStmt(impl_->db, "DELETE FROM contact_devices WHERE user_fp = ?1;");
+        if (!del_res.ok()) {
+            rollback();
+            return del_res.error();
+        }
+        sqlite3_stmt* s = del_res.value().get();
+        bindBlob(s, 1, user_fp);
+        const int rc = sqlite3_step(s);
+        if (rc != SQLITE_DONE) {
+            Error err = sqliteError(rc, impl_->db, "setContactDevices(delete)");
+            rollback();
+            return err;
+        }
+    }
+
+    if (!devices.empty()) {
+        auto ins_res = prepareStmt(impl_->db,
+            "INSERT INTO contact_devices (user_fp, device_id, signing_public_key) VALUES (?1, ?2, ?3) "
+            "ON CONFLICT(user_fp, device_id) DO UPDATE SET signing_public_key = excluded.signing_public_key;");
+        if (!ins_res.ok()) {
+            rollback();
+            return ins_res.error();
+        }
+        sqlite3_stmt* s = ins_res.value().get();
+        for (const auto& d : devices) {
+            sqlite3_reset(s);
+            sqlite3_clear_bindings(s);
+            bindBlob(s, 1, user_fp);
+            bindBlob(s, 2, d.device_id);
+            bindBlob(s, 3, d.signing_public_key);
+            const int rc = sqlite3_step(s);
+            if (rc != SQLITE_DONE) {
+                Error err = sqliteError(rc, impl_->db, "setContactDevices(insert)");
+                rollback();
+                return err;
+            }
+        }
+    }
+
+    st = execSql(impl_->db, "COMMIT;");
+    if (!st.ok()) {
+        rollback();
+        return st;
+    }
+    return okStatus();
+}
+
+Result<std::vector<ContactDeviceRecord>> ChatStoreV2::listAllContactDevices() {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    auto stmt_res = prepareStmt(impl_->db,
+        "SELECT cd.user_fp, cd.device_id, cd.signing_public_key "
+        "FROM contact_devices cd "
+        "JOIN contacts c ON c.user_fp = cd.user_fp "
+        "WHERE c.blocked = 0 "
+        "ORDER BY cd.user_fp ASC, cd.device_id ASC;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+
+    std::vector<ContactDeviceRecord> out;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
+        ContactDeviceRecord r;
+        if (!readFixedBlob(s, 0, r.user_fp) ||
+            !readFixedBlob(s, 1, r.device_id) ||
+            !readFixedBlob(s, 2, r.signing_public_key)) {
+            return makeError(ErrorCode::Format, "ChatStoreV2: invalid contact_devices row");
+        }
+        out.push_back(r);
+    }
+    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "listAllContactDevices");
     return out;
 }
 

@@ -120,6 +120,17 @@ target_link_libraries(apchat_service_v2
     PUBLIC  apchat_store_v2 apchat_modules apchat_protocol_v2 ithaca::core ithaca::crypto ithaca::ap_secure
     PRIVATE ithaca::ap_codec ithaca::3p_mbedtls)
 
+# --- apchat_transport_v2: adapter ChatServiceV2 <-> ithaca::ap::device::Device + UDP datagramy ----
+add_library(apchat_transport_v2 STATIC
+    src/v2/ithaca_transport.cpp)
+ithaca_target_defaults(apchat_transport_v2)
+set_target_properties(apchat_transport_v2 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(apchat_transport_v2 PUBLIC cxx_std_20)
+target_include_directories(apchat_transport_v2 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(apchat_transport_v2
+    PUBLIC  apchat_service_v2 ithaca::ap_device ithaca::ap_transport ithaca::net
+    PRIVATE ithaca::ap_codec)
+
 # --- apchat_v2_shared: stabilni sdilene C ABI v2 (libapchat_v2) ------------------------------------
 add_library(apchat_v2_shared SHARED
     src/v2/apchat_c_v2.cpp)
@@ -205,7 +216,7 @@ target_link_libraries(apchat_core
 # Staticke pojistky izolace enklavy apchat_totp / apchat_totp_shared.
 foreach(_totp_tgt IN ITEMS apchat_totp apchat_totp_shared)
     get_target_property(_totp_links ${_totp_tgt} LINK_LIBRARIES)
-    foreach(_forbidden IN ITEMS apchat_core apchat_shared apchat_service_v2 apchat_v2_shared
+    foreach(_forbidden IN ITEMS apchat_core apchat_shared apchat_service_v2 apchat_transport_v2 apchat_v2_shared
                                 apchat_store_v2 apchat_protocol_v2 apchat_modules
                                 apchat_sqlite3 ${APCHAT_SQLITE3_TARGET} SQLite3::SQLite3 SQLite::SQLite3
                                 ithaca_ap_device ithaca::ap_device ithaca::net ithaca_net ithaca_ap_c)
@@ -214,7 +225,7 @@ foreach(_totp_tgt IN ITEMS apchat_totp apchat_totp_shared)
         endif()
     endforeach()
 endforeach()
-foreach(_chat_tgt IN ITEMS apchat_core apchat_modules apchat_service_v2 apchat_v2_shared)
+foreach(_chat_tgt IN ITEMS apchat_core apchat_modules apchat_service_v2 apchat_transport_v2 apchat_v2_shared)
     get_target_property(_chat_links ${_chat_tgt} LINK_LIBRARIES)
     foreach(_forbidden IN ITEMS apchat_totp apchat_totp_c apchat_totp_shared)
         if(_forbidden IN_LIST _chat_links)
@@ -308,6 +319,9 @@ if(APCHAT_BUILD_TESTS)
     ithaca_add_test(test_apchat_v2_service
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_service.cpp"
         apchat_service_v2 ithaca::ap_codec ithaca::crypto ithaca::io)
+    ithaca_add_test(test_apchat_v2_inbound_and_transport
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_inbound_and_transport.cpp"
+        apchat_transport_v2 ithaca::ap_codec ithaca::crypto ithaca::io ithaca::ap_connection)
     ithaca_add_test(test_apchat_v2_c_api
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_c_api.cpp"
         apchat_v2_shared ithaca::json)

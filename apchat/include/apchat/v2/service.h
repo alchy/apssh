@@ -14,6 +14,7 @@
 #include <ithaca/core/result.h>
 #include <ithaca/crypto/device_keys.h>
 #include <ithaca/crypto/secret_bytes.h>
+#include <ithaca/crypto/x25519.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -35,12 +36,28 @@ inline constexpr uint64_t kDefaultBigBlobRateBps    = 512ull * 1024;   // 512 Ki
 inline constexpr uint64_t kDefaultBigBlobBurstBytes = 256ull * 1024;   // 256 KiB
 inline constexpr size_t   kMaxQosQueuedFrames       = 4096;
 
+struct RelayEndpointConfig {
+    std::string                            host;
+    std::optional<crypto::X25519PublicKey> service_key;
+    bool operator==(const RelayEndpointConfig&) const = default;
+};
+
+struct RelayFailoverConfig {
+    int      failover_after_failures = 3;
+    uint64_t primary_probe_ms        = 300000;
+    bool operator==(const RelayFailoverConfig&) const = default;
+};
+
 struct ChatServiceV2Config {
     std::string                         store_dir;
     crypto::SecretBytes                 master_key;
-    std::unique_ptr<crypto::DeviceKeys> device_keys;
-    UserFp                              self_user_fp{};  // kdyz je same nuly, odvodi se z signingPublicKey
+    std::unique_ptr<crypto::DeviceKeys> device_keys;         // zpetna kompatibilita (pouzije se, kdyz shared_device_keys == nullptr)
+    std::shared_ptr<crypto::DeviceKeys> shared_device_keys;  // preferovane sdilene klice s ithaca::ap::device::Device
+    UserFp                              self_user_fp{};      // kdyz je same nuly, odvodi se z signingPublicKey
     StoreQuotaConfig                    quota{};
+    std::string                         primary_relay;
+    std::optional<RelayEndpointConfig>  secondary_relay;
+    RelayFailoverConfig                 failover_policy{};
     uint64_t                            big_blob_rate_bytes_per_sec = kDefaultBigBlobRateBps;
     uint64_t                            big_blob_burst_bytes        = kDefaultBigBlobBurstBytes;
     size_t                              max_queued_events           = 4096;
@@ -180,9 +197,13 @@ public:
     Status onNetworkChanged();
     Status onPushWake(uint32_t budget_ms);
 
-    // Identita.
-    DeviceId deviceId() const noexcept;
-    UserFp   selfUserFp() const noexcept;
+    // Identita a konfigurace site.
+    DeviceId                            deviceId() const noexcept;
+    UserFp                              selfUserFp() const noexcept;
+    std::shared_ptr<crypto::DeviceKeys> sharedDeviceKeys() const noexcept;
+    std::string                         primaryRelay() const;
+    std::optional<RelayEndpointConfig>  secondaryRelay() const;
+    RelayFailoverConfig                 failoverPolicy() const noexcept;
 
     // ---- Domenove operace (Single Gate na Core Worker vlakne) ----
     Result<StoredMessage>    sendText(const ConversationId& conv_id, std::string_view text);
@@ -218,7 +239,11 @@ public:
     Result<std::vector<ContactAttrDef>>    listCustomAttrDefs();
     Status                                 setContactCustomAttr(const UserFp& user_fp, std::string_view attr_key,
                                                                 std::string_view value);
-    Result<std::vector<ContactAttrValue>>  getContactCustomAttrs(const UserFp& user_fp);
+    Result<std::vector<ContactAttrValue>>    getContactCustomAttrs(const UserFp& user_fp);
+    Status                                   setContactDevices(const UserFp& user_fp,
+                                                               std::vector<ContactDeviceRecord> devices);
+    Result<std::vector<ContactDeviceRecord>> listAllContactDevices();
+    Result<std::vector<PeerHaveRecord>>      listPeerHave(const ConversationId& conv_id);
 
     // Scratch-pady (Commit hranice slov + revize v ChatStoreV2).
     Result<ScratchpadRecord>                      commitScratchpadWord(const ConversationId& conv_id,
@@ -268,9 +293,15 @@ public:
     Result<CallSignalPayload>       hangupCall(const CallId& call_id, std::string_view reason = {});
     CallStateSnapshot               callState();
 
+    // ---- InboundDispatcher (Single Gate ze sitove vrstvy) ----
+    Status onPeerConnected(const DeviceId& peer_device, const std::optional<UserFp>& peer_account_fp);
+    Status onPeerFrame(const DeviceId& peer_device, const std::optional<UserFp>& peer_account_fp,
+                       const FrameV2& frame, const std::array<uint8_t, 65>& peer_signing_pub);
+    void   onPeerDisconnected(const DeviceId& peer_device);
+
     // ---- 5stupnova QoS fronta (P0..P4) + token-bucket pro big + EWMA ETA ----
     Status                              enqueueOutboundFrame(FrameV2 frame, bool blob_is_big = false);
-    std::optional<OutboundFrameItem>    takeNextOutboundFrame(uint64_t now_ms = 0);
+    std::optional<OutboundFrameItem>    takeNextOutboundFrame(uint64_t now_ms = 0, bool allow_bulk = true);
     size_t                              outboundQueueSize();
     std::optional<BlobTransferProgress> blobProgress(const BlobId& blob_id);
 

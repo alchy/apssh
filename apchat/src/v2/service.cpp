@@ -170,7 +170,14 @@ const char* serviceEventV2Name(const ServiceEventV2& ev) noexcept {
 }
 
 struct ChatServiceV2::Impl {
+    struct ConnectedPeerState {
+        std::optional<UserFp>          account_fp;
+        uint64_t                       connected_at_ms = 0;
+        std::optional<PresenceFrameV2> presence;
+    };
+
     ChatServiceV2Config                 config;
+    std::shared_ptr<crypto::DeviceKeys> device_keys;
     DeviceId                            device_id{};
     UserFp                              self_user_fp{};
     StreamId                            self_stream{};
@@ -185,6 +192,7 @@ struct ChatServiceV2::Impl {
     std::set<ConversationId>            known_reminder_convs;
     CallEngine                          calls;
     std::map<ConversationId, uint64_t>  next_seq;
+    std::map<DeviceId, ConnectedPeerState> connected_peers;
     PresenceFrameV2                     my_presence{};
     bool                                started       = false;
     bool                                in_background = false;
@@ -253,9 +261,13 @@ struct ChatServiceV2::Impl {
         if (worker.joinable()) {
             if (std::this_thread::get_id() != wid) {
                 worker.join();
+                device_keys.reset();
+                config.shared_device_keys.reset();
                 config.device_keys.reset();
             }
         } else {
+            device_keys.reset();
+            config.shared_device_keys.reset();
             config.device_keys.reset();
         }
         {
@@ -457,11 +469,12 @@ struct ChatServiceV2::Impl {
         big_tokens = std::min(static_cast<double>(config.big_blob_burst_bytes), big_tokens + added);
     }
 
-    std::optional<OutboundFrameItem> takeNextOutboundLocked(uint64_t now_ms) {
+    std::optional<OutboundFrameItem> takeNextOutboundLocked(uint64_t now_ms, bool allow_bulk = true) {
         if (now_ms == 0) now_ms = nowSteadyMs();
         refillBigTokensLocked(now_ms);
 
-        for (size_t p = 0; p < qos_queues.size(); ++p) {
+        const size_t max_prio = allow_bulk ? qos_queues.size() : (static_cast<size_t>(QosPriority::P2) + 1);
+        for (size_t p = 0; p < max_prio; ++p) {
             auto& q = qos_queues[p];
             if (q.empty()) continue;
             if (p == static_cast<size_t>(QosPriority::P4)) {
@@ -572,7 +585,7 @@ struct ChatServiceV2::Impl {
         }
         msg.payload_cbor = ithaca::ap::codec::encodeCbor(payload);
 
-        if (const Status st = signEnvelope(msg, *config.device_keys); !st.ok()) return st;
+        if (const Status st = signEnvelope(msg, *device_keys); !st.ok()) return st;
         if (const Status st = ensureConversationLocked(conv_id, now_ms); !st.ok()) return st;
         auto appended = store->appendMessage(msg, now_ms);
         if (!appended.ok()) return appended.error();
@@ -777,7 +790,7 @@ struct ChatServiceV2::Impl {
         }
         msg.payload_cbor = ithaca::ap::codec::encodeCbor(payload_val);
 
-        if (const Status st = signEnvelope(msg, *config.device_keys); !st.ok()) return st;
+        if (const Status st = signEnvelope(msg, *device_keys); !st.ok()) return st;
         if (const Status st = ensureConversationLocked(conv_id, now_ms); !st.ok()) return st;
         if (auto app = store->appendMessage(msg, now_ms); !app.ok()) return app.error();
         return enqueueOutboundLocked(msg, false);
@@ -812,7 +825,11 @@ Result<std::unique_ptr<ChatServiceV2>> ChatServiceV2::open(ChatServiceV2Config c
     if (config.master_key.size() != 32) {
         return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: master_key must be 32 bytes");
     }
-    if (!config.device_keys) {
+    std::shared_ptr<crypto::DeviceKeys> resolved_keys = config.shared_device_keys;
+    if (!resolved_keys && config.device_keys) {
+        resolved_keys = std::shared_ptr<crypto::DeviceKeys>(std::move(config.device_keys));
+    }
+    if (!resolved_keys) {
         return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: device_keys is null");
     }
     if (config.max_queued_events == 0) {
@@ -840,11 +857,12 @@ Result<std::unique_ptr<ChatServiceV2>> ChatServiceV2::open(ChatServiceV2Config c
     auto blob_store = BlobStoreV2::open(config.store_dir, std::move(blob_key));
     if (!blob_store.ok()) return blob_store.error();
 
-    auto dev_hash = crypto::sha256(config.device_keys->signingPublicKey());
+    auto dev_hash = crypto::sha256(resolved_keys->signingPublicKey());
     if (!dev_hash.ok()) return dev_hash.error();
 
     auto impl = std::make_unique<Impl>();
-    impl->device_id = dev_hash.value();
+    impl->device_keys = std::move(resolved_keys);
+    impl->device_id   = dev_hash.value();
     if (isAllZero(config.self_user_fp)) {
         impl->self_user_fp = dev_hash.value();
     } else {
@@ -1006,6 +1024,22 @@ UserFp ChatServiceV2::selfUserFp() const noexcept {
     return impl_->self_user_fp;
 }
 
+std::shared_ptr<crypto::DeviceKeys> ChatServiceV2::sharedDeviceKeys() const noexcept {
+    return impl_->device_keys;
+}
+
+std::string ChatServiceV2::primaryRelay() const {
+    return impl_->config.primary_relay;
+}
+
+std::optional<RelayEndpointConfig> ChatServiceV2::secondaryRelay() const {
+    return impl_->config.secondary_relay;
+}
+
+RelayFailoverConfig ChatServiceV2::failoverPolicy() const noexcept {
+    return impl_->config.failover_policy;
+}
+
 Result<StoredMessage> ChatServiceV2::sendText(const ConversationId& conv_id, std::string_view text) {
     if (text.empty() || text.size() > kMaxTextMessageBytesV2 || !isAllowedTextV2(text, false)) {
         return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid text message");
@@ -1033,7 +1067,7 @@ Result<StoredMessage> ChatServiceV2::sendText(const ConversationId& conv_id, std
         }
         msg.payload_cbor = ithaca::ap::codec::encodeCbor(payload);
 
-        if (const Status st = signEnvelope(msg, *impl_->config.device_keys); !st.ok()) return st;
+        if (const Status st = signEnvelope(msg, *impl_->device_keys); !st.ok()) return st;
         if (const Status st = impl_->ensureConversationLocked(conv_id, now_ms); !st.ok()) return st;
         auto appended = impl_->store->appendMessage(msg, now_ms);
         if (!appended.ok()) return appended.error();
@@ -1305,6 +1339,29 @@ Result<std::vector<ContactAttrValue>> ChatServiceV2::getContactCustomAttrs(const
     });
 }
 
+Status ChatServiceV2::setContactDevices(const UserFp& user_fp, std::vector<ContactDeviceRecord> devices) {
+    return impl_->invokeStatus([this, user_fp, devices = std::move(devices)]() -> Status {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        if (const Status st = impl_->store->setContactDevices(user_fp, devices); !st.ok()) return st;
+        impl_->emitEvent(ContactUpdatedEvent{user_fp});
+        return okStatus();
+    });
+}
+
+Result<std::vector<ContactDeviceRecord>> ChatServiceV2::listAllContactDevices() {
+    return impl_->invokeResult<std::vector<ContactDeviceRecord>>([this]() -> Result<std::vector<ContactDeviceRecord>> {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        return impl_->store->listAllContactDevices();
+    });
+}
+
+Result<std::vector<PeerHaveRecord>> ChatServiceV2::listPeerHave(const ConversationId& conv_id) {
+    return impl_->invokeResult<std::vector<PeerHaveRecord>>([this, conv_id]() -> Result<std::vector<PeerHaveRecord>> {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        return impl_->store->listPeerHave(conv_id);
+    });
+}
+
 Result<ScratchpadRecord> ChatServiceV2::commitScratchpadWord(const ConversationId& conv_id, const PadId& pad_id,
                                                              std::string_view title, std::string_view body) {
     std::string title_copy(title);
@@ -1339,7 +1396,7 @@ Result<ScratchpadRecord> ChatServiceV2::commitScratchpadWord(const ConversationI
                 }
                 msg.payload_cbor = ithaca::ap::codec::encodeCbor(payload_cbor_val.value());
 
-                if (const Status st = signEnvelope(msg, *impl_->config.device_keys); !st.ok()) return st;
+                if (const Status st = signEnvelope(msg, *impl_->device_keys); !st.ok()) return st;
                 if (const Status st = impl_->ensureConversationLocked(conv_id, now_ms); !st.ok()) return st;
                 if (auto app = impl_->store->appendMessage(msg, now_ms); !app.ok()) return app.error();
                 if (const Status st = impl_->enqueueOutboundLocked(msg, false); !st.ok()) return st;
@@ -1446,7 +1503,7 @@ Result<GroupRosterPayload> ChatServiceV2::createGroup(std::string_view name,
 
             GroupMember self_member;
             self_member.user_fp            = impl_->self_user_fp;
-            self_member.signing_public_key = impl_->config.device_keys->signingPublicKey();
+            self_member.signing_public_key = impl_->device_keys->signingPublicKey();
             self_member.role               = GroupRole::Admin;
 
             bool has_self = false;
@@ -1483,7 +1540,7 @@ Result<GroupRosterPayload> ChatServiceV2::createGroup(std::string_view name,
             roster.members       = std::move(members);
             roster.admin_user_fp = impl_->self_user_fp;
 
-            if (const Status st = signGroupRoster(roster, *impl_->config.device_keys); !st.ok()) return st;
+            if (const Status st = signGroupRoster(roster, *impl_->device_keys); !st.ok()) return st;
             if (const Status st = impl_->groups.applyRoster(roster); !st.ok()) return st;
 
             const uint64_t now_ms = nowUnixMs();
@@ -1513,7 +1570,7 @@ Result<GroupRosterPayload> ChatServiceV2::createGroup(std::string_view name,
             msg.roster_ver       = roster.version;
             msg.payload_cbor     = ithaca::ap::codec::encodeCbor(cbor_val.value());
 
-            if (const Status st = signEnvelope(msg, *impl_->config.device_keys); !st.ok()) return st;
+            if (const Status st = signEnvelope(msg, *impl_->device_keys); !st.ok()) return st;
             if (auto app = impl_->store->appendMessage(msg, now_ms); !app.ok()) return app.error();
             if (const Status st = impl_->enqueueOutboundLocked(msg, false); !st.ok()) return st;
 
@@ -1694,7 +1751,7 @@ Result<CreatedInvite> ChatServiceV2::createInvite(std::string_view display_name,
 
             InviteBundle bundle;
             bundle.version         = 1;
-            bundle.user_public_key = impl_->config.device_keys->signingPublicKey();
+            bundle.user_public_key = impl_->device_keys->signingPublicKey();
             bundle.name            = std::move(name_copy);
             if (!sdl_copy.empty()) {
                 bundle.signed_device_list = std::move(sdl_copy);
@@ -1704,7 +1761,7 @@ Result<CreatedInvite> ChatServiceV2::createInvite(std::string_view display_name,
                 dev.set("device_id", CborValue::bytes(impl_->device_id));
                 dev.set("user_fp", CborValue::bytes(impl_->self_user_fp));
                 std::vector<uint8_t> body = ithaca::ap::codec::encodeCbor(dev);
-                auto sig = impl_->config.device_keys->sign(body);
+                auto sig = impl_->device_keys->sign(body);
                 if (!sig.ok()) return sig.error();
                 CborValue signed_list = CborValue::map();
                 signed_list.set("body", CborValue::bytes(std::move(body)));
@@ -1856,15 +1913,309 @@ CallStateSnapshot ChatServiceV2::callState() {
     });
 }
 
+// ---- InboundDispatcher (Single Gate ze sitove vrstvy) -------------------------------------------
+
+Status ChatServiceV2::onPeerConnected(const DeviceId& peer_device, const std::optional<UserFp>& peer_account_fp) {
+    return impl_->invokeStatus([this, peer_device, peer_account_fp]() -> Status {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        const uint64_t now_ms = nowUnixMs();
+
+        if (peer_account_fp.has_value()) {
+            auto contact = impl_->store->getContact(*peer_account_fp);
+            if (!contact.ok()) return contact.error();
+            if (contact.value().has_value() && contact.value()->blocked) {
+                return makeError(ErrorCode::VerificationFailed, "ChatServiceV2: peer contact is blocked");
+            }
+            (void)impl_->store->updateContactLastSeen(*peer_account_fp, now_ms);
+        }
+
+        Impl::ConnectedPeerState state;
+        state.account_fp      = peer_account_fp;
+        state.connected_at_ms = now_ms;
+        impl_->connected_peers[peer_device] = std::move(state);
+        return okStatus();
+    });
+}
+
+Status ChatServiceV2::onPeerFrame(const DeviceId& peer_device, const std::optional<UserFp>& peer_account_fp,
+                                  const FrameV2& frame, const std::array<uint8_t, 65>& peer_signing_pub) {
+    return impl_->invokeStatus([this, peer_device, peer_account_fp, frame, peer_signing_pub]() -> Status {
+        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+        const uint64_t now_ms = nowUnixMs();
+
+        if (const auto* msg = std::get_if<MessageFrameV2>(&frame)) {
+            // 1. Prisne overeni podpisu obalky a vazby peer_signing_pub <-> peer_device <-> origin_device_id.
+            if (const Status st = verifyEnvelopeSignature(*msg, peer_signing_pub); !st.ok()) {
+                return makeError(ErrorCode::VerificationFailed,
+                                 "ChatServiceV2: message envelope signature verification failed");
+            }
+            auto pub_hash = crypto::sha256(peer_signing_pub);
+            if (!pub_hash.ok() || pub_hash.value() != peer_device || msg->origin_device_id != peer_device) {
+                return makeError(ErrorCode::VerificationFailed,
+                                 "ChatServiceV2: peer signing key does not match origin_device_id");
+            }
+
+            // 2. Dekodovani payloadu (je-li neprazdny) a striktni kontrola sender_user_fp.
+            std::optional<CborValue> payload_cbor;
+            if (!msg->payload_cbor.empty()) {
+                auto decoded = ithaca::ap::codec::decodeCbor(msg->payload_cbor);
+                if (!decoded.ok()) return decoded.error();
+                payload_cbor = decoded.take();
+            }
+
+            UserFp sender_user_fp = impl_->self_user_fp;
+            if (peer_account_fp.has_value()) {
+                sender_user_fp = *peer_account_fp;
+
+                // Zablokovany kontakt nesmi dorucit zadnou zpravu.
+                auto contact = impl_->store->getContact(*peer_account_fp);
+                if (!contact.ok()) return contact.error();
+                if (contact.value().has_value() && contact.value()->blocked) {
+                    return makeError(ErrorCode::VerificationFailed, "ChatServiceV2: peer contact is blocked");
+                }
+
+                // Cizi kontakt nesmi vkladat zpravy do vlastni Self/Notes konverzace.
+                auto self_conv = selfConversationIdV2(impl_->self_user_fp);
+                if (self_conv.ok() && self_conv.value() == msg->conversation_id) {
+                    return makeError(ErrorCode::VerificationFailed,
+                                     "ChatServiceV2: foreign contact cannot target self conversation");
+                }
+
+                // Pokud je konverzace znama kontaktni konverzace jineho uzivatele, zamitnout.
+                auto existing_conv = impl_->store->getConversation(msg->conversation_id);
+                if (!existing_conv.ok()) return existing_conv.error();
+                if (existing_conv.value().has_value() &&
+                    existing_conv.value()->kind == ConversationKindV2::Contact &&
+                    existing_conv.value()->peer_user_fp.has_value() &&
+                    *existing_conv.value()->peer_user_fp != *peer_account_fp) {
+                    return makeError(ErrorCode::VerificationFailed,
+                                     "ChatServiceV2: conversation belongs to a different contact");
+                }
+
+                // Pokud je zarizeni registrovane v contact_devices pod jinym uctem, zamitnout.
+                if (auto devs = impl_->store->listAllContactDevices(); devs.ok()) {
+                    for (const auto& d : devs.value()) {
+                        if (d.device_id == peer_device && d.user_fp != *peer_account_fp) {
+                            return makeError(ErrorCode::VerificationFailed,
+                                             "ChatServiceV2: peer device belongs to a different contact account");
+                        }
+                    }
+                }
+            }
+
+            // Pokud payload obsahuje pole "sender_user_fp", musi presne odpovidat overenemu uctu.
+            if (payload_cbor.has_value() && payload_cbor->isMap()) {
+                if (const CborValue* claimed = payload_cbor->find("sender_user_fp")) {
+                    if (!claimed->isBytes() || claimed->asBytes().size() != sender_user_fp.size() ||
+                        std::memcmp(claimed->asBytes().data(), sender_user_fp.data(), sender_user_fp.size()) != 0) {
+                        return makeError(ErrorCode::VerificationFailed,
+                                         "ChatServiceV2: sender_user_fp mismatch with authenticated peer account");
+                    }
+                }
+            }
+
+            auto ensureInboundConv = [&]() -> Status {
+                auto existing = impl_->store->getConversation(msg->conversation_id);
+                if (!existing.ok()) return existing.error();
+                if (existing.value().has_value()) {
+                    ConversationRecord rec = *existing.value();
+                    bool dirty = false;
+                    if (now_ms > rec.last_sent_at_ms) {
+                        rec.last_sent_at_ms = now_ms;
+                        dirty = true;
+                    }
+                    if (peer_account_fp.has_value() && rec.kind == ConversationKindV2::Contact &&
+                        !rec.peer_user_fp.has_value()) {
+                        rec.peer_user_fp = *peer_account_fp;
+                        dirty = true;
+                    }
+                    return dirty ? impl_->store->upsertConversation(rec) : okStatus();
+                }
+                ConversationRecord rec;
+                rec.conv_id         = msg->conversation_id;
+                rec.last_sent_at_ms = now_ms;
+                auto self_id = selfConversationIdV2(impl_->self_user_fp);
+                if (self_id.ok() && self_id.value() == msg->conversation_id) {
+                    rec.kind  = ConversationKindV2::Self;
+                    rec.title = "Notes";
+                } else if (impl_->groups.currentRoster(msg->conversation_id) != nullptr) {
+                    rec.kind  = ConversationKindV2::Group;
+                    rec.title = impl_->groups.currentRoster(msg->conversation_id)->name;
+                } else {
+                    rec.kind         = ConversationKindV2::Contact;
+                    rec.peer_user_fp = peer_account_fp;
+                }
+                return impl_->store->upsertConversation(rec);
+            };
+
+            // 3. Smerovani podle kind.
+            if (msg->kind == "text.1" || msg->kind == "text" || msg->kind == "chat") {
+                if (const Status st = ensureInboundConv(); !st.ok()) return st;
+                auto appended = impl_->store->appendMessage(*msg, now_ms);
+                if (!appended.ok()) return appended.error();
+                if (appended.value()) {
+                    StoredMessage stored{*msg, now_ms};
+                    impl_->emitEvent(MessageAddedEvent{std::move(stored), msg->origin_device_id == impl_->device_id});
+                    impl_->emitEvent(ConversationUpdatedEvent{msg->conversation_id});
+                }
+                return okStatus();
+            }
+
+            if (msg->kind == "scratchpad.1") {
+                if (!payload_cbor.has_value()) {
+                    return makeError(ErrorCode::Format, "ChatServiceV2: empty scratchpad.1 payload");
+                }
+                auto upd = decodeScratchpadPayload(*payload_cbor, msg->origin_device_id, msg->sent_at_ms);
+                if (!upd.ok()) return upd.error();
+                auto applied = impl_->scratchpads.applyUpdate(msg->conversation_id, upd.value());
+                if (!applied.ok()) return applied.error();
+
+                if (const Status st = ensureInboundConv(); !st.ok()) return st;
+                if (auto app = impl_->store->appendMessage(*msg, now_ms); !app.ok()) return app.error();
+
+                if (const ScratchpadState* state = impl_->scratchpads.findPad(msg->conversation_id, upd.value().pad_id)) {
+                    ScratchpadRecord rec;
+                    rec.conv_id       = msg->conversation_id;
+                    rec.pad_id        = upd.value().pad_id;
+                    rec.title         = state->title;
+                    rec.text          = state->text;
+                    rec.version       = state->version;
+                    rec.updated_at_ms = state->updated_at_ms;
+                    rec.deleted       = state->deleted;
+                    if (const Status st = impl_->store->upsertScratchpad(rec); !st.ok()) return st;
+
+                    ScratchpadRevisionRecord rev;
+                    rev.conv_id            = msg->conversation_id;
+                    rev.pad_id             = upd.value().pad_id;
+                    rev.version            = state->version;
+                    rev.title              = state->title;
+                    rev.text               = state->text;
+                    rev.updated_at_ms      = state->updated_at_ms;
+                    rev.is_conflict_backup = applied.value().conflict_detected;
+                    if (const Status st = impl_->store->appendScratchpadRevision(rev); !st.ok()) return st;
+
+                    impl_->emitEvent(ScratchpadUpdatedEvent{msg->conversation_id, upd.value().pad_id,
+                                                            state->version, applied.value().conflict_detected});
+                }
+                impl_->emitEvent(ConversationUpdatedEvent{msg->conversation_id});
+                return okStatus();
+            }
+
+            if (msg->kind == "reminder.1") {
+                if (!payload_cbor.has_value()) {
+                    return makeError(ErrorCode::Format, "ChatServiceV2: empty reminder.1 payload");
+                }
+                auto payload = decodeReminderPayload(*payload_cbor);
+                if (!payload.ok()) return payload.error();
+                if (const Status st = impl_->reminders.applyEvent(msg->conversation_id, sender_user_fp,
+                                                                  payload.value(), now_ms);
+                    !st.ok()) {
+                    return st;
+                }
+                impl_->known_reminder_convs.insert(msg->conversation_id);
+                if (const Status st = ensureInboundConv(); !st.ok()) return st;
+                if (auto app = impl_->store->appendMessage(*msg, now_ms); !app.ok()) return app.error();
+                impl_->emitEvent(ConversationUpdatedEvent{msg->conversation_id});
+                return okStatus();
+            }
+
+            if (msg->kind == "call.1") {
+                if (!payload_cbor.has_value()) {
+                    return makeError(ErrorCode::Format, "ChatServiceV2: empty call.1 payload");
+                }
+                auto sig = decodeCallSignalPayload(*payload_cbor);
+                if (!sig.ok()) return sig.error();
+                if (const Status st = impl_->calls.onRemoteSignal(msg->conversation_id, sender_user_fp,
+                                                                  sig.value(), now_ms);
+                    !st.ok()) {
+                    return st;
+                }
+                if (const Status st = ensureInboundConv(); !st.ok()) return st;
+                if (auto app = impl_->store->appendMessage(*msg, now_ms); !app.ok()) return app.error();
+                impl_->emitEvent(ConversationUpdatedEvent{msg->conversation_id});
+                return okStatus();
+            }
+
+            if (msg->kind == "group_roster.1") {
+                if (!payload_cbor.has_value()) {
+                    return makeError(ErrorCode::Format, "ChatServiceV2: empty group_roster.1 payload");
+                }
+                auto roster = decodeGroupRosterPayload(*payload_cbor);
+                if (!roster.ok()) return roster.error();
+                if (const Status st = impl_->groups.applyRoster(roster.value()); !st.ok()) return st;
+                if (const Status st = impl_->store->saveGroupRoster(roster.value(), now_ms); !st.ok()) return st;
+                impl_->known_groups.insert(roster.value().group_id);
+                if (const Status st = ensureInboundConv(); !st.ok()) return st;
+                if (auto app = impl_->store->appendMessage(*msg, now_ms); !app.ok()) return app.error();
+                impl_->emitEvent(GroupUpdatedEvent{roster.value().group_id, roster.value().version});
+                impl_->emitEvent(ConversationUpdatedEvent{msg->conversation_id});
+                return okStatus();
+            }
+
+            // Dopredna kompatibilita pro nezname druhy zprav.
+            if (const Status st = ensureInboundConv(); !st.ok()) return st;
+            auto appended = impl_->store->appendMessage(*msg, now_ms);
+            if (!appended.ok()) return appended.error();
+            if (appended.value()) {
+                StoredMessage stored{*msg, now_ms};
+                impl_->emitEvent(MessageAddedEvent{std::move(stored), msg->origin_device_id == impl_->device_id});
+                impl_->emitEvent(ConversationUpdatedEvent{msg->conversation_id});
+            }
+            return okStatus();
+        }
+
+        if (const auto* pres = std::get_if<PresenceFrameV2>(&frame)) {
+            auto& peer_state = impl_->connected_peers[peer_device];
+            peer_state.account_fp = peer_account_fp;
+            peer_state.presence   = *pres;
+            if (peer_account_fp.has_value()) {
+                (void)impl_->store->updateContactLastSeen(*peer_account_fp, now_ms);
+            }
+            const uint64_t ts = (pres->changed_at != 0) ? (pres->changed_at * 1000ull) : now_ms;
+            impl_->emitEvent(PresenceChangedEvent{pres->state, pres->note, ts});
+            return okStatus();
+        }
+
+        if (const auto* ack = std::get_if<AckFrameV2>(&frame)) {
+            PeerHaveRecord rec;
+            rec.peer_device_id   = peer_device;
+            rec.origin_device_id = ack->origin_device_id;
+            rec.stream           = ack->stream;
+            rec.have_seq         = std::max(ack->have, ack->received);
+            return impl_->store->upsertPeerHave(ack->conversation_id, rec);
+        }
+
+        if (const auto* rd = std::get_if<ReadFrameV2>(&frame)) {
+            PeerHaveRecord rec;
+            rec.peer_device_id   = peer_device;
+            rec.origin_device_id = rd->origin_device_id;
+            rec.stream           = rd->stream;
+            rec.have_seq         = rd->seq;
+            rec.read_seq         = rd->seq;
+            rec.read_at_ms       = rd->read_at_ms;
+            return impl_->store->upsertPeerHave(rd->conversation_id, rec);
+        }
+
+        return okStatus();
+    });
+}
+
+void ChatServiceV2::onPeerDisconnected(const DeviceId& peer_device) {
+    (void)impl_->invokeStatus([this, peer_device]() -> Status {
+        impl_->connected_peers.erase(peer_device);
+        return okStatus();
+    });
+}
+
 Status ChatServiceV2::enqueueOutboundFrame(FrameV2 frame, bool blob_is_big) {
     return impl_->invokeStatus([this, frame = std::move(frame), blob_is_big]() mutable -> Status {
         return impl_->enqueueOutboundLocked(std::move(frame), blob_is_big);
     });
 }
 
-std::optional<OutboundFrameItem> ChatServiceV2::takeNextOutboundFrame(uint64_t now_ms) {
-    return impl_->invokeValue<std::optional<OutboundFrameItem>>(std::nullopt, [this, now_ms]() {
-        return impl_->takeNextOutboundLocked(now_ms);
+std::optional<OutboundFrameItem> ChatServiceV2::takeNextOutboundFrame(uint64_t now_ms, bool allow_bulk) {
+    return impl_->invokeValue<std::optional<OutboundFrameItem>>(std::nullopt, [this, now_ms, allow_bulk]() {
+        return impl_->takeNextOutboundLocked(now_ms, allow_bulk);
     });
 }
 
