@@ -1,0 +1,358 @@
+import Foundation
+import Observation
+import SwiftUI
+
+// MARK: - Navigation & Filter Enums
+
+public enum APAppTab: String, CaseIterable, Identifiable, Sendable {
+    case chats
+    case contacts
+    case totp
+    case settings
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .chats: return "Chaty"
+        case .contacts: return "Kontakty"
+        case .totp: return "TOTP"
+        case .settings: return "Nastavení"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .chats: return "bubble.left.and.bubble.right.fill"
+        case .contacts: return "person.2.fill"
+        case .totp: return "key.viewfinder"
+        case .settings: return "slider.horizontal.3"
+        }
+    }
+}
+
+public enum APConversationFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case unread
+    case groups
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: return "Vše"
+        case .unread: return "Nepřečtené"
+        case .groups: return "Skupiny"
+        }
+    }
+}
+
+public enum APComposerAction: Sendable, Equatable {
+    case send
+    case quickAck
+
+    public var buttonTitle: String {
+        switch self {
+        case .send: return "Odeslat"
+        case .quickAck: return "Mám to ✓"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .send: return "arrow.up.circle.fill"
+        case .quickAck: return "checkmark.circle.fill"
+        }
+    }
+}
+
+// MARK: - Main App ViewModel (Layer 1 — Zero UI layout logic, Zero TOTP secrets)
+
+@MainActor
+@Observable
+public final class AppViewModel {
+    private let core: APChatCorePort
+
+    public var gatewayState: APGatewayState
+    public var myPresence: APPresenceState
+    public var conversations: [APConversation]
+    public var selectedConversationId: String?
+    public var conversationFilter: APConversationFilter = .all
+    public var searchText: String = ""
+
+    public var messages: [APMessage] = []
+    public var draftText: String = ""
+
+    public var scratchpads: [APScratchpad] = []
+    public var selectedScratchpadId: String?
+    public var isShowingScratchpad: Bool = false
+
+    public var contacts: [APContact]
+    public var selectedContactId: String?
+    public var activePairingSession: APPairingSession?
+
+    public var activeCall: APActiveCall?
+
+    public var selectedTab: APAppTab = .chats
+    /// Variant 2 default is Dark Mode (Deep Graphite `#121316`).
+    public var colorScheme: ColorScheme = .dark
+
+    /// Hook invoked immediately when user navigates away from `.totp` tab,
+    /// allowing the isolated `TotpVaultViewModel` to lock without sharing state with `APChatCorePort`.
+    public var onLeaveTotpTab: (() -> Void)?
+
+    public init(core: APChatCorePort) {
+        self.core = core
+        self.gatewayState = core.gatewayState()
+        self.myPresence = core.myPresence()
+        self.conversations = core.fetchConversations()
+        self.contacts = core.fetchContacts()
+
+        let initialConversation = conversations.first(where: { $0.id == "conv-klara" }) ?? conversations.first
+        self.selectedConversationId = initialConversation?.id
+        self.selectedContactId = contacts.first?.id
+
+        if let convId = selectedConversationId {
+            self.messages = core.fetchMessages(conversationId: convId)
+            self.scratchpads = core.fetchScratchpads(conversationId: convId)
+            self.selectedScratchpadId = scratchpads.first?.id
+        }
+
+        // Zero-polling wake callback registration (maps directly to apchat_set_wake_callback).
+        core.setWakeCallback { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.handleCoreWake()
+            }
+        }
+    }
+
+    // MARK: - Computed Projections
+
+    public var composerAction: APComposerAction {
+        draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .quickAck : .send
+    }
+
+    public var selectedConversation: APConversation? {
+        guard let selectedConversationId else { return nil }
+        return conversations.first(where: { $0.id == selectedConversationId })
+    }
+
+    public var selectedContact: APContact? {
+        guard let selectedContactId else { return nil }
+        return contacts.first(where: { $0.id == selectedContactId })
+    }
+
+    public var selectedScratchpad: APScratchpad? {
+        guard let selectedScratchpadId else { return scratchpads.first }
+        return scratchpads.first(where: { $0.id == selectedScratchpadId }) ?? scratchpads.first
+    }
+
+    public var filteredConversations: [APConversation] {
+        let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return conversations.filter { conv in
+            let matchesFilter: Bool
+            switch conversationFilter {
+            case .all:
+                matchesFilter = true
+            case .unread:
+                matchesFilter = conv.unreadCount > 0
+            case .groups:
+                if case .group = conv.kind {
+                    matchesFilter = true
+                } else {
+                    matchesFilter = false
+                }
+            }
+            guard matchesFilter else { return false }
+            if trimmedSearch.isEmpty { return true }
+            return conv.title.lowercased().contains(trimmedSearch)
+                || conv.lastMessagePreview.lowercased().contains(trimmedSearch)
+        }
+    }
+
+    // MARK: - Navigation & Theme
+
+    public func selectTab(_ newTab: APAppTab) {
+        let previous = selectedTab
+        selectedTab = newTab
+        if previous == .totp && newTab != .totp {
+            onLeaveTotpTab?()
+        }
+    }
+
+    public func toggleColorScheme() {
+        colorScheme = (colorScheme == .dark) ? .light : .dark
+    }
+
+    // MARK: - Core Event Wake
+
+    public func handleCoreWake() {
+        let events = core.drainEvents()
+        guard !events.isEmpty else { return }
+        conversations = core.fetchConversations()
+        if let convId = selectedConversationId {
+            messages = core.fetchMessages(conversationId: convId)
+            scratchpads = core.fetchScratchpads(conversationId: convId)
+        }
+    }
+
+    // MARK: - Presence & Conversations
+
+    public func setMyPresence(_ state: APPresenceState) {
+        myPresence = state
+        core.setMyPresence(state)
+    }
+
+    public func selectConversation(_ conversationId: String) {
+        selectedConversationId = conversationId
+        messages = core.fetchMessages(conversationId: conversationId)
+        scratchpads = core.fetchScratchpads(conversationId: conversationId)
+        selectedScratchpadId = scratchpads.first?.id
+        isShowingScratchpad = false
+    }
+
+    // MARK: - Messaging & Big Transfer
+
+    /// Executes the contextual composer button:
+    /// - Empty draft -> sends quick acknowledgement `"Mám to ✓"` (`isQuickAck: true`)
+    /// - Non-empty draft -> sends the trimmed message (`isQuickAck: false`)
+    @discardableResult
+    public func submitComposer() -> APMessage? {
+        guard let conversationId = selectedConversationId else { return nil }
+        let action = composerAction
+        let message: APMessage
+
+        switch action {
+        case .quickAck:
+            message = core.sendMessage(conversationId: conversationId, text: "Mám to ✓", isQuickAck: true)
+        case .send:
+            let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            draftText = ""
+            message = core.sendMessage(conversationId: conversationId, text: trimmed, isQuickAck: false)
+        }
+
+        messages = core.fetchMessages(conversationId: conversationId)
+        conversations = core.fetchConversations()
+        return message
+    }
+
+    public func acceptBigTransfer(messageId: String) {
+        guard let conversationId = selectedConversationId else { return }
+        _ = core.acceptBigTransfer(conversationId: conversationId, messageId: messageId)
+        messages = core.fetchMessages(conversationId: conversationId)
+    }
+
+    // MARK: - Scratchpads
+
+    public func createScratchpad(title: String) {
+        guard let conversationId = selectedConversationId else { return }
+        let pad = core.createScratchpad(conversationId: conversationId, title: title)
+        scratchpads = core.fetchScratchpads(conversationId: conversationId)
+        selectedScratchpadId = pad.id
+    }
+
+    public func renameScratchpad(padId: String, newTitle: String) {
+        guard let conversationId = selectedConversationId else { return }
+        _ = core.renameScratchpad(conversationId: conversationId, padId: padId, newTitle: newTitle)
+        scratchpads = core.fetchScratchpads(conversationId: conversationId)
+    }
+
+    public func commitScratchpadWordBoundary(padId: String, newContent: String) {
+        guard let conversationId = selectedConversationId else { return }
+        _ = core.commitScratchpadWordBoundary(conversationId: conversationId, padId: padId, newContent: newContent)
+        scratchpads = core.fetchScratchpads(conversationId: conversationId)
+    }
+
+    /// Evaluates word-boundary commit rules in the ViewModel layer (zero business logic in Views).
+    public func handleScratchpadTextChange(padId: String, newContent: String) {
+        guard let last = newContent.last, last.isWhitespace || ".!?,;:".contains(last) else {
+            return
+        }
+        commitScratchpadWordBoundary(padId: padId, newContent: newContent)
+    }
+
+    // MARK: - Contacts & QR Pairing
+
+    public func toggleContactVisibility(contactId: String) {
+        guard let contact = contacts.first(where: { $0.id == contactId }) else { return }
+        let next: APContactVisibility = (contact.visibility == .visible) ? .invisible : .visible
+        core.updateContactVisibility(contactId: contactId, visibility: next)
+        contacts = core.fetchContacts()
+    }
+
+    public func toggleContactOnlineAlert(contactId: String) {
+        guard let contact = contacts.first(where: { $0.id == contactId }) else { return }
+        core.updateContactOnlineAlert(contactId: contactId, enabled: !contact.onlineAlertEnabled)
+        contacts = core.fetchContacts()
+    }
+
+    public func addContactAttribute(contactId: String, key: String, value: String) {
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedVal = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty, !trimmedVal.isEmpty else { return }
+        core.addCustomAttribute(contactId: contactId, key: trimmedKey, value: trimmedVal)
+        contacts = core.fetchContacts()
+    }
+
+    public func startPairingSession() {
+        activePairingSession = core.createPairingSession()
+    }
+
+    public func updatePairingAlias(_ alias: String) {
+        activePairingSession?.alias = alias
+    }
+
+    public func togglePairingSafetyConfirmed() {
+        activePairingSession?.safetyCodeConfirmed.toggle()
+    }
+
+    public func canCompletePairing(at date: Date = Date()) -> Bool {
+        guard let session = activePairingSession else { return false }
+        let trimmedAlias = session.alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        return session.safetyCodeConfirmed && !trimmedAlias.isEmpty && session.expiresAt > date
+    }
+
+    @discardableResult
+    public func completePairing(alias: String? = nil, at date: Date = Date()) -> APContact? {
+        guard let session = activePairingSession else { return nil }
+        let chosenAlias = (alias ?? session.alias).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard session.safetyCodeConfirmed, !chosenAlias.isEmpty, session.expiresAt > date else {
+            return nil
+        }
+        guard let added = core.completePairing(sessionId: session.id, alias: chosenAlias) else {
+            return nil
+        }
+        contacts = core.fetchContacts()
+        selectedContactId = added.id
+        activePairingSession = nil
+        return added
+    }
+
+    public func dismissPairingSession() {
+        activePairingSession = nil
+    }
+
+    // MARK: - Calls
+
+    public func startCall(peerName: String, kind: APCallKind) {
+        activeCall = core.startCall(peerName: peerName, kind: kind)
+    }
+
+    public func toggleMusicMode() {
+        activeCall = core.toggleCallMusicMode()
+    }
+
+    public func toggleMute() {
+        activeCall = core.toggleCallMute()
+    }
+
+    public func toggleCamera() {
+        activeCall = core.toggleCallCamera()
+    }
+
+    public func endCall() {
+        core.endCall()
+        activeCall = nil
+    }
+}

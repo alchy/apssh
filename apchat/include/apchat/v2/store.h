@@ -1,0 +1,269 @@
+// @component apchat_store_v2
+// @purpose   Sifrovane uloziste apchat v2: ChatStoreV2 (SQLite 3 nad AES-256-GCM VFS) a BlobStoreV2 (48 KiB chunked AEAD s O(1) random-access ctenim).
+// @depends   core, crypto, apchat_protocol_v2, apchat_modules
+// @thread    worker
+#pragma once
+
+#include <apchat/v2/frames.h>
+#include <apchat/v2/group_roster.h>
+#include <apchat/v2/scratchpad.h>
+#include <ithaca/core/result.h>
+#include <ithaca/crypto/hash.h>
+#include <ithaca/crypto/secret_bytes.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace apchat::v2 {
+
+using namespace ::ithaca;
+
+inline constexpr size_t kBlobChunkPlainBytes = kMaxBlobChunkBytes;  // 48 KiB (49152 B)
+inline constexpr size_t kBlobChunkNonceBytes = 12;
+inline constexpr size_t kBlobChunkTagBytes   = 16;
+inline constexpr size_t kBlobChunkEncBytes   = kBlobChunkNonceBytes + kBlobChunkPlainBytes + kBlobChunkTagBytes;  // 49180 B
+
+struct StoreQuotaConfig {
+    uint64_t max_bytes_per_author = 64ull * 1024 * 1024;
+    uint64_t max_bytes_per_conv   = 128ull * 1024 * 1024;
+    uint64_t max_bytes_total      = 512ull * 1024 * 1024;
+};
+
+struct ConversationRecord {
+    ConversationId        conv_id{};
+    ConversationKindV2    kind = ConversationKindV2::Self;
+    std::string           title;
+    std::optional<UserFp> peer_user_fp;
+    bool                  archived        = false;
+    uint64_t              unread_count    = 0;
+    uint64_t              last_sent_at_ms = 0;
+    bool operator==(const ConversationRecord&) const = default;
+};
+
+struct StoredMessage {
+    MessageFrameV2 frame;
+    uint64_t       received_at_ms = 0;
+    bool operator==(const StoredMessage&) const = default;
+};
+
+struct MessageCursor {
+    uint64_t sent_at_ms = 0;
+    DeviceId origin_device_id{};
+    StreamId stream{};
+    uint64_t seq = 0;
+    bool operator==(const MessageCursor&) const = default;
+};
+
+struct HistoryPageResult {
+    std::vector<StoredMessage>   messages;
+    std::optional<MessageCursor> next_cursor;
+    bool                         has_more = false;
+};
+
+struct StreamHaveRecord {
+    DeviceId origin_device_id{};
+    StreamId stream{};
+    uint64_t have_seq = 0;
+    bool operator==(const StreamHaveRecord&) const = default;
+};
+
+struct PeerHaveRecord {
+    DeviceId peer_device_id{};
+    DeviceId origin_device_id{};
+    StreamId stream{};
+    uint64_t have_seq   = 0;
+    uint64_t read_seq   = 0;
+    uint64_t read_at_ms = 0;
+    bool operator==(const PeerHaveRecord&) const = default;
+};
+
+enum class ContactVisibility : uint8_t {
+    Visible,
+    Invisible,
+};
+
+const char*                      contactVisibilityName(ContactVisibility vis) noexcept;
+std::optional<ContactVisibility> parseContactVisibility(std::string_view name) noexcept;
+
+struct ContactRecord {
+    UserFp            user_fp{};
+    std::string       display_name;
+    ContactVisibility visibility    = ContactVisibility::Visible;
+    bool              notify_online = false;
+    uint64_t          last_seen_ms  = 0;
+    uint64_t          created_at_ms = 0;
+    uint64_t          updated_at_ms = 0;
+    bool operator==(const ContactRecord&) const = default;
+};
+
+struct ContactAttrDef {
+    std::string attr_key;
+    std::string label;
+    std::string value_type = "text";
+    int32_t     sort_order = 0;
+    bool operator==(const ContactAttrDef&) const = default;
+};
+
+struct ContactAttrValue {
+    std::string attr_key;
+    std::string value;
+    bool operator==(const ContactAttrValue&) const = default;
+};
+
+struct ScratchpadRecord {
+    ConversationId conv_id{};
+    PadId          pad_id{};
+    std::string    title;
+    std::string    text;
+    LamportVersion version;
+    uint64_t       updated_at_ms = 0;
+    bool           deleted       = false;
+    bool operator==(const ScratchpadRecord&) const = default;
+};
+
+struct ScratchpadRevisionRecord {
+    int64_t        rev_id = 0;
+    ConversationId conv_id{};
+    PadId          pad_id{};
+    LamportVersion version;
+    std::string    title;
+    std::string    text;
+    uint64_t       updated_at_ms      = 0;
+    bool           is_conflict_backup = false;
+    bool operator==(const ScratchpadRevisionRecord&) const = default;
+};
+
+struct GroupRecord {
+    ConversationId group_id{};
+    uint64_t       latest_version = 0;
+    std::string    name;
+    uint64_t       updated_at_ms = 0;
+    bool operator==(const GroupRecord&) const = default;
+};
+
+struct BlobMetaRecord {
+    BlobId               blob_id{};
+    crypto::Sha256Digest sha256{};
+    uint64_t             size_bytes = 0;
+    std::string          media_kind;
+    std::string          mime;
+    std::string          filename;
+    std::string          mode      = "direct";
+    std::string          state     = "pending";
+    uint64_t             bytes_done = 0;
+    int64_t              ref_count  = 1;
+    bool operator==(const BlobMetaRecord&) const = default;
+};
+
+// Sifrovana SQLite 3 databaze apchat v2 nad 4 KiB AES-256-GCM VFS.
+class ChatStoreV2 {
+public:
+    static Result<std::unique_ptr<ChatStoreV2>> open(const std::string& db_path,
+                                                     crypto::SecretBytes master_key,
+                                                     StoreQuotaConfig quota = {});
+    ~ChatStoreV2();
+
+    ChatStoreV2(const ChatStoreV2&) = delete;
+    ChatStoreV2& operator=(const ChatStoreV2&) = delete;
+
+    // Prevence iOS 0xdead10cc: flush + uvolneni pameti + zavreni SQLite deskriptoru.
+    Status onBackground();
+    // Znovuotevreni DB po navratu z pozadi.
+    Status onForeground();
+    bool   isOpen() const noexcept;
+
+    // --- Konverzace ---
+    Status                                      upsertConversation(const ConversationRecord& conv);
+    Result<std::optional<ConversationRecord>>   getConversation(const ConversationId& conv_id);
+    Result<std::vector<ConversationRecord>>     listConversations(bool include_archived = false);
+
+    // --- Zpravy (transakcni zapis s kontrolou kvot + O(log N) strankovani) ---
+    // Vraci true pokud byla zprava nove vlozena, false pokud uz existovala (idempotentni).
+    Result<bool>              appendMessage(const MessageFrameV2& msg, uint64_t received_at_ms);
+    Result<HistoryPageResult> historyPage(const ConversationId& conv_id, size_t limit,
+                                          std::optional<MessageCursor> before_cursor = std::nullopt);
+
+    // --- Sync a dorucenky ---
+    Result<std::vector<StreamHaveRecord>> listStreamsHave(const ConversationId& conv_id);
+    Status                                upsertPeerHave(const ConversationId& conv_id, const PeerHaveRecord& peer_have);
+    Result<std::vector<PeerHaveRecord>>   listPeerHave(const ConversationId& conv_id);
+
+    // --- Adresar, vlastni atributy a per-contact viditelnost ---
+    Status                                 upsertContact(const ContactRecord& contact);
+    Result<std::optional<ContactRecord>>   getContact(const UserFp& user_fp);
+    Result<std::vector<ContactRecord>>     listContacts();
+    Status                                 setContactVisibility(const UserFp& user_fp, ContactVisibility visibility);
+    Status                                 setContactNotifyOnline(const UserFp& user_fp, bool notify_online);
+    Status                                 updateContactLastSeen(const UserFp& user_fp, uint64_t last_seen_ms);
+    Status                                 defineContactAttr(const ContactAttrDef& def);
+    Result<std::vector<ContactAttrDef>>    listContactAttrDefs();
+    Status                                 setContactAttrValue(const UserFp& user_fp, std::string_view attr_key,
+                                                               std::string_view value);
+    Result<std::vector<ContactAttrValue>>  getContactAttrValues(const UserFp& user_fp);
+
+    // --- Scratch-pady a kruhovy buffer revizi (max 32 revizi / pad) ---
+    Status                                        upsertScratchpad(const ScratchpadRecord& pad);
+    Result<std::optional<ScratchpadRecord>>       getScratchpad(const ConversationId& conv_id, const PadId& pad_id);
+    Status                                        appendScratchpadRevision(const ScratchpadRevisionRecord& rev);
+    Result<std::vector<ScratchpadRevisionRecord>> listScratchpadRevisions(const ConversationId& conv_id,
+                                                                          const PadId& pad_id);
+
+    // --- Skupiny a historie rosteru ---
+    Status                                      saveGroupRoster(const GroupRosterPayload& roster, uint64_t updated_at_ms);
+    Result<std::optional<GroupRecord>>          getGroup(const ConversationId& group_id);
+    Result<std::optional<GroupRosterPayload>>   getGroupRoster(const ConversationId& group_id, uint64_t version);
+
+    // --- Metadata priloh (blobs_meta) ---
+    Status                                 upsertBlobMeta(const BlobMetaRecord& meta);
+    Result<std::optional<BlobMetaRecord>>  getBlobMeta(const BlobId& blob_id);
+
+private:
+    struct Impl;
+    explicit ChatStoreV2(std::unique_ptr<Impl> impl) noexcept;
+
+    std::unique_ptr<Impl> impl_;
+};
+
+// Oddelene sifrovane uloziste priloh (<dir>/blobs/) s 48 KiB AES-256-GCM bloky.
+// Podporuje navazovatelny zapis .part, kumulativni SHA-256 + atomicky rename(.part -> .blob)
+// a random-access desifrovani readAt() bez plaintextu na disku.
+class BlobStoreV2 {
+public:
+    static Result<std::unique_ptr<BlobStoreV2>> open(const std::string& base_dir, crypto::SecretBytes master_key);
+    ~BlobStoreV2();
+
+    BlobStoreV2(const BlobStoreV2&) = delete;
+    BlobStoreV2& operator=(const BlobStoreV2&) = delete;
+
+    // Navazovatelny zapis 48 KiB bloku do `<dir>/blobs/<hex>.part`.
+    // `offset` musi byt nasobkem 49152; pro !is_final musi byt data.size() == 49152.
+    Status writeChunk(const BlobId& blob_id, uint64_t offset, ByteView data, bool is_final);
+
+    // Overi AEAD vsech bloku i kumulativni SHA-256 a atomicky prejmenuje .part -> .blob.
+    Status finalizeBlob(const BlobId& blob_id, const crypto::Sha256Digest& expected_sha256);
+
+    // O(1) random-access desifrovani bez plaintextu na disku. Vraci pocet prectenych bajtu.
+    Result<size_t> readAt(const BlobId& blob_id, uint64_t offset, std::span<uint8_t> out) const;
+
+    Result<uint64_t> partPlainSize(const BlobId& blob_id) const;
+    Result<uint64_t> blobPlainSize(const BlobId& blob_id) const;
+    bool             hasBlob(const BlobId& blob_id) const;
+    Status           removeBlob(const BlobId& blob_id);
+    Status           removePart(const BlobId& blob_id);
+
+    const std::string& blobsDir() const noexcept;
+
+private:
+    struct Impl;
+    explicit BlobStoreV2(std::unique_ptr<Impl> impl) noexcept;
+
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace apchat::v2

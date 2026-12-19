@@ -4,6 +4,7 @@
 /build-apchat/
 /build-relay/
 /dist/
+.build/
 logs/
 .ithaca-lib-cache/
 

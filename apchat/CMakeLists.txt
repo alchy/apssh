@@ -50,6 +50,22 @@ target_link_libraries(apchat_protocol_v2
     PUBLIC  ithaca::core ithaca::crypto ithaca::ap_secure
     PRIVATE ithaca::ap_codec)
 
+# --- SQLite 3 (budouci vendored 3rd-party/sqlite3/sqlite3.c nebo systemovy SQLite3) ----------------
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rd-party/sqlite3/sqlite3.c")
+    add_library(apchat_sqlite3 STATIC "${CMAKE_CURRENT_SOURCE_DIR}/3rd-party/sqlite3/sqlite3.c")
+    set_target_properties(apchat_sqlite3 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(apchat_sqlite3 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/3rd-party/sqlite3")
+    target_compile_definitions(apchat_sqlite3 PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION=1)
+    set(APCHAT_SQLITE3_TARGET apchat_sqlite3)
+else()
+    find_package(SQLite3 REQUIRED)
+    if(TARGET SQLite3::SQLite3)
+        set(APCHAT_SQLITE3_TARGET SQLite3::SQLite3)
+    else()
+        set(APCHAT_SQLITE3_TARGET SQLite::SQLite3)
+    endif()
+endif()
+
 # --- apchat_modules: 100 % sans-I/O funkcni moduly (scratchpad.1, group_roster.1) ------------------
 add_library(apchat_modules STATIC
     src/v2/scratchpad.cpp
@@ -60,6 +76,26 @@ target_compile_features(apchat_modules PUBLIC cxx_std_20)
 target_include_directories(apchat_modules PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(apchat_modules
     PUBLIC  apchat_protocol_v2 ithaca::ap_codec)
+
+# --- apchat_store_v2: sifrovane uloziste (SQLite 3 AES-256-GCM VFS + BlobStoreV2) ------------------
+add_library(apchat_store_v2 STATIC
+    src/v2/vfs_aead.cpp
+    src/v2/store.cpp)
+ithaca_target_defaults(apchat_store_v2)
+set_target_properties(apchat_store_v2 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(apchat_store_v2 PUBLIC cxx_std_20)
+target_include_directories(apchat_store_v2 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(apchat_store_v2
+    PUBLIC  apchat_protocol_v2 apchat_modules ithaca::core ithaca::crypto ithaca::io ithaca::ap_secure
+    PRIVATE ithaca::ap_codec ithaca::3p_mbedtls ${APCHAT_SQLITE3_TARGET})
+
+# Staticka pojistka izolace apchat_store_v2 (nikdy apchat_totp ani net/ap_device).
+get_target_property(_store_v2_links apchat_store_v2 LINK_LIBRARIES)
+foreach(_forbidden IN ITEMS apchat_totp ithaca::net ithaca_net ithaca::ap_device ithaca_ap_device)
+    if(_forbidden IN_LIST _store_v2_links)
+        message(FATAL_ERROR "Bezpecnostni poruseni: apchat_store_v2 nesmi linkovat ${_forbidden}!")
+    endif()
+endforeach()
 
 # --- apchat_totp: fyzicky oddelena enklava TOTP (NIKDY nelinkovat do apchat_core!) -----------------
 add_library(apchat_totp STATIC
@@ -169,6 +205,9 @@ if(APCHAT_BUILD_TESTS)
     ithaca_add_test(test_apchat_v2_group_roster
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_group_roster.cpp"
         apchat_modules ithaca::ap_codec ithaca::crypto)
+    ithaca_add_test(test_apchat_v2_store
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_store.cpp"
+        apchat_store_v2 ithaca::ap_codec ithaca::crypto ithaca::io)
     ithaca_add_test(test_apchat_totp
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/totp/test_totp.cpp"
         apchat_totp ithaca::io)

@@ -1,0 +1,300 @@
+import SwiftUI
+import APDesignSystem
+import APCoreBridge
+
+/// Adaptive root view for macOS / iPad (`NavigationSplitView`) and iOS compact (`TabView`).
+/// Enforces Variant 2 default Dark Mode (`colorScheme = .dark`) with optional Light switch in Settings,
+/// and guarantees immediate TOTP enclave locking on tab change or app backgrounding.
+public struct APChatRootView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
+    @Bindable private var viewModel: AppViewModel
+    @Bindable private var totpViewModel: TotpVaultViewModel
+
+    public init(viewModel: AppViewModel, totpViewModel: TotpVaultViewModel) {
+        self.viewModel = viewModel
+        self.totpViewModel = totpViewModel
+    }
+
+    private var theme: APTheme {
+        APTheme.forScheme(viewModel.colorScheme)
+    }
+
+    public var body: some View {
+        ZStack(alignment: .bottom) {
+            adaptiveLayout
+
+            if let activeCall = viewModel.activeCall {
+                CallOverlayView(
+                    call: activeCall,
+                    onToggleMusicMode: { viewModel.toggleMusicMode() },
+                    onToggleMute: { viewModel.toggleMute() },
+                    onToggleCamera: { viewModel.toggleCamera() },
+                    onEndCall: { viewModel.endCall() }
+                )
+                .padding(theme.spacing.lg)
+                .frame(maxWidth: 680)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .environment(\.apTheme, theme)
+        .preferredColorScheme(viewModel.colorScheme)
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase != .active {
+                totpViewModel.lockImmediately()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var adaptiveLayout: some View {
+        #if os(iOS)
+        if horizontalSizeClass == .compact {
+            compactTabLayout
+        } else {
+            splitViewLayout
+        }
+        #else
+        splitViewLayout
+        #endif
+    }
+
+    // MARK: - macOS & iPad NavigationSplitView
+
+    private var splitViewLayout: some View {
+        NavigationSplitView {
+            VStack(spacing: 0) {
+                brandHeader
+                Divider().overlay(theme.borderSubtle)
+                navRail
+                Divider().overlay(theme.borderSubtle)
+
+                if viewModel.selectedTab == .chats {
+                    ConversationListView(viewModel: viewModel)
+                } else {
+                    sidebarContextCard
+                }
+            }
+            .background(theme.bgSurface)
+            .navigationSplitViewColumnWidth(min: 275, ideal: 305, max: 350)
+        } detail: {
+            detailContent
+        }
+        .background(theme.bgCanvas)
+    }
+
+    // MARK: - iOS Compact TabView
+
+    private var compactTabLayout: some View {
+        TabView(selection: Binding(
+            get: { viewModel.selectedTab },
+            set: { viewModel.selectTab($0) }
+        )) {
+            NavigationStack {
+                ConversationListView(viewModel: viewModel)
+                    .navigationDestination(isPresented: Binding(
+                        get: { viewModel.selectedConversationId != nil },
+                        set: { if !$0 { viewModel.selectedConversationId = nil } }
+                    )) {
+                        ConversationDetailView(viewModel: viewModel)
+                    }
+            }
+            .tabItem { Label(APAppTab.chats.title, systemImage: APAppTab.chats.systemImage) }
+            .tag(APAppTab.chats)
+
+            ContactsView(viewModel: viewModel)
+                .tabItem { Label(APAppTab.contacts.title, systemImage: APAppTab.contacts.systemImage) }
+                .tag(APAppTab.contacts)
+
+            TotpVaultView(viewModel: totpViewModel)
+                .tabItem { Label(APAppTab.totp.title, systemImage: APAppTab.totp.systemImage) }
+                .tag(APAppTab.totp)
+
+            settingsView
+                .tabItem { Label(APAppTab.settings.title, systemImage: APAppTab.settings.systemImage) }
+                .tag(APAppTab.settings)
+        }
+        .tint(theme.accent)
+    }
+
+    // MARK: - Sidebar Brand & Section Rail
+
+    private var brandHeader: some View {
+        HStack(spacing: theme.spacing.sm) {
+            ZStack {
+                RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                    .fill(theme.accent)
+                    .frame(width: 26, height: 26)
+                Text("AP")
+                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text("APChat")
+                    .font(APTypography.headline)
+                    .foregroundStyle(theme.textPrimary)
+                Text("Nordic Studio · v2")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(theme.textMuted)
+            }
+            Spacer()
+            StatusPill("E2E", tone: .accent)
+        }
+        .padding(.horizontal, theme.spacing.md)
+        .padding(.vertical, theme.spacing.sm)
+    }
+
+    private var navRail: some View {
+        HStack(spacing: 4) {
+            ForEach(APAppTab.allCases) { tab in
+                let isSelected = viewModel.selectedTab == tab
+                Button {
+                    viewModel.selectTab(tab)
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: tab.systemImage)
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(tab.title)
+                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                    }
+                    .foregroundStyle(isSelected ? theme.accent : theme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(
+                        isSelected ? theme.accentSoft : Color.clear,
+                        in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, theme.spacing.sm)
+        .padding(.vertical, 6)
+    }
+
+    private var sidebarContextCard: some View {
+        VStack(alignment: .leading, spacing: theme.spacing.sm) {
+            SectionHeader(viewModel.selectedTab.title)
+            Text(sidebarHintText)
+                .font(APTypography.subheadline)
+                .foregroundStyle(theme.textSecondary)
+            Spacer()
+        }
+        .padding(theme.spacing.md)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var sidebarHintText: String {
+        switch viewModel.selectedTab {
+        case .chats:
+            return ""
+        case .contacts:
+            return "100 % lokální šifrovaný adresář v apchat.store. Relay nezná jména, vlastní atributy ani soukromí kontaktů."
+        case .totp:
+            return "TOTP trezor běží v oddělené enklávě bez přístupu k síti. Jakmile přepnete jinam, okamžitě se zamkne."
+        case .settings:
+            return "Nastavení vzhledu (výchozí tmavý režim Varianty 2), brány a diagnostiky jádra apchat_core."
+        }
+    }
+
+    // MARK: - Detail Content
+
+    @ViewBuilder
+    private var detailContent: some View {
+        switch viewModel.selectedTab {
+        case .chats:
+            ConversationDetailView(viewModel: viewModel)
+        case .contacts:
+            ContactsView(viewModel: viewModel)
+        case .totp:
+            TotpVaultView(viewModel: totpViewModel)
+        case .settings:
+            settingsView
+        }
+    }
+
+    // MARK: - Settings Screen (Theme Switch + Architecture Diagnostics)
+
+    private var settingsView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: theme.spacing.lg) {
+                Text("Nastavení")
+                    .font(APTypography.title)
+                    .foregroundStyle(theme.textPrimary)
+
+                VStack(alignment: .leading, spacing: theme.spacing.md) {
+                    SectionHeader("Vzhled · Varianta 2 (Nordic Minimal Studio)")
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Barevný režim")
+                                .font(APTypography.headline)
+                                .foregroundStyle(theme.textPrimary)
+                            Text("Výchozí tmavý grafit (#121316) nebo volitelný světlý kámen (#F7F6F3).")
+                                .font(APTypography.caption)
+                                .foregroundStyle(theme.textMuted)
+                        }
+                        Spacer()
+                        HStack(spacing: 4) {
+                            appearanceButton("Tmavý (výchozí)", scheme: .dark, icon: "moon.stars.fill")
+                            appearanceButton("Světlý", scheme: .light, icon: "sun.max.fill")
+                        }
+                        .padding(3)
+                        .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                    }
+                }
+                .padding(theme.spacing.md)
+                .apCard()
+
+                VStack(alignment: .leading, spacing: theme.spacing.sm) {
+                    SectionHeader("Architektura & Bezpečnost jádra")
+                    diagRow("Protokol", "APChat v2 (CBOR + ECDSA P-256 obálky)")
+                    diagRow("Událostní smyčka", "apchat_set_wake_callback · 0 % polling")
+                    diagRow("TOTP Enkláva", "Izolovaný port (TotpXPC / Secure Enclave)")
+                    diagRow("Big Transfer práh", "> 8 MB (token-bucket rate limit + ETA)")
+                }
+                .padding(theme.spacing.md)
+                .apCard()
+            }
+            .padding(theme.spacing.xl)
+            .frame(maxWidth: 720, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(theme.bgCanvas)
+    }
+
+    private func appearanceButton(_ title: String, scheme: ColorScheme, icon: String) -> some View {
+        let active = viewModel.colorScheme == scheme
+        return Button {
+            viewModel.colorScheme = scheme
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? .white : theme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    active ? theme.accent : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func diagRow(_ key: String, _ value: String) -> some View {
+        HStack {
+            Text(key)
+                .font(APTypography.subheadline)
+                .foregroundStyle(theme.textMuted)
+                .frame(width: 160, alignment: .leading)
+            Text(value)
+                .font(APTypography.mono(12, weight: .medium))
+                .foregroundStyle(theme.textPrimary)
+            Spacer()
+        }
+        .padding(.vertical, 2)
+    }
+}

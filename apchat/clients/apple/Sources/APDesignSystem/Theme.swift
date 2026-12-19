@@ -1,0 +1,200 @@
+import SwiftUI
+
+// MARK: - AP Design System (Variant 2: Nordic Minimal & High-Contrast Studio)
+// Layer 2 of the 3-layer GUI abstraction: semantic tokens, palette, spacing, radii & typography.
+// Default mode is Deep Graphite Dark (#121316), with optional Stone Light (#F7F6F3).
+
+public struct APTheme: Sendable {
+    public let isDark: Bool
+
+    // Surfaces & Canvas
+    public let bgCanvas: Color
+    public let bgSurface: Color
+    public let bgSubtle: Color
+    public let bgHover: Color
+    public let bgActive: Color
+    public let bgCode: Color
+
+    // Borders (1px Scandinavian hairlines)
+    public let borderSubtle: Color
+    public let borderStrong: Color
+    public let borderFocus: Color
+
+    // Text
+    public let textPrimary: Color
+    public let textSecondary: Color
+    public let textMuted: Color
+    public let textInverse: Color
+
+    // Copper / Terracotta Accent
+    public let accent: Color
+    public let accentHover: Color
+    public let accentSoft: Color
+    public let accentBorder: Color
+
+    // Functional Status
+    public let statusOnline: Color
+    public let statusOnlineBg: Color
+    public let statusOnlineBorder: Color
+
+    public let statusSleep: Color
+    public let statusSleepBg: Color
+    public let statusSleepBorder: Color
+
+    public let statusOffline: Color
+    public let statusOfflineBg: Color
+    public let statusOfflineBorder: Color
+
+    public let statusDanger: Color
+    public let statusDangerBg: Color
+    public let statusDangerBorder: Color
+
+    // Chat Bubbles
+    public let bubbleOutBg: Color
+    public let bubbleOutText: Color
+    public let bubbleInBg: Color
+    public let bubbleInText: Color
+
+    // Spacing (4pt grid)
+    public struct Spacing: Sendable {
+        public let xs: CGFloat = 4
+        public let sm: CGFloat = 8
+        public let md: CGFloat = 12
+        public let lg: CGFloat = 16
+        public let xl: CGFloat = 20
+        public let xxl: CGFloat = 24
+        public let xxxl: CGFloat = 32
+    }
+
+    // Radii
+    public struct Radii: Sendable {
+        public let xs: CGFloat = 4
+        public let sm: CGFloat = 6
+        public let md: CGFloat = 10
+        public let lg: CGFloat = 14
+        public let xl: CGFloat = 20
+        public let pill: CGFloat = 9999
+    }
+
+    public let spacing = Spacing()
+    public let radii = Radii()
+
+    // MARK: - Default Dark Theme (Deep Graphite Studio)
+    public static let dark = APTheme(
+        isDark: true,
+        bgCanvas: Color(hex: 0x121316),
+        bgSurface: Color(hex: 0x1B1D22),
+        bgSubtle: Color(hex: 0x22252C),
+        bgHover: Color(hex: 0x262932),
+        bgActive: Color(hex: 0x2C303A),
+        bgCode: Color(hex: 0x16181D),
+        borderSubtle: Color(hex: 0x2A2D34),
+        borderStrong: Color(hex: 0x383C46),
+        borderFocus: Color(hex: 0xEA580C),
+        textPrimary: Color(hex: 0xF4F4F5),
+        textSecondary: Color(hex: 0xA1A1AA),
+        textMuted: Color(hex: 0x71717A),
+        textInverse: Color(hex: 0x0C0D10),
+        accent: Color(hex: 0xEA580C),
+        accentHover: Color(hex: 0xF97316),
+        accentSoft: Color(hex: 0xEA580C).opacity(0.15),
+        accentBorder: Color(hex: 0xEA580C).opacity(0.38),
+        statusOnline: Color(hex: 0x22C55E),
+        statusOnlineBg: Color(hex: 0x22C55E).opacity(0.13),
+        statusOnlineBorder: Color(hex: 0x22C55E).opacity(0.30),
+        statusSleep: Color(hex: 0xF59E0B),
+        statusSleepBg: Color(hex: 0xF59E0B).opacity(0.14),
+        statusSleepBorder: Color(hex: 0xF59E0B).opacity(0.32),
+        statusOffline: Color(hex: 0xA1A1AA),
+        statusOfflineBg: Color(hex: 0xA1A1AA).opacity(0.12),
+        statusOfflineBorder: Color(hex: 0xA1A1AA).opacity(0.24),
+        statusDanger: Color(hex: 0xF87171),
+        statusDangerBg: Color(hex: 0xEF4444).opacity(0.15),
+        statusDangerBorder: Color(hex: 0xF87171).opacity(0.32),
+        bubbleOutBg: Color(hex: 0xEA580C),
+        bubbleOutText: Color(hex: 0xFFFFFF),
+        bubbleInBg: Color(hex: 0x1E2027),
+        bubbleInText: Color(hex: 0xF4F4F5)
+    )
+
+    // MARK: - Optional Light Theme (Nordic Stone)
+    public static let light = APTheme(
+        isDark: false,
+        bgCanvas: Color(hex: 0xF7F6F3),
+        bgSurface: Color(hex: 0xFFFFFF),
+        bgSubtle: Color(hex: 0xEFECE6),
+        bgHover: Color(hex: 0xE8E5DE),
+        bgActive: Color(hex: 0xEAE6DE),
+        bgCode: Color(hex: 0xF2F0EB),
+        borderSubtle: Color(hex: 0xE5E2DC),
+        borderStrong: Color(hex: 0xD4D0C8),
+        borderFocus: Color(hex: 0xC2410C),
+        textPrimary: Color(hex: 0x18181B),
+        textSecondary: Color(hex: 0x52525B),
+        textMuted: Color(hex: 0x71717A),
+        textInverse: Color(hex: 0xFFFFFF),
+        accent: Color(hex: 0xC2410C),
+        accentHover: Color(hex: 0x9A3412),
+        accentSoft: Color(hex: 0xFFF5F0),
+        accentBorder: Color(hex: 0xF5CBB6),
+        statusOnline: Color(hex: 0x15803D),
+        statusOnlineBg: Color(hex: 0xF0FDF4),
+        statusOnlineBorder: Color(hex: 0xBBF7D0),
+        statusSleep: Color(hex: 0xB45309),
+        statusSleepBg: Color(hex: 0xFFFBEB),
+        statusSleepBorder: Color(hex: 0xFDE68A),
+        statusOffline: Color(hex: 0x71717A),
+        statusOfflineBg: Color(hex: 0xF4F4F5),
+        statusOfflineBorder: Color(hex: 0xE4E4E7),
+        statusDanger: Color(hex: 0xB91C1C),
+        statusDangerBg: Color(hex: 0xFEF2F2),
+        statusDangerBorder: Color(hex: 0xFECACA),
+        bubbleOutBg: Color(hex: 0x18181B),
+        bubbleOutText: Color(hex: 0xFAFAFA),
+        bubbleInBg: Color(hex: 0xFFFFFF),
+        bubbleInText: Color(hex: 0x18181B)
+    )
+
+    public static func forScheme(_ scheme: ColorScheme) -> APTheme {
+        scheme == .dark ? .dark : .light
+    }
+}
+
+// MARK: - Typography Helpers
+
+public enum APTypography {
+    public static let title: Font = .system(size: 18, weight: .semibold, design: .default)
+    public static let headline: Font = .system(size: 14, weight: .semibold, design: .default)
+    public static let body: Font = .system(size: 14, weight: .regular, design: .default)
+    public static let subheadline: Font = .system(size: 12.5, weight: .regular, design: .default)
+    public static let caption: Font = .system(size: 11.5, weight: .medium, design: .default)
+    public static let kicker: Font = .system(size: 11, weight: .semibold, design: .default)
+
+    public static func mono(_ size: CGFloat = 13, weight: Font.Weight = .medium) -> Font {
+        .system(size: size, weight: weight, design: .monospaced).monospacedDigit()
+    }
+}
+
+// MARK: - SwiftUI Environment Integration
+
+private struct APThemeKey: EnvironmentKey {
+    static let defaultValue: APTheme = .dark
+}
+
+public extension EnvironmentValues {
+    var apTheme: APTheme {
+        get { self[APThemeKey.self] }
+        set { self[APThemeKey.self] = newValue }
+    }
+}
+
+// MARK: - Color Hex Helper
+
+public extension Color {
+    init(hex: UInt32, opacity: Double = 1.0) {
+        let red = Double((hex >> 16) & 0xFF) / 255.0
+        let green = Double((hex >> 8) & 0xFF) / 255.0
+        let blue = Double(hex & 0xFF) / 255.0
+        self.init(.sRGB, red: red, green: green, blue: blue, opacity: opacity)
+    }
+}
