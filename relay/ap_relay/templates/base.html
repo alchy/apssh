@@ -1,30 +1,272 @@
-<!DOCTYPE html>
+{% from "_logo.html" import logo_color, logo_outline %}<!DOCTYPE html>
 <html lang="{{ lang }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>{% block title %}ap relay{% endblock %}</title>
+<title>{% block title %}Autumn Partials · ap relay{% endblock %}</title>
 <style>
-body { font-family: system-ui, sans-serif; margin: 0; color: #1f2933; background: #f5f7fa; }
-main { max-width: 980px; margin: 2rem auto; padding: 0 1rem; }
-.card { background: #fff; border: 1px solid #d9e2ec; border-radius: 6px; padding: 1.5rem; margin-bottom: 1rem; }
-.code { font: 600 2.4rem ui-monospace, monospace; letter-spacing: .4rem; }
-.secret { font-family: ui-monospace, monospace; word-break: break-all; }
-.qr svg { width: 240px; height: 240px; }
-button { font-size: 1rem; padding: .5rem 1.2rem; }
-table { border-collapse: collapse; width: 100%; font-size: .85rem; }
-th, td { text-align: left; border-bottom: 1px solid #e4e7eb; padding: .3rem .4rem; vertical-align: top; }
-td.id { font-family: ui-monospace, monospace; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; }
+:root {
+  color-scheme: dark;
+  --ap-bg: #121316;
+  --ap-bg-elev: #16181D;
+  --ap-card: #191B20;
+  --ap-card-hi: #1F2229;
+  --ap-surface: #0D0E11;
+  --ap-line: rgba(255, 255, 255, 0.08);
+  --ap-line-hi: rgba(255, 255, 255, 0.16);
+  --ap-text: #EAECEF;
+  --ap-text-hi: #F7F8FA;
+  --ap-mute: #9CA3AF;
+  --ap-accent: #B8643B;
+  --ap-accent-text: #D9855A;
+  --ap-ok: #5BB982;
+  --ap-error: #F28B82;
+  --ap-font: system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+  --ap-mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--ap-bg);
+  color: var(--ap-text);
+  font: 400 15.5px/1.65 var(--ap-font);
+  -webkit-font-smoothing: antialiased;
+}
+body > main { flex: 1 0 auto; }
+h1, h2, h3 {
+  font-family: var(--ap-font);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ap-text-hi);
+}
+a { color: var(--ap-accent-text); text-decoration: none; transition: color .15s; }
+a:hover { color: var(--ap-text-hi); text-decoration: underline; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 1px solid var(--ap-accent-text);
+  outline-offset: 3px;
+}
+
+/* ── navbar ── */
+.ap-nav {
+  background: var(--ap-bg);
+  color: var(--ap-text);
+  border-bottom: 1px solid var(--ap-line);
+  font: 400 14px/1.2 var(--ap-font);
+  position: sticky;
+  top: 0;
+  z-index: 100;
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .ap-nav {
+    background: rgba(18, 19, 22, 0.88);
+    -webkit-backdrop-filter: blur(16px) saturate(1.2);
+    backdrop-filter: blur(16px) saturate(1.2);
+  }
+}
+.ap-nav__in {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 0 32px;
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  flex-wrap: wrap;
+}
+.ap-nav__brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: none;
+  color: var(--ap-text-hi);
+}
+.ap-nav__logo { height: 32px; width: auto; display: block; }
+.ap-nav__brand span {
+  font-weight: 600;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+  color: var(--ap-text-hi);
+}
+.ap-nav__links {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  margin-left: 8px;
+}
+.ap-nav__links a {
+  color: var(--ap-mute);
+  text-decoration: none;
+  padding: 6px 0;
+  border-bottom: 2px solid transparent;
+  font-weight: 500;
+  transition: color .15s, border-color .15s;
+}
+.ap-nav__links a:hover { color: var(--ap-text-hi); text-decoration: none; }
+.ap-nav__links a.is-active {
+  color: var(--ap-text-hi);
+  border-bottom-color: var(--ap-accent-text);
+}
+.ap-nav__right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.ap-nav__right a { color: var(--ap-mute); text-decoration: none; }
+.ap-nav__right a:hover { color: var(--ap-text-hi); text-decoration: none; }
+
+/* ── common layout & components ── */
+.ap-main { max-width: 980px; width: 100%; margin: 2.2rem auto; padding: 0 24px; }
+.h-rule {
+  width: 56px;
+  height: 2px;
+  background: linear-gradient(90deg, var(--ap-accent-text), rgba(184, 100, 59, 0.25));
+  border: 0;
+  margin: 14px 0 18px;
+}
+.eyebrow {
+  font: 500 11.5px var(--ap-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ap-accent-text);
+  margin: 0 0 8px;
+}
+.card {
+  background: var(--ap-card);
+  border: 1px solid var(--ap-line);
+  border-radius: 12px;
+  padding: 1.75rem;
+  margin-bottom: 1.25rem;
+}
+.card h1 { font-size: 1.7rem; margin: 0 0 .5rem; line-height: 1.2; }
+.card h2 { font-size: 1.25rem; margin: 0 0 .75rem; line-height: 1.25; }
+.code {
+  font: 600 2.2rem var(--ap-mono);
+  letter-spacing: .35rem;
+  color: var(--ap-text-hi);
+  background: var(--ap-surface);
+  border: 1px solid var(--ap-line-hi);
+  border-radius: 8px;
+  padding: .6rem 1rem;
+  display: inline-block;
+}
+.secret {
+  font-family: var(--ap-mono);
+  word-break: break-all;
+  color: var(--ap-text-hi);
+  background: var(--ap-surface);
+  border: 1px solid var(--ap-line);
+  border-radius: 6px;
+  padding: .45rem .7rem;
+  display: inline-block;
+}
+.qr {
+  background: #fff;
+  padding: 14px;
+  border-radius: 10px;
+  display: inline-block;
+  margin: .4rem 0;
+}
+.qr svg { width: 240px; height: 240px; display: block; }
+button, .button {
+  display: inline-block;
+  font: 500 0.92rem/1.2 var(--ap-font);
+  padding: .58rem 1.18rem;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--ap-accent);
+  color: #fff;
+  text-decoration: none;
+  cursor: pointer;
+  transition: filter .15s, transform .15s;
+}
+button:hover, .button:hover { filter: brightness(1.1); color: #fff; text-decoration: none; }
+input, select {
+  font: 400 0.94rem var(--ap-font);
+  color: var(--ap-text-hi);
+  background: var(--ap-surface);
+  border: 1px solid var(--ap-line-hi);
+  border-radius: 6px;
+  padding: .42rem .65rem;
+}
+label { color: var(--ap-text); }
+table { border-collapse: collapse; width: 100%; font-size: .88rem; }
+th, td { text-align: left; border-bottom: 1px solid var(--ap-line); padding: .48rem .55rem; vertical-align: top; }
+th { color: var(--ap-text-hi); font-weight: 600; }
+td.id { font-family: var(--ap-mono); max-width: 9rem; overflow: hidden; text-overflow: ellipsis; }
 nav a { margin-right: 1rem; }
-.error { color: #b42318; }
-.muted { color: #616e7c; font-size: .85rem; }
+.error { color: var(--ap-error); }
+.muted { color: var(--ap-mute); font-size: .9rem; }
+
+/* ── footer ── */
+.ap-foot {
+  background: var(--ap-bg);
+  color: var(--ap-mute);
+  border-top: 1px solid var(--ap-line);
+  font: 400 13px/1.5 var(--ap-font);
+  margin-top: auto;
+}
+.ap-foot__in {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 24px 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 32px;
+  flex-wrap: wrap;
+}
+.ap-foot__brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 11.5px;
+  color: var(--ap-mute);
+}
+.ap-foot__logo { height: 24px; width: auto; color: var(--ap-mute); opacity: 0.85; }
+
+@media (max-width: 720px) {
+  .ap-nav__in, .ap-foot__in { padding-left: 16px; padding-right: 16px; }
+  .ap-nav__in { gap: 12px 16px; padding-top: 10px; padding-bottom: 10px; }
+  .ap-nav__links { order: 3; width: 100%; margin-left: 0; border-top: 1px solid var(--ap-line); padding-top: 8px; }
+  .ap-nav__logo { height: 28px; }
+  .ap-main { margin: 1.25rem auto; padding: 0 16px; }
+  .card { padding: 1.25rem; }
+}
 </style>
 {% block head %}{% endblock %}
 </head>
 <body>
-<main>
+<header class="ap-nav">
+  <div class="ap-nav__in">
+    <div class="ap-nav__brand">
+      {{ logo_color("ap-nav__logo") }}
+      <span>Autumn Partials</span>
+    </div>
+    {% block nav_links %}{% endblock %}
+    <div class="ap-nav__right">{% block nav_right %}{% endblock %}</div>
+  </div>
+</header>
+{% block page %}
+<main class="ap-main">
 {% block body %}{% endblock %}
 </main>
+{% endblock %}
+<footer class="ap-foot">
+  <div class="ap-foot__in">
+    <div class="ap-foot__brand">
+      {{ logo_outline("ap-foot__logo") }}
+      <span>Autumn Partials</span>
+    </div>
+    <div class="ap-foot__meta">{% block footer_right %}ap-relay{% endblock %}</div>
+  </div>
+</footer>
 </body>
 </html>

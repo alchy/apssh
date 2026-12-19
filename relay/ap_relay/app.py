@@ -45,6 +45,8 @@ def create_relay_app(ctx: RelayContext) -> web.Application:
     app[RELAY] = ctx
     app[home_page.DOWNLOADS] = downloads.load(Path(str(ctx.config["download.directory"])))
     app.router.add_get("/", home_page.home)
+    app.router.add_get("/apchat", home_page.apchat_page)
+    app.router.add_get("/apssh", home_page.apssh_page)
     app.router.add_get("/download/{name}", home_page.download)
     app[leg.LEG_BROKER] = leg.LegBroker()
     app.router.add_get("/healthz", public_api.healthz)

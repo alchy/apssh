@@ -1,14 +1,16 @@
 {% extends "console_base.html" %}
 {% block content %}
 <div class="card">
-<h1>{{ t("console.login") }}</h1>
-{% if error %}<p class="error">{{ t("console.login_failed") }}</p>{% endif %}
-<form method="post" action="/login">
-  <p><label>{{ t("console.name") }} <input name="name" value="relay-admin" autocomplete="username"></label></p>
-  <p><label>{{ t("console.code1") }} <input name="code1" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label></p>
-  <p><label>{{ t("console.code2") }} <input name="code2" inputmode="numeric" maxlength="6" autocomplete="off"></label></p>
-  <p class="muted">{{ t("console.two_codes") }}</p>
-  <button type="submit">{{ t("console.login") }}</button>
-</form>
+  <p class="eyebrow">ap-relay</p>
+  <h1>{{ t("console.login") }}</h1>
+  <hr class="h-rule">
+  {% if error %}<p class="error">{{ t("console.login_failed") }}</p>{% endif %}
+  <form method="post" action="/login">
+    <p><label>{{ t("console.name") }} <input name="name" value="relay-admin" autocomplete="username"></label></p>
+    <p><label>{{ t("console.code1") }} <input name="code1" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label></p>
+    <p><label>{{ t("console.code2") }} <input name="code2" inputmode="numeric" maxlength="6" autocomplete="off"></label></p>
+    <p class="muted">{{ t("console.two_codes") }}</p>
+    <button type="submit">{{ t("console.login") }}</button>
+  </form>
 </div>
 {% endblock %}

@@ -48,10 +48,15 @@ FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 #: Systemy, ktere stranka zna (poradi = poradi na strance).
-SYSTEMS = ("windows-x86_64", "linux-x86_64", "linux-aarch64")
+SYSTEMS = ("windows-x86_64", "linux-x86_64", "linux-aarch64", "android-arm64")
 #: Programy v baliku (poradi = poradi v baliku a na strance).
 PROGRAMS = ("apssh", "apchat")
 WINDOWS_INFO = "apssh-windows-x86_64.json"
+#: Android APK v dist/: (program, vychozi soubor APK, volitelne metadata JSON).
+ANDROID_APKS = (
+    ("apchat", "apchat-android.apk", "apchat-android.json"),
+    ("apssh", "apssh-android.apk", "apssh-android.json"),
+)
 
 
 @dataclass(frozen=True)
@@ -305,9 +310,68 @@ def take_windows(dist: Path, out: Path, commit: str, apps_commit: str) -> dict |
             "apps_commit": apps_commit, "apchat_version": str(info.get("apchat_version", ""))}
 
 
+def take_android(dist: Path, out: Path, commit: str, apps_commit: str, *,
+                 version: str, apchat_version_text: str, built_at: str) -> list[dict]:
+    """Android APK z dist/ (apchat-android.apk a/nebo apssh-android.apk).
+
+    Podporuje volitelny metadata JSON (stejny bezpecnostni model jako Windows: shoda commitu
+    a SHA-256) i prime vlozeni APK do dist/ s vypoctem SHA-256 a velikosti.
+    """
+    dist_dir = Path(dist)
+    root = dist_dir.resolve()
+    entries: list[dict] = []
+    for program, default_apk, info_name in ANDROID_APKS:
+        info_path = dist_dir / info_name
+        if info_path.is_file():
+            info = json.loads(info_path.read_text(encoding="utf-8-sig"))
+            if info.get("library_commit") != commit:
+                raise PackageError(f"dist/{info_name}: sestaveno z commitu knihovny "
+                                   f"{info.get('library_commit')!r}, obraz stavi {commit!r}")
+            if info.get("apps_commit") != apps_commit or info.get("programs") != [program]:
+                raise PackageError(f"dist/{info_name}: programy z commitu aplikaci "
+                                   f"{info.get('apps_commit')!r} (programy {info.get('programs')!r}), "
+                                   f"obraz stavi z {apps_commit!r}")
+            name = info.get("file", "")
+            if not isinstance(name, str) or not FILE_NAME.fullmatch(name) or not name.endswith(".apk"):
+                raise PackageError(f"dist/{info_name}: neplatne jmeno souboru {name!r}")
+            source = dist_dir / name
+            if source.is_symlink() or not source.is_file() or source.resolve().parent != root:
+                raise PackageError(f"dist/{name} chybi")
+            digest = sha256_of(source)
+            if digest != info.get("sha256"):
+                raise PackageError(f"dist/{name}: SHA-256 nesouhlasi s {info_name}")
+            shutil.copyfile(source, out / name)
+            entries.append({
+                "file": name, "system": "android-arm64", "size": source.stat().st_size,
+                "sha256": digest, "library_commit": commit,
+                "version": str(info.get("version", version)),
+                "built_at": str(info.get("built_at", built_at)), "glibc": "",
+                "programs": [program], "apps_commit": apps_commit,
+                "apchat_version": str(info.get("apchat_version",
+                                               apchat_version_text if program == "apchat" else "")),
+            })
+            continue
+        source = dist_dir / default_apk
+        if source.is_symlink() or not source.is_file() or source.resolve().parent != root:
+            continue
+        size = source.stat().st_size
+        if size <= 0:
+            raise PackageError(f"dist/{default_apk} je prazdny")
+        digest = sha256_of(source)
+        shutil.copyfile(source, out / default_apk)
+        entries.append({
+            "file": default_apk, "system": "android-arm64", "size": size,
+            "sha256": digest, "library_commit": commit, "version": version,
+            "built_at": built_at, "glibc": "", "programs": [program],
+            "apps_commit": apps_commit,
+            "apchat_version": apchat_version_text if program == "apchat" else "",
+        })
+    return entries
+
+
 def package(out: Path, readme_template: Path, library_source: Path, commit: str,
             glibc: str, dist: Path | None, apps: Apps, arch: str | None = None, now: int | None = None) -> dict:
-    """Cela slozka stazeni: balik pro Linux (apssh + apchat), prevzate sestaveni pro Windows, manifest."""
+    """Cela slozka stazeni: balik pro Linux (apssh + apchat), prevzate sestaveni pro Windows a Android, manifest."""
     if not _COMMIT.fullmatch(commit):
         raise PackageError(f"commit knihovny neni 40 hex: {commit!r}")
     if not _COMMIT.fullmatch(apps.commit):
@@ -333,6 +397,9 @@ def package(out: Path, readme_template: Path, library_source: Path, commit: str,
                   "sha256": sha256_of(out / name), "library_commit": commit, "version": version,
                   "built_at": built_at, "glibc": glibc, "programs": list(PROGRAMS),
                   "apps_commit": apps.commit, "apchat_version": apchat_version_text})
+    if dist is not None:
+        files.extend(take_android(dist, out, commit, apps.commit, version=version,
+                                  apchat_version_text=apchat_version_text, built_at=built_at))
     manifest = {"library_commit": commit, "version": version, "built_at": built_at,
                 "apps_commit": apps.commit, "apchat_version": apchat_version_text, "files": files}
     (out / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

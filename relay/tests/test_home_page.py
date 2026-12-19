@@ -235,8 +235,11 @@ async def test_home_page_safety(site, path, switch):
     assert "default-src 'none'" in response.headers["Content-Security-Policy"]
     text = await response.text()
     assert "<script" not in text and "http://" not in text
+    assert "github.com/alchy/apssh" not in text
+    assert 'viewBox="0 0 436 574"' in text
+    allowed_nav = {"/", "/?lang=cs", "/apchat", "/apchat?lang=cs", "/apssh", "/apssh?lang=cs"}
     for url in re.findall(r'(?:src|href)="([^"]+)"', text):
-        assert url == switch or url.startswith(("/download/", "https://github.com/")), url
+        assert url == switch or url in allowed_nav or url.startswith(("/download/", "https://github.com/alchy/ithaca-lib")), url
     for entry in manifest["files"]:
         assert f'href="/download/{entry["file"]}"' in text
         assert " ".join(entry["sha256"][i:i + 8] for i in range(0, 64, 8)) in text
@@ -248,6 +251,8 @@ async def test_home_page(site):
     response = await client.get("/?lang=cs", headers=proxy_headers())
     assert response.status == 200
     text = await response.text()
+    assert "Autumn Partials" in text and 'viewBox="0 0 436 574"' in text
+    assert 'href="/apchat?lang=cs"' in text and 'href="/apssh?lang=cs"' in text
     assert ".\\apssh.exe gui" in text and "./apssh gui" in text
     assert f".\\apssh.exe --relay {HOST} --name pracovna register &lt;e-mail&gt;" in text
     assert f"./apssh --relay {HOST} --name notebook device-add &lt;e-mail&gt;" in text
@@ -259,16 +264,40 @@ async def test_home_page(site):
     assert "glibc 2.34" in text
     assert "chrání jen proti poškození při přenosu, ne proti podvrhu" in text
     assert "TODO / co ještě chybí" in text and "ssh-keygen -Y verify" in text
-    # zdroje programu v repozitari aplikaci na commitu z manifestu, knihovna zvlast
-    assert f"https://github.com/alchy/apssh/tree/{APPS_COMMIT}/apssh" in text
-    assert f"https://github.com/alchy/apssh/blob/{APPS_COMMIT}/apssh/docs/program.md" in text
+    # na verejne strance jen repozitar protokolu AP (ithaca-lib), zadny odkaz na aplikačni repo
     assert f"https://github.com/alchy/ithaca-lib/tree/{COMMIT}" in text and "examples/apssh" not in text
+    assert "https://github.com/alchy/ithaca-lib" in text
+    assert "github.com/alchy/apssh" not in text
     # jeden balik na system s obema programy; apchat ma vlastni kratky navod
     assert text.count('class="button" href="/download/') == 2
     assert "<code>apssh.exe</code>, <code>apchat.exe</code>" in text and "<code>apssh</code>, <code>apchat</code>" in text
-    assert f"https://github.com/alchy/apssh/tree/{APPS_COMMIT}/apchat" in text
     assert ".\\apchat.exe" in text and "./apchat" in text and "Já (Poznámky)" in text
     assert "apchat – chat mezi vašimi zařízeními" in text
+    assert "Noise (IK / NN) + X25519" in text and "ECDSA P-256" in text
+
+
+@pytest.mark.parametrize("path,lang,marker", [
+    ("/apchat", "en", "Private messages, notes, and calls"),
+    ("/apchat?lang=cs", "cs", "Soukromé zprávy, poznámky a hovory"),
+    ("/apssh", "en", "Remote access without a public IP"),
+    ("/apssh?lang=cs", "cs", "Vzdálený přístup bez veřejné IP"),
+])
+async def test_product_pages(site, path, lang, marker):
+    client, _, records = site
+    response = await client.get(path, headers=proxy_headers())
+    assert response.status == 200
+    assert response.headers["Content-Type"].startswith("text/html")
+    assert "default-src 'none'" in response.headers["Content-Security-Policy"]
+    text = await response.text()
+    assert f'lang="{lang}"' in text
+    assert marker in text
+    assert "<script" not in text and "http://" not in text
+    assert "github.com/alchy/apssh" not in text
+    assert "https://github.com/alchy/ithaca-lib" in text
+    assert 'viewBox="0 0 436 574"' in text
+    assert 'role="img"' in text
+    assert "Noise (IK / NN) + X25519" in text and "ECDSA P-256" in text
+    assert records == []
 
 
 async def test_home_page_english(site):
@@ -295,7 +324,7 @@ async def test_download(site):
 @pytest.mark.parametrize("path", ["/download/manifest.json", "/download/neni.zip", "/download/..%2Fmanifest.json",
                                   "/download/%2E%2E", "/download/..", "/download/", "/download",
                                   "/download/../manifest.json", "/download/%2E%2E/manifest.json",
-                                  "/download/..%5Cmanifest.json", "/neco", "/apssh"])
+                                  "/download/..%5Cmanifest.json", "/neco"])
 async def test_unknown_paths_404(site, path):
     client, _, _ = site
     # Cesta jde na drat presne tak, jak je (bez normalizace `..` na strane klienta).
@@ -349,3 +378,60 @@ async def test_without_downloads(tmp_path):
         assert response.status == 404
     finally:
         await client.close()
+
+
+async def test_package_and_download_android_apks(tmp_path):
+    dist = _windows_dist(tmp_path)
+    apchat_apk = b"PK\x03\x04 fake apchat android apk"
+    apssh_apk = b"PK\x03\x04 fake apssh android apk"
+    # apchat s metadata JSON, apssh primo jako APK v dist/
+    (dist / "apchat-android.apk").write_bytes(apchat_apk)
+    (dist / "apchat-android.json").write_text(json.dumps({
+        "file": "apchat-android.apk", "system": "android-arm64", "library_commit": COMMIT,
+        "version": "0.1.0", "programs": ["apchat"], "apps_commit": APPS_COMMIT,
+        "apchat_version": "0.2.0", "size": len(apchat_apk),
+        "sha256": hashlib.sha256(apchat_apk).hexdigest(), "built_at": "2026-12-13T10:30:00Z",
+    }), encoding="utf-8")
+    (dist / "apssh-android.apk").write_bytes(apssh_apk)
+
+    out, manifest = _package(tmp_path, dist)
+    android_entries = [entry for entry in manifest["files"] if entry["system"] == "android-arm64"]
+    assert [entry["file"] for entry in android_entries] == ["apchat-android.apk", "apssh-android.apk"]
+    assert android_entries[0]["programs"] == ["apchat"]
+    assert android_entries[1]["programs"] == ["apssh"]
+
+    client, _ = await _client(out)
+    try:
+        home_text = await (await client.get("/", headers=proxy_headers())).text()
+        assert 'href="/download/apchat-android.apk"' in home_text
+        assert 'href="/download/apssh-android.apk"' in home_text
+        apchat_text = await (await client.get("/apchat", headers=proxy_headers())).text()
+        assert 'href="/download/apchat-android.apk"' in apchat_text
+        assert 'href="/download/apssh-android.apk"' not in apchat_text
+        apssh_text = await (await client.get("/apssh", headers=proxy_headers())).text()
+        assert 'href="/download/apssh-android.apk"' in apssh_text
+        assert 'href="/download/apchat-android.apk"' not in apssh_text
+
+        for name, expected in (("apchat-android.apk", apchat_apk), ("apssh-android.apk", apssh_apk)):
+            response = await client.get(f"/download/{name}", headers=proxy_headers())
+            assert response.status == 200
+            assert response.headers["Content-Type"] == "application/vnd.android.package-archive"
+            assert response.headers["Content-Disposition"] == f'attachment; filename="{name}"'
+            assert response.headers["X-Content-Type-Options"] == "nosniff"
+            assert await response.read() == expected
+    finally:
+        await client.close()
+
+
+def test_package_refuses_bad_android_metadata(tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    apk = b"PK\x03\x04 fake apk"
+    (dist / "apchat-android.apk").write_bytes(apk)
+    (dist / "apchat-android.json").write_text(json.dumps({
+        "file": "apchat-android.apk", "system": "android-arm64", "library_commit": OTHER_COMMIT,
+        "version": "0.1.0", "programs": ["apchat"], "apps_commit": APPS_COMMIT,
+        "sha256": hashlib.sha256(apk).hexdigest(),
+    }), encoding="utf-8")
+    with pytest.raises(downloads.PackageError, match="commitu"):
+        _package(tmp_path, dist)

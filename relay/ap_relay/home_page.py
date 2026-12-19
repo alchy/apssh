@@ -20,20 +20,24 @@ from .context import CLIENT_ADDRESS, RELAY, RelayContext
 
 DOWNLOADS = web.AppKey("downloads", downloads.Downloads)
 
-#: Repozitar aplikaci (apssh/, apchat/, relay/) a knihovna ithaca-lib (jadro protokolu ap).
-SOURCE_URL = "https://github.com/alchy/apssh"
+#: Knihovna ithaca-lib (jadro otevreneho protokolu ap).
 LIBRARY_URL = "https://github.com/alchy/ithaca-lib"
 
 #: Bez vnejsich zdroju a bez skriptu; styly jsou v <style> stranky.
 CONTENT_SECURITY_POLICY = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
                            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
-_CONTENT_TYPES = {".zip": "application/zip", ".gz": "application/gzip"}
+_CONTENT_TYPES = {
+    ".zip": "application/zip",
+    ".gz": "application/gzip",
+    ".apk": "application/vnd.android.package-archive",
+}
 
 _SYSTEM_LABELS = {
     "windows-x86_64": "Windows x86_64",
     "linux-x86_64": "Linux x86_64",
     "linux-aarch64": "Linux aarch64",
+    "android-arm64": "Android (arm64-v8a)",
 }
 
 
@@ -69,11 +73,16 @@ def _sha_groups(sha256: str) -> str:
 
 
 def _file_values(entry: downloads.DownloadFile) -> dict:
+    is_android = entry.system.startswith("android")
+    base_label = _SYSTEM_LABELS.get(entry.system, entry.system)
+    label = f"{base_label} – {entry.programs[0]}" if is_android and len(entry.programs) == 1 else base_label
     return {
         "file": entry.file,
         "system": entry.system,
-        "label": _SYSTEM_LABELS.get(entry.system, entry.system),
+        "label": label,
         "windows": entry.system.startswith("windows"),
+        "linux": entry.system.startswith("linux"),
+        "android": is_android,
         "size": _size_text(entry.size),
         "size_bytes": entry.size,
         "sha256": entry.sha256,
@@ -88,11 +97,11 @@ def _file_values(entry: downloads.DownloadFile) -> dict:
         "apps_commit": entry.apps_commit,
         "apps_commit_short": entry.apps_commit[:7],
         "apchat_version": entry.apchat_version,
-        "folder": entry.file.removesuffix(".tar.gz").removesuffix(".zip"),
+        "folder": entry.file.removesuffix(".tar.gz").removesuffix(".zip").removesuffix(".apk"),
     }
 
 
-async def home(request: web.Request) -> web.Response:
+async def _render_public_page(request: web.Request, template: str, active_page: str, page_path: str) -> web.Response:
     ctx: RelayContext = request.app[RELAY]
     throttled = await _throttled(ctx, request, limits.HOME_PAGE)
     if throttled is not None:
@@ -100,27 +109,45 @@ async def home(request: web.Request) -> web.Response:
     available: downloads.Downloads = request.app[DOWNLOADS]
     files = [_file_values(entry) for entry in available.files]
     windows = next((item for item in files if item["windows"]), None)
-    linux = next((item for item in files if not item["windows"]), None)
+    linux = next((item for item in files if item["linux"]), None)
+    desktop_files = [item for item in files if not item["android"]]
+    android_files = [item for item in files if item["android"]]
+    apchat_desktop = [item for item in desktop_files if "apchat" in item["programs"]]
+    apchat_android = [item for item in android_files if "apchat" in item["programs"]]
+    apssh_desktop = [item for item in desktop_files if "apssh" in item["programs"]]
+    apssh_android = [item for item in android_files if "apssh" in item["programs"]]
     commit = available.library_commit
-    apps = available.apps_commit or "main"
     language = _language(request)
     text = pages.render(
-        "home.html", language,
-        host=str(ctx.config["public_host"]), files=files, windows=windows, linux=linux,
+        template, language,
+        host=str(ctx.config["public_host"]), files=files,
+        desktop_files=desktop_files, android_files=android_files,
+        apchat_desktop=apchat_desktop, apchat_android=apchat_android,
+        apssh_desktop=apssh_desktop, apssh_android=apssh_android,
+        windows=windows, linux=linux,
         library_commit=commit, library_commit_short=commit[:7],
         apps_commit=available.apps_commit, apps_commit_short=available.apps_commit[:7],
         relay_version=ctx.config.relay_version,
-        source_url=SOURCE_URL, library_url=LIBRARY_URL,
-        program_url=f"{SOURCE_URL}/tree/{apps}/apssh",
-        program_doc_url=f"{SOURCE_URL}/blob/{apps}/apssh/docs/program.md",
-        apchat_url=f"{SOURCE_URL}/tree/{apps}/apchat",
-        design_url=f"{SOURCE_URL}/blob/main/docs/spec/design.md",
+        library_url=LIBRARY_URL,
+        active_page=active_page, page_path=page_path,
     )
     response = web.Response(text=text, content_type="text/html")
     response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
     response.headers["Cache-Control"] = "no-cache"
     _security_headers(response)
     return response
+
+
+async def home(request: web.Request) -> web.Response:
+    return await _render_public_page(request, "home.html", "home", "/")
+
+
+async def apchat_page(request: web.Request) -> web.Response:
+    return await _render_public_page(request, "apchat.html", "apchat", "/apchat")
+
+
+async def apssh_page(request: web.Request) -> web.Response:
+    return await _render_public_page(request, "apssh.html", "apssh", "/apssh")
 
 
 async def download(request: web.Request) -> web.StreamResponse:
@@ -131,7 +158,12 @@ async def download(request: web.Request) -> web.StreamResponse:
     entry = request.app[DOWNLOADS].get(request.match_info["name"])
     if entry is None:
         raise web.HTTPNotFound(text='{"error":"not_found"}', content_type="application/json")
-    suffix = ".gz" if entry.file.endswith(".gz") else ".zip"
+    if entry.file.endswith(".gz"):
+        suffix = ".gz"
+    elif entry.file.endswith(".apk"):
+        suffix = ".apk"
+    else:
+        suffix = ".zip"
     response = web.FileResponse(entry.path, headers={
         "Content-Type": _CONTENT_TYPES[suffix],
         "Content-Disposition": f'attachment; filename="{entry.file}"',

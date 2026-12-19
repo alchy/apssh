@@ -42,7 +42,7 @@ ARG APPS_REPOSITORY=https://github.com/alchy/apssh.git
 ARG APPS_COMMIT=42b4f14deb5b23c55ca288e527372004d5d52218
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates libpam0g-dev \
+ && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates libpam0g-dev libsqlite3-dev \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -92,10 +92,13 @@ RUN cmake -S apps/apssh -B build-client -G Ninja \
         -DAPSSH_BUILD_TESTS=OFF \
  && cmake --build build-client --target apssh
 
-# Program apchat (chat; bez SSH). libstdc++ a libgcc staticky; ze systemu potrebuje jen glibc.
-RUN cmake -S apps/apchat -B build-apchat -G Ninja \
+# Program apchat (chat; bez SSH). libstdc++, libgcc a libsqlite3 staticky; ze systemu potrebuje jen glibc.
+RUN SQLITE_STATIC="$(dpkg -L libsqlite3-dev | grep '/libsqlite3\.a$' | head -n 1)" \
+ && test -n "$SQLITE_STATIC" \
+ && cmake -S apps/apchat -B build-apchat -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
+        "-DSQLite3_LIBRARY=$SQLITE_STATIC" \
         -DAPCHAT_BUILD_TESTS=OFF \
  && cmake --build build-apchat --target apchat
 

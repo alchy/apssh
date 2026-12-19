@@ -1,8 +1,10 @@
 {% extends "base.html" %}
-{% block title %}ap relay – {{ t("registration.title") }}{% endblock %}
+{% block title %}Autumn Partials · ap relay – {{ t("registration.title") }}{% endblock %}
 {% block body %}
 <div class="card">
-<h1>{{ t("registration.title") }}</h1>
+  <p class="eyebrow">ap relay</p>
+  <h1>{{ t("registration.title") }}</h1>
+  <hr class="h-rule">
 {% if state == "invalid" %}
   <p class="error">{{ t("registration.invalid") }}</p>
 {% elif state == "waiting_email" %}
