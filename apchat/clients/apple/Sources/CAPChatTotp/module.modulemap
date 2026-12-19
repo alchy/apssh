@@ -1,0 +1,5 @@
+module CAPChatTotp [system] {
+    header "apchat_totp_shim.h"
+    link "apchat_totp"
+    export *
+}

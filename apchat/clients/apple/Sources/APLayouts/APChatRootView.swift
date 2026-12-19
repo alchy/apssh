@@ -1,6 +1,7 @@
 import SwiftUI
 import APDesignSystem
 import APCoreBridge
+import APTotpContract
 
 /// Adaptive root view for macOS / iPad (`NavigationSplitView`) and iOS compact (`TabView`).
 /// Enforces Variant 2 default Dark Mode (`colorScheme = .dark`) with optional Light switch in Settings,
@@ -25,7 +26,11 @@ public struct APChatRootView: View {
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            adaptiveLayout
+            VStack(spacing: 0) {
+                globalVisibilityBar
+                Divider().overlay(theme.borderSubtle)
+                adaptiveLayout
+            }
 
             if let activeCall = viewModel.activeCall {
                 CallOverlayView(
@@ -47,6 +52,82 @@ public struct APChatRootView: View {
                 totpViewModel.lockImmediately()
             }
         }
+    }
+
+    // MARK: - Global Clickable Visibility Bar (Top of All Pages)
+
+    private var globalVisibilityBar: some View {
+        let isInvisible = viewModel.myPresence == .unavailable
+        let isSleep = viewModel.myPresence == .sleep
+        let barTintBg: Color = isInvisible
+            ? theme.statusOfflineBg
+            : (isSleep ? theme.statusSleepBg : theme.statusOnlineBg)
+        let barTintFg: Color = isInvisible
+            ? theme.statusOffline
+            : (isSleep ? theme.statusSleep : theme.statusOnline)
+        let barTintBorder: Color = isInvisible
+            ? theme.statusOfflineBorder
+            : (isSleep ? theme.statusSleepBorder : theme.statusOnlineBorder)
+
+        return HStack(spacing: theme.spacing.sm) {
+            Button {
+                viewModel.toggleGlobalVisibility()
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: isInvisible ? "eye.slash.fill" : "eye.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(isInvisible ? theme.statusOffline : theme.statusOnline)
+                    Text(isInvisible ? "Neviditelný" : "Viditelný")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isInvisible ? theme.textSecondary : theme.statusOnline)
+                    Text("·")
+                        .foregroundStyle(theme.textMuted)
+                    Text(isInvisible
+                         ? "Jste skrytí pro všechny kontakty (kliknutím přepnete)"
+                         : (isSleep ? "Režim Sleep · zprávy se doručují tiše" : "Online · povolené kontakty vidí vaši přítomnost"))
+                        .font(APTypography.caption)
+                        .foregroundStyle(theme.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                viewModel.toggleSleepMode()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "moon.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Sleep")
+                        .font(.system(size: 11.5, weight: isSleep ? .semibold : .medium))
+                }
+                .foregroundStyle(isSleep ? theme.statusSleep : theme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    isSleep ? theme.statusSleepBg : theme.bgSubtle,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(isSleep ? theme.statusSleepBorder : theme.borderSubtle, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Přepnout režim Sleep (zprávy se doručují, nesledujete zařízení)")
+        }
+        .padding(.horizontal, theme.spacing.md)
+        .padding(.vertical, 6)
+        .background(barTintBg)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(barTintBorder.opacity(0.6))
+                .frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Globální viditelnost: \(barTintFg == theme.statusOnline ? "Viditelný" : (isSleep ? "Sleep" : "Neviditelný"))")
     }
 
     @ViewBuilder
@@ -93,6 +174,10 @@ public struct APChatRootView: View {
             get: { viewModel.selectedTab },
             set: { viewModel.selectTab($0) }
         )) {
+            ContactsView(viewModel: viewModel)
+                .tabItem { Label(APAppTab.contacts.title, systemImage: APAppTab.contacts.systemImage) }
+                .tag(APAppTab.contacts)
+
             NavigationStack {
                 ConversationListView(viewModel: viewModel)
                     .navigationDestination(isPresented: Binding(
@@ -105,17 +190,13 @@ public struct APChatRootView: View {
             .tabItem { Label(APAppTab.chats.title, systemImage: APAppTab.chats.systemImage) }
             .tag(APAppTab.chats)
 
-            ContactsView(viewModel: viewModel)
-                .tabItem { Label(APAppTab.contacts.title, systemImage: APAppTab.contacts.systemImage) }
-                .tag(APAppTab.contacts)
+            settingsView
+                .tabItem { Label(APAppTab.settings.title, systemImage: APAppTab.settings.systemImage) }
+                .tag(APAppTab.settings)
 
             TotpVaultView(viewModel: totpViewModel)
                 .tabItem { Label(APAppTab.totp.title, systemImage: APAppTab.totp.systemImage) }
                 .tag(APAppTab.totp)
-
-            settingsView
-                .tabItem { Label(APAppTab.settings.title, systemImage: APAppTab.settings.systemImage) }
-                .tag(APAppTab.settings)
         }
         .tint(theme.accent)
     }
@@ -130,7 +211,7 @@ public struct APChatRootView: View {
                     .frame(width: 26, height: 26)
                 Text("AP")
                     .font(.system(size: 11, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(theme.textInverse)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text("APChat")
@@ -332,7 +413,7 @@ public struct APChatRootView: View {
         } label: {
             Label(title, systemImage: icon)
                 .font(.system(size: 12, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? .white : theme.textSecondary)
+                .foregroundStyle(active ? theme.textInverse : theme.textSecondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(

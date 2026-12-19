@@ -5,28 +5,28 @@ import SwiftUI
 // MARK: - Navigation & Filter Enums
 
 public enum APAppTab: String, CaseIterable, Identifiable, Sendable {
-    case chats
     case contacts
-    case totp
+    case chats
     case settings
+    case totp
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .chats: return "Chaty"
         case .contacts: return "Kontakty"
-        case .totp: return "TOTP"
+        case .chats: return "Chaty"
         case .settings: return "Nastavení"
+        case .totp: return "TOTP"
         }
     }
 
     public var systemImage: String {
         switch self {
-        case .chats: return "bubble.left.and.bubble.right.fill"
         case .contacts: return "person.2.fill"
-        case .totp: return "key.viewfinder"
+        case .chats: return "bubble.left.and.bubble.right.fill"
         case .settings: return "slider.horizontal.3"
+        case .totp: return "key.viewfinder"
         }
     }
 }
@@ -208,6 +208,18 @@ public final class AppViewModel {
         core.setMyPresence(state)
     }
 
+    /// Global visibility toggle for the top bar: Viditelný (.available) <-> Neviditelný (.unavailable).
+    public func toggleGlobalVisibility() {
+        let next: APPresenceState = (myPresence == .unavailable) ? .available : .unavailable
+        setMyPresence(next)
+    }
+
+    /// Toggles Sleep mode (.sleep) <-> Available (.available).
+    public func toggleSleepMode() {
+        let next: APPresenceState = (myPresence == .sleep) ? .available : .sleep
+        setMyPresence(next)
+    }
+
     public func selectConversation(_ conversationId: String) {
         selectedConversationId = conversationId
         messages = core.fetchMessages(conversationId: conversationId)
@@ -279,6 +291,11 @@ public final class AppViewModel {
     }
 
     // MARK: - Contacts & QR Pairing
+
+    public func updateContact(_ contact: APContact) {
+        core.updateContact(contact)
+        contacts = core.fetchContacts()
+    }
 
     public func toggleContactVisibility(contactId: String) {
         guard let contact = contacts.first(where: { $0.id == contactId }) else { return }

@@ -550,6 +550,7 @@ public protocol APChatCorePort: Sendable {
     func commitScratchpadWordBoundary(conversationId: String, padId: String, newContent: String) -> APScratchpad?
 
     func fetchContacts() -> [APContact]
+    func updateContact(_ contact: APContact)
     func updateContactVisibility(contactId: String, visibility: APContactVisibility)
     func updateContactOnlineAlert(contactId: String, enabled: Bool)
     func addCustomAttribute(contactId: String, key: String, value: String)
@@ -1078,6 +1079,14 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return contacts
+    }
+
+    public func updateContact(_ contact: APContact) {
+        lock.lock()
+        if let idx = contacts.firstIndex(where: { $0.id == contact.id }) {
+            contacts[idx] = contact
+        }
+        lock.unlock()
     }
 
     public func updateContactVisibility(contactId: String, visibility: APContactVisibility) {

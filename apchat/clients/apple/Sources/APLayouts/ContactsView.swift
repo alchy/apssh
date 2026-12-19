@@ -1,13 +1,28 @@
 import SwiftUI
 import APDesignSystem
 import APCoreBridge
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
 public struct ContactsView: View {
     @Environment(\.apTheme) private var theme
     @Bindable private var viewModel: AppViewModel
 
+    @State private var isEditingContact: Bool = false
+    @State private var draftFirstName: String = ""
+    @State private var draftLastName: String = ""
+    @State private var draftCompany: String = ""
+    @State private var draftNickname: String = ""
+    @State private var draftEmail: String = ""
+    @State private var draftPrimaryPhone: String = ""
+    @State private var draftSecondaryPhone: String = ""
+    @State private var draftCustomAttributes: [APCustomAttribute] = []
     @State private var newAttrKey: String = ""
     @State private var newAttrValue: String = ""
+    @State private var copiedFieldId: String?
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -21,6 +36,10 @@ public struct ContactsView: View {
             contactDetailPane
         }
         .background(theme.bgCanvas)
+        .onChange(of: viewModel.selectedContactId) { _, _ in
+            isEditingContact = false
+            copiedFieldId = nil
+        }
         .sheet(item: $viewModel.activePairingSession) { session in
             PairingSheetView(
                 session: session,
@@ -54,7 +73,7 @@ public struct ContactsView: View {
                 } label: {
                     Label("QR Párování", systemImage: "qrcode")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(theme.textInverse)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
@@ -111,7 +130,8 @@ public struct ContactsView: View {
         if let contact = viewModel.selectedContact {
             ScrollView {
                 VStack(alignment: .leading, spacing: theme.spacing.lg) {
-                    HStack(alignment: .top) {
+                    // Header with top-right Upravit / (Zrušit + Uložit)
+                    HStack(alignment: .top, spacing: theme.spacing.md) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(contact.displayName)
                                 .font(APTypography.title)
@@ -121,7 +141,53 @@ public struct ContactsView: View {
                                 .foregroundStyle(theme.textSecondary)
                         }
                         Spacer()
-                        PresenceBadge(contact.presence.displayKind)
+                        HStack(spacing: theme.spacing.sm) {
+                            PresenceBadge(contact.presence.displayKind)
+
+                            if isEditingContact {
+                                Button("Zrušit") {
+                                    isEditingContact = false
+                                    newAttrKey = ""
+                                    newAttrValue = ""
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(theme.textSecondary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                        .strokeBorder(theme.borderSubtle, lineWidth: 1)
+                                )
+
+                                Button("Uložit") {
+                                    saveEdits(for: contact)
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(theme.textInverse)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                            } else {
+                                Button {
+                                    beginEditing(contact)
+                                } label: {
+                                    Label("Upravit", systemImage: "pencil")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(theme.textPrimary)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                                .strokeBorder(theme.borderStrong, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
 
                     // Privacy & Presence Controls (Per-contact)
@@ -172,16 +238,30 @@ public struct ContactsView: View {
                     .padding(theme.spacing.md)
                     .apCard()
 
-                    // Local Encrypted Contact Fields
+                    // Local Encrypted Contact Fields (Read-Only by default with Kopírovat; Edit mode hides Kopírovat)
                     VStack(alignment: .leading, spacing: theme.spacing.sm) {
                         SectionHeader("Lokální adresář (nikdy nejde na relay)")
-                        fieldRow("Jméno", "\(contact.firstName) \(contact.lastName)")
-                        fieldRow("Firma", contact.company)
-                        fieldRow("Přezdívka", contact.nickname)
-                        fieldRow("E-mail", contact.email)
-                        fieldRow("Telefon primární", contact.primaryPhone)
-                        if !contact.secondaryPhone.isEmpty {
-                            fieldRow("Telefon sekundární", contact.secondaryPhone)
+                        if isEditingContact {
+                            editFieldRow("Křestní jméno", text: $draftFirstName)
+                            editFieldRow("Příjmení", text: $draftLastName)
+                            editFieldRow("Firma", text: $draftCompany)
+                            editFieldRow("Přezdívka", text: $draftNickname)
+                            editFieldRow("E-mail", text: $draftEmail)
+                            editFieldRow("Telefon primární", text: $draftPrimaryPhone)
+                            editFieldRow("Telefon sekundární", text: $draftSecondaryPhone)
+                        } else {
+                            readOnlyFieldRow(
+                                id: "name",
+                                label: "Jméno",
+                                value: "\(contact.firstName) \(contact.lastName)".trimmingCharacters(in: .whitespaces)
+                            )
+                            readOnlyFieldRow(id: "company", label: "Firma", value: contact.company)
+                            readOnlyFieldRow(id: "nickname", label: "Přezdívka", value: contact.nickname)
+                            readOnlyFieldRow(id: "email", label: "E-mail", value: contact.email)
+                            readOnlyFieldRow(id: "phone1", label: "Telefon primární", value: contact.primaryPhone)
+                            if !contact.secondaryPhone.isEmpty {
+                                readOnlyFieldRow(id: "phone2", label: "Telefon sekundární", value: contact.secondaryPhone)
+                            }
                         }
                     }
                     .padding(theme.spacing.md)
@@ -190,33 +270,59 @@ public struct ContactsView: View {
                     // User-defined custom attributes
                     VStack(alignment: .leading, spacing: theme.spacing.sm) {
                         SectionHeader("Vlastní atributy")
-                        ForEach(contact.customAttributes) { attr in
-                            fieldRow(attr.key, attr.value)
-                        }
-                        HStack(spacing: theme.spacing.sm) {
-                            TextField("Název pole", text: $newAttrKey)
-                                .textFieldStyle(.plain)
-                                .padding(7)
-                                .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderSubtle, lineWidth: 1))
-                            TextField("Hodnota", text: $newAttrValue)
-                                .textFieldStyle(.plain)
-                                .padding(7)
-                                .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderSubtle, lineWidth: 1))
-                            Button("Přidat") {
-                                viewModel.addContactAttribute(contactId: contact.id, key: newAttrKey, value: newAttrValue)
-                                newAttrKey = ""
-                                newAttrValue = ""
+                        if isEditingContact {
+                            ForEach($draftCustomAttributes) { $attr in
+                                HStack(spacing: theme.spacing.sm) {
+                                    TextField("Název", text: $attr.key)
+                                        .textFieldStyle(.plain)
+                                        .frame(width: 140)
+                                        .padding(7)
+                                        .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: 6))
+                                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderSubtle, lineWidth: 1))
+                                    TextField("Hodnota", text: $attr.value)
+                                        .textFieldStyle(.plain)
+                                        .padding(7)
+                                        .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: 6))
+                                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderSubtle, lineWidth: 1))
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(theme.accent, in: RoundedRectangle(cornerRadius: 6))
+                            HStack(spacing: theme.spacing.sm) {
+                                TextField("Nový atribut", text: $newAttrKey)
+                                    .textFieldStyle(.plain)
+                                    .frame(width: 140)
+                                    .padding(7)
+                                    .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: 6))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderSubtle, lineWidth: 1))
+                                TextField("Hodnota", text: $newAttrValue)
+                                    .textFieldStyle(.plain)
+                                    .padding(7)
+                                    .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: 6))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderSubtle, lineWidth: 1))
+                                Button("Přidat") {
+                                    let k = newAttrKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let v = newAttrValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !k.isEmpty, !v.isEmpty else { return }
+                                    draftCustomAttributes.append(APCustomAttribute(key: k, value: v))
+                                    newAttrKey = ""
+                                    newAttrValue = ""
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(theme.textInverse)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(theme.accent, in: RoundedRectangle(cornerRadius: 6))
+                            }
+                            .padding(.top, 4)
+                        } else if contact.customAttributes.isEmpty {
+                            Text("Žádné vlastní atributy (přidejte přes Upravit).")
+                                .font(APTypography.caption)
+                                .foregroundStyle(theme.textMuted)
+                        } else {
+                            ForEach(contact.customAttributes) { attr in
+                                readOnlyFieldRow(id: "attr-\(attr.id)", label: attr.key, value: attr.value)
+                            }
                         }
-                        .padding(.top, 4)
                     }
                     .padding(theme.spacing.md)
                     .apCard()
@@ -224,7 +330,13 @@ public struct ContactsView: View {
                     // Safety code
                     VStack(alignment: .leading, spacing: theme.spacing.sm) {
                         SectionHeader("Ověření identity · Kód bezpečnosti")
-                        MonospaceCodeView(contact.safetyCode, fontSize: 15, weight: .semibold)
+                        HStack {
+                            MonospaceCodeView(contact.safetyCode, fontSize: 15, weight: .semibold)
+                            Spacer()
+                            if !isEditingContact {
+                                copyButton(fieldId: "safetyCode", value: contact.safetyCode)
+                            }
+                        }
                         Text("Otisk klíče: \(contact.userFingerprint)")
                             .font(APTypography.mono(11, weight: .regular))
                             .foregroundStyle(theme.textMuted)
@@ -241,8 +353,51 @@ public struct ContactsView: View {
         }
     }
 
-    private func fieldRow(_ label: String, _ value: String) -> some View {
-        HStack {
+    // MARK: - Edit / Copy Helpers
+
+    private func beginEditing(_ contact: APContact) {
+        draftFirstName = contact.firstName
+        draftLastName = contact.lastName
+        draftCompany = contact.company
+        draftNickname = contact.nickname
+        draftEmail = contact.email
+        draftPrimaryPhone = contact.primaryPhone
+        draftSecondaryPhone = contact.secondaryPhone
+        draftCustomAttributes = contact.customAttributes
+        newAttrKey = ""
+        newAttrValue = ""
+        copiedFieldId = nil
+        isEditingContact = true
+    }
+
+    private func saveEdits(for contact: APContact) {
+        var updated = contact
+        updated.firstName = draftFirstName.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.lastName = draftLastName.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.company = draftCompany.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.nickname = draftNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.email = draftEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.primaryPhone = draftPrimaryPhone.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.secondaryPhone = draftSecondaryPhone.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var attrs = draftCustomAttributes.filter {
+            !$0.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let pendingKey = newAttrKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pendingVal = newAttrValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pendingKey.isEmpty && !pendingVal.isEmpty {
+            attrs.append(APCustomAttribute(key: pendingKey, value: pendingVal))
+        }
+        updated.customAttributes = attrs
+
+        viewModel.updateContact(updated)
+        isEditingContact = false
+        newAttrKey = ""
+        newAttrValue = ""
+    }
+
+    private func readOnlyFieldRow(id: String, label: String, value: String) -> some View {
+        HStack(spacing: theme.spacing.sm) {
             Text(label)
                 .font(APTypography.subheadline)
                 .foregroundStyle(theme.textMuted)
@@ -250,9 +405,60 @@ public struct ContactsView: View {
             Text(value.isEmpty ? "—" : value)
                 .font(APTypography.body)
                 .foregroundStyle(theme.textPrimary)
+                .textSelection(.enabled)
             Spacer()
+            if !value.isEmpty {
+                copyButton(fieldId: id, value: value)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func editFieldRow(_ label: String, text: Binding<String>) -> some View {
+        HStack(spacing: theme.spacing.sm) {
+            Text(label)
+                .font(APTypography.subheadline)
+                .foregroundStyle(theme.textMuted)
+                .frame(width: 140, alignment: .leading)
+            TextField(label, text: text)
+                .textFieldStyle(.plain)
+                .font(APTypography.body)
+                .foregroundStyle(theme.textPrimary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.borderSubtle, lineWidth: 1))
         }
         .padding(.vertical, 2)
+    }
+
+    private func copyButton(fieldId: String, value: String) -> some View {
+        let isCopied = copiedFieldId == fieldId
+        return Button {
+            copyToClipboard(value)
+            copiedFieldId = fieldId
+        } label: {
+            Label(isCopied ? "Zkopírováno" : "Kopírovat", systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isCopied ? theme.statusOnline : theme.textSecondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(isCopied ? theme.statusOnlineBorder : theme.borderSubtle, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func copyToClipboard(_ value: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        #elseif os(iOS)
+        UIPasteboard.general.string = value
+        #endif
     }
 }
 
@@ -293,7 +499,7 @@ private struct PairingSheetView: View {
                 VStack(spacing: theme.spacing.sm) {
                     ZStack {
                         RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous)
-                            .fill(Color.white)
+                            .fill(theme.textInverse)
                             .frame(width: 156, height: 156)
                         Image(systemName: "qrcode")
                             .resizable()
@@ -371,7 +577,7 @@ private struct PairingSheetView: View {
                     Button("Schválit / Dokončit párování", action: onApprove)
                         .buttonStyle(.plain)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(theme.textInverse)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
                         .background(

@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - AP Design System (Variant 2: Nordic Minimal & High-Contrast Studio)
 // Layer 2 of the 3-layer GUI abstraction: semantic tokens, palette, spacing, radii & typography.
-// Default mode is Deep Graphite Dark (#121316), with optional Stone Light (#F7F6F3).
+// Default mode is Deep Graphite Dark (#121316), with optional Muted Nordic Stone Light (#E3E2DE, max #EEEEEE).
 
 public struct APTheme: Sendable {
     public let isDark: Bool

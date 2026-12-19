@@ -1,0 +1,5 @@
+module CAPChatV2 [system] {
+    header "apchat_v2_shim.h"
+    link "apchat_v2"
+    export *
+}

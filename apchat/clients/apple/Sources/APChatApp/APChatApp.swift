@@ -1,5 +1,6 @@
 import SwiftUI
 import APCoreBridge
+import APTotpContract
 import APLayouts
 
 @main

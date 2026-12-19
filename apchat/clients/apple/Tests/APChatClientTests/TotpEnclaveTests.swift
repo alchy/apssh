@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import APCoreBridge
+@testable import APTotpContract
 
 @MainActor
 @Suite("TotpEnclavePort & Isolation")
