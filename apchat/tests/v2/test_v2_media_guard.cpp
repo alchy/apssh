@@ -262,3 +262,93 @@ TEST_CASE("media_guard: REV-HIGH-08 normalizace MIME, case-insensitive zakaz SVG
     heic_with_exif.insert(heic_with_exif.end(), meta_box.begin(), meta_box.end());
     CHECK(!stripIsoBmffMetadata(heic_with_exif).ok());
 }
+
+TEST_CASE("media_guard: M-08 ISO-BMFF box-header traversal preskakuje mdat payload a odmita GPS v moov/udta i zkracene boxy") {
+    const std::vector<uint8_t> ftyp_body = {'i', 's', 'o', 'm', 0, 0, 0, 0, 'i', 's', 'o', 'm', 'm', 'p', '4', '2'};
+    const auto ftyp_box = makeBmffBox("ftyp", ftyp_body);
+
+    // Cisty moov -> trak -> mdia box bez GPS/EXIF metadat.
+    const std::vector<uint8_t> mdhd_body(24, 0x00);
+    const auto mdhd_box = makeBmffBox("mdhd", mdhd_body);
+    const auto mdia_box = makeBmffBox("mdia", mdhd_box);
+    const auto trak_box = makeBmffBox("trak", mdia_box);
+    const auto clean_moov = makeBmffBox("moov", trak_box);
+
+    // mdat payload zamerne obsahuje doslovne sekvence "©xyz", "GPS ", "gps ", "loci", "Exif", "XMP " a XMP UUID!
+    std::vector<uint8_t> noisy_mdat_payload = {0x00, 0x00, 0x00, 0x01, 0x65};
+    const std::string markers = "\xA9xyz+50.0755+014.4378/ GPS gps loci Exif\0\0 XMP ";
+    noisy_mdat_payload.insert(noisy_mdat_payload.end(), markers.begin(), markers.end());
+    const uint8_t xmp_uuid[16] = {
+        0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8,
+        0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC
+    };
+    noisy_mdat_payload.insert(noisy_mdat_payload.end(), xmp_uuid, xmp_uuid + 16);
+    noisy_mdat_payload.resize(noisy_mdat_payload.size() + 2048, 0x5A);
+    const auto noisy_mdat_box = makeBmffBox("mdat", noisy_mdat_payload);
+
+    std::vector<uint8_t> valid_mp4;
+    valid_mp4.insert(valid_mp4.end(), ftyp_box.begin(), ftyp_box.end());
+    valid_mp4.insert(valid_mp4.end(), clean_moov.begin(), clean_moov.end());
+    valid_mp4.insert(valid_mp4.end(), noisy_mdat_box.begin(), noisy_mdat_box.end());
+
+    // 1. In-memory validator i stripper musi valid_mp4 pustit a zachovat mdat bajty beze zmeny!
+    REQUIRE(validateIsoBmffContainer(valid_mp4).ok());
+    auto stripped_valid = stripIsoBmffMetadata(valid_mp4);
+    REQUIRE(stripped_valid.ok());
+    CHECK(stripped_valid.value() == valid_mp4);
+
+    // 2. Streamovany IsoBmffStreamScanner musi pustit valid_mp4 i po malych 7B kusech (rozpulene hlavicky boxu).
+    {
+        IsoBmffStreamScanner scanner;
+        for (size_t off = 0; off < valid_mp4.size(); off += 7) {
+            const size_t n = std::min<size_t>(7, valid_mp4.size() - off);
+            REQUIRE(scanner.feed(std::span<const uint8_t>(valid_mp4.data() + off, n)).ok());
+        }
+        REQUIRE(scanner.finish().ok());
+    }
+
+    // 3. MP4 s "©xyz" v moov/udta MUSI byt odmitnut jak validateIsoBmffContainer, tak IsoBmffStreamScanner!
+    const std::string gps_coord = "+50.0755+014.4378/";
+    const auto xyz_box = makeBmffBox("\xA9xyz", std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(gps_coord.data()), gps_coord.size()));
+    const auto udta_box = makeBmffBox("udta", xyz_box);
+    std::vector<uint8_t> bad_moov_body = trak_box;
+    bad_moov_body.insert(bad_moov_body.end(), udta_box.begin(), udta_box.end());
+    const auto bad_moov = makeBmffBox("moov", bad_moov_body);
+
+    std::vector<uint8_t> gps_mp4;
+    gps_mp4.insert(gps_mp4.end(), ftyp_box.begin(), ftyp_box.end());
+    gps_mp4.insert(gps_mp4.end(), bad_moov.begin(), bad_moov.end());
+    gps_mp4.insert(gps_mp4.end(), noisy_mdat_box.begin(), noisy_mdat_box.end());
+
+    auto val_gps = validateIsoBmffContainer(gps_mp4);
+    CHECK(!val_gps.ok());
+    CHECK(val_gps.code == ErrorCode::InvalidArgument);
+
+    {
+        IsoBmffStreamScanner scanner;
+        Status st = okStatus();
+        for (size_t off = 0; off < gps_mp4.size() && st.ok(); off += 5) {
+            const size_t n = std::min<size_t>(5, gps_mp4.size() - off);
+            st = scanner.feed(std::span<const uint8_t>(gps_mp4.data() + off, n));
+        }
+        if (st.ok()) st = scanner.finish();
+        CHECK(!st.ok());
+        CHECK(st.code == ErrorCode::InvalidArgument);
+    }
+
+    // 4. Zkraceny / poskozeny box strom MUSI byt odmitnut s ErrorCode::Format.
+    std::vector<uint8_t> truncated_mp4 = valid_mp4;
+    truncated_mp4.resize(truncated_mp4.size() - 19);
+    auto val_trunc = validateIsoBmffContainer(truncated_mp4);
+    CHECK(!val_trunc.ok());
+    CHECK(val_trunc.code == ErrorCode::Format);
+
+    {
+        IsoBmffStreamScanner scanner;
+        Status st = scanner.feed(truncated_mp4);
+        if (st.ok()) st = scanner.finish();
+        CHECK(!st.ok());
+        CHECK(st.code == ErrorCode::Format);
+    }
+}

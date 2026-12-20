@@ -23,10 +23,11 @@ namespace apchat::v2 {
 
 using PadId = std::array<uint8_t, 16>;
 
-inline constexpr size_t kMaxPadsPerConversation = 32;
-inline constexpr size_t kMaxPadTitleBytes       = 128;
-inline constexpr size_t kMaxPadTextBytes        = 49152;   // 48 KiB (vejde se do 1 ramce 65519 B)
-inline constexpr size_t kMaxPadRevisions        = 32;
+inline constexpr size_t   kMaxPadsPerConversation   = 32;
+inline constexpr size_t   kMaxPadTitleBytes         = 128;
+inline constexpr size_t   kMaxPadTextBytes          = 49152;   // 48 KiB (vejde se do 1 ramce 65519 B)
+inline constexpr size_t   kMaxPadRevisions          = 32;
+inline constexpr uint64_t kMaxScratchpadLamportJump = 1024;    // L-20: ochrana proti UINT64_MAX clock poisoning
 
 enum class ScratchpadOp : uint8_t { Create, Edit, Rename, Delete };
 

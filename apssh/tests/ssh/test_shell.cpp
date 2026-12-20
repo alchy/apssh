@@ -71,7 +71,7 @@ struct Shell {
 
     Shell() {
         target.custom_runner = runner.get();
-        target.access.grant(target.caller_id, 1);
+        target.access.grant(target.caller_id, target.clock_ms.load());
         link = std::make_unique<Link>(target);
         auto opened = ssh::ClientConnection::open(link->callerStream(), callerConfig(nullptr));
         REQUIRE_MESSAGE(opened.ok(), errorText(opened.error()));
@@ -130,7 +130,7 @@ TEST_CASE("ssh: shell - zmena velikosti a odpojeni uzivatelem ukonci shell na ci
 
 TEST_CASE("ssh: shell - spoustec bez terminalu zadost odmitne") {
     Target target;
-    target.access.grant(target.caller_id, 1);
+    target.access.grant(target.caller_id, target.clock_ms.load());
     Link link(target);
     auto connection = ssh::ClientConnection::open(link.callerStream(), callerConfig(nullptr));
     REQUIRE(connection.ok());

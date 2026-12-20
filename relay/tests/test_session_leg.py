@@ -167,3 +167,31 @@ async def test_relay_naming_an_outsider_as_caller_gets_peer_unknown(relay):
     assert target.last("session_opened") is None
     await intruder.wait("session_failed")
     assert intruder.last("session_opened") is None
+
+
+async def test_l08_device_replacement_tears_down_open_data_session(relay):
+    """L-08: Nahrazeni zarizeni v `approve_device_add` okamzite utne otevrenou datovou nohu stareho zarizeni."""
+    pc, user_id, secret = await relay.register(Identity("pc", "PC-pracovna"))
+    await pc.pump()
+    pc.inbox.clear()
+    laptop = await relay.add_device(Identity("laptop", "PC-notebook"), secret, pc)
+    await laptop.pump()
+    laptop.inbox.clear()
+
+    _accepted, caller_leg, target_leg = await _open_both(relay, laptop, pc)
+    await caller_leg.send(b"pred-nahrazenim")
+    await target_leg.until(lambda: bytes(target_leg.received) == b"pred-nahrazenim")
+
+    mark = relay.mark()
+    replacement, pairing_id = await relay.request_device_add(Identity("laptop-2", "PC-notebook"), secret)
+    pending = await pc.wait("device_add_requested", pairing_id=pairing_id)
+    assert pending["replaces_device_id"] == laptop.identity.device_id
+    await pc.do("approve_device_add", pairing_id)
+    await pc.wait("device_add_decided")
+
+    assert (await laptop.wait("connection_closed"))["reason"] == "bye_revoked"
+    assert (await caller_leg.wait("session_closed"))["clean"] is False
+    assert (await target_leg.wait("session_closed"))["clean"] is False
+    audit = await relay.wait_event("session_close", mark)
+    assert audit["reason"] == "bye_revoked"
+    await replacement.close()

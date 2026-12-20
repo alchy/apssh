@@ -72,6 +72,7 @@ TEST_CASE("revocation: pruneToAccountDevices okamzite zrusi grant a ukonci otevr
 
     ap::device::Device::Options dev_opts;
     dev_opts.directory = dir.path.generic_string();
+    dev_opts.default_realm = access::kRealm;
     dev_opts.logger = &event_log.logger;
     auto dev_res = ap::device::Device::open(std::move(dev_opts));
     REQUIRE_MESSAGE(dev_res.ok(), errorText(dev_res.error()));
@@ -192,3 +193,45 @@ TEST_CASE("revocation: pruneToAccountDevices okamzite zrusi grant a ukonci otevr
     ssh::MemoryStreamPair after_shutdown = ssh::memoryStreamPair(1u << 16);
     CHECK(service->serveStream(std::move(after_shutdown.second), peer_keep).code == ErrorCode::Busy);
 }
+
+TEST_CASE("access: L-30 minimalni delka AccessPassword je 8 kodovych bodu UTF-8") {
+    CHECK(access::kAccessPasswordMin == 8);
+    access::AccessPassword pw;
+    CHECK_FALSE(pw.isSet());
+    CHECK_FALSE(pw.set(apssh_test::secretOf("123456")));     // 6 znaku: zamitnuto
+    CHECK_FALSE(pw.set(apssh_test::secretOf("1234567")));    // 7 znaku: zamitnuto
+    // 7 vicebajtovych UTF-8 znaku (14 bajtu, ale jen 7 kodovych bodu): zamitnuto!
+    CHECK_FALSE(pw.set(apssh_test::secretOf("čřžýáíé")));
+    CHECK_FALSE(pw.isSet());
+
+    // 8 znaku projde.
+    CHECK(pw.set(apssh_test::secretOf("12345678")));
+    CHECK(pw.isSet());
+    CHECK(pw.verify(apssh_test::secretOf("12345678")).verdict == osauth::Verdict::Accepted);
+    CHECK(pw.verify(apssh_test::secretOf("12345679")).verdict == osauth::Verdict::Rejected);
+    CHECK(pw.set(apssh_test::secretOf("čřžýáíéú")));
+    CHECK(pw.verify(apssh_test::secretOf("čřžýáíéú")).verdict == osauth::Verdict::Accepted);
+}
+
+#if !defined(APSSH_ENABLE_TEST_HOOKS)
+TEST_CASE("access: L-32 v produkcnim sestaveni AccessService i RemoteConnection odmitnou realm jiny nez apssh") {
+    TempProfileDir dir("realm_lock");
+    ap::device::Device::Options dev_opts;
+    dev_opts.directory = dir.path.generic_string();
+    dev_opts.default_realm = "apchat";
+    auto dev_res = ap::device::Device::open(std::move(dev_opts));
+    REQUIRE_MESSAGE(dev_res.ok(), errorText(dev_res.error()));
+    std::unique_ptr<ap::device::Device> device = dev_res.take();
+
+    access::AccessService::Options svc_opts;
+    auto svc_res = access::AccessService::open(*device, std::move(svc_opts));
+    CHECK_FALSE(svc_res.ok());
+    CHECK(svc_res.error().code == ErrorCode::InvalidArgument);
+
+    ap::secure::DeviceId target{};
+    target.fill(0x11);
+    auto conn_res = access::RemoteConnection::open(*device, target, {});
+    CHECK_FALSE(conn_res.ok());
+    CHECK(conn_res.error().code == ErrorCode::InvalidArgument);
+}
+#endif

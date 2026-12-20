@@ -142,7 +142,7 @@ async def test_stale_list(relay):
 async def test_unknown_account_gives_bad_code(relay):
     phone = await relay.device(_phone())
     mark = relay.mark()
-    await phone.do("start_device_add", "nikdo@firma.cz")
+    await phone.do("start_device_add", "nikdo@example.test")
     await phone.wait("device_add_created")           # odpoved neprozradi, zda ucet existuje
     await phone.do("confirm_device_add", "123456")
     failed = await phone.wait("operation_failed")
@@ -259,3 +259,106 @@ async def test_device_added_email_failure(relay):
     assert relay.events(mark) == ["device_add ok step=approve", "device_list_stored ok", "device_added ok",
                                   "email_failed ok email_kind=device_added"]
     assert (await relay.ctx.store.get_account_list(user_id)).version == 2
+
+
+async def test_l08_revoke_device_immediately_closes_active_data_leg_and_broadcasts_list(relay):
+    """L-08: `revoke_device` ihned utne otevrenou datovou relaci, posle `bye revoked` a rozesle novy seznam ostatnim."""
+    from fake_device import SessionLeg
+
+    pc, user_id, secret = await relay.register(_pc())
+    await relay.tick()
+    await pc.pump()
+    await relay.settle()
+    pc.inbox.clear()
+
+    laptop = await relay.add_device(_laptop(), secret, pc)
+    await relay.tick()
+    await pc.pump()
+    await laptop.pump()
+    await relay.settle()
+    pc.inbox.clear()
+    laptop.inbox.clear()
+
+    tablet = await relay.add_device(Identity("tablet", "Tablet", device_class="phone", role="client"),
+                                    secret, pc, others=(laptop,))
+    for dev in (pc, laptop, tablet):
+        await dev.pump()
+        dev.inbox.clear()
+    await relay.settle()
+
+    # Otevreme zivou E2E datovou relaci pres relay mezi `laptop` (volajici) a `pc` (cil)
+    await laptop.do("connect", pc.identity.device_id, "ssh")
+    accepted = await laptop.wait("connect_accepted")
+    incoming = await pc.wait("incoming_session_received")
+    caller_leg = await SessionLeg.from_event(relay.client, laptop, accepted, relay.clock)
+    target_leg = await SessionLeg.from_event(relay.client, pc, incoming, relay.clock)
+    await caller_leg.wait("session_opened")
+    await target_leg.wait("session_opened")
+
+    await caller_leg.send(b"ziva-data")
+    await target_leg.until(lambda: bytes(target_leg.received) == b"ziva-data")
+
+    # `pc` odvola `laptop` za behu spojeni (`revoke_device`)
+    mark = relay.mark()
+    await pc.do("revoke_device", laptop.identity.device_id)
+
+    # 1. Odvolany `laptop` okamzite dostane `bye_revoked` na ridicim spojeni
+    closed_ctrl = await laptop.wait("connection_closed")
+    assert closed_ctrl["reason"] == "bye_revoked"
+
+    # 2. Obe strany otevrene datove nohy se okamzite uzavrou (neciste utnuti relace bez E2E close ramce)
+    closed_target_leg = await target_leg.wait("session_closed")
+    closed_caller_leg = await caller_leg.wait("session_closed")
+    assert closed_target_leg["clean"] is False
+    assert closed_caller_leg["clean"] is False
+    audit = await relay.wait_event("session_close", mark)
+    assert audit["reason"] == "bye_revoked"
+
+    # 3. Zbyvajici online zarizeni (`tablet`) okamzite obdrzi aktualizovany `device_list_update` i `devices_status`
+    list_ev = await tablet.wait("device_list_changed")
+    assert list_ev["version"] == 4
+    status_ev = await tablet.wait("devices_status_received")
+    online_ids = {entry["device_id"] for entry in status_ev["devices"]}
+    assert laptop.identity.device_id not in online_ids
+    assert pc.identity.device_id in online_ids
+
+
+async def test_l12_control_handler_catch_all_logs_sanitized_error_without_traceback_leak(relay, monkeypatch):
+    """L-12: Neocekavana vyjimka v handleru ridiciho kanalu neunikne na drat, zaloguje se sanitizovane a fail-closed zavre WS."""
+    import json
+    from aiohttp import WSMsgType
+    from ap_relay import control
+
+    secret_marker = "SUPER_SECRET_TRACEBACK_TOKEN_98765"
+
+    async def exploding_handler(_ctx, _session, _command):
+        raise RuntimeError(secret_marker)
+
+    monkeypatch.setitem(control.HANDLERS, "start_device_add", exploding_handler)
+    phone = await relay.device(_phone())
+    mark = relay.mark()
+    await phone.do("start_device_add", EMAIL)
+
+    # Spojeni musi skoncit fail-closed a zadny ramec ani close duvod nesmi obsahovat `secret_marker` ani `Traceback`
+    wire_frames: list[bytes] = []
+    while True:
+        msg = await phone.ws.receive(timeout=5)
+        if msg.type == WSMsgType.BINARY:
+            wire_frames.append(bytes(msg.data))
+            continue
+        if msg.type == WSMsgType.TEXT:
+            assert secret_marker not in msg.data and "Traceback" not in msg.data
+            continue
+        break
+    for frame in wire_frames:
+        assert secret_marker.encode() not in frame and b"Traceback" not in frame
+    await relay.settle()
+
+    logged = [json.loads(rec.message) for rec in relay.records[mark:]]
+    internal_logs = [item for item in logged if item.get("event") == "control_internal_error"]
+    assert len(internal_logs) == 1
+    assert internal_logs[0]["where"] == "handler:start_device_add"
+    assert internal_logs[0]["error_type"] == "RuntimeError"
+    for rec in relay.records[mark:]:
+        assert secret_marker not in rec.message
+        assert "Traceback" not in rec.message

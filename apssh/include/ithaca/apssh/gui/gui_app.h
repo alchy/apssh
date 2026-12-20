@@ -1,5 +1,5 @@
 // @component apssh_gui
-// @purpose   Sjednocene nativni C++20 desktopove rozhrani apssh gui nad ithaca::gui a ithaca::view: GuiController a ApsshGuiApp (6stavovy diagnosticky pruh, R1/R2 pruvodce s QR kodem, prehled zarizeni, platno mapy cest, terminal exec se SecretBytes a sprava AccessService).
+// @purpose   Sjednocene nativni C++20 desktopove rozhrani apssh gui nad ithaca::gui a ithaca::view: GuiController a ApsshGuiApp (6stavovy diagnosticky pruh, zjednoduseny 4krokovy pruvodce registraci s automatickym _ap.DNS TXT bez vestaveneho TOTP trezoru, 5 operacnich zalozek, platno mapy cest, terminal exec se SecretBytes, sprava AccessService a CS/EN lokalizace).
 // @depends   core, crypto, net, gui, view, ap_device, apssh_access, apssh_ssh, osauth
 // @thread    gui
 #pragma once
@@ -29,7 +29,7 @@
 
 namespace ithaca::apssh::gui_app {
 
-// Osm klidnych produkcnich motivu (ctyri tmave a ctyri svetle); NocturnoDark je vychozi.
+// Osm klidnych produkcnich motivu (ctyri tmave a ctyri svetle, strop svetleho motivu <= #EEEEEE); NocturnoDark je vychozi.
 inline constexpr std::array<ithaca::gui::ThemeId, 8> kCalmThemes = {
     ithaca::gui::ThemeId::NocturnoDark,
     ithaca::gui::ThemeId::NocturnoLight,
@@ -41,20 +41,19 @@ inline constexpr std::array<ithaca::gui::ThemeId, 8> kCalmThemes = {
     ithaca::gui::ThemeId::SlateLight,
 };
 
-// Cesky popisek produkcniho motivu pro prepinac v nastaveni.
-const char* calmThemeDisplayName(ithaca::gui::ThemeId theme) noexcept;
+// Popisek produkcniho motivu pro prepinac v nastaveni (CS / EN).
+const char* calmThemeDisplayName(ithaca::gui::ThemeId theme, bool english = false) noexcept;
 
-// Hlavni zalozky okna apssh gui.
+// 5 hlavnich operacnich zalozek okna apssh gui (Varianta 2 UX: pruvodce registraci neni trvala zalozka).
 enum class GuiTab : int {
-    Wizard = 0,
-    Devices = 1,
-    RouteMap = 2,
-    Terminal = 3,
-    AccessService = 4,
-    Settings = 5,
+    Devices = 0,
+    RouteMap = 1,
+    Terminal = 2,
+    AccessService = 3,
+    Settings = 4,
 };
 
-// Rezim pruvodce prvniho spusteni: R1 (zalozeni noveho uctu) nebo R2 (parovani k existujicimu uctu).
+// Rezim pruvodce registrace zarizeni: zalozeni noveho uctu (R1) nebo pripojeni zarizeni k existujicimu uctu (R2).
 enum class WizardMode : int {
     RegisterR1 = 0,
     PairDeviceR2 = 1,
@@ -124,8 +123,9 @@ struct GuiSnapshot {
     std::vector<RoutePeerSnapshot>          routes;
     AccessServiceSnapshot                   access;
     TerminalSnapshot                        terminal;
+    std::string                             secondary_relay;
+    std::string                             manual_pin_hex;
     std::string                             registration_code;
-    std::string                             qr_payload;
     std::string                             last_notice;
     std::string                             last_error;
 };
@@ -136,8 +136,10 @@ struct GuiSnapshot {
 class GuiController {
 public:
     struct Options {
-        bool        auto_connect = true;
-        std::string test_access_password;   // vyuzije se jen pri APSSH_ENABLE_TEST_HOOKS
+        bool auto_connect = true;
+#if defined(APSSH_ENABLE_TEST_HOOKS)
+        std::string test_access_password;
+#endif
 #if defined(APSSH_WITH_SSH)
         std::shared_ptr<osauth::PasswordVerifier> custom_verifier;
         std::shared_ptr<ssh::CommandRunner>       custom_runner;
@@ -160,14 +162,17 @@ public:
     GuiSnapshot snapshot() const;
 
     // --- Nastaveni brany a spojeni ---
-    Status saveGatewaySettings(std::string_view relay, std::string_view device_name,
-                               std::string_view realm = {}, std::string_view primary_pin_hex = {});
+    Status saveGatewaySettings(std::string_view relay,
+                               std::string_view device_name,
+                               std::string_view realm = {},
+                               std::string_view primary_pin_hex = {},
+                               std::string_view secondary_relay = {});
     Status saveTransportSettings(std::string_view proxy, std::string_view direct, std::string_view language);
     void   startConnect();
     void   disconnect();
     void   reconnectNow();
 
-    // --- R1 / R2 pruvodce a sprava uctu ---
+    // --- Zjednoduseny 4krokovy pruvodce registrace zarizeni (R1 / R2) a sprava uctu ---
     Status startRegistrationR1(std::string_view email);
     Status confirmRegistrationR1(std::string_view totp_code);
     Status cancelRegistrationR1();
@@ -198,7 +203,7 @@ public:
     bool   revokeAccessGrant(const ap::secure::DeviceId& device_id);
     size_t revokeAllAccessGrants();
 
-    // --- Podpora pro deterministicke bezokenni C++ UI testy ---
+    // --- Stavove prekryvy pro deterministicke bezokenni UI testy ---
     void setGatewayStateOverride(std::optional<ap::device::GatewayState> override_state);
     void setSimulatedPeers(std::vector<ap::device::DeviceRecord> peers, std::vector<RoutePeerSnapshot> routes);
 #if defined(APSSH_WITH_SSH)
@@ -224,28 +229,40 @@ public:
     void draw(ithaca::view::Ui& ui) override;
     void onShutdown() override;
 
-    // Pristupove metody pro ovladani a overeni stavu v bezokennich C++ testech.
+    // Stavove pristupove metody pro ovladani a overeni v bezokennich C++ UI testech.
     GuiTab               activeTab() const noexcept { return active_tab_; }
-    void                 setActiveTab(GuiTab tab) noexcept { active_tab_ = tab; }
+    void                 setActiveTab(GuiTab tab) noexcept;
+    bool                 isDeviceConfigured() const noexcept;
+    void                 setDeviceConfigured(std::optional<bool> configured_override) noexcept;
+    bool                 isWizardOpen() const noexcept;
+    void                 openWizard(int step = 0) noexcept;
+    void                 closeWizard() noexcept;
     WizardMode           wizardMode() const noexcept { return wizard_mode_; }
     void                 setWizardMode(WizardMode mode) noexcept { wizard_mode_ = mode; }
     int                  wizardStep() const noexcept { return wizard_step_; }
     void                 setWizardStep(int step) noexcept;
+    bool                 isAdvancedGatewayOpen() const noexcept { return wizard_adv_open_; }
+    void                 setAdvancedGatewayOpen(bool open) noexcept { wizard_adv_open_ = open; }
     ithaca::gui::ThemeId selectedTheme() const noexcept { return selected_theme_; }
     void                 selectTheme(ithaca::gui::ThemeId theme);
     bool                 screenCaptureProtected() const noexcept { return screen_capture_protected_; }
     bool                 setScreenCaptureProtected(bool enabled);
+    std::string_view     language() const noexcept { return language_index_ == 1 ? "en" : "cs"; }
+    void                 setLanguage(std::string_view lang);
 
     void               setExecTargetIndex(int index) noexcept { selected_target_index_ = index; }
     void               setExecCommandInput(std::string command) { exec_command_input_ = std::move(command); }
     void               setExecPasswordInput(std::string password);
-    const std::string& execPasswordInputForTest() const noexcept { return exec_password_input_; }
+    const std::string& execPasswordInput() const noexcept { return exec_password_input_; }
     void               submitExecFromUi();
 
 private:
+    const char* tr(const char* cs, const char* en) const noexcept {
+        return language_index_ == 1 ? en : cs;
+    }
     void wipeSensitiveInputs() noexcept;
     void drawTopHeaderAndDiagnostic(ithaca::view::Ui& ui, const GuiSnapshot& snap);
-    void drawWizardTab(ithaca::view::Ui& ui, ithaca::view::Box box, const GuiSnapshot& snap);
+    void drawRegistrationWizard(ithaca::view::Ui& ui, ithaca::view::Box box, const GuiSnapshot& snap, bool closable);
     void drawDevicesTab(ithaca::view::Ui& ui, ithaca::view::Box box, const GuiSnapshot& snap);
     void drawRouteMapTab(ithaca::view::Ui& ui, ithaca::view::Box box, const GuiSnapshot& snap);
     void drawTerminalTab(ithaca::view::Ui& ui, ithaca::view::Box box, const GuiSnapshot& snap);
@@ -255,10 +272,13 @@ private:
     ithaca::gui::AppServices& services_;
     GuiController&            controller_;
 
-    GuiTab               active_tab_ = GuiTab::Wizard;
+    GuiTab               active_tab_ = GuiTab::Devices;
+    std::optional<bool>  device_configured_override_;
+    bool                 wizard_modal_open_ = false;
     WizardMode           wizard_mode_ = WizardMode::RegisterR1;
     int                  wizard_step_ = 0;
-    bool                 wizard_initialized_ = false;
+    bool                 wizard_adv_open_ = false;
+    bool                 settings_adv_open_ = false;
     ithaca::gui::ThemeId selected_theme_ = ithaca::gui::ThemeId::NocturnoDark;
     std::optional<ithaca::gui::ThemeId> pending_theme_;
     bool                 screen_capture_protected_ = false;
@@ -267,8 +287,8 @@ private:
     ap::device::GatewayState last_banner_state_ = ap::device::GatewayState::Unconfigured;
 
     // Vstupni pole pruvodce a nastaveni.
-    bool        inputs_seeded_ = false;
     std::string relay_input_;
+    std::string secondary_relay_input_;
     std::string device_name_input_;
     std::string realm_input_;
     std::string primary_pin_input_;

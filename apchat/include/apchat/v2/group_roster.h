@@ -24,6 +24,7 @@ namespace apchat::v2 {
 
 inline constexpr size_t kMaxGroupMembers   = 32;
 inline constexpr size_t kMaxGroupNameBytes = 128;
+inline constexpr size_t kMaxTrackedGroups  = 256;
 
 enum class GroupRole : uint8_t { Member, Admin };
 

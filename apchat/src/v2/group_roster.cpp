@@ -158,6 +158,9 @@ Result<GroupRosterPayload> decodeGroupRosterPayload(const CborValue& payload) {
         !mems_v->isArray() || !adm_v->isBytesOfSize(32) || !sig_v->isBytesOfSize(64)) {
         return makeError(ErrorCode::Format, "group_roster: invalid field types");
     }
+    if (mems_v->size() == 0 || mems_v->size() > kMaxGroupMembers) {
+        return makeError(ErrorCode::Format, "group_roster: members count out of range (1..32)");
+    }
 
     GroupRosterPayload r;
     std::memcpy(r.group_id.data(), gid_v->asBytes().data(), 16);
@@ -166,6 +169,7 @@ Result<GroupRosterPayload> decodeGroupRosterPayload(const CborValue& payload) {
     r.name = std::string(name_v->asText());
     std::memcpy(r.admin_user_fp.data(), adm_v->asBytes().data(), 32);
     std::memcpy(r.admin_sig.data(), sig_v->asBytes().data(), 64);
+    r.members.reserve(mems_v->size());
 
     for (size_t i = 0; i < mems_v->size(); ++i) {
         const CborValue& item = mems_v->at(i);
@@ -202,6 +206,9 @@ Status GroupRosterKeeper::applyRoster(const GroupRosterPayload& roster) {
 
     auto it = groups_.find(roster.group_id);
     if (it == groups_.end()) {
+        if (groups_.size() >= kMaxTrackedGroups) {
+            return makeError(ErrorCode::Busy, "group_roster: tracked groups quota exceeded (256)");
+        }
         // Vznik skupiny: musi byt verze 1, prev_hash == 0, admin musi byt v seznamu s roli Admin.
         if (roster.version != 1) {
             return makeError(ErrorCode::InvalidArgument, "group_roster: initial version must be 1");
@@ -253,6 +260,9 @@ Status GroupRosterKeeper::onEnvelope(const VerifiedEnvelope& env, ModuleContext&
     if (env.envelope.roster_ver < 1) {
         return makeError(ErrorCode::VerificationFailed, "group_roster: envelope roster_ver must be >= 1");
     }
+    if (isAllZero(env.sender_user_fp)) {
+        return makeError(ErrorCode::VerificationFailed, "group_roster: unauthenticated sender_user_fp");
+    }
     auto decoded = decodeGroupRosterPayload(env.payload);
     if (!decoded.ok()) return decoded.error();
     if (decoded.value().group_id != env.envelope.conversation_id) {
@@ -263,9 +273,19 @@ Status GroupRosterKeeper::onEnvelope(const VerifiedEnvelope& env, ModuleContext&
         if (env.envelope.roster_ver != 1 || decoded.value().version != 1) {
             return makeError(ErrorCode::VerificationFailed, "group_roster: initial envelope must have roster_ver == 1");
         }
+        if (findMember(decoded.value(), env.sender_user_fp) == nullptr) {
+            return makeError(ErrorCode::VerificationFailed, "group_roster: initial sender is not a member of roster");
+        }
+        if (!isAllZero(ctx.self_user_fp) && findMember(decoded.value(), ctx.self_user_fp) == nullptr) {
+            return makeError(ErrorCode::VerificationFailed, "group_roster: initial roster does not include self");
+        }
     } else {
-        if (env.envelope.roster_ver != cur->version && env.envelope.roster_ver != cur->version + 1) {
+        if (env.envelope.roster_ver != cur->version + 1 || decoded.value().version != cur->version + 1) {
             return makeError(ErrorCode::VerificationFailed, "group_roster: envelope roster_ver out of sequence");
+        }
+        if (!isSenderAuthorized(decoded.value().group_id, cur->version, env.sender_user_fp)) {
+            return makeError(ErrorCode::VerificationFailed,
+                             "group_roster: sender is not an authorized member of previous roster version");
         }
     }
     if (const Status st = applyRoster(decoded.value()); !st.ok()) return st;

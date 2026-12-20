@@ -57,31 +57,34 @@ APCHAT_TOTP_API uint32_t apchat_totp_api_version(void);
 APCHAT_TOTP_API void     apchat_totp_buffer_free(ap_buffer* buffer);
 APCHAT_TOTP_API int      apchat_totp_last_error(ap_buffer* out_text);
 
-// Otevre handle pro TOTP trezor na ceste `vault_path`.
-// `kdf_iterations == 0` pouzije produkcni vychozi hodnotu OWASP (600 000 PBKDF2-HMAC-SHA256);
+// Otevre handle pro TOTP trezor na ceste `vault_path` (s vestavenym PlatformVaultKeyPort nad OS Keychain/DPAPI/Keyring).
+// `kdf_iterations == 0` pouzije produkcni vychozi Argon2id parametry;
 // nenulove hodnoty mimo [600 000, 2 000 000] okamzite selzou s AP_INVALID_ARGUMENT.
 APCHAT_TOTP_API int  apchat_totp_open(const char* vault_path, uint32_t kdf_iterations, apchat_totp_vault** out);
 APCHAT_TOTP_API int  apchat_totp_open_with_key_port(const char* vault_path, uint32_t kdf_iterations,
                                                     const apchat_totp_key_port_callbacks* key_port,
                                                     apchat_totp_vault** out);
+// Volitelny callback pro kryptografickou skartaci HW klice v apchat_totp_reset_vault (L-23).
+APCHAT_TOTP_API int  apchat_totp_set_destroy_key_callback(apchat_totp_vault* vault,
+                                                          int32_t (*destroy_key)(void* user_data));
 APCHAT_TOTP_API void apchat_totp_free(apchat_totp_vault* vault);
 
-// Zamkne trezor v RAM, vynuluje tajemstvi a bezpecne prepise a smaze soubor trezoru i .keyport.
+// Zamkne trezor v RAM, vynuluje tajemstvi, znici OS/HW klic a bezpecne prepise a smaze soubor trezoru.
 APCHAT_TOTP_API int apchat_totp_reset_vault(apchat_totp_vault* vault);
 
-// Vytvori novy trezor chraneny PINem (>= 6 cislic) a ulozi ho na disk.
+// Vytvori novy trezor chraneny kombinaci Argon2id(PIN) + OS/HW klice (>= 6 cislic) a ulozi ho na disk.
 // Selze, pokud soubor trezoru jiz existuje (vyzaduje explicitni apchat_totp_reset_vault).
 APCHAT_TOTP_API int apchat_totp_create_pin(apchat_totp_vault* vault, const char* pin, size_t pin_len);
-// Odemkne trezor PINem s vynucenim exponencialniho backoffu.
+// Odemkne trezor PINem s vynucenim monotonniho exponencialniho backoffu (cas se vzdy clampuje na monotonni cas enklavy).
 APCHAT_TOTP_API int apchat_totp_unlock_pin(apchat_totp_vault* vault, const char* pin, size_t pin_len, uint64_t now_ms);
-// Odemkne trezor PINem s casem ctenym primo ze system_clock uvnitr enklavy.
+// Odemkne trezor PINem s casem ctenym primo z monotonniho zdroje uvnitr enklavy.
 APCHAT_TOTP_API int apchat_totp_unlock_pin_now(apchat_totp_vault* vault, const char* pin, size_t pin_len);
 // Okamzite vynuluje vsechny seedy i master klic v RAM a zamkne trezor.
 APCHAT_TOTP_API int apchat_totp_lock(apchat_totp_vault* vault);
 // *out_unlocked = 1 pokud odemceno, 0 pokud zamceno.
 APCHAT_TOTP_API int apchat_totp_is_unlocked(const apchat_totp_vault* vault, int* out_unlocked);
 
-// Prida polozku z `otpauth://totp/...` URI a atomicky ulozi trezor.
+// Prida polozku z `otpauth://totp/...` URI (s cistou deduplikaci identickych polozek) a atomicky ulozi trezor.
 // out_entry_json smi byt NULL; jinak vraci JSON metadat bez tajneho seedu.
 APCHAT_TOTP_API int apchat_totp_add_uri(apchat_totp_vault* vault, const char* otpauth_uri, size_t uri_len,
                                         ap_buffer* out_entry_json);
@@ -96,8 +99,8 @@ APCHAT_TOTP_API int apchat_totp_list_codes(const apchat_totp_vault* vault, uint6
 APCHAT_TOTP_API int apchat_totp_list_codes_now(const apchat_totp_vault* vault, ap_buffer* out_json);
 
 // Overi 6 ASCII cislic `code6` v konstantnim case proti aktualnimu oknu system_clock u `entry_id_hex`
-// (nebo u vsech polozek, pokud entry_id_hex == NULL nebo "") bez exportu jakehokoli seedu.
-// Vyzaduje odemceny trezor; nastavi *out_matched = 1 nebo 0.
+// (nebo u jedinne polozky trezoru, pokud entry_id_hex == NULL nebo "") bez exportu jakehokoli seedu,
+// s limitem max 5 chybnych pokusu na 30s okno (M-12).
 APCHAT_TOTP_API int apchat_totp_verify_current_code(const apchat_totp_vault* vault, const char* entry_id_hex,
                                                     const char* code6, int* out_matched);
 
@@ -106,14 +109,14 @@ APCHAT_TOTP_API int apchat_totp_export_aptotp(const apchat_totp_vault* vault,
                                               const char* passphrase, size_t passphrase_len,
                                               ap_buffer* out_buf);
 
-// Importuje polozky ze sifrovaneho `.aptotp` do odemceneho trezoru s deduplikaci a atomickym ulozenim.
+// Importuje polozky ze sifrovaneho `.aptotp` do odemceneho trezoru transakcne s deduplikaci a atomickym ulozenim.
 // out_json smi byt NULL; jinak vraci {"added": N, "skipped_duplicates": M}.
 APCHAT_TOTP_API int apchat_totp_import_aptotp(apchat_totp_vault* vault,
                                               const uint8_t* data, size_t data_len,
                                               const char* passphrase, size_t passphrase_len,
                                               ap_buffer* out_json);
 
-// Exportuje 1..50 uctu odemceneho trezoru do offline multi-QR (Base45) chraneneho 6mistnym PINem.
+// Exportuje 1..50 uctu odemceneho trezoru do offline multi-QR (Base45) chraneneho Argon2id + 6mistnym PINem.
 // Vraci JSON {"transfer_id":"<16 hex>","qr_key_hex":"<64 hex>","frames":["..."]}.
 APCHAT_TOTP_API int apchat_totp_export_multi_qr(const apchat_totp_vault* vault,
                                                 const char* pin6, size_t pin6_len,
@@ -138,7 +141,7 @@ APCHAT_TOTP_API int  apchat_totp_multi_qr_feed(apchat_totp_multi_qr* assembler,
                                                const char* frame, size_t frame_len,
                                                ap_buffer* out_progress_json);
 // Po prijeti vsech ramcu overi AEAD pomoci `qr_key_hex` (64 hex znaku) + `pin6`,
-// slouci ucty do odemceneho trezoru s deduplikaci a atomicky trezor ulozi.
+// slouci ucty do odemceneho trezoru transakcne s deduplikaci a atomicky trezor ulozi.
 // out_json smi byt NULL; jinak vraci {"added": N, "skipped_duplicates": M}.
 APCHAT_TOTP_API int  apchat_totp_multi_qr_finalize_import(apchat_totp_multi_qr* assembler,
                                                           apchat_totp_vault* vault,

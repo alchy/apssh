@@ -39,6 +39,18 @@ def revoke(ctx: RelayContext, device_ids) -> None:
             session.post_close("revoked")
 
 
+async def revoke_devices(ctx: RelayContext, realm: str, device_ids) -> None:
+    """Okamzite odvolani zarizeni (L-08): push tokeny, pritomnost, ridici WS (`bye revoked`) i aktivni datove nohy."""
+    targets = set(device_ids)
+    if not targets:
+        return
+    await ctx.store.delete_push_tokens(realm, targets)
+    await ctx.store.delete_presence_many(targets)
+    revoke(ctx, targets)
+    if ctx.leg_broker is not None:
+        await ctx.leg_broker.terminate_for_devices(ctx, targets, reason="bye_revoked")
+
+
 async def send_device_list_update(ctx: RelayContext, user_id: str, exclude=()) -> None:
     """Aktualni podepsany seznam zarizenim uctu online (po kazde zmene)."""
     account = await ctx.store.get_account_list(user_id)

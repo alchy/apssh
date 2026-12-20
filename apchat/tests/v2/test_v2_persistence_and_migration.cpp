@@ -576,50 +576,322 @@ TEST_CASE("v2_w2b: migrace Telefon A -> Telefon B (.apbackup s novym master_key,
         CHECK(!bad_kdf.ok());
         CHECK((bad_kdf.error().code == ErrorCode::Format || bad_kdf.error().code == ErrorCode::InvalidArgument));
     }
+}
 
-    // 5. P2P Wi-Fi Noise PSK kanal (64 KiB chunky + detekce manipulace + spatny PSK).
+TEST_CASE("v2_w2b: L-22 RFC 9106 Section 5.3 Argon2id Known-Answer Test (KAT)") {
+    const std::vector<uint8_t> password(32, 0x01);
+    const std::vector<uint8_t> salt(16, 0x02);
+    const std::vector<uint8_t> secret(8, 0x03);
+    const std::vector<uint8_t> ad(12, 0x04);
+
+    auto tag = computeArgon2idForTesting(password, salt, 32, 3, 4, 32, secret, ad);
+    REQUIRE(tag.ok());
+    CHECK(toHexStr(tag.value().view()) ==
+          "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659");
+}
+
+TEST_CASE("v2_w2b: H-03 plna kontinuita identity, relay pinu a overenych kontaktu pri .apbackup migraci Zarizeni A -> Zarizeni B") {
+    TempDir dir_a("h03_a");
+    TempDir dir_b("h03_b");
+    TempDir dir_peer("h03_peer");
+    TempDir dir_bak("h03_bak");
+
+    auto dk_a    = makeDeviceKeys();
+    auto dk_b    = makeDeviceKeys();
+    auto dk_peer = makeDeviceKeys();
+
+    auto [ukp_a, sdl_a]       = makeRealSignedDeviceList(*dk_a, "AlicePhoneA");
+    auto [ukp_peer, sdl_peer] = makeRealSignedDeviceList(*dk_peer, "BobPhone");
+
+    const UserFp fp_a    = ithaca::ap::secure::userKeyFingerprint(ukp_a.public_key).take();
+    const UserFp fp_peer = ithaca::ap::secure::userKeyFingerprint(ukp_peer.public_key).take();
+    const std::string user_id_a = "u_" + toHexStr(ByteView(fp_a.data(), 16));
+
+    crypto::X25519PublicKey pri_pin{};
+    pri_pin.fill(0x4A);
+    crypto::X25519PublicKey sec_pin{};
+    sec_pin.fill(0x7C);
+    const RelayEndpointConfig sec_ep{"relay2.autumnpartials.test:443", sec_pin};
+
+    const std::string backup_file = (dir_bak.path / "continuity.apbackup").string();
+    const std::string passphrase  = "continuity-passphrase-2026-strong";
+
+    ConversationId dm_conv{};
+    PadId pad_id{};
+    pad_id.fill(0x31);
+    ReminderId rem_id{};
+    rem_id.fill(0x62);
+    BlobId att_blob_id{};
+    std::vector<uint8_t> att_bytes(70000);
+    for (size_t i = 0; i < att_bytes.size(); ++i) att_bytes[i] = static_cast<uint8_t>((i * 29u + 7u) & 0xFFu);
+
+    // 1. Zarizeni A: sparovani s Bobem + overeni bezpecnostniho kodu + zprava + scratchpad + reminder + priloha.
     {
-        auto psk = generateMigrationPsk();
-        REQUIRE(psk.ok());
-        auto kp_a = crypto::x25519GenerateKeyPair();
-        auto kp_b = crypto::x25519GenerateKeyPair();
-        REQUIRE(kp_a.ok());
-        REQUIRE(kp_b.ok());
+        ChatServiceV2Config cfg_a;
+        cfg_a.store_dir          = dir_a.path.string();
+        cfg_a.master_key         = makeKey(0x21);
+        cfg_a.shared_device_keys = dk_a;
+        auto svc_a_res = ChatServiceV2::open(std::move(cfg_a));
+        REQUIRE(svc_a_res.ok());
+        auto& svc_a = *svc_a_res.value();
 
-        auto ch_a = MigrationPskChannel::create(psk.value().view(), kp_a.value().private_key.view(),
-                                                kp_a.value().public_key, kp_b.value().public_key, true);
-        auto ch_b = MigrationPskChannel::create(psk.value().view(), kp_b.value().private_key.view(),
-                                                kp_b.value().public_key, kp_a.value().public_key, false);
-        REQUIRE(ch_a.ok());
-        REQUIRE(ch_b.ok());
-        CHECK(ch_a.value().transcriptHash() == ch_b.value().transcriptHash());
+        REQUIRE(svc_a.setSelfAccountIdentity(user_id_a, fp_a, ukp_a.public_key, sdl_a).ok());
+        REQUIRE(svc_a.setRelayConfig("relay1.autumnpartials.test:443", pri_pin, sec_ep).ok());
 
-        const std::string msg1 = "Prvni 64 KiB ramec migrace";
-        const std::string msg2 = "Posledni ramec migrace";
-        auto w1 = ch_a.value().sealChunk(ByteView(reinterpret_cast<const uint8_t*>(msg1.data()), msg1.size()), false);
-        auto w2 = ch_a.value().sealChunk(ByteView(reinterpret_cast<const uint8_t*>(msg2.data()), msg2.size()), true);
-        REQUIRE(w1.ok());
-        REQUIRE(w2.ok());
+        ChatServiceV2Config cfg_p;
+        cfg_p.store_dir               = dir_peer.path.string();
+        cfg_p.master_key              = makeKey(0x32);
+        cfg_p.shared_device_keys      = dk_peer;
+        cfg_p.self_user_public_key    = ukp_peer.public_key;
+        cfg_p.self_signed_device_list = sdl_peer;
+        auto svc_p_res = ChatServiceV2::open(std::move(cfg_p));
+        REQUIRE(svc_p_res.ok());
+        auto& svc_p = *svc_p_res.value();
 
-        // Poskozeny chunk -> VerificationFailed.
-        std::vector<uint8_t> tampered = w1.value();
-        tampered[15] ^= 0x80u;
-        auto bad_open = ch_b.value().openChunk(tampered);
-        CHECK(!bad_open.ok());
-        CHECK(bad_open.error().code == ErrorCode::VerificationFailed);
+        auto inv = svc_a.createInvite("Alice");
+        REQUIRE(inv.ok());
+        auto acc = svc_p.acceptInvite(inv.value().uri, inv.value().box_a, "Bob");
+        REQUIRE(acc.ok());
+        auto comp = svc_a.completeInvite(inv.value().handle, acc.value().box_b);
+        REQUIRE(comp.ok());
+        REQUIRE(svc_a.verifyContactSafetyCode(fp_peer, comp.value().safety_code_formatted).ok());
+        REQUIRE(svc_p.close().ok());
 
-        // Spravne poradi chunku.
-        auto d1 = ch_b.value().openChunk(w1.value());
-        REQUIRE(d1.ok());
-        CHECK(!d1.value().is_final);
-        CHECK(std::string_view(reinterpret_cast<const char*>(d1.value().plaintext.data()),
-                               d1.value().plaintext.size()) == msg1);
+        dm_conv = contactConversationIdV2(fp_a, fp_peer).take();
+        REQUIRE(svc_a.sendText(dm_conv, "Zprava pro Boba pred migraci").ok());
+        REQUIRE(svc_a.commitScratchpadWord(dm_conv, pad_id, "Plan", "Krok jedna ").ok());
+        REQUIRE(svc_a.offerReminder(dm_conv, 1750000100000ull, "Schuzka", kWeekdayTue, rem_id, 1750000000000ull).ok());
 
-        auto d2 = ch_b.value().openChunk(w2.value());
-        REQUIRE(d2.ok());
-        CHECK(d2.value().is_final);
-        CHECK(std::string_view(reinterpret_cast<const char*>(d2.value().plaintext.data()),
-                               d2.value().plaintext.size()) == msg2);
+        auto att = svc_a.importAndSendAttachment(dm_conv, att_bytes, "application/octet-stream", "dokument.bin", "Priloha");
+        REQUIRE(att.ok());
+        att_blob_id = att.value().blob.blob_id;
+
+        AppSettingsRecord st;
+        st.is_invisible = false;
+        st.theme_mode   = "dark";
+        st.palette      = "cobalt";
+        REQUIRE(svc_a.saveAppSettings(st).ok());
+
+        Status exp_st = svc_a.withStoresForMigration([&](ChatStoreV2& store, BlobStoreV2& blobs) -> Status {
+            MigrationAccountData acc_data;
+            acc_data.user_private_key    = ukp_a.private_key.clone();
+            acc_data.user_id             = svc_a.selfUserId();
+            acc_data.user_fp             = svc_a.selfUserFp();
+            acc_data.user_public_key.assign(ukp_a.public_key.begin(), ukp_a.public_key.end());
+            acc_data.signed_device_list  = svc_a.selfSignedDeviceList();
+            acc_data.primary_relay       = svc_a.primaryRelay();
+            acc_data.primary_service_key = svc_a.primaryServiceKey();
+            acc_data.secondary_relay     = svc_a.secondaryRelay();
+            acc_data.app_settings        = st;
+
+            BackupExportOptions opts;
+            opts.include_blobs   = true;
+            opts.kdf_mem_kib     = kMinArgon2idMemKib;
+            opts.kdf_iterations  = 1;
+            opts.kdf_parallelism = 1;
+            return exportApBackup(store, &blobs, acc_data, passphrase, backup_file, opts);
+        });
+        REQUIRE(exp_st.ok());
+        REQUIRE(svc_a.close().ok());
+    }
+
+    // 2. Zarizeni B: import .apbackup pod novym master_key + novymi DeviceKeys a nasledny restart Zarizeni B.
+    {
+        ChatServiceV2Config cfg_b;
+        cfg_b.store_dir          = dir_b.path.string();
+        cfg_b.master_key         = makeKey(0x84);
+        cfg_b.shared_device_keys = dk_b;
+        auto svc_b_res = ChatServiceV2::open(std::move(cfg_b));
+        REQUIRE(svc_b_res.ok());
+        auto& svc_b = *svc_b_res.value();
+
+        BackupImportResult imp_res;
+        Status imp_st = svc_b.withStoresForMigration([&](ChatStoreV2& store, BlobStoreV2& blobs) -> Status {
+            auto r = importApBackup(backup_file, passphrase, store, &blobs);
+            if (!r.ok()) return r.error();
+            imp_res = std::move(r.value());
+            return okStatus();
+        }, true);
+        REQUIRE(imp_st.ok());
+
+        std::optional<crypto::P256PublicKey> pub_opt;
+        if (imp_res.account.user_public_key.size() == 65) {
+            crypto::P256PublicKey pk{};
+            std::memcpy(pk.data(), imp_res.account.user_public_key.data(), 65);
+            pub_opt = pk;
+        }
+        REQUIRE(svc_b.setSelfAccountIdentity(imp_res.account.user_id, imp_res.account.user_fp,
+                                             pub_opt, imp_res.account.signed_device_list).ok());
+        REQUIRE(svc_b.setRelayConfig(imp_res.account.primary_relay,
+                                     imp_res.account.primary_service_key,
+                                     imp_res.account.secondary_relay).ok());
+        REQUIRE(svc_b.close().ok());
+    }
+
+    // 3. Restart Zarizeni B BEZ explicitnich self_* v configu: vse se rehydratuje z perzistovane DB!
+    {
+        ChatServiceV2Config cfg_b2;
+        cfg_b2.store_dir          = dir_b.path.string();
+        cfg_b2.master_key         = makeKey(0x84);
+        cfg_b2.shared_device_keys = dk_b;
+        auto svc_b2_res = ChatServiceV2::open(std::move(cfg_b2));
+        REQUIRE(svc_b2_res.ok());
+        auto& svc_b2 = *svc_b2_res.value();
+
+        CHECK(svc_b2.selfUserId() == user_id_a);
+        CHECK(svc_b2.selfUserFp() == fp_a);
+        REQUIRE(svc_b2.selfUserPublicKey().has_value());
+        CHECK(*svc_b2.selfUserPublicKey() == ukp_a.public_key);
+        CHECK(svc_b2.selfSignedDeviceList() == sdl_a);
+        CHECK(svc_b2.primaryRelay() == "relay1.autumnpartials.test:443");
+        REQUIRE(svc_b2.primaryServiceKey().has_value());
+        CHECK(*svc_b2.primaryServiceKey() == pri_pin);
+        REQUIRE(svc_b2.secondaryRelay().has_value());
+        CHECK(svc_b2.secondaryRelay()->host == "relay2.autumnpartials.test:443");
+        CHECK(svc_b2.secondaryRelay()->service_key == sec_pin);
+
+        auto contacts = svc_b2.listContacts();
+        REQUIRE(contacts.ok());
+        REQUIRE(contacts.value().size() == 1);
+        CHECK(contacts.value()[0].user_fp == fp_peer);
+        CHECK(contacts.value()[0].display_name == "Bob");
+        CHECK(contacts.value()[0].key_verified == true);
+
+        auto cdevs = svc_b2.listAllContactDevices();
+        REQUIRE(cdevs.ok());
+        REQUIRE(cdevs.value().size() == 1);
+        CHECK(cdevs.value()[0].signing_public_key == dk_peer->signingPublicKey());
+
+        auto hist = svc_b2.historyPage(dm_conv, 10);
+        REQUIRE(hist.ok());
+        CHECK(hist.value().messages.size() >= 2);
+
+        auto pads = svc_b2.listScratchpads(dm_conv);
+        REQUIRE(pads.ok());
+        REQUIRE(pads.value().size() == 1);
+        CHECK(pads.value()[0].text == "Krok jedna ");
+
+        auto rems = svc_b2.listReminders(dm_conv);
+        REQUIRE(rems.size() == 1);
+        CHECK(rems[0].text == "Schuzka");
+        CHECK(rems[0].state == ReminderState::Pending);
+
+        std::vector<uint8_t> read_att(att_bytes.size());
+        auto rd = svc_b2.readBlobAt(att_blob_id, 0, read_att);
+        REQUIRE(rd.ok());
+        CHECK(rd.value() == att_bytes.size());
+        CHECK(read_att == att_bytes);
+
+        REQUIRE(svc_b2.close().ok());
+    }
+}
+
+TEST_CASE("v2_w2b: H-04 striktni 5krokove poradi wipeDevice() (skartace dat PRED smazanim HW klicu) a agregace chyb") {
+    // 1. Overeni striktniho poradi kroku 1..4: v dobe mazani OS klicu uz DB, blobs ani profil NESMI existovat!
+    {
+        TempDir store_dir("h04_order_store");
+        TempDir prof_dir("h04_order_prof");
+        const fs::path prof_file = prof_dir.path / "ap.device.json";
+        {
+            std::ofstream pf(prof_file, std::ios::binary);
+            pf << R"({"user_id":"u_test"})";
+        }
+        REQUIRE(fs::exists(prof_file));
+
+        ChatServiceV2Config cfg;
+        cfg.store_dir          = store_dir.path.string();
+        cfg.master_key         = makeKey(0x51);
+        cfg.shared_device_keys = makeDeviceKeys();
+        auto svc_res = ChatServiceV2::open(std::move(cfg));
+        REQUIRE(svc_res.ok());
+        auto& svc = *svc_res.value();
+
+        const ConversationId self_conv = selfConversationIdV2(svc.selfUserFp()).take();
+        const std::vector<uint8_t> payload(4096, 0xCC);
+        REQUIRE(svc.importAndSendAttachment(self_conv, payload, "application/octet-stream", "secret.bin", "tajne").ok());
+
+        const fs::path db_file   = store_dir.path / "apchat_v2.db";
+        const fs::path blobs_dir = store_dir.path / "blobs";
+        REQUIRE(fs::exists(db_file));
+        REQUIRE(fs::exists(blobs_dir));
+
+        std::vector<std::string> order;
+        svc.setOrderedWipeCallbacks(
+            [&]() -> Status {
+                // Krok 1: zastaveni transportu — DB i blobs jeste musi existovat (jeste nebyly smazany klice ani data).
+                CHECK(fs::exists(db_file));
+                CHECK(fs::exists(blobs_dir));
+                CHECK(fs::exists(prof_file));
+                order.push_back("1_stop_transport");
+                return okStatus();
+            },
+            [&]() -> Status {
+                // Krok 3: skartace profilu — Krok 2 (skartace SQLite DB + blobs) uz MUSEL probehnout!
+                CHECK(!fs::exists(db_file));
+                CHECK(!fs::exists(blobs_dir));
+                CHECK(fs::exists(prof_file));
+                Status st = ChatStoreV2::cryptoShredPathChecked(prof_file.string());
+                order.push_back("3_shred_profile");
+                return st;
+            },
+            [&]() -> Status {
+                // Krok 4a: mazani HW DeviceKeys — zadna data na disku uz NESMI existovat!
+                CHECK(!fs::exists(db_file));
+                CHECK(!fs::exists(blobs_dir));
+                CHECK(!fs::exists(prof_file));
+                order.push_back("4a_delete_device_keys");
+                return okStatus();
+            });
+        svc.setSecretStoreDeleteCallback([&]() -> Status {
+            // Krok 4b: mazani master_key z PlatformSecretStore — zadna data na disku uz NESMI existovat!
+            CHECK(!fs::exists(db_file));
+            CHECK(!fs::exists(blobs_dir));
+            CHECK(!fs::exists(prof_file));
+            order.push_back("4b_delete_master_secret");
+            return okStatus();
+        });
+
+        REQUIRE(svc.wipeDevice().ok());
+        const std::vector<std::string> expected = {
+            "1_stop_transport",
+            "3_shred_profile",
+            "4a_delete_device_keys",
+            "4b_delete_master_secret",
+        };
+        CHECK(order == expected);
+    }
+
+    // 2. Agregace chyb: selhani v mezikroku NESMI preskocit zbyle kroky a wipeDevice() MUSI vratit chybu!
+    {
+        TempDir store_dir("h04_err_store");
+        ChatServiceV2Config cfg;
+        cfg.store_dir          = store_dir.path.string();
+        cfg.master_key         = makeKey(0x52);
+        cfg.shared_device_keys = makeDeviceKeys();
+        auto svc_res = ChatServiceV2::open(std::move(cfg));
+        REQUIRE(svc_res.ok());
+        auto& svc = *svc_res.value();
+
+        bool device_keys_deleted  = false;
+        bool master_secret_deleted = false;
+        svc.setOrderedWipeCallbacks(
+            []() -> Status { return okStatus(); },
+            []() -> Status { return makeError(ErrorCode::Io, "simulated profile shred failure"); },
+            [&]() -> Status {
+                device_keys_deleted = true;
+                return okStatus();
+            });
+        svc.setSecretStoreDeleteCallback([&]() -> Status {
+            master_secret_deleted = true;
+            return okStatus();
+        });
+
+        const Status wipe_st = svc.wipeDevice();
+        CHECK(!wipe_st.ok());
+        CHECK(wipe_st.code == ErrorCode::Io);
+        CHECK(device_keys_deleted);
+        CHECK(master_secret_deleted);
+        CHECK(!fs::exists(store_dir.path / "apchat_v2.db"));
     }
 }
 

@@ -45,8 +45,11 @@
           <p class="label">{{ t("home.checksum_hint") }}</p>
           <div class="pair">
             <div><p class="label">PowerShell</p><pre>Get-FileHash .\{{ win }} -Algorithm SHA256</pre></div>
-            <div><p class="label">shell</p><pre>sha256sum {{ lin }}</pre></div>
+            <div><p class="label">shell</p><pre>sha256sum {{ lin }}
+sha256sum -c {{ lin }}.sha256</pre></div>
           </div>
+          <p class="label">{{ t("home.sig_verify_hint") }}{% if ed25519_pubkey %} (Ed25519: <code>{{ ed25519_pubkey }}</code>){% endif %}</p>
+          <pre>openssl pkeyutl -verify -pubin -inkey publisher-ed25519.pub -rawin -in {{ lin }} -sigfile {{ lin }}.sig</pre>
         {% else %}
           <p class="notice">{{ t("home.no_builds") }}</p>
         {% endif %}

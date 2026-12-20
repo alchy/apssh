@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "APChatAndroid"
-include(":app")
+include(":totp-contract", ":totp-enclave", ":app")

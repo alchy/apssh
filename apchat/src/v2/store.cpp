@@ -1,7 +1,8 @@
 // @component apchat_store_v2
 // @purpose   Implementace ChatStoreV2 (SQLite 3 nad AeadVfs) a BlobStoreV2 (48 KiB chunked AES-256-GCM).
-// @depends   core, crypto, ap_codec
+// @depends   core, crypto, ap_codec, apchat_protocol_v2
 // @thread    worker
+#include <apchat/v2/fs_utf8_v2.h>
 #include <apchat/v2/store.h>
 #include <apchat/v2/vfs_aead.h>
 
@@ -343,6 +344,42 @@ CREATE TABLE IF NOT EXISTS reminders (
 CREATE INDEX IF NOT EXISTS idx_reminders_conv_fire
     ON reminders (conversation_id, fire_at_ms ASC);
 
+CREATE INDEX IF NOT EXISTS idx_conversations_list
+    ON conversations (archived, last_sent_at_ms DESC, conv_id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_peer_have_peer
+    ON peer_have (peer_device_id, conv_id);
+
+CREATE TABLE IF NOT EXISTS store_totals (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    total_messages INTEGER NOT NULL DEFAULT 0,
+    total_bytes    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS conv_usage (
+    conv_id       BLOB PRIMARY KEY,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    bytes_used    INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS author_usage (
+    origin_device_id BLOB PRIMARY KEY,
+    message_count    INTEGER NOT NULL DEFAULT 0,
+    bytes_used       INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS account_identity (
+    id                    INTEGER PRIMARY KEY CHECK (id = 1),
+    user_id               TEXT NOT NULL DEFAULT '',
+    user_fp               BLOB NOT NULL,
+    user_public_key       BLOB NOT NULL DEFAULT X'',
+    signed_device_list    BLOB NOT NULL DEFAULT X'',
+    primary_relay         TEXT NOT NULL DEFAULT '',
+    primary_service_key   BLOB NOT NULL DEFAULT X'',
+    secondary_relay_host  TEXT NOT NULL DEFAULT '',
+    secondary_service_key BLOB NOT NULL DEFAULT X''
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     id                       INTEGER PRIMARY KEY CHECK (id = 1),
     is_invisible             INTEGER NOT NULL DEFAULT 0,
@@ -391,49 +428,110 @@ int seekFile(std::FILE* fp, uint64_t offset) noexcept {
 #endif
 }
 
-// Bezpecne prepsani souboru (hlavicka + obsah) nahodnymi bajty a nulami pred smazanim.
-void cryptoShredFile(const fs::path& path) noexcept {
-    std::error_code ec;
-    if (!fs::is_regular_file(path, ec)) return;
-    const uint64_t fsize = fs::file_size(path, ec);
-    if (!ec && fsize > 0) {
-        FileGuard fg(std::fopen(path.string().c_str(), "r+b"));
-        if (fg.fp != nullptr) {
-            constexpr size_t kBuf = 4096;
-            std::array<uint8_t, kBuf> buf{};
-            const uint64_t rand_limit = std::min<uint64_t>(fsize, 64ull * 1024);
-            (void)seekFile(fg.fp, 0);
-            uint64_t pos = 0;
-            while (pos < fsize) {
-                const size_t chunk = static_cast<size_t>(std::min<uint64_t>(kBuf, fsize - pos));
-                if (pos < rand_limit) {
-                    (void)crypto::randomBytes(std::span<uint8_t>(buf.data(), chunk));
-                } else {
-                    std::memset(buf.data(), 0, chunk);
-                }
-                if (std::fwrite(buf.data(), 1, chunk, fg.fp) != chunk) break;
-                pos += chunk;
-            }
-            std::fflush(fg.fp);
-#if !defined(_WIN32)
-            (void)::fsync(fileno(fg.fp));
-#endif
-            (void)seekFile(fg.fp, 0);
-            std::memset(buf.data(), 0, kBuf);
-            pos = 0;
-            while (pos < rand_limit) {
-                const size_t chunk = static_cast<size_t>(std::min<uint64_t>(kBuf, rand_limit - pos));
-                if (std::fwrite(buf.data(), 1, chunk, fg.fp) != chunk) break;
-                pos += chunk;
-            }
-            std::fflush(fg.fp);
-#if !defined(_WIN32)
-            (void)::fsync(fileno(fg.fp));
-#endif
-            crypto::secureZero(buf.data(), buf.size());
-        }
+std::FILE* fopenPath(const fs::path& path, const char* mode) noexcept {
+#if defined(_WIN32)
+    std::wstring wmode;
+    for (const char* p = mode; p != nullptr && *p != '\0'; ++p) {
+        wmode.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*p)));
     }
+    return _wfopen(path.c_str(), wmode.c_str());
+#else
+    return std::fopen(path.c_str(), mode);
+#endif
+}
+
+std::FILE* fopenUtf8(const std::string& utf8_path, const char* mode) noexcept {
+    return fopenPath(v2Utf8Path(utf8_path), mode);
+}
+
+// Bezpecne prepsani souboru (hlavicka + obsah) nahodnymi bajty a nulami pred smazanim (s kontrolou chyb).
+Status cryptoShredFileChecked(const fs::path& path) {
+    std::error_code ec;
+    if (!fs::exists(path, ec)) {
+        if (ec) {
+            return makeError(ErrorCode::Io, "ChatStoreV2: failed to stat path during crypto-shred");
+        }
+        return okStatus();
+    }
+    Status first_err = okStatus();
+    auto recordErr = [&](Error err) {
+        if (first_err.ok()) first_err = std::move(err);
+    };
+
+    if (fs::is_regular_file(path, ec)) {
+        const uint64_t fsize = fs::file_size(path, ec);
+        if (ec) {
+            recordErr(makeError(ErrorCode::Io, "ChatStoreV2: failed to read file size during crypto-shred"));
+        } else if (fsize > 0) {
+            FileGuard fg(fopenPath(path, "r+b"));
+            if (fg.fp == nullptr) {
+                recordErr(makeError(ErrorCode::Io, "ChatStoreV2: failed to open file for crypto-shred overwrite"));
+            } else {
+                constexpr size_t kBuf = 4096;
+                std::array<uint8_t, kBuf> buf{};
+                const uint64_t rand_limit = std::min<uint64_t>(fsize, 64ull * 1024);
+                if (seekFile(fg.fp, 0) != 0) {
+                    recordErr(makeError(ErrorCode::Io, "ChatStoreV2: seek failed during crypto-shred"));
+                }
+                uint64_t pos = 0;
+                while (pos < fsize) {
+                    const size_t chunk = static_cast<size_t>(std::min<uint64_t>(kBuf, fsize - pos));
+                    if (pos < rand_limit) {
+                        Status rng_st = crypto::randomBytes(std::span<uint8_t>(buf.data(), chunk));
+                        if (!rng_st.ok()) recordErr(std::move(rng_st));
+                    } else {
+                        std::memset(buf.data(), 0, chunk);
+                    }
+                    if (std::fwrite(buf.data(), 1, chunk, fg.fp) != chunk) {
+                        recordErr(makeError(ErrorCode::Io, "ChatStoreV2: overwrite pass 1 failed during crypto-shred"));
+                        break;
+                    }
+                    pos += chunk;
+                }
+                if (std::fflush(fg.fp) != 0) {
+                    recordErr(makeError(ErrorCode::Io, "ChatStoreV2: fflush pass 1 failed during crypto-shred"));
+                }
+#if !defined(_WIN32)
+                if (::fsync(fileno(fg.fp)) != 0) {
+                    recordErr(makeError(ErrorCode::Io, "ChatStoreV2: fsync pass 1 failed during crypto-shred"));
+                }
+#endif
+                if (seekFile(fg.fp, 0) != 0) {
+                    recordErr(makeError(ErrorCode::Io, "ChatStoreV2: seek pass 2 failed during crypto-shred"));
+                }
+                std::memset(buf.data(), 0, kBuf);
+                pos = 0;
+                while (pos < rand_limit) {
+                    const size_t chunk = static_cast<size_t>(std::min<uint64_t>(kBuf, rand_limit - pos));
+                    if (std::fwrite(buf.data(), 1, chunk, fg.fp) != chunk) {
+                        recordErr(makeError(ErrorCode::Io, "ChatStoreV2: overwrite pass 2 failed during crypto-shred"));
+                        break;
+                    }
+                    pos += chunk;
+                }
+                if (std::fflush(fg.fp) != 0) {
+                    recordErr(makeError(ErrorCode::Io, "ChatStoreV2: fflush pass 2 failed during crypto-shred"));
+                }
+#if !defined(_WIN32)
+                if (::fsync(fileno(fg.fp)) != 0) {
+                    recordErr(makeError(ErrorCode::Io, "ChatStoreV2: fsync pass 2 failed during crypto-shred"));
+                }
+#endif
+                crypto::secureZero(buf.data(), buf.size());
+            }
+        }
+    } else if (ec) {
+        recordErr(makeError(ErrorCode::Io, "ChatStoreV2: failed to check file type during crypto-shred"));
+    }
+
+    ec.clear();
     fs::remove(path, ec);
+    if (ec) {
+        recordErr(makeError(ErrorCode::Io, "ChatStoreV2: failed to unlink file after crypto-shred"));
+    } else if (fs::exists(path, ec)) {
+        recordErr(makeError(ErrorCode::Io, "ChatStoreV2: file still exists after crypto-shred"));
+    }
+    return first_err;
 }
 
 bool parseHexBytePair(char hi, char lo, uint8_t& out) noexcept {
@@ -556,7 +654,7 @@ struct ChatStoreV2::Impl {
         if (db != nullptr) return okStatus();
 
         std::error_code ec;
-        const fs::path p(db_path);
+        const fs::path p = v2Utf8Path(db_path);
         if (p.has_parent_path() && !p.parent_path().empty()) {
             fs::create_directories(p.parent_path(), ec);
             if (ec) {
@@ -770,6 +868,41 @@ struct ChatStoreV2::Impl {
                 }
             }
         }
+
+        // Jednorazova inicializace prirustkovych pocitadel kvot (M-09) pro nove nebo migrovane DB.
+        {
+            auto cnt_res = prepareStmt(db, "SELECT COUNT(*) FROM store_totals WHERE id = 1;");
+            if (!cnt_res.ok()) {
+                closeDb();
+                return cnt_res.error();
+            }
+            bool initialized = false;
+            if (sqlite3_step(cnt_res.value().get()) == SQLITE_ROW) {
+                initialized = sqlite3_column_int64(cnt_res.value().get(), 0) > 0;
+            }
+            cnt_res.value().reset();
+            if (!initialized) {
+                Status bf_st = execSql(db,
+                    "BEGIN IMMEDIATE;"
+                    "DELETE FROM store_totals;"
+                    "DELETE FROM conv_usage;"
+                    "DELETE FROM author_usage;"
+                    "INSERT INTO store_totals (id, total_messages, total_bytes) "
+                    "SELECT 1, COUNT(*), COALESCE(SUM(LENGTH(payload_cbor) + LENGTH(kind) + 128), 0) FROM messages;"
+                    "INSERT INTO conv_usage (conv_id, message_count, bytes_used) "
+                    "SELECT conv_id, COUNT(*), COALESCE(SUM(LENGTH(payload_cbor) + LENGTH(kind) + 128), 0) "
+                    "FROM messages GROUP BY conv_id;"
+                    "INSERT INTO author_usage (origin_device_id, message_count, bytes_used) "
+                    "SELECT origin_device_id, COUNT(*), COALESCE(SUM(LENGTH(payload_cbor) + LENGTH(kind) + 128), 0) "
+                    "FROM messages GROUP BY origin_device_id;"
+                    "COMMIT;");
+                if (!bf_st.ok()) {
+                    (void)execSql(db, "ROLLBACK;");
+                    closeDb();
+                    return bf_st;
+                }
+            }
+        }
         return okStatus();
     }
 
@@ -780,7 +913,7 @@ struct ChatStoreV2::Impl {
         return okStatus();
     }
 
-    Result<uint64_t> querySumBytes(const char* sql, std::optional<ByteView> param = std::nullopt) {
+    Result<uint64_t> queryCounterU64(const char* sql, std::optional<ByteView> param = std::nullopt) {
         auto stmt_res = prepareStmt(db, sql);
         if (!stmt_res.ok()) return stmt_res.error();
         sqlite3_stmt* s = stmt_res.value().get();
@@ -788,11 +921,153 @@ struct ChatStoreV2::Impl {
             bindBlob(s, 1, *param);
         }
         const int rc = sqlite3_step(s);
+        if (rc == SQLITE_DONE) {
+            return 0ull;
+        }
         if (rc != SQLITE_ROW) {
-            return sqliteError(rc, db, "querySumBytes");
+            return sqliteError(rc, db, "queryCounterU64");
         }
         const sqlite3_int64 val = sqlite3_column_int64(s, 0);
         return val > 0 ? static_cast<uint64_t>(val) : 0ull;
+    }
+
+    // Vlozi zpravu v ramci uz otevrene BEGIN IMMEDIATE transakce s O(1) prirustkovymi pocitadly.
+    Result<bool> insertMessageInTx(const MessageFrameV2& msg, uint64_t received_at_ms, bool increment_unread) {
+        // 1. Kontrola idempotence (PRIMARY KEY lookup).
+        {
+            auto exists_res = prepareStmt(db,
+                "SELECT 1 FROM messages WHERE conv_id = ?1 AND origin_device_id = ?2 AND stream = ?3 AND seq = ?4;");
+            if (!exists_res.ok()) return exists_res.error();
+            sqlite3_stmt* s = exists_res.value().get();
+            bindBlob(s, 1, msg.conversation_id);
+            bindBlob(s, 2, msg.origin_device_id);
+            bindBlob(s, 3, msg.stream);
+            sqlite3_bind_int64(s, 4, static_cast<sqlite3_int64>(msg.seq));
+            const int rc = sqlite3_step(s);
+            if (rc == SQLITE_ROW) {
+                return false;
+            }
+            if (rc != SQLITE_DONE) {
+                return sqliteError(rc, db, "insertMessageInTx(exists)");
+            }
+        }
+
+        // 2. O(1) kontrola kvot pres prirustkove tabulky store_totals / conv_usage / author_usage.
+        const uint64_t msg_bytes = static_cast<uint64_t>(msg.payload_cbor.size() + msg.kind.size() + 128);
+
+        auto total_res = queryCounterU64("SELECT total_bytes FROM store_totals WHERE id = 1;");
+        if (!total_res.ok()) return total_res.error();
+        if (total_res.value() + msg_bytes > quota.max_bytes_total) {
+            return makeError(ErrorCode::Busy, "ChatStoreV2: total storage quota exceeded");
+        }
+
+        auto conv_res = queryCounterU64("SELECT bytes_used FROM conv_usage WHERE conv_id = ?1;",
+                                        ByteView(msg.conversation_id));
+        if (!conv_res.ok()) return conv_res.error();
+        if (conv_res.value() + msg_bytes > quota.max_bytes_per_conv) {
+            return makeError(ErrorCode::Busy, "ChatStoreV2: conversation storage quota exceeded");
+        }
+
+        auto author_res = queryCounterU64("SELECT bytes_used FROM author_usage WHERE origin_device_id = ?1;",
+                                          ByteView(msg.origin_device_id));
+        if (!author_res.ok()) return author_res.error();
+        if (author_res.value() + msg_bytes > quota.max_bytes_per_author) {
+            return makeError(ErrorCode::Busy, "ChatStoreV2: author storage quota exceeded");
+        }
+
+        // 3. Vlozeni zpravy.
+        {
+            auto ins_res = prepareStmt(db,
+                "INSERT INTO messages (conv_id, origin_device_id, stream, seq, sent_at_ms, received_at_ms, "
+                "kind, roster_ver, payload_cbor, sig) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);");
+            if (!ins_res.ok()) return ins_res.error();
+            sqlite3_stmt* s = ins_res.value().get();
+            bindBlob(s, 1, msg.conversation_id);
+            bindBlob(s, 2, msg.origin_device_id);
+            bindBlob(s, 3, msg.stream);
+            sqlite3_bind_int64(s, 4, static_cast<sqlite3_int64>(msg.seq));
+            sqlite3_bind_int64(s, 5, static_cast<sqlite3_int64>(msg.sent_at_ms));
+            sqlite3_bind_int64(s, 6, static_cast<sqlite3_int64>(received_at_ms));
+            bindText(s, 7, msg.kind);
+            sqlite3_bind_int64(s, 8, static_cast<sqlite3_int64>(msg.roster_ver));
+            bindBlob(s, 9, msg.payload_cbor);
+            bindBlob(s, 10, msg.sig);
+
+            const int rc = sqlite3_step(s);
+            if (rc != SQLITE_DONE) {
+                return sqliteError(rc, db, "insertMessageInTx(insert)");
+            }
+        }
+
+        // 4. O(1) aktualizace prirustkovych pocitadel kvot.
+        {
+            auto tot_upd = prepareStmt(db,
+                "INSERT INTO store_totals (id, total_messages, total_bytes) VALUES (1, 1, ?1) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "total_messages = total_messages + 1, total_bytes = total_bytes + excluded.total_bytes;");
+            if (!tot_upd.ok()) return tot_upd.error();
+            sqlite3_bind_int64(tot_upd.value().get(), 1, static_cast<sqlite3_int64>(msg_bytes));
+            if (const int rc = sqlite3_step(tot_upd.value().get()); rc != SQLITE_DONE) {
+                return sqliteError(rc, db, "insertMessageInTx(store_totals)");
+            }
+        }
+        {
+            auto conv_upd = prepareStmt(db,
+                "INSERT INTO conv_usage (conv_id, message_count, bytes_used) VALUES (?1, 1, ?2) "
+                "ON CONFLICT(conv_id) DO UPDATE SET "
+                "message_count = message_count + 1, bytes_used = bytes_used + excluded.bytes_used;");
+            if (!conv_upd.ok()) return conv_upd.error();
+            bindBlob(conv_upd.value().get(), 1, msg.conversation_id);
+            sqlite3_bind_int64(conv_upd.value().get(), 2, static_cast<sqlite3_int64>(msg_bytes));
+            if (const int rc = sqlite3_step(conv_upd.value().get()); rc != SQLITE_DONE) {
+                return sqliteError(rc, db, "insertMessageInTx(conv_usage)");
+            }
+        }
+        {
+            auto auth_upd = prepareStmt(db,
+                "INSERT INTO author_usage (origin_device_id, message_count, bytes_used) VALUES (?1, 1, ?2) "
+                "ON CONFLICT(origin_device_id) DO UPDATE SET "
+                "message_count = message_count + 1, bytes_used = bytes_used + excluded.bytes_used;");
+            if (!auth_upd.ok()) return auth_upd.error();
+            bindBlob(auth_upd.value().get(), 1, msg.origin_device_id);
+            sqlite3_bind_int64(auth_upd.value().get(), 2, static_cast<sqlite3_int64>(msg_bytes));
+            if (const int rc = sqlite3_step(auth_upd.value().get()); rc != SQLITE_DONE) {
+                return sqliteError(rc, db, "insertMessageInTx(author_usage)");
+            }
+        }
+
+        // 5. Aktualizace streams_have.
+        {
+            auto have_res = prepareStmt(db,
+                "INSERT INTO streams_have (conv_id, origin_device_id, stream, have_seq) VALUES (?1, ?2, ?3, ?4) "
+                "ON CONFLICT(conv_id, origin_device_id, stream) DO UPDATE SET have_seq = MAX(have_seq, excluded.have_seq);");
+            if (!have_res.ok()) return have_res.error();
+            sqlite3_stmt* s = have_res.value().get();
+            bindBlob(s, 1, msg.conversation_id);
+            bindBlob(s, 2, msg.origin_device_id);
+            bindBlob(s, 3, msg.stream);
+            sqlite3_bind_int64(s, 4, static_cast<sqlite3_int64>(msg.seq));
+            if (const int rc = sqlite3_step(s); rc != SQLITE_DONE) {
+                return sqliteError(rc, db, "insertMessageInTx(streams_have)");
+            }
+        }
+
+        // 6. Prirustkova aktualizace conversations.last_sent_at_ms a unread_count.
+        {
+            auto upd_res = prepareStmt(db,
+                "UPDATE conversations SET last_sent_at_ms = MAX(last_sent_at_ms, ?1), "
+                "unread_count = unread_count + ?2 WHERE conv_id = ?3;");
+            if (!upd_res.ok()) return upd_res.error();
+            sqlite3_stmt* s = upd_res.value().get();
+            sqlite3_bind_int64(s, 1, static_cast<sqlite3_int64>(msg.sent_at_ms));
+            sqlite3_bind_int64(s, 2, increment_unread ? 1 : 0);
+            bindBlob(s, 3, msg.conversation_id);
+            if (const int rc = sqlite3_step(s); rc != SQLITE_DONE) {
+                return sqliteError(rc, db, "insertMessageInTx(update_conv)");
+            }
+        }
+
+        return true;
     }
 };
 
@@ -942,6 +1217,20 @@ Result<std::vector<ConversationRecord>> ChatStoreV2::listConversations(bool incl
     return out;
 }
 
+Status ChatStoreV2::markConversationRead(const ConversationId& conv_id) {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    auto stmt_res = prepareStmt(impl_->db, "UPDATE conversations SET unread_count = 0 WHERE conv_id = ?1;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+    bindBlob(s, 1, conv_id);
+
+    const int rc = sqlite3_step(s);
+    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "markConversationRead");
+    return okStatus();
+}
+
 Status ChatStoreV2::setConversationMutedUntil(const ConversationId& conv_id, uint64_t muted_until_ms) {
     Status st = impl_->requireOpen();
     if (!st.ok()) return st;
@@ -971,7 +1260,7 @@ Result<uint64_t> ChatStoreV2::getConversationMutedUntil(const ConversationId& co
 
 // --- Zpravy + kvoty + strankovani ----------------------------------------------------------------
 
-Result<bool> ChatStoreV2::appendMessage(const MessageFrameV2& msg, uint64_t received_at_ms) {
+Result<bool> ChatStoreV2::appendMessage(const MessageFrameV2& msg, uint64_t received_at_ms, bool increment_unread) {
     Status st = impl_->requireOpen();
     if (!st.ok()) return st;
 
@@ -980,138 +1269,14 @@ Result<bool> ChatStoreV2::appendMessage(const MessageFrameV2& msg, uint64_t rece
 
     auto rollback = [&]() { (void)execSql(impl_->db, "ROLLBACK;"); };
 
-    // 1. Kontrola idempotence (zda zprava uz existuje).
-    {
-        auto exists_res = prepareStmt(impl_->db,
-            "SELECT 1 FROM messages WHERE conv_id = ?1 AND origin_device_id = ?2 AND stream = ?3 AND seq = ?4;");
-        if (!exists_res.ok()) {
-            rollback();
-            return exists_res.error();
-        }
-        sqlite3_stmt* s = exists_res.value().get();
-        bindBlob(s, 1, msg.conversation_id);
-        bindBlob(s, 2, msg.origin_device_id);
-        bindBlob(s, 3, msg.stream);
-        sqlite3_bind_int64(s, 4, static_cast<sqlite3_int64>(msg.seq));
-        const int rc = sqlite3_step(s);
-        if (rc == SQLITE_ROW) {
-            exists_res.value().reset();
-            (void)execSql(impl_->db, "ROLLBACK;");
-            return false;
-        }
-        if (rc != SQLITE_DONE) {
-            Error err = sqliteError(rc, impl_->db, "appendMessage(exists)");
-            rollback();
-            return err;
-        }
-    }
-
-    // 2. Kontrola kvot (celkem / konverzace / autor).
-    const uint64_t msg_bytes = static_cast<uint64_t>(msg.payload_cbor.size() + msg.kind.size() + 128);
-
-    auto total_res = impl_->querySumBytes(
-        "SELECT COALESCE(SUM(LENGTH(payload_cbor) + LENGTH(kind) + 128), 0) FROM messages;");
-    if (!total_res.ok()) {
+    auto ins_res = impl_->insertMessageInTx(msg, received_at_ms, increment_unread);
+    if (!ins_res.ok()) {
         rollback();
-        return total_res.error();
+        return ins_res.error();
     }
-    if (total_res.value() + msg_bytes > impl_->quota.max_bytes_total) {
+    if (!ins_res.value()) {
         rollback();
-        return makeError(ErrorCode::Busy, "ChatStoreV2: total storage quota exceeded");
-    }
-
-    auto conv_res = impl_->querySumBytes(
-        "SELECT COALESCE(SUM(LENGTH(payload_cbor) + LENGTH(kind) + 128), 0) FROM messages WHERE conv_id = ?1;",
-        ByteView(msg.conversation_id));
-    if (!conv_res.ok()) {
-        rollback();
-        return conv_res.error();
-    }
-    if (conv_res.value() + msg_bytes > impl_->quota.max_bytes_per_conv) {
-        rollback();
-        return makeError(ErrorCode::Busy, "ChatStoreV2: conversation storage quota exceeded");
-    }
-
-    auto author_res = impl_->querySumBytes(
-        "SELECT COALESCE(SUM(LENGTH(payload_cbor) + LENGTH(kind) + 128), 0) FROM messages WHERE origin_device_id = ?1;",
-        ByteView(msg.origin_device_id));
-    if (!author_res.ok()) {
-        rollback();
-        return author_res.error();
-    }
-    if (author_res.value() + msg_bytes > impl_->quota.max_bytes_per_author) {
-        rollback();
-        return makeError(ErrorCode::Busy, "ChatStoreV2: author storage quota exceeded");
-    }
-
-    // 3. Vlozeni zpravy.
-    {
-        auto ins_res = prepareStmt(impl_->db,
-            "INSERT INTO messages (conv_id, origin_device_id, stream, seq, sent_at_ms, received_at_ms, "
-            "kind, roster_ver, payload_cbor, sig) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);");
-        if (!ins_res.ok()) {
-            rollback();
-            return ins_res.error();
-        }
-        sqlite3_stmt* s = ins_res.value().get();
-        bindBlob(s, 1, msg.conversation_id);
-        bindBlob(s, 2, msg.origin_device_id);
-        bindBlob(s, 3, msg.stream);
-        sqlite3_bind_int64(s, 4, static_cast<sqlite3_int64>(msg.seq));
-        sqlite3_bind_int64(s, 5, static_cast<sqlite3_int64>(msg.sent_at_ms));
-        sqlite3_bind_int64(s, 6, static_cast<sqlite3_int64>(received_at_ms));
-        bindText(s, 7, msg.kind);
-        sqlite3_bind_int64(s, 8, static_cast<sqlite3_int64>(msg.roster_ver));
-        bindBlob(s, 9, msg.payload_cbor);
-        bindBlob(s, 10, msg.sig);
-
-        const int rc = sqlite3_step(s);
-        if (rc != SQLITE_DONE) {
-            Error err = sqliteError(rc, impl_->db, "appendMessage(insert)");
-            rollback();
-            return err;
-        }
-    }
-
-    // 4. Aktualizace streams_have.
-    {
-        auto have_res = prepareStmt(impl_->db,
-            "INSERT INTO streams_have (conv_id, origin_device_id, stream, have_seq) VALUES (?1, ?2, ?3, ?4) "
-            "ON CONFLICT(conv_id, origin_device_id, stream) DO UPDATE SET have_seq = MAX(have_seq, excluded.have_seq);");
-        if (!have_res.ok()) {
-            rollback();
-            return have_res.error();
-        }
-        sqlite3_stmt* s = have_res.value().get();
-        bindBlob(s, 1, msg.conversation_id);
-        bindBlob(s, 2, msg.origin_device_id);
-        bindBlob(s, 3, msg.stream);
-        sqlite3_bind_int64(s, 4, static_cast<sqlite3_int64>(msg.seq));
-        const int rc = sqlite3_step(s);
-        if (rc != SQLITE_DONE) {
-            Error err = sqliteError(rc, impl_->db, "appendMessage(streams_have)");
-            rollback();
-            return err;
-        }
-    }
-
-    // 5. Aktualizace conversations.last_sent_at_ms.
-    {
-        auto upd_res = prepareStmt(impl_->db,
-            "UPDATE conversations SET last_sent_at_ms = MAX(last_sent_at_ms, ?1) WHERE conv_id = ?2;");
-        if (!upd_res.ok()) {
-            rollback();
-            return upd_res.error();
-        }
-        sqlite3_stmt* s = upd_res.value().get();
-        sqlite3_bind_int64(s, 1, static_cast<sqlite3_int64>(msg.sent_at_ms));
-        bindBlob(s, 2, msg.conversation_id);
-        const int rc = sqlite3_step(s);
-        if (rc != SQLITE_DONE) {
-            Error err = sqliteError(rc, impl_->db, "appendMessage(update_conv)");
-            rollback();
-            return err;
-        }
+        return false;
     }
 
     st = execSql(impl_->db, "COMMIT;");
@@ -1120,6 +1285,25 @@ Result<bool> ChatStoreV2::appendMessage(const MessageFrameV2& msg, uint64_t rece
         return st;
     }
     return true;
+}
+
+Result<bool> ChatStoreV2::hasMessage(const ConversationId& conv_id,
+                                     const DeviceId& origin_device_id,
+                                     const StreamId& stream,
+                                     uint64_t seq) {
+    if (const Status st = impl_->requireOpen(); !st.ok()) return st;
+    auto stmt_res = prepareStmt(impl_->db,
+        "SELECT 1 FROM messages WHERE conv_id = ?1 AND origin_device_id = ?2 AND stream = ?3 AND seq = ?4 LIMIT 1;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+    bindBlob(s, 1, conv_id);
+    bindBlob(s, 2, origin_device_id);
+    bindBlob(s, 3, stream);
+    sqlite3_bind_int64(s, 4, static_cast<sqlite3_int64>(seq));
+    const int rc = sqlite3_step(s);
+    if (rc == SQLITE_ROW) return true;
+    if (rc == SQLITE_DONE) return false;
+    return sqliteError(rc, impl_->db, "hasMessage");
 }
 
 Result<HistoryPageResult> ChatStoreV2::historyPage(const ConversationId& conv_id, size_t limit,
@@ -1194,6 +1378,51 @@ Result<HistoryPageResult> ChatStoreV2::historyPage(const ConversationId& conv_id
     return res;
 }
 
+Result<std::vector<MessageFrameV2>> ChatStoreV2::listMessagesMissingForPeer(const ConversationId& conv_id,
+                                                                            const DeviceId& peer_device_id,
+                                                                            size_t max_messages) {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+    if (max_messages == 0) return std::vector<MessageFrameV2>{};
+    if (max_messages > 1024) max_messages = 1024;
+
+    auto stmt_res = prepareStmt(impl_->db,
+        "SELECT m.conv_id, m.origin_device_id, m.stream, m.seq, m.sent_at_ms, m.kind, m.roster_ver, "
+        "       m.payload_cbor, m.sig "
+        "FROM messages m "
+        "LEFT JOIN peer_have ph "
+        "  ON ph.conv_id = m.conv_id AND ph.peer_device_id = ?2 "
+        " AND ph.origin_device_id = m.origin_device_id AND ph.stream = m.stream "
+        "WHERE m.conv_id = ?1 AND m.seq > COALESCE(ph.have_seq, 0) "
+        "ORDER BY m.sent_at_ms ASC, m.origin_device_id ASC, m.stream ASC, m.seq ASC "
+        "LIMIT ?3;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+    bindBlob(s, 1, conv_id);
+    bindBlob(s, 2, peer_device_id);
+    sqlite3_bind_int64(s, 3, static_cast<sqlite3_int64>(max_messages));
+
+    std::vector<MessageFrameV2> out;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
+        MessageFrameV2 m;
+        if (!readFixedBlob(s, 0, m.conversation_id) ||
+            !readFixedBlob(s, 1, m.origin_device_id) ||
+            !readFixedBlob(s, 2, m.stream) ||
+            !readFixedBlob(s, 8, m.sig)) {
+            return makeError(ErrorCode::Format, "ChatStoreV2: corrupted message row in listMessagesMissingForPeer");
+        }
+        m.seq          = static_cast<uint64_t>(sqlite3_column_int64(s, 3));
+        m.sent_at_ms   = static_cast<uint64_t>(sqlite3_column_int64(s, 4));
+        m.kind         = readText(s, 5);
+        m.roster_ver   = static_cast<uint64_t>(sqlite3_column_int64(s, 6));
+        m.payload_cbor = readVarBlob(s, 7);
+        out.push_back(std::move(m));
+    }
+    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "listMessagesMissingForPeer");
+    return out;
+}
+
 // --- Sync a dorucenky ----------------------------------------------------------------------------
 
 Result<std::vector<StreamHaveRecord>> ChatStoreV2::listStreamsHave(const ConversationId& conv_id) {
@@ -1225,26 +1454,110 @@ Status ChatStoreV2::upsertPeerHave(const ConversationId& conv_id, const PeerHave
     Status st = impl_->requireOpen();
     if (!st.ok()) return st;
 
-    auto stmt_res = prepareStmt(impl_->db,
-        "INSERT INTO peer_have (conv_id, peer_device_id, origin_device_id, stream, have_seq, read_seq, read_at_ms) "
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) "
-        "ON CONFLICT(conv_id, peer_device_id, origin_device_id, stream) DO UPDATE SET "
-        "have_seq = MAX(have_seq, excluded.have_seq), "
-        "read_seq = MAX(read_seq, excluded.read_seq), "
-        "read_at_ms = MAX(read_at_ms, excluded.read_at_ms);");
-    if (!stmt_res.ok()) return stmt_res.error();
-    sqlite3_stmt* s = stmt_res.value().get();
+    st = execSql(impl_->db, "BEGIN IMMEDIATE;");
+    if (!st.ok()) return st;
+    auto rollback = [&]() { (void)execSql(impl_->db, "ROLLBACK;"); };
 
-    bindBlob(s, 1, conv_id);
-    bindBlob(s, 2, ph.peer_device_id);
-    bindBlob(s, 3, ph.origin_device_id);
-    bindBlob(s, 4, ph.stream);
-    sqlite3_bind_int64(s, 5, static_cast<sqlite3_int64>(ph.have_seq));
-    sqlite3_bind_int64(s, 6, static_cast<sqlite3_int64>(ph.read_seq));
-    sqlite3_bind_int64(s, 7, static_cast<sqlite3_int64>(ph.read_at_ms));
+    bool exists = false;
+    {
+        auto ex_res = prepareStmt(impl_->db,
+            "SELECT 1 FROM peer_have WHERE conv_id = ?1 AND peer_device_id = ?2 "
+            "AND origin_device_id = ?3 AND stream = ?4;");
+        if (!ex_res.ok()) {
+            rollback();
+            return ex_res.error();
+        }
+        sqlite3_stmt* s = ex_res.value().get();
+        bindBlob(s, 1, conv_id);
+        bindBlob(s, 2, ph.peer_device_id);
+        bindBlob(s, 3, ph.origin_device_id);
+        bindBlob(s, 4, ph.stream);
+        const int rc = sqlite3_step(s);
+        if (rc == SQLITE_ROW) {
+            exists = true;
+        } else if (rc != SQLITE_DONE) {
+            Error err = sqliteError(rc, impl_->db, "upsertPeerHave(exists)");
+            rollback();
+            return err;
+        }
+    }
 
-    const int rc = sqlite3_step(s);
-    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "upsertPeerHave");
+    if (!exists) {
+        // L-17: Omezeni poctu peer_have zaznamu pro ochranu proti memory/DB exhaustion.
+        {
+            auto peer_cnt_res = prepareStmt(impl_->db,
+                "SELECT COUNT(*) FROM peer_have WHERE conv_id = ?1 AND peer_device_id = ?2;");
+            if (!peer_cnt_res.ok()) {
+                rollback();
+                return peer_cnt_res.error();
+            }
+            sqlite3_stmt* s = peer_cnt_res.value().get();
+            bindBlob(s, 1, conv_id);
+            bindBlob(s, 2, ph.peer_device_id);
+            if (sqlite3_step(s) != SQLITE_ROW) {
+                rollback();
+                return makeError(ErrorCode::Io, "ChatStoreV2: failed to count peer_have per peer");
+            }
+            if (static_cast<size_t>(sqlite3_column_int64(s, 0)) >= kMaxPeerHaveStreamsPerPeer) {
+                rollback();
+                return makeError(ErrorCode::Busy, "ChatStoreV2: per-peer peer_have stream quota exceeded");
+            }
+        }
+        {
+            auto conv_cnt_res = prepareStmt(impl_->db,
+                "SELECT COUNT(*) FROM peer_have WHERE conv_id = ?1;");
+            if (!conv_cnt_res.ok()) {
+                rollback();
+                return conv_cnt_res.error();
+            }
+            sqlite3_stmt* s = conv_cnt_res.value().get();
+            bindBlob(s, 1, conv_id);
+            if (sqlite3_step(s) != SQLITE_ROW) {
+                rollback();
+                return makeError(ErrorCode::Io, "ChatStoreV2: failed to count peer_have per conversation");
+            }
+            if (static_cast<size_t>(sqlite3_column_int64(s, 0)) >= kMaxPeerHaveEntriesPerConversation) {
+                rollback();
+                return makeError(ErrorCode::Busy, "ChatStoreV2: conversation peer_have quota exceeded");
+            }
+        }
+    }
+
+    {
+        auto stmt_res = prepareStmt(impl_->db,
+            "INSERT INTO peer_have (conv_id, peer_device_id, origin_device_id, stream, have_seq, read_seq, read_at_ms) "
+            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) "
+            "ON CONFLICT(conv_id, peer_device_id, origin_device_id, stream) DO UPDATE SET "
+            "have_seq = MAX(have_seq, excluded.have_seq), "
+            "read_seq = MAX(read_seq, excluded.read_seq), "
+            "read_at_ms = MAX(read_at_ms, excluded.read_at_ms);");
+        if (!stmt_res.ok()) {
+            rollback();
+            return stmt_res.error();
+        }
+        sqlite3_stmt* s = stmt_res.value().get();
+
+        bindBlob(s, 1, conv_id);
+        bindBlob(s, 2, ph.peer_device_id);
+        bindBlob(s, 3, ph.origin_device_id);
+        bindBlob(s, 4, ph.stream);
+        sqlite3_bind_int64(s, 5, static_cast<sqlite3_int64>(ph.have_seq));
+        sqlite3_bind_int64(s, 6, static_cast<sqlite3_int64>(ph.read_seq));
+        sqlite3_bind_int64(s, 7, static_cast<sqlite3_int64>(ph.read_at_ms));
+
+        const int rc = sqlite3_step(s);
+        if (rc != SQLITE_DONE) {
+            Error err = sqliteError(rc, impl_->db, "upsertPeerHave");
+            rollback();
+            return err;
+        }
+    }
+
+    st = execSql(impl_->db, "COMMIT;");
+    if (!st.ok()) {
+        rollback();
+        return st;
+    }
     return okStatus();
 }
 
@@ -1572,6 +1885,9 @@ Result<std::vector<ContactAttrValue>> ChatStoreV2::getContactAttrValues(const Us
 Status ChatStoreV2::setContactDevices(const UserFp& user_fp, const std::vector<ContactDeviceRecord>& devices) {
     Status st = impl_->requireOpen();
     if (!st.ok()) return st;
+    if (devices.size() > kMaxDevicesPerContact) {
+        return makeError(ErrorCode::InvalidArgument, "ChatStoreV2: contact device count exceeds limit");
+    }
 
     for (const auto& d : devices) {
         const bool fp_is_zero = std::all_of(d.user_fp.begin(), d.user_fp.end(), [](uint8_t b) { return b == 0; });
@@ -1985,122 +2301,90 @@ Status ChatStoreV2::saveAppSettings(const AppSettingsRecord& settings) {
     return okStatus();
 }
 
+Result<std::optional<PersistedAccountIdentity>> ChatStoreV2::loadAccountIdentity() {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    auto stmt_res = prepareStmt(impl_->db,
+        "SELECT user_id, user_fp, user_public_key, signed_device_list, "
+        "primary_relay, primary_service_key, secondary_relay_host, secondary_service_key "
+        "FROM account_identity WHERE id = 1;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+
+    const int rc = sqlite3_step(s);
+    if (rc == SQLITE_DONE) {
+        return std::optional<PersistedAccountIdentity>{};
+    }
+    if (rc != SQLITE_ROW) return sqliteError(rc, impl_->db, "loadAccountIdentity");
+
+    PersistedAccountIdentity out;
+    out.user_id = readText(s, 0);
+    if (!readFixedBlob(s, 1, out.user_fp)) {
+        return makeError(ErrorCode::Format, "ChatStoreV2: invalid user_fp in account_identity");
+    }
+    out.user_public_key    = readVarBlob(s, 2);
+    out.signed_device_list = readVarBlob(s, 3);
+    out.primary_relay      = readText(s, 4);
+    const std::vector<uint8_t> pk_bytes = readVarBlob(s, 5);
+    if (pk_bytes.size() == crypto::X25519PublicKey{}.size()) {
+        crypto::X25519PublicKey pk{};
+        std::memcpy(pk.data(), pk_bytes.data(), pk.size());
+        out.primary_service_key = pk;
+    }
+    out.secondary_relay_host = readText(s, 6);
+    const std::vector<uint8_t> sk_bytes = readVarBlob(s, 7);
+    if (sk_bytes.size() == crypto::X25519PublicKey{}.size()) {
+        crypto::X25519PublicKey sk{};
+        std::memcpy(sk.data(), sk_bytes.data(), sk.size());
+        out.secondary_service_key = sk;
+    }
+    return std::optional<PersistedAccountIdentity>(std::move(out));
+}
+
+Status ChatStoreV2::saveAccountIdentity(const PersistedAccountIdentity& identity) {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+    if (!identity.user_public_key.empty() && identity.user_public_key.size() != 65) {
+        return makeError(ErrorCode::InvalidArgument, "ChatStoreV2: account user_public_key must be 65 B SEC1 or empty");
+    }
+
+    auto stmt_res = prepareStmt(impl_->db,
+        "INSERT INTO account_identity (id, user_id, user_fp, user_public_key, signed_device_list, "
+        "primary_relay, primary_service_key, secondary_relay_host, secondary_service_key) "
+        "VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) "
+        "ON CONFLICT(id) DO UPDATE SET "
+        "user_id = excluded.user_id, user_fp = excluded.user_fp, "
+        "user_public_key = excluded.user_public_key, signed_device_list = excluded.signed_device_list, "
+        "primary_relay = excluded.primary_relay, primary_service_key = excluded.primary_service_key, "
+        "secondary_relay_host = excluded.secondary_relay_host, "
+        "secondary_service_key = excluded.secondary_service_key;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+
+    bindText(s, 1, identity.user_id);
+    bindBlob(s, 2, identity.user_fp);
+    bindBlob(s, 3, identity.user_public_key);
+    bindBlob(s, 4, identity.signed_device_list);
+    bindText(s, 5, identity.primary_relay);
+    if (identity.primary_service_key.has_value()) {
+        bindBlob(s, 6, *identity.primary_service_key);
+    } else {
+        bindBlob(s, 6, ByteView{});
+    }
+    bindText(s, 7, identity.secondary_relay_host);
+    if (identity.secondary_service_key.has_value()) {
+        bindBlob(s, 8, *identity.secondary_service_key);
+    } else {
+        bindBlob(s, 8, ByteView{});
+    }
+
+    const int rc = sqlite3_step(s);
+    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "saveAccountIdentity");
+    return okStatus();
+}
+
 // --- Atomicky SQLite snapshot (migrace) a crypto-shred -------------------------------------------
-
-Result<crypto::SecretBytes> ChatStoreV2::exportPlaintextBackup() {
-    Status st = impl_->requireOpen();
-    if (!st.ok()) return st;
-
-    sqlite3* mem_db = nullptr;
-    if (const int rc = sqlite3_open_v2(":memory:", &mem_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
-        rc != SQLITE_OK) {
-        Error err = sqliteError(rc, mem_db, "exportPlaintextBackup(open_mem)");
-        if (mem_db != nullptr) sqlite3_close_v2(mem_db);
-        return err;
-    }
-
-    struct MemDbGuard {
-        sqlite3* db = nullptr;
-        ~MemDbGuard() {
-            if (db != nullptr) {
-                (void)sqlite3_db_release_memory(db);
-                (void)sqlite3_close_v2(db);
-            }
-        }
-    } guard{mem_db};
-
-    sqlite3_backup* backup = sqlite3_backup_init(mem_db, "main", impl_->db, "main");
-    if (backup == nullptr) {
-        return sqliteError(sqlite3_errcode(mem_db), mem_db, "exportPlaintextBackup(backup_init)");
-    }
-    const int step_rc = sqlite3_backup_step(backup, -1);
-    const int fin_rc  = sqlite3_backup_finish(backup);
-    if (step_rc != SQLITE_DONE) {
-        return sqliteError(step_rc, mem_db, "exportPlaintextBackup(backup_step)");
-    }
-    if (fin_rc != SQLITE_OK) {
-        return sqliteError(fin_rc, mem_db, "exportPlaintextBackup(backup_finish)");
-    }
-
-    sqlite3_int64 raw_size = 0;
-    unsigned char* raw = sqlite3_serialize(mem_db, "main", &raw_size, 0);
-    if (raw == nullptr || raw_size <= 0) {
-        if (raw != nullptr) sqlite3_free(raw);
-        return makeError(ErrorCode::Internal, "exportPlaintextBackup: sqlite3_serialize failed");
-    }
-
-    crypto::SecretBytes out(ByteView(raw, static_cast<size_t>(raw_size)));
-    crypto::secureZero(raw, static_cast<size_t>(raw_size));
-    sqlite3_free(raw);
-    return out;
-}
-
-Status ChatStoreV2::importPlaintextBackup(ByteView sqlite_bytes) {
-    Status st = impl_->requireOpen();
-    if (!st.ok()) return st;
-    if (sqlite_bytes.size() < 100) {
-        return makeError(ErrorCode::Format, "importPlaintextBackup: invalid SQLite payload");
-    }
-
-    sqlite3* mem_db = nullptr;
-    if (const int rc = sqlite3_open_v2(":memory:", &mem_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
-        rc != SQLITE_OK) {
-        Error err = sqliteError(rc, mem_db, "importPlaintextBackup(open_mem)");
-        if (mem_db != nullptr) sqlite3_close_v2(mem_db);
-        return err;
-    }
-    struct MemDbGuard {
-        sqlite3* db = nullptr;
-        ~MemDbGuard() {
-            if (db != nullptr) {
-                (void)sqlite3_db_release_memory(db);
-                (void)sqlite3_close_v2(db);
-            }
-        }
-    } guard{mem_db};
-
-    unsigned char* copy = static_cast<unsigned char*>(sqlite3_malloc64(static_cast<sqlite3_uint64>(sqlite_bytes.size())));
-    if (copy == nullptr) {
-        return makeError(ErrorCode::Internal, "importPlaintextBackup: out of memory");
-    }
-    std::memcpy(copy, sqlite_bytes.data(), sqlite_bytes.size());
-
-    const int des_rc = sqlite3_deserialize(mem_db, "main", copy,
-                                           static_cast<sqlite3_int64>(sqlite_bytes.size()),
-                                           static_cast<sqlite3_int64>(sqlite_bytes.size()),
-                                           SQLITE_DESERIALIZE_READONLY);
-    if (des_rc != SQLITE_OK) {
-        crypto::secureZero(copy, sqlite_bytes.size());
-        sqlite3_free(copy);
-        return sqliteError(des_rc, mem_db, "importPlaintextBackup(deserialize)");
-    }
-
-    sqlite3_backup* backup = sqlite3_backup_init(impl_->db, "main", mem_db, "main");
-    if (backup == nullptr) {
-        const Error err = sqliteError(sqlite3_errcode(impl_->db), impl_->db, "importPlaintextBackup(backup_init)");
-        crypto::secureZero(copy, sqlite_bytes.size());
-        sqlite3_free(copy);
-        return err;
-    }
-    const int step_rc = sqlite3_backup_step(backup, -1);
-    const int fin_rc  = sqlite3_backup_finish(backup);
-    // Zavreme mem_db driv nez uvolnime buffer (SQLITE_DESERIALIZE_FREEONCLOSE neni nastaveno -> muzeme secureZero!).
-    sqlite3_close_v2(mem_db);
-    guard.db = nullptr;
-    crypto::secureZero(copy, sqlite_bytes.size());
-    sqlite3_free(copy);
-
-    if (step_rc != SQLITE_DONE) {
-        return sqliteError(step_rc, impl_->db, "importPlaintextBackup(backup_step)");
-    }
-    if (fin_rc != SQLITE_OK) {
-        return sqliteError(fin_rc, impl_->db, "importPlaintextBackup(backup_finish)");
-    }
-
-    // Znovu spustime schema a dopredne migrace, aby importovana DB mela vsechny tabulky/sloupce.
-    impl_->closeDb();
-    return impl_->openDb();
-}
 
 Result<ChatStoreV2::StagedDbSnapshotInfo> ChatStoreV2::exportToEncryptedStagingDb(
     const std::string& staging_db_path, ByteView staging_key) {
@@ -2115,11 +2399,11 @@ Result<ChatStoreV2::StagedDbSnapshotInfo> ChatStoreV2::exportToEncryptedStagingD
     auto& stage_vfs = vfs_res.value();
 
     std::error_code ec;
-    const fs::path sp(staging_db_path);
+    const fs::path sp = v2Utf8Path(staging_db_path);
     if (sp.has_parent_path() && !sp.parent_path().empty()) {
         fs::create_directories(sp.parent_path(), ec);
     }
-    const std::string abs_path = fs::absolute(sp, ec).string();
+    const std::string abs_path = v2PathToUtf8(fs::absolute(sp, ec));
     const std::string& use_path = abs_path.empty() ? staging_db_path : abs_path;
 
     sqlite3* stage_db = nullptr;
@@ -2192,7 +2476,7 @@ Status ChatStoreV2::streamFromEncryptedStagingDb(
     }
 
     std::error_code ec;
-    const std::string abs_path = fs::absolute(fs::path(staging_db_path), ec).string();
+    const std::string abs_path = v2PathToUtf8(fs::absolute(v2Utf8Path(staging_db_path), ec));
     const std::string& use_path = abs_path.empty() ? staging_db_path : abs_path;
 
     const size_t units = (static_cast<size_t>(svfs->szOsFile) + sizeof(std::max_align_t) - 1) /
@@ -2271,11 +2555,11 @@ Status ChatStoreV2::writeEncryptedStagingDbFromStream(
     }
 
     std::error_code ec;
-    const fs::path sp(staging_db_path);
+    const fs::path sp = v2Utf8Path(staging_db_path);
     if (sp.has_parent_path() && !sp.parent_path().empty()) {
         fs::create_directories(sp.parent_path(), ec);
     }
-    const std::string abs_path = fs::absolute(sp, ec).string();
+    const std::string abs_path = v2PathToUtf8(fs::absolute(sp, ec));
     const std::string& use_path = abs_path.empty() ? staging_db_path : abs_path;
 
     {
@@ -2371,7 +2655,7 @@ Status ChatStoreV2::replaceFromEncryptedStagingDb(const std::string& staging_db_
     if (!vfs_res.ok()) return vfs_res.error();
 
     std::error_code ec;
-    const std::string abs_path = fs::absolute(fs::path(staging_db_path), ec).string();
+    const std::string abs_path = v2PathToUtf8(fs::absolute(v2Utf8Path(staging_db_path), ec));
     const std::string& use_path = abs_path.empty() ? staging_db_path : abs_path;
 
     sqlite3* stage_db = nullptr;
@@ -2410,26 +2694,62 @@ Status ChatStoreV2::replaceFromEncryptedStagingDb(const std::string& staging_db_
         }
     }
 
+    // Vynutime prepocitani store_totals/conv_usage/author_usage pri nasledujicim openDb().
+    (void)execSql(impl_->db, "DROP TABLE IF EXISTS store_totals;");
     impl_->closeDb();
     return impl_->openDb();
 }
 
-void ChatStoreV2::cryptoShredPath(const std::string& path) noexcept {
-    if (path.empty()) return;
+Status ChatStoreV2::cryptoShredPathChecked(const std::string& path) {
+    if (path.empty()) return okStatus();
     std::error_code ec;
-    const fs::path p(path);
-    if (fs::is_regular_file(p, ec)) {
-        cryptoShredFile(p);
-        return;
+    const fs::path p = v2Utf8Path(path);
+    if (!fs::exists(p, ec)) {
+        if (ec) {
+            return makeError(ErrorCode::Io, "ChatStoreV2: failed to inspect path during crypto-shred");
+        }
+        return okStatus();
     }
+    if (fs::is_regular_file(p, ec)) {
+        return cryptoShredFileChecked(p);
+    }
+    Status first_err = okStatus();
+    auto recordErr = [&](Error err) {
+        if (first_err.ok()) first_err = std::move(err);
+    };
     if (fs::is_directory(p, ec)) {
-        for (const auto& entry : fs::recursive_directory_iterator(p, ec)) {
-            if (!ec && entry.is_regular_file(ec)) {
-                cryptoShredFile(entry.path());
+        std::vector<fs::path> files;
+        for (fs::recursive_directory_iterator it(p, ec), end; it != end; it.increment(ec)) {
+            if (ec) {
+                recordErr(makeError(ErrorCode::Io, "ChatStoreV2: directory iteration failed during crypto-shred"));
+                break;
+            }
+            std::error_code entry_ec;
+            if (it->is_regular_file(entry_ec)) {
+                files.push_back(it->path());
             }
         }
+        for (const auto& f : files) {
+            Status st = cryptoShredFileChecked(f);
+            if (!st.ok()) recordErr(std::move(st));
+        }
+        ec.clear();
         fs::remove_all(p, ec);
+        if (ec || fs::exists(p, ec)) {
+            recordErr(makeError(ErrorCode::Io, "ChatStoreV2: failed to remove directory after crypto-shred"));
+        }
+        return first_err;
     }
+    ec.clear();
+    fs::remove_all(p, ec);
+    if (ec) {
+        return makeError(ErrorCode::Io, "ChatStoreV2: failed to remove path during crypto-shred");
+    }
+    return okStatus();
+}
+
+void ChatStoreV2::cryptoShredPath(const std::string& path) noexcept {
+    (void)cryptoShredPathChecked(path);
 }
 
 Status ChatStoreV2::cryptoShredAndClose() {
@@ -2441,12 +2761,15 @@ Status ChatStoreV2::cryptoShredAndClose() {
     // Destrukce AeadVfs okamzite odregistruje VFS a vynuluje master_key pres secureZero.
     impl_->vfs.reset();
 
-    const fs::path base(impl_->db_path);
-    cryptoShredFile(base);
-    cryptoShredFile(fs::path(impl_->db_path + "-journal"));
-    cryptoShredFile(fs::path(impl_->db_path + "-wal"));
-    cryptoShredFile(fs::path(impl_->db_path + "-shm"));
-    return okStatus();
+    Status first_err = okStatus();
+    auto record = [&](Status st) {
+        if (!st.ok() && first_err.ok()) first_err = std::move(st);
+    };
+    record(cryptoShredFileChecked(v2Utf8Path(impl_->db_path)));
+    record(cryptoShredFileChecked(v2Utf8Path(impl_->db_path + "-journal")));
+    record(cryptoShredFileChecked(v2Utf8Path(impl_->db_path + "-wal")));
+    record(cryptoShredFileChecked(v2Utf8Path(impl_->db_path + "-shm")));
+    return first_err;
 }
 
 const std::string& ChatStoreV2::dbPath() const noexcept {
@@ -2561,6 +2884,9 @@ Result<std::vector<ScratchpadRevisionRecord>> ChatStoreV2::listScratchpadRevisio
 Status ChatStoreV2::saveGroupRoster(const GroupRosterPayload& roster, uint64_t updated_at_ms) {
     Status st = impl_->requireOpen();
     if (!st.ok()) return st;
+    if (roster.members.empty() || roster.members.size() > kMaxGroupMembers) {
+        return makeError(ErrorCode::InvalidArgument, "ChatStoreV2: group roster member count out of range");
+    }
 
     auto hash_res = rosterHash(roster);
     if (!hash_res.ok()) return hash_res.error();
@@ -2571,6 +2897,31 @@ Status ChatStoreV2::saveGroupRoster(const GroupRosterPayload& roster, uint64_t u
     st = execSql(impl_->db, "BEGIN IMMEDIATE;");
     if (!st.ok()) return st;
     auto rollback = [&]() { (void)execSql(impl_->db, "ROLLBACK;"); };
+
+    {
+        auto ex_res = prepareStmt(impl_->db, "SELECT 1 FROM groups WHERE group_id = ?1;");
+        if (!ex_res.ok()) {
+            rollback();
+            return ex_res.error();
+        }
+        bindBlob(ex_res.value().get(), 1, roster.group_id);
+        const int ex_rc = sqlite3_step(ex_res.value().get());
+        if (ex_rc == SQLITE_DONE) {
+            auto cnt_res = impl_->queryCounterU64("SELECT COUNT(*) FROM groups;");
+            if (!cnt_res.ok()) {
+                rollback();
+                return cnt_res.error();
+            }
+            if (cnt_res.value() >= kMaxTrackedGroups) {
+                rollback();
+                return makeError(ErrorCode::Busy, "ChatStoreV2: tracked group limit reached");
+            }
+        } else if (ex_rc != SQLITE_ROW) {
+            Error err = sqliteError(ex_rc, impl_->db, "saveGroupRoster(exists)");
+            rollback();
+            return err;
+        }
+    }
 
     {
         auto grp_res = prepareStmt(impl_->db,
@@ -2623,6 +2974,144 @@ Status ChatStoreV2::saveGroupRoster(const GroupRosterPayload& roster, uint64_t u
         return st;
     }
     return okStatus();
+}
+
+Result<bool> ChatStoreV2::applyGroupRosterAtomic(const GroupRosterPayload& roster,
+                                                 const ConversationRecord& conv,
+                                                 const std::optional<MessageFrameV2>& msg,
+                                                 uint64_t now_ms,
+                                                 bool increment_unread) {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+    if (roster.members.empty() || roster.members.size() > kMaxGroupMembers) {
+        return makeError(ErrorCode::InvalidArgument, "ChatStoreV2: group roster member count out of range");
+    }
+
+    auto hash_res = rosterHash(roster);
+    if (!hash_res.ok()) return hash_res.error();
+    auto cbor_val_res = encodeGroupRosterPayload(roster);
+    if (!cbor_val_res.ok()) return cbor_val_res.error();
+    const std::vector<uint8_t> cbor_bytes = codec::encodeCbor(cbor_val_res.value());
+
+    st = execSql(impl_->db, "BEGIN IMMEDIATE;");
+    if (!st.ok()) return st;
+    auto rollback = [&]() { (void)execSql(impl_->db, "ROLLBACK;"); };
+
+    {
+        auto ex_res = prepareStmt(impl_->db, "SELECT 1 FROM groups WHERE group_id = ?1;");
+        if (!ex_res.ok()) {
+            rollback();
+            return ex_res.error();
+        }
+        bindBlob(ex_res.value().get(), 1, roster.group_id);
+        const int ex_rc = sqlite3_step(ex_res.value().get());
+        if (ex_rc == SQLITE_DONE) {
+            auto cnt_res = impl_->queryCounterU64("SELECT COUNT(*) FROM groups;");
+            if (!cnt_res.ok()) {
+                rollback();
+                return cnt_res.error();
+            }
+            if (cnt_res.value() >= kMaxTrackedGroups) {
+                rollback();
+                return makeError(ErrorCode::Busy, "ChatStoreV2: tracked group limit reached");
+            }
+        } else if (ex_rc != SQLITE_ROW) {
+            Error err = sqliteError(ex_rc, impl_->db, "applyGroupRosterAtomic(exists)");
+            rollback();
+            return err;
+        }
+    }
+
+    {
+        auto grp_res = prepareStmt(impl_->db,
+            "INSERT INTO groups (group_id, latest_version, name, updated_at_ms) VALUES (?1, ?2, ?3, ?4) "
+            "ON CONFLICT(group_id) DO UPDATE SET "
+            "latest_version = MAX(groups.latest_version, excluded.latest_version), "
+            "name = CASE WHEN excluded.latest_version >= groups.latest_version THEN excluded.name ELSE groups.name END, "
+            "updated_at_ms = MAX(groups.updated_at_ms, excluded.updated_at_ms);");
+        if (!grp_res.ok()) {
+            rollback();
+            return grp_res.error();
+        }
+        sqlite3_stmt* s = grp_res.value().get();
+        bindBlob(s, 1, roster.group_id);
+        sqlite3_bind_int64(s, 2, static_cast<sqlite3_int64>(roster.version));
+        bindText(s, 3, roster.name);
+        sqlite3_bind_int64(s, 4, static_cast<sqlite3_int64>(now_ms));
+        if (const int rc = sqlite3_step(s); rc != SQLITE_DONE) {
+            Error err = sqliteError(rc, impl_->db, "applyGroupRosterAtomic(groups)");
+            rollback();
+            return err;
+        }
+    }
+
+    {
+        auto hist_res = prepareStmt(impl_->db,
+            "INSERT OR REPLACE INTO group_roster_history (group_id, version, roster_hash, roster_cbor) "
+            "VALUES (?1, ?2, ?3, ?4);");
+        if (!hist_res.ok()) {
+            rollback();
+            return hist_res.error();
+        }
+        sqlite3_stmt* s = hist_res.value().get();
+        bindBlob(s, 1, roster.group_id);
+        sqlite3_bind_int64(s, 2, static_cast<sqlite3_int64>(roster.version));
+        bindBlob(s, 3, hash_res.value());
+        bindBlob(s, 4, cbor_bytes);
+        if (const int rc = sqlite3_step(s); rc != SQLITE_DONE) {
+            Error err = sqliteError(rc, impl_->db, "applyGroupRosterAtomic(history)");
+            rollback();
+            return err;
+        }
+    }
+
+    {
+        auto conv_res = prepareStmt(impl_->db,
+            "INSERT INTO conversations (conv_id, kind, title, peer_user_fp, archived, unread_count, last_sent_at_ms, muted_until_ms) "
+            "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) "
+            "ON CONFLICT(conv_id) DO UPDATE SET "
+            "kind = excluded.kind, title = excluded.title, "
+            "last_sent_at_ms = MAX(conversations.last_sent_at_ms, excluded.last_sent_at_ms);");
+        if (!conv_res.ok()) {
+            rollback();
+            return conv_res.error();
+        }
+        sqlite3_stmt* s = conv_res.value().get();
+        bindBlob(s, 1, conv.conv_id);
+        sqlite3_bind_int(s, 2, static_cast<int>(conv.kind));
+        bindText(s, 3, conv.title);
+        if (conv.peer_user_fp.has_value()) {
+            bindBlob(s, 4, *conv.peer_user_fp);
+        } else {
+            sqlite3_bind_null(s, 4);
+        }
+        sqlite3_bind_int(s, 5, conv.archived ? 1 : 0);
+        sqlite3_bind_int64(s, 6, static_cast<sqlite3_int64>(conv.unread_count));
+        sqlite3_bind_int64(s, 7, static_cast<sqlite3_int64>(conv.last_sent_at_ms));
+        sqlite3_bind_int64(s, 8, static_cast<sqlite3_int64>(conv.muted_until_ms));
+        if (const int rc = sqlite3_step(s); rc != SQLITE_DONE) {
+            Error err = sqliteError(rc, impl_->db, "applyGroupRosterAtomic(conversation)");
+            rollback();
+            return err;
+        }
+    }
+
+    bool msg_inserted = false;
+    if (msg.has_value()) {
+        auto ins_res = impl_->insertMessageInTx(*msg, now_ms, increment_unread);
+        if (!ins_res.ok()) {
+            rollback();
+            return ins_res.error();
+        }
+        msg_inserted = ins_res.value();
+    }
+
+    st = execSql(impl_->db, "COMMIT;");
+    if (!st.ok()) {
+        rollback();
+        return st;
+    }
+    return msg_inserted;
 }
 
 Result<std::optional<GroupRecord>> ChatStoreV2::getGroup(const ConversationId& group_id) {
@@ -2755,6 +3244,37 @@ Result<std::optional<BlobMetaRecord>> ChatStoreV2::getBlobMeta(const BlobId& blo
     return std::optional<BlobMetaRecord>(std::move(m));
 }
 
+Result<std::vector<BlobMetaRecord>> ChatStoreV2::listPendingBlobs() {
+    Status st = impl_->requireOpen();
+    if (!st.ok()) return st;
+
+    auto stmt_res = prepareStmt(impl_->db,
+        "SELECT blob_id, sha256, size_bytes, media_kind, mime, filename, mode, state, bytes_done, ref_count "
+        "FROM blobs_meta WHERE state != 'ready' ORDER BY blob_id ASC;");
+    if (!stmt_res.ok()) return stmt_res.error();
+    sqlite3_stmt* s = stmt_res.value().get();
+
+    std::vector<BlobMetaRecord> out;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
+        BlobMetaRecord m;
+        if (!readFixedBlob(s, 0, m.blob_id) || !readFixedBlob(s, 1, m.sha256)) {
+            return makeError(ErrorCode::Format, "invalid blobs_meta row");
+        }
+        m.size_bytes = static_cast<uint64_t>(sqlite3_column_int64(s, 2));
+        m.media_kind = readText(s, 3);
+        m.mime       = readText(s, 4);
+        m.filename   = readText(s, 5);
+        m.mode       = readText(s, 6);
+        m.state      = readText(s, 7);
+        m.bytes_done = static_cast<uint64_t>(sqlite3_column_int64(s, 8));
+        m.ref_count  = sqlite3_column_int64(s, 9);
+        out.push_back(std::move(m));
+    }
+    if (rc != SQLITE_DONE) return sqliteError(rc, impl_->db, "listPendingBlobs");
+    return out;
+}
+
 // =================================================================================================
 // BlobStoreV2
 // =================================================================================================
@@ -2766,11 +3286,11 @@ struct BlobStoreV2::Impl {
     crypto::SecretBytes       master_key;
 
     std::string partPath(const BlobId& blob_id) const {
-        return (fs::path(blobs_dir) / (toHex(blob_id) + ".part")).string();
+        return v2PathToUtf8(v2Utf8Path(blobs_dir) / (toHex(blob_id) + ".part"));
     }
 
     std::string blobPath(const BlobId& blob_id) const {
-        return (fs::path(blobs_dir) / (toHex(blob_id) + ".blob")).string();
+        return v2PathToUtf8(v2Utf8Path(blobs_dir) / (toHex(blob_id) + ".blob"));
     }
 };
 
@@ -2795,7 +3315,7 @@ Result<std::unique_ptr<BlobStoreV2>> BlobStoreV2::open(const std::string& base_d
         return derived_root.error();
     }
 
-    const fs::path blobs_path = fs::path(base_dir) / "blobs";
+    const fs::path blobs_path = v2Utf8Path(base_dir) / "blobs";
     std::error_code ec;
     fs::create_directories(blobs_path, ec);
     if (ec) {
@@ -2806,7 +3326,7 @@ Result<std::unique_ptr<BlobStoreV2>> BlobStoreV2::open(const std::string& base_d
 #endif
 
     auto impl        = std::make_unique<Impl>();
-    impl->blobs_dir  = blobs_path.string();
+    impl->blobs_dir  = v2PathToUtf8(blobs_path);
     impl->master_key = std::move(derived_root.value());
     return std::unique_ptr<BlobStoreV2>(new BlobStoreV2(std::move(impl)));
 }
@@ -2833,12 +3353,12 @@ Status BlobStoreV2::writeChunk(const BlobId& blob_id, uint64_t offset, ByteView 
     const uint64_t expected_phys = chunk_idx * kBlobChunkEncBytes;
     const std::string path       = impl_->partPath(blob_id);
 
-    FileGuard fg(std::fopen(path.c_str(), "r+b"));
+    FileGuard fg(fopenUtf8(path, "r+b"));
     if (fg.fp == nullptr) {
         if (offset != 0) {
             return makeError(ErrorCode::InvalidArgument, "BlobStoreV2: cannot write non-zero offset to missing .part");
         }
-        fg.fp = std::fopen(path.c_str(), "w+b");
+        fg.fp = fopenUtf8(path, "w+b");
         if (fg.fp == nullptr) {
             return makeError(ErrorCode::Io, "BlobStoreV2: cannot create .part file");
         }
@@ -2895,7 +3415,7 @@ Status BlobStoreV2::finalizeBlob(const BlobId& blob_id, const crypto::Sha256Dige
     const std::string part_path = impl_->partPath(blob_id);
     const std::string blob_path = impl_->blobPath(blob_id);
 
-    FileGuard fg(std::fopen(part_path.c_str(), "rb"));
+    FileGuard fg(fopenUtf8(part_path, "rb"));
     if (fg.fp == nullptr) {
         return makeError(ErrorCode::NotFound, "BlobStoreV2: .part file not found");
     }
@@ -2947,7 +3467,7 @@ Status BlobStoreV2::finalizeBlob(const BlobId& blob_id, const crypto::Sha256Dige
     fg.fp = nullptr;
 
     std::error_code ec;
-    fs::rename(part_path, blob_path, ec);
+    fs::rename(v2Utf8Path(part_path), v2Utf8Path(blob_path), ec);
     if (ec) {
         return makeError(ErrorCode::Io, "BlobStoreV2: atomic rename(.part -> .blob) failed");
     }
@@ -2960,7 +3480,7 @@ Result<size_t> BlobStoreV2::readAt(const BlobId& blob_id, uint64_t offset, std::
         return makeError(ErrorCode::Io, "BlobStoreV2: store has been wiped");
     }
     const std::string blob_path = impl_->blobPath(blob_id);
-    FileGuard fg(std::fopen(blob_path.c_str(), "rb"));
+    FileGuard fg(fopenUtf8(blob_path, "rb"));
     if (fg.fp == nullptr) {
         return makeError(ErrorCode::NotFound, "BlobStoreV2: .blob file not found");
     }
@@ -3019,7 +3539,7 @@ Result<size_t> BlobStoreV2::readAt(const BlobId& blob_id, uint64_t offset, std::
 
 Result<uint64_t> BlobStoreV2::partPlainSize(const BlobId& blob_id) const {
     const std::string path = impl_->partPath(blob_id);
-    FileGuard fg(std::fopen(path.c_str(), "rb"));
+    FileGuard fg(fopenUtf8(path, "rb"));
     if (fg.fp == nullptr) return uint64_t{0};
     auto size_res = fileSizeOf(fg.fp);
     if (!size_res.ok()) return size_res.error();
@@ -3031,7 +3551,7 @@ Result<uint64_t> BlobStoreV2::partPlainSize(const BlobId& blob_id) const {
 
 Result<uint64_t> BlobStoreV2::blobPlainSize(const BlobId& blob_id) const {
     const std::string path = impl_->blobPath(blob_id);
-    FileGuard fg(std::fopen(path.c_str(), "rb"));
+    FileGuard fg(fopenUtf8(path, "rb"));
     if (fg.fp == nullptr) return makeError(ErrorCode::NotFound, "BlobStoreV2: blob not found");
     auto size_res = fileSizeOf(fg.fp);
     if (!size_res.ok()) return size_res.error();
@@ -3042,19 +3562,20 @@ Result<uint64_t> BlobStoreV2::blobPlainSize(const BlobId& blob_id) const {
 
 bool BlobStoreV2::hasBlob(const BlobId& blob_id) const {
     std::error_code ec;
-    return fs::is_regular_file(impl_->blobPath(blob_id), ec);
+    return fs::is_regular_file(v2Utf8Path(impl_->blobPath(blob_id)), ec);
 }
 
 Result<std::vector<BlobId>> BlobStoreV2::listBlobIds() const {
     std::vector<BlobId> out;
     std::error_code ec;
-    if (!fs::exists(impl_->blobs_dir, ec)) return out;
-    for (const auto& entry : fs::directory_iterator(impl_->blobs_dir, ec)) {
+    const fs::path bdir = v2Utf8Path(impl_->blobs_dir);
+    if (!fs::exists(bdir, ec)) return out;
+    for (const auto& entry : fs::directory_iterator(bdir, ec)) {
         if (ec) return makeError(ErrorCode::Io, "BlobStoreV2: cannot iterate blobs dir");
         if (!entry.is_regular_file(ec)) continue;
         const fs::path p = entry.path();
         if (p.extension() != ".blob") continue;
-        const std::string stem = p.stem().string();
+        const std::string stem = v2PathToUtf8(p.stem());
         if (stem.size() != BlobId{}.size() * 2) continue;
         BlobId id{};
         bool ok = true;
@@ -3071,17 +3592,11 @@ Result<std::vector<BlobId>> BlobStoreV2::listBlobIds() const {
 }
 
 Status BlobStoreV2::removeBlob(const BlobId& blob_id) {
-    std::error_code ec;
-    fs::remove(impl_->blobPath(blob_id), ec);
-    if (ec) return makeError(ErrorCode::Io, "BlobStoreV2: cannot remove .blob");
-    return okStatus();
+    return cryptoShredFileChecked(v2Utf8Path(impl_->blobPath(blob_id)));
 }
 
 Status BlobStoreV2::removePart(const BlobId& blob_id) {
-    std::error_code ec;
-    fs::remove(impl_->partPath(blob_id), ec);
-    if (ec) return makeError(ErrorCode::Io, "BlobStoreV2: cannot remove .part");
-    return okStatus();
+    return cryptoShredFileChecked(v2Utf8Path(impl_->partPath(blob_id)));
 }
 
 Status BlobStoreV2::cryptoShredAll() {
@@ -3092,16 +3607,7 @@ Status BlobStoreV2::cryptoShredAll() {
         crypto::secureZero(impl_->master_key.data(), impl_->master_key.size());
         impl_->master_key = crypto::SecretBytes{};
     }
-    std::error_code ec;
-    if (fs::exists(impl_->blobs_dir, ec)) {
-        for (const auto& entry : fs::directory_iterator(impl_->blobs_dir, ec)) {
-            if (entry.is_regular_file(ec)) {
-                cryptoShredFile(entry.path());
-            }
-        }
-        fs::remove_all(impl_->blobs_dir, ec);
-    }
-    return okStatus();
+    return ChatStoreV2::cryptoShredPathChecked(impl_->blobs_dir);
 }
 
 const std::string& BlobStoreV2::blobsDir() const noexcept {

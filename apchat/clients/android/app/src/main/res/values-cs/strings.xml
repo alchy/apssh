@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">APChat</string>
+    <string name="tab_contacts">Kontakty</string>
+    <string name="tab_chats">Chaty</string>
+    <string name="tab_settings">Nastavení</string>
+    <string name="tab_totp">TOTP</string>
+
+    <string name="vis_online">Online</string>
+    <string name="vis_hidden">Skrytý</string>
+    <string name="vis_sleep">☾ Sleep</string>
+
+    <string name="fatal_title">APChat zastaven (Fail-Closed zámek)</string>
+    <string name="fatal_subtitle">Inicializace šifrovaného jádra nebo hardwarového Android Keystore selhala. APChat nikdy nepřejde do nešifrovaného režimu.</string>
+    <string name="fatal_retry">Zkusit znovu spustit jádro</string>
+    <string name="fatal_wipe_recover">Bezpečně smazat a obnovit úložiště</string>
+    <string name="fatal_wipe_confirm_title">Smazat lokální šifrované úložiště?</string>
+    <string name="fatal_wipe_confirm_desc">Bezpečně skartuje lokální databázi, klíče v Android Keystore i TOTP enklávu pro čistou novou inicializaci.</string>
+
+    <string name="wiz_first_run_title">První spuštění APChat</string>
+    <string name="wiz_modal_title">Průvodce registrací zařízení</string>
+    <string name="wiz_step_kicker">Krok %1$d ze 4</string>
+    <string name="wiz_step1_heading">Přístupový bod AP &amp; automatické ověření klíče</string>
+    <string name="wiz_fqdn_label">Přístupový bod protokolu AP (FQDN brány)</string>
+    <string name="wiz_fqdn_hint">Stejné FQDN slouží pro spojení Noise IK i pro automatické vyčtení X25519 klíče z DNS TXT _ap.%1$s přes DoH.</string>
+    <string name="wiz_adv_closed">▸ Pokročilé…</string>
+    <string name="wiz_adv_open">▾ Pokročilé</string>
+    <string name="wiz_adv_help">Veřejný klíč brány (X25519) se standardně vyčítá automaticky z DNS TXT záznamu _ap.%1$s. Vlastní 64-hex pin vyplňte pouze u testovací nebo interní brány bez veřejného DNS.</string>
+    <string name="wiz_manual_pin_label">Vlastní X25519 pin brány (64 hex — volitelné)</string>
+    <string name="wiz_secondary_fqdn_label">Sekundární failover brána (FQDN — volitelné)</string>
+    <string name="wiz_secondary_pin_label">Sekundární X25519 pin (64 hex — volitelné)</string>
+    <string name="wiz_progress_kicker">Průběh ověření a připojení</string>
+    <string name="wiz_status_ok">Stav: vše ověřeno a připojeno</string>
+    <string name="wiz_status_running">Stav: probíhá ověřování (%1$d/5)…</string>
+    <string name="wiz_status_mitm">Stav: není připojeno — důvod: MITM neshoda klíče s DNS TXT</string>
+    <string name="wiz_status_idle">Stav: zadejte FQDN brány pro ověření _ap.&lt;FQDN&gt; přes DoH</string>
+
+    <string name="wiz_step2_heading">TOTP trezor a účet uživatele na bráně</string>
+    <string name="wiz_totp_box_title">1. Izolovaný TOTP trezor v zařízení</string>
+    <string name="wiz_totp_box_active">✓ Založen</string>
+    <string name="wiz_totp_box_required">Vyžadováno</string>
+    <string name="wiz_totp_box_desc">Každý účet na bráně AP je chráněn kódem TOTP. Aplikace proto nejprve založí šifrovaný TOTP trezor (:totp) v tomto zařízení, aby se v dalším kroku kód bezpečně doplnil.</string>
+    <string name="wiz_create_totp_btn">🔐 Založit / otevřít TOTP trezor (PIN / biometrie)</string>
+    <string name="wiz_have_account_q">2. Máte již registraci účtu na bráně %1$s?</string>
+    <string name="wiz_mode_new">Nemám registraci</string>
+    <string name="wiz_mode_existing">Již mám registraci</string>
+    <string name="wiz_account_email_label">Účet uživatele (e-mail / identifikátor)</string>
+    <string name="wiz_register_account_btn">Registrovat účet a uložit TOTP do trezoru</string>
+    <string name="wiz_verify_existing_btn">Ověřit registraci a připravit TOTP v trezoru</string>
+    <string name="wiz_account_ready_banner">✓ Registrace účtu je platná a TOTP pro %1$s je připraveno v trezoru :totp.</string>
+
+    <string name="wiz_step3_heading">Registrace tohoto zařízení</string>
+    <string name="wiz_verified_account_badge">✓ Ověřený účet: %1$s · %2$s</string>
+    <string name="wiz_device_name_label">Název tohoto zařízení</string>
+    <string name="wiz_totp_code_label">Jednorázový 6místný TOTP kód brány</string>
+    <string name="wiz_autofill_totp_btn">🔐 Automaticky doplnit z TOTP trezoru.</string>
+    <string name="wiz_enclave_ready_title">Hardwarová enkláva připravena</string>
+    <string name="wiz_enclave_ready_desc">Oddělené klíče ECDSA P-256 + ECDH P-256 v Android Keystore (StrongBox / TEE — nikdy neopustí čip).</string>
+    <string name="wiz_pair_qr_closed">▸ Párovací kód…</string>
+    <string name="wiz_pair_qr_open">▾ Párovací kód</string>
+    <string name="wiz_register_device_btn">Registrovat zařízení ✓</string>
+
+    <string name="wiz_step4_device_id_label">ID zařízení (SHA-256 · 64 hex — posuvné + kopírování)</string>
+    <string name="wiz_finish_open_btn">Dokončit a otevřít APChat ✓</string>
+    <string name="wiz_finish_settings_btn">Dokončit a zpět do Nastavení</string>
+
+    <string name="common_next">Další →</string>
+    <string name="common_back">← Zpět</string>
+    <string name="common_cancel">Zrušit</string>
+    <string name="common_save">Uložit</string>
+    <string name="common_copy">Kopírovat</string>
+    <string name="common_copied">Zkopírováno (citlivá schránka · smazání za 30 s)</string>
+    <string name="common_delete">Smazat</string>
+
+    <string name="chats_search_placeholder">Hledat chaty a skupiny…</string>
+    <string name="chats_filter_all">Vše</string>
+    <string name="chats_filter_unread">Nepřečtené</string>
+    <string name="chats_filter_groups">Skupiny</string>
+    <string name="chats_note_to_self">Píšu sám sobě</string>
+    <string name="chats_composer_placeholder">Napiš zprávu…</string>
+    <string name="chats_btn_read_it">Přečetl jsem</string>
+    <string name="chats_btn_send_msg">Odeslat zprávu</string>
+    <string name="chats_read_confirmed_line">✓ Potvrzeno přečtení v %1$s (bez odeslání textu)</string>
+    <string name="self_new_alarm">⏰ + Nový budík</string>
+    <string name="self_new_note">+ Nová poznámka</string>
+
+    <string name="contacts_search_placeholder">Hledat kontakty…</string>
+    <string name="contacts_new_group">+ Nová skupina</string>
+    <string name="contacts_add_contact">+ Přidat nový kontakt</string>
+    <string name="contacts_write_msg">Napsat zprávu</string>
+
+    <string name="settings_cat_devices">Registrace zařízení</string>
+    <string name="settings_cat_devices_sub">Klíče ECDSA/ECDH P-256, zařízení účtu, průvodce registrací</string>
+    <string name="settings_cat_relay">Připojení a Relay</string>
+    <string name="settings_cat_relay_sub">FQDN brány, DNS TXT klíč _ap, failover, P2P</string>
+    <string name="settings_cat_notifications">Notifikace a Zvuky</string>
+    <string name="settings_cat_notifications_sub">3 volby soukromí zamčené obrazovky, Galerie zvuků (Systémový A–F)</string>
+    <string name="settings_cat_privacy">Soukromí a Bezpečnost</string>
+    <string name="settings_cat_privacy_sub">Viditelnost, trvalý FLAG_SECURE, EXIF strip, TOTP izolace</string>
+    <string name="settings_cat_appearance">Vzhled a Jazyk</string>
+    <string name="settings_cat_appearance_sub">Tmavý/Světlý motiv, 4 klidné palety, tapeta &amp; CS/EN</string>
+    <string name="settings_cat_backup">Migrace a Záloha</string>
+    <string name="settings_cat_backup_sub">Šifrovaná záloha .apbackup (SAF), TOTP trezor, wipeDevice</string>
+
+    <string name="lock_priv_header">Soukromí na zamčené obrazovce (legenda voleb)</string>
+    <string name="lock_priv_sender_title">Jen odesílatel (výchozí)</string>
+    <string name="lock_priv_sender_legend">Ukáže jméno kontaktu, kdo píše, ale samotný text zprávy na zamčeném displeji skryje.</string>
+    <string name="lock_priv_full_title">Plný náhled (odesílatel i text)</string>
+    <string name="lock_priv_full_legend">Ukáže na zamčeném displeji jak jméno kontaktu, tak i text příchozí zprávy.</string>
+    <string name="lock_priv_hidden_title">Skryté (pouze obecné upozornění)</string>
+    <string name="lock_priv_hidden_legend">Upozorní na novou zprávu, ale skryje jméno odesílatele i text („APChat · Máte novou zprávu“).</string>
+    <string name="lock_priv_preview_title">🔒 Živý náhled na zamčeném displeji</string>
+
+    <string name="sound_gallery_title">Galerie zvuků (Systémový A–F)</string>
+    <string name="backup_export_btn">Exportovat .apbackup (SAF)</string>
+    <string name="backup_import_btn">Importovat .apbackup (SAF)</string>
+</resources>

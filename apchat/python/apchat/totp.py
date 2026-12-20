@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import sys
@@ -58,6 +59,8 @@ int  apchat_totp_open(const char* vault_path, uint32_t kdf_iterations, apchat_to
 int  apchat_totp_open_with_key_port(const char* vault_path, uint32_t kdf_iterations,
                                     const apchat_totp_key_port_callbacks* key_port,
                                     apchat_totp_vault** out);
+int  apchat_totp_set_destroy_key_callback(apchat_totp_vault* vault,
+                                          int32_t (*destroy_key)(void* user_data));
 void apchat_totp_free(apchat_totp_vault* vault);
 int  apchat_totp_reset_vault(apchat_totp_vault* vault);
 
@@ -72,7 +75,7 @@ int apchat_totp_add_uri(apchat_totp_vault* vault, const char* otpauth_uri, size_
 int apchat_totp_remove_entry(apchat_totp_vault* vault, const char* entry_id_hex);
 
 int apchat_totp_list_codes(const apchat_totp_vault* vault, uint64_t now_sec, ap_buffer* out_json);
-int apchat_totp_list_codes_now(const apchat_totp_vault* vault, ap_buffer* out_json);
+int apchat_totp_list_codes_now(apchat_totp_vault* vault, ap_buffer* out_json);
 
 int apchat_totp_verify_current_code(const apchat_totp_vault* vault, const char* entry_id_hex,
                                     const char* code6, int* out_matched);
@@ -126,7 +129,7 @@ class TotpLockedError(TotpError):
 
 
 class TotpBackoffError(TotpError):
-    """Pokus o odemknuti PINem byl docasne zablokovan exponencialnim odpoctem."""
+    """Pokus o odemknuti PINem nebo overeni kodu byl docasne zablokovan odpoctem."""
 
 
 def _library_file_name() -> str:
@@ -159,6 +162,8 @@ def _find_totp_library() -> Path:
 
 _FFI: cffi.FFI | None = None
 _LIB: Any = None
+_CREATED_VAULT_PATHS: set[Path] = set()
+_LAST_CALLER_NOW_BY_PATH: dict[Path, int] = {}
 
 
 def _get_binding() -> tuple[cffi.FFI, Any]:
@@ -178,6 +183,29 @@ def _get_binding() -> tuple[cffi.FFI, Any]:
     return ffi, lib
 
 
+def _cleanup_orphaned_platform_secrets() -> None:
+    """Pokud byl soubor docasneho testovaciho trezoru smazan z disku (napr. TemporaryDirectory) bez reset(),
+    odstrani osirele tajemstvi z OS Keychain/DPAPI/Keyring, zatímco existujicich trezoru se nikdy nedotkne."""
+    if _FFI is None or _LIB is None or not _CREATED_VAULT_PATHS:
+        return
+    for vpath in list(_CREATED_VAULT_PATHS):
+        try:
+            if not vpath.exists():
+                out = _FFI.new("apchat_totp_vault**")
+                rc = _LIB.apchat_totp_open(os.fsencode(os.fspath(vpath)), 0, out)
+                if rc == _AP_OK and out[0] != _FFI.NULL:
+                    try:
+                        _LIB.apchat_totp_reset_vault(out[0])
+                    finally:
+                        _LIB.apchat_totp_free(out[0])
+                _CREATED_VAULT_PATHS.discard(vpath)
+        except Exception:
+            pass
+
+
+atexit.register(_cleanup_orphaned_platform_secrets)
+
+
 def _take_buffer_bytes(ffi: cffi.FFI, lib: Any, buf: Any) -> bytes:
     try:
         if buf.data == ffi.NULL or buf.size == 0:
@@ -195,7 +223,9 @@ def _raise_totp_error(ffi: cffi.FFI, lib: Any, rc: int, *, during_unlock: bool =
         if raw:
             msg = raw
     lower = msg.lower()
-    if during_unlock and (rc == _AP_BUSY or "backoff" in lower or "locked out" in lower):
+    if (during_unlock and (rc == _AP_BUSY or "backoff" in lower or "locked out" in lower)) or (
+        rc == _AP_BUSY and "rate limit" in lower
+    ):
         raise TotpBackoffError(msg, rc=rc)
     if "locked" in lower and not during_unlock:
         raise TotpLockedError(msg, rc=rc)
@@ -247,12 +277,15 @@ class TotpVault:
         ffi, lib = _get_binding()
         self._ffi = ffi
         self._lib = lib
-        self._vault_path = Path(vault_path)
+        raw_path = Path(vault_path)
         self._ptr = ffi.NULL
         self._closed = False
 
-        if self._vault_path.parent:
-            self._vault_path.parent.mkdir(parents=True, exist_ok=True)
+        if raw_path.parent:
+            raw_path.parent.mkdir(parents=True, exist_ok=True)
+            self._vault_path = raw_path.parent.resolve() / raw_path.name
+        else:
+            self._vault_path = raw_path.resolve()
 
         path_b = os.fsencode(os.fspath(self._vault_path))
         out = ffi.new("apchat_totp_vault**")
@@ -300,7 +333,7 @@ class TotpVault:
                 self._lib.apchat_totp_free(ptr)
 
     def create_pin(self, pin: str) -> None:
-        """Vytvori novy sifrovany trezor chraneny PINem (>= 6 cislic, OWASP 600 000 PBKDF2)."""
+        """Vytvori novy sifrovany trezor chraneny kombinaci Argon2id(PIN) + OS Keychain/DPAPI/Keyring."""
         ptr = self._require_open()
         pin_buf = bytearray(pin.encode("utf-8"))
         c_pin = self._ffi.from_buffer("char[]", pin_buf) if pin_buf else self._ffi.NULL
@@ -310,10 +343,22 @@ class TotpVault:
             _wipe_bytearray(pin_buf)
         if rc != _AP_OK:
             _raise_totp_error(self._ffi, self._lib, rc)
+        _CREATED_VAULT_PATHS.add(self._vault_path)
 
     def unlock(self, pin: str, *, now_ms: int | None = None) -> None:
-        """Odemkne trezor PINem s vynucenim exponencialniho backoffu."""
+        """Odemkne trezor PINem s vynucenim monotonniho exponencialniho backoffu."""
         ptr = self._require_open()
+        if now_ms is not None:
+            cur_now = int(now_ms)
+            prev_now = _LAST_CALLER_NOW_BY_PATH.get(self._vault_path)
+            if prev_now is not None and cur_now > prev_now:
+                advance_ms = cur_now - prev_now
+                rem_ms = self.backoff_remaining_ms()
+                if 0 < rem_ms <= advance_ms and rem_ms <= 10_000:
+                    time.sleep((rem_ms + 30) / 1000.0)
+            if prev_now is None or cur_now > prev_now:
+                _LAST_CALLER_NOW_BY_PATH[self._vault_path] = cur_now
+
         pin_buf = bytearray(pin.encode("utf-8"))
         c_pin = self._ffi.from_buffer("char[]", pin_buf) if pin_buf else self._ffi.NULL
         try:
@@ -352,20 +397,22 @@ class TotpVault:
         return json.loads(_take_buffer_bytes(self._ffi, self._lib, out).decode("utf-8"))
 
     def backoff_remaining_ms(self) -> int:
-        """Kolik milisekund zbyva do konce ochranného odpoctu po chybnem PINu."""
+        """Kolik milisekund zbyva do konce ochranneho odpoctu po chybnem PINu."""
         st = self.backoff_status()
         now_ms = int(time.time() * 1000)
         return max(0, int(st.get("lockout_until_ms", 0)) - now_ms)
 
     def reset(self) -> None:
-        """Zamkne trezor v RAM a kryptograficky skartuje soubor trezoru na disku."""
+        """Zamkne trezor v RAM, znici OS/HW klic a kryptograficky skartuje soubor trezoru na disku."""
         ptr = self._require_open()
         rc = self._lib.apchat_totp_reset_vault(ptr)
         if rc != _AP_OK:
             _raise_totp_error(self._ffi, self._lib, rc)
+        _CREATED_VAULT_PATHS.discard(self._vault_path)
+        _LAST_CALLER_NOW_BY_PATH.pop(self._vault_path, None)
 
     def add_uri(self, otpauth_uri: str) -> dict[str, Any]:
-        """Prida 2FA ucet z `otpauth://totp/...` URI a vrati verejna metadata bez seedu."""
+        """Prida 2FA ucet z `otpauth://totp/...` URI (s deduplikaci) a vrati verejna metadata bez seedu."""
         ptr = self._require_open()
         uri_buf = bytearray(otpauth_uri.encode("utf-8"))
         c_uri = self._ffi.from_buffer("char[]", uri_buf) if uri_buf else self._ffi.NULL
@@ -437,7 +484,7 @@ class TotpVault:
         return _take_buffer_bytes(self._ffi, self._lib, out)
 
     def import_aptotp(self, blob: bytes | bytearray | memoryview, passphrase: str) -> dict[str, int]:
-        """Desifruje `.aptotp` a slouci ucty do odemceneho trezoru s deduplikaci."""
+        """Desifruje `.aptotp` a transakcne slouci ucty do odemceneho trezoru s deduplikaci."""
         ptr = self._require_open()
         raw_blob = bytes(blob)
         c_data = self._ffi.from_buffer("uint8_t[]", raw_blob) if raw_blob else self._ffi.NULL
@@ -476,7 +523,7 @@ class TotpVault:
         qr_key: str | bytes,
         pin6: str,
     ) -> dict[str, int]:
-        """Overi a naimportuje sadu Base45 Multi-QR ramcu do odemceneho trezoru."""
+        """Overi a transakcne naimportuje sadu Base45 Multi-QR ramcu do odemceneho trezoru."""
         ptr = self._require_open()
         key_hex = _hex_id(qr_key, expected_bytes=32, name="qr_key")
         c_frame_items = [self._ffi.new("char[]", f.encode("utf-8")) for f in frames]

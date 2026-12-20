@@ -125,6 +125,11 @@ struct GuiHarness {
 TEST_CASE("gui_app: vychozi motiv NocturnoDark, prepinani vsech 8 klidnych motivu, ochrana obrazovky a zalozky") {
     const gui::AppSpec default_spec = defaultGuiAppSpec();
     CHECK(default_spec.theme == gui::ThemeId::NocturnoDark);
+#if defined(APSSH_ENABLE_TEST_HOOKS)
+    CHECK(default_spec.allow_test_capture_hooks);
+#else
+    CHECK_FALSE(default_spec.allow_test_capture_hooks);
+#endif
 
     GuiHarness h("themes_tabs");
     h.pumpFrames(2);

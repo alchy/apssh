@@ -38,6 +38,7 @@ jen úklid (mez + 1 h rezerva), nikdy jediná kontrola platnosti.
 | `invite:<handle>` | hash | `handle` (8 B), `realm`, `creator_user_id`, `creator_device_id`, `box_a` (jen ve stavu `live`, pak smazán), `expires_at`, `state` (`live` \| `pending` \| `done` \| `rejected` \| `expired`), `acceptor_user_id`, `accepted_at`, `result_expires_at`. `box_b` se nikdy neukládá. | `expires_at` / `result_expires_at` + 1 h |
 | `invite_live:<realm>:<user_id>` | string | hex úchyt jediné živé pozvánky účtu (vytvoření nové starou zruší). | `expires_at` + 1 h |
 | `contact_edges:<realm>:<user_id>` | set | symetrická množina `peer_user_id` aktivních kontaktů (strop `contacts.max_edges`, výchozí 512). | trvale (do `contact_remove` / resetu) |
+| `contact_cutoff:<realm>:<user_id>` | set | symetrická množina `peer_user_id` po `contact_remove` – brání obejití odebrání přes starou či cizí skupinu až do dokončení nové oboustranné pozvánky. | trvale (do nové pozvánky / resetu) |
 | `group_edges:<realm>:<group_id>` | hash | `admin_user_id`, `members` (JSON seznam `user_id`, max 32), `updated_at` – čistě směrovací brána pro `chat` bez názvu a obsahu skupiny. | trvale |
 | `user_groups:<realm>:<user_id>` | set | hex `group_id` skupin, jichž je účet členem (max 128 na účet; rychlý průnik `SINTER` při `connect`). | trvale |
 | `push_token:<realm>:<device_id>` | hash | `platform` (`apns` \| `apns_voip` \| `fcm`), `token`, `updated_at`. | trvale (do odhlášení) |

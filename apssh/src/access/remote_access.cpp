@@ -1,5 +1,5 @@
 // @component apssh_access
-// @purpose   Sluzba vzdaleneho pristupu (klic hostitele a pokusy v profilu, vlakno na prichozi relaci, okamzite odvolani relaci pri zmene seznamu zarizeni uctu) a spojeni volajiciho nad relaci fasady.
+// @purpose   Sluzba vzdaleneho pristupu (klic hostitele a pokusy v profilu 0700/0600, per-DeviceId limit neoverenych relaci, uzamceni realmu "apssh", zakaz cross-account kontaktu, okamzite odvolani relaci pri zmene seznamu zarizeni uctu) a spojeni volajiciho nad relaci fasady.
 // @depends   io, util, apssh_ssh, ap_events
 // @thread    any
 #include <ithaca/apssh/access/remote_access.h>
@@ -35,6 +35,72 @@ std::string profileFile(const std::string& directory, const char* name) {
     return util::u8str(util::u8path(directory) / name);
 }
 
+// M-23: Zkontroluje existujici soubor v profilu (odmitne symlink i kdyz je visici, jinak vynuti 0600).
+Status enforceExistingProfileFile(const std::string& path) {
+    std::error_code ec;
+    const std::filesystem::file_status st = std::filesystem::symlink_status(util::u8path(path), ec);
+    if (st.type() == std::filesystem::file_type::symlink) {
+        return makeError(ErrorCode::Io, "profile file must not be a symlink: " + path);
+    }
+    if (ec && st.type() != std::filesystem::file_type::not_found) {
+        return makeError(ErrorCode::Io, "cannot inspect profile file: " + ec.message());
+    }
+    if (st.type() == std::filesystem::file_type::not_found) {
+        return okStatus();
+    }
+    return io::enforcePrivateFile(path);
+}
+
+Status enforceAllKnownProfileFiles(const std::string& directory) {
+    static constexpr const char* kFiles[] = {
+        "ap.json",
+        "ap.log",
+        "ap.device.json",
+        "ap.device_keys",
+        "ap.user_key.wrapped",
+        "ap.device_list.cbor",
+        kHostKeyFile,
+        kAttemptsFile,
+    };
+    for (const char* name : kFiles) {
+        const Status st = enforceExistingProfileFile(profileFile(directory, name));
+        if (!st.ok()) return st;
+    }
+    return okStatus();
+}
+
+// L-32: V produkci je realm uzamcen vyhradne na "apssh".
+Status verifyApsshRealm(const ap::device::Device& device) {
+#if !defined(APSSH_ENABLE_TEST_HOOKS)
+    const ap::device::DeviceStatus st = device.status();
+    if (st.settings.realm != kRealm) {
+        return makeError(ErrorCode::InvalidArgument, "apssh requires realm 'apssh'");
+    }
+#else
+    (void)device;
+#endif
+    return okStatus();
+}
+
+// L-32: Overi, ze relace NENI cross-account kontakt a ze protejsek je clenem vlastniho uctu.
+Status verifyOwnAccountPeer(const ap::device::Device& device, const ap::device::Session& session) {
+    if (session.peerAccountFp().has_value()) {
+        return makeError(ErrorCode::VerificationFailed, "cross-account contact sessions are forbidden in apssh");
+    }
+    const ap::device::DeviceStatus st = device.status();
+    if (st.registration != ap::profile::RegistrationState::Registered) {
+        return makeError(ErrorCode::VerificationFailed, "this device is not registered in an account");
+    }
+    const ap::secure::DeviceId peer_id = session.peerDeviceId();
+    const std::vector<ap::device::DeviceRecord> own_devices = device.devices();
+    for (const ap::device::DeviceRecord& record : own_devices) {
+        if (record.device_id == peer_id) {
+            return okStatus();
+        }
+    }
+    return makeError(ErrorCode::VerificationFailed, "the peer device is not in the signed device list of this account");
+}
+
 // Relace fasady jako proud bajtu pro SSH.
 class SessionStream final : public ssh::ByteStream {
 public:
@@ -55,6 +121,21 @@ private:
 
 }  // namespace
 
+Status secureProfileDirectory(const std::string& directory) {
+    if (directory.empty()) {
+        return makeError(ErrorCode::InvalidArgument, "profile directory is empty");
+    }
+    const Status dir_ok = io::ensurePrivateDirectory(directory);
+    if (!dir_ok.ok()) return dir_ok;
+    return enforceAllKnownProfileFiles(directory);
+}
+
+Status probeProfileUnlocked(const std::string& directory) {
+    Result<std::unique_ptr<io::FileLock>> probe = io::FileLock::acquire(profileFile(directory, "ap.lock"));
+    if (!probe.ok()) return probe.error();
+    return okStatus();
+}
+
 // ---- AccessService ------------------------------------------------------------------------------------
 
 struct AccessService::Impl {
@@ -65,6 +146,7 @@ struct AccessService::Impl {
         ap::secure::DeviceId                 peer{};
         ap::control::Id16                    session_id{};
         std::thread                          thread;
+        std::atomic<bool>                    authenticated{false};
         std::atomic<bool>                    done{false};
     };
 
@@ -86,7 +168,11 @@ struct AccessService::Impl {
     bool                                       callback_registered = false;
     std::mutex                                 store_mutex;  // zapis souboru pokusu
 
-    explicit Impl(Options options_in) : options(std::move(options_in)), access(options.limits) {}
+    explicit Impl(Options options_in) : options(std::move(options_in)), access(options.limits) {
+        if (options.max_unauthenticated_per_device == 0) {
+            options.max_unauthenticated_per_device = 1;
+        }
+    }
 
     void storeAttempts() {
         const std::lock_guard<std::mutex> lock(store_mutex);
@@ -111,8 +197,12 @@ struct AccessService::Impl {
     }
 
     void run(Connection& connection, bool allow) {
-        const Status opened =
+        Status opened =
             connection.session != nullptr ? connection.session->waitOpen(options.open_timeout_ms) : okStatus();
+        if (opened.ok() && connection.session != nullptr && device != nullptr) {
+            // L-32: Znovu overit po dokonceni E2E handshaku relace, ze nejde o cross-account kontakt.
+            opened = verifyOwnAccountPeer(*device, *connection.session);
+        }
         if (opened.ok()) {
             ssh::ServerConfig config;
             config.host_key = &*host_key;
@@ -126,6 +216,7 @@ struct AccessService::Impl {
             config.logger = logger;
             config.handshake_timeout_ms = options.open_timeout_ms;
             config.failure_delay_ms = options.failure_delay_ms;
+            config.on_authenticated = [&connection] { connection.authenticated.store(true); };
             (void)ssh::serveConnection(*connection.stream, config);
         }
         if (connection.session != nullptr) {
@@ -161,6 +252,19 @@ struct AccessService::Impl {
             if (connection->session != nullptr) connection->session->close();
             else if (connection->stream != nullptr) connection->stream->close();
             return makeError(ErrorCode::Busy, "too many remote access sessions");
+        }
+        // L-30: Max 2 soubezne neoverene SSH handshaky z tehoz zdrojoveho DeviceId,
+        // aby jedno kompromitovane zarizeni uctu nemohlo vycerpat vsech 16 globalnich slotu.
+        size_t unauth_from_peer = 0;
+        for (const auto& active : connections) {
+            if (!active->done.load() && !active->authenticated.load() && active->peer == connection->peer) {
+                ++unauth_from_peer;
+            }
+        }
+        if (unauth_from_peer >= options.max_unauthenticated_per_device) {
+            if (connection->session != nullptr) connection->session->close();
+            else if (connection->stream != nullptr) connection->stream->close();
+            return makeError(ErrorCode::Busy, "too many unauthenticated remote access sessions from this device");
         }
         Connection* raw = connection.get();
         Impl*       self = this;
@@ -209,36 +313,36 @@ AccessService::AccessService(std::unique_ptr<Impl> impl) : impl_(std::move(impl)
 AccessService::~AccessService() { shutdown(); }
 
 Result<std::unique_ptr<AccessService>> AccessService::open(ap::device::Device& device, Options options) {
+    const Status realm_ok = verifyApsshRealm(device);
+    if (!realm_ok.ok()) return realm_ok;
+
     auto impl = std::make_unique<Impl>(std::move(options));
     impl->device = &device;
     impl->logger = device.logger();
     impl->directory = device.status().directory;
     impl->allow_exec = impl->options.allow_exec;
 
+    // M-23: Vynutit soukroma prava 0700 na slozce profilu a 0600 (bez symlinku) na souborech profilu.
+    if (!impl->directory.empty()) {
+        const Status secured = secureProfileDirectory(impl->directory);
+        if (!secured.ok()) return secured;
+    }
+
     Result<osauth::Account> account = osauth::currentAccount();
     if (!account.ok()) return makeError(ErrorCode::Internal, "cannot find the account of the process: " + account.error().message);
     impl->account = account.value().qualifiedName();
 
-    // Klic hostitele: nacist, nebo pri prvnim otevreni vytvorit a ulozit jako soukromy soubor.
+    // M-23: Klic hostitele: nacist po vynuceni 0600 / kontrole symlinku, nebo vytvorit s pravy 0600.
     const std::string key_path = profileFile(impl->directory, kHostKeyFile);
-    std::error_code   ignored;
-    if (std::filesystem::exists(util::u8path(key_path), ignored)) {
-        Result<std::vector<uint8_t>> content = io::readAll(io::nativeVfs(), key_path, 16384);
-        if (!content.ok()) return content.error();
-        Result<ssh::HostKey> loaded = ssh::HostKey::fromPrivateText(crypto::SecretBytes(crypto::ByteView(content.value())));
-        crypto::secureZero(content.value().data(), content.value().size());
-        if (!loaded.ok()) return makeError(ErrorCode::Format, "the SSH host key in the profile is damaged (" + std::string(kHostKeyFile) + ")");
-        impl->host_key.emplace(loaded.take());
-    } else {
-        Result<ssh::HostKey> made = ssh::HostKey::generate();
-        if (!made.ok()) return made.error();
-        const Status written = io::writePrivateFile(key_path, made.value().privateText().view());
-        if (!written.ok()) return written;
-        impl->host_key.emplace(made.take());
-    }
+    Result<ssh::HostKey> loaded_key = ssh::HostKey::loadOrCreateFile(key_path);
+    if (!loaded_key.ok()) return loaded_key.error();
+    const Status key_enforced = io::enforcePrivateFile(key_path);
+    if (!key_enforced.ok()) return key_enforced;
+    impl->host_key.emplace(loaded_key.take());
 
     // Stav pokusu: poskozeny soubor se nahradi prazdnym stavem (blokace je ochrana, ne tajemstvi).
     const std::string attempts_path = profileFile(impl->directory, kAttemptsFile);
+    std::error_code   ignored;
     if (std::filesystem::exists(util::u8path(attempts_path), ignored)) {
         Result<std::string> state = io::readText(io::nativeVfs(), attempts_path, 1u << 20);
         if (!state.ok() || !impl->access.importState(state.value(), nowMs()).ok()) {
@@ -307,22 +411,26 @@ void AccessService::setAllowExec(bool allow) {
 }
 
 Status AccessService::serve(std::unique_ptr<ap::device::Session> session) {
-    if (session == nullptr || session->application() != kApplication) {
+    if (session == nullptr) {
+        return makeError(ErrorCode::InvalidArgument, "the session is null");
+    }
+    if (session->application() != kApplication) {
+        session->close();
         return makeError(ErrorCode::InvalidArgument, "the session is not a remote access session");
     }
-    // Defense-in-depth: vzdaleny pristup patri vyhradne zarizenim z vlastniho podepsaneho seznamu uctu.
-    const ap::secure::DeviceId peer_id = session->peerDeviceId();
-    const std::vector<ap::device::DeviceRecord> own_devices = impl_->device->devices();
-    bool is_own_device = false;
-    for (const ap::device::DeviceRecord& record : own_devices) {
-        if (record.device_id == peer_id) {
-            is_own_device = true;
-            break;
+    if (impl_->device != nullptr) {
+        const Status realm_ok = verifyApsshRealm(*impl_->device);
+        if (!realm_ok.ok()) {
+            session->close();
+            return realm_ok;
         }
-    }
-    if (!is_own_device) {
-        session->close();
-        return makeError(ErrorCode::VerificationFailed, "the peer device is not in the signed device list of this account");
+        // L-32: Okamzite odmitnout jakoukoli meziuctovou kontaktni relaci (peerAccountFp != nullopt)
+        // nebo zarizeni mimo podepsany seznam vlastniho uctu.
+        const Status peer_ok = verifyOwnAccountPeer(*impl_->device, *session);
+        if (!peer_ok.ok()) {
+            session->close();
+            return peer_ok;
+        }
     }
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     auto connection = std::make_unique<Impl::Connection>();
@@ -348,7 +456,9 @@ Status AccessService::serveStream(std::unique_ptr<ssh::ByteStream> stream, const
 
 std::vector<AccessService::Grant> AccessService::grants() const {
     std::vector<Grant> result;
-    for (const ssh::AccessControl::Grant& grant : impl_->access.grants()) result.push_back(Grant{grant.device_id, grant.granted_at_ms});
+    for (const ssh::AccessControl::Grant& grant : impl_->access.grants(nowMs())) {
+        result.push_back(Grant{grant.device_id, grant.granted_at_ms, grant.last_used_at_ms});
+    }
     return result;
 }
 
@@ -363,7 +473,7 @@ bool AccessService::revoke(const ap::secure::DeviceId& device_id) {
 }
 
 size_t AccessService::revokeAll() {
-    const std::vector<ssh::AccessControl::Grant> all = impl_->access.grants();
+    const std::vector<ssh::AccessControl::Grant> all = impl_->access.grants(nowMs());
     size_t count = 0;
     for (const ssh::AccessControl::Grant& grant : all) {
         if (revoke(grant.device_id)) ++count;
@@ -388,7 +498,7 @@ size_t AccessService::pruneToAccountDevices(std::span<const ap::secure::DeviceId
     };
 
     // 1. Odvolat vsechna povoleni pro zarizeni, ktera v `remaining` chybi.
-    const std::vector<ssh::AccessControl::Grant> current_grants = impl_->access.grants();
+    const std::vector<ssh::AccessControl::Grant> current_grants = impl_->access.grants(nowMs());
     for (const ssh::AccessControl::Grant& grant : current_grants) {
         if (!isRemaining(grant.device_id)) {
             if (impl_->access.revoke(grant.device_id)) {
@@ -460,6 +570,9 @@ RemoteConnection::~RemoteConnection() { close(); }
 
 Result<std::unique_ptr<RemoteConnection>> RemoteConnection::open(ap::device::Device& device, const ap::secure::DeviceId& target,
                                                                 const ConnectOptions& options) {
+    const Status realm_ok = verifyApsshRealm(device);
+    if (!realm_ok.ok()) return realm_ok;
+
     Result<std::unique_ptr<ap::device::Session>> session = device.connectTo(target, kApplication, options.timeout_ms);
     if (!session.ok()) return session.error();
     auto impl = std::make_unique<Impl>();
@@ -468,6 +581,11 @@ Result<std::unique_ptr<RemoteConnection>> RemoteConnection::open(ap::device::Dev
     if (!opened.ok()) {
         impl->session->close();
         return opened;
+    }
+    const Status peer_ok = verifyOwnAccountPeer(device, *impl->session);
+    if (!peer_ok.ok()) {
+        impl->session->close();
+        return peer_ok;
     }
     impl->stream = std::make_unique<SessionStream>(*impl->session);
     ssh::ClientConfig config;

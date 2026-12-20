@@ -6,12 +6,23 @@ let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 
 // Resolve prebuilt C++20 shared libraries (`libapchat_v2.dylib` & `libapchat_totp.dylib`)
 // and Ithaca C ABI headers (`<ithaca/ap/ap_c.h>`).
-let candidateLibDirs = [
+let envLibDir = ProcessInfo.processInfo.environment["APCHAT_APPLE_LIB_DIR"]?
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+var candidateLibDirs: [String] = []
+if let envLibDir, !envLibDir.isEmpty {
+    candidateLibDirs.append(URL(fileURLWithPath: envLibDir).standardized.path)
+}
+candidateLibDirs.append(contentsOf: [
     packageDir.appendingPathComponent("../../../build-apchat/lib").standardized.path,
-    packageDir.appendingPathComponent("../../build-apchat/lib").standardized.path
-]
-let nativeLibDir = candidateLibDirs.first(where: { FileManager.default.fileExists(atPath: $0) })
-    ?? candidateLibDirs[0]
+    packageDir.appendingPathComponent("../../build-apchat/lib").standardized.path,
+    "/tmp/apple-c-apchat/lib"
+])
+
+let nativeLibDir = candidateLibDirs.first(where: {
+    FileManager.default.fileExists(atPath: "\($0)/libapchat_v2.dylib")
+}) ?? candidateLibDirs[0]
+
 let ithacaIncludeDir = packageDir.appendingPathComponent("../../../deps/ithaca-lib/include").standardized.path
 let apchatIncludeDir = packageDir.appendingPathComponent("../../include").standardized.path
 
@@ -38,23 +49,6 @@ let apchatTotpLinkerSettings: [LinkerSetting] = [
     .linkedFramework("Security")
 ]
 
-// Support running `swift test` on macOS CommandLineTools without full Xcode installed.
-let cltFrameworks = "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
-let cltUsrLib = "/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
-let hasCltTesting = FileManager.default.fileExists(atPath: "\(cltFrameworks)/Testing.framework")
-
-let testSwiftSettings: [SwiftSetting] = hasCltTesting
-    ? [.unsafeFlags(["-F", cltFrameworks], .when(platforms: [.macOS]))]
-    : []
-
-let testLinkerSettings: [LinkerSetting] = hasCltTesting
-    ? [.unsafeFlags([
-        "-F", cltFrameworks,
-        "-Xlinker", "-rpath", "-Xlinker", cltFrameworks,
-        "-Xlinker", "-rpath", "-Xlinker", cltUsrLib
-    ], .when(platforms: [.macOS]))]
-    : []
-
 let package = Package(
     name: "APChatAppleClient",
     platforms: [
@@ -67,7 +61,8 @@ let package = Package(
         .library(name: "APTotpContract", targets: ["APTotpContract"]),
         .library(name: "APTotpBridge", targets: ["APTotpBridge"]),
         .library(name: "APLayouts", targets: ["APLayouts"]),
-        .executable(name: "APChatApp", targets: ["APChatApp"])
+        .executable(name: "APChatApp", targets: ["APChatApp"]),
+        .executable(name: "APChatTotpHelper", targets: ["APChatTotpHelper"])
     ],
     targets: [
         // Physically isolated C-interop module for libapchat_v2 (ZERO TOTP symbols).
@@ -84,15 +79,15 @@ let package = Package(
             name: "APDesignSystem",
             path: "Sources/APDesignSystem"
         ),
-        // Pure Swift TOTP enclave contract (ZERO C/native/network dependencies).
+        // Pure Swift TOTP enclave contract + local stdio IPC client (ZERO C/native/network dependencies).
         .target(
             name: "APTotpContract",
             path: "Sources/APTotpContract"
         ),
-        // ISOLATION: APCoreBridge imports ONLY CAPChatV2, NEVER CAPChatTotp.
+        // ISOLATION: APCoreBridge imports ONLY CAPChatV2 + APDesignSystem, NEVER CAPChatTotp or APTotpBridge.
         .target(
             name: "APCoreBridge",
-            dependencies: ["CAPChatV2"],
+            dependencies: ["CAPChatV2", "APDesignSystem"],
             path: "Sources/APCoreBridge",
             swiftSettings: cHeaderSwiftSettings,
             linkerSettings: apchatV2LinkerSettings
@@ -105,23 +100,30 @@ let package = Package(
             swiftSettings: cHeaderSwiftSettings,
             linkerSettings: apchatTotpLinkerSettings
         ),
+        // ISOLATION: APLayouts depends ONLY on APDesignSystem + APCoreBridge + APTotpContract (NEVER APTotpBridge or CAPChatTotp).
         .target(
             name: "APLayouts",
             dependencies: ["APDesignSystem", "APCoreBridge", "APTotpContract"],
             path: "Sources/APLayouts"
         ),
+        // ISOLATION (C-06 / Gate G4): APChatApp NEVER links APTotpBridge or CAPChatTotp; talks to APChatTotpHelper over local IPC!
         .executableTarget(
             name: "APChatApp",
-            dependencies: ["APDesignSystem", "APCoreBridge", "APTotpContract", "APTotpBridge", "APLayouts"],
+            dependencies: ["APDesignSystem", "APCoreBridge", "APTotpContract", "APLayouts"],
             path: "Sources/APChatApp",
             exclude: ["Info.plist"]
         ),
+        // ISOLATION (C-06 / Gate G4): Standalone air-gapped helper executable linking ONLY APTotpBridge + APTotpContract (ZERO network / ZERO libapchat_v2).
+        .executableTarget(
+            name: "APChatTotpHelper",
+            dependencies: ["APTotpContract", "APTotpBridge"],
+            path: "Sources/APChatTotpHelper"
+        ),
         .testTarget(
             name: "APChatClientTests",
-            dependencies: ["APCoreBridge", "APTotpContract", "APTotpBridge", "APDesignSystem", "APLayouts"],
+            dependencies: ["CAPChatV2", "APCoreBridge", "APTotpContract", "APTotpBridge", "APDesignSystem", "APLayouts"],
             path: "Tests/APChatClientTests",
-            swiftSettings: cHeaderSwiftSettings + testSwiftSettings,
-            linkerSettings: testLinkerSettings
+            swiftSettings: cHeaderSwiftSettings
         )
     ]
 )

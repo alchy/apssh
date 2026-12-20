@@ -180,6 +180,45 @@ async def _group_edges_sync(ctx: RelayContext, session, command: dict) -> dict:
     return res_fn("not_allowed")
 
 
+async def _log_control_error(ctx: RelayContext, session, where: str, exc: BaseException) -> None:
+    """Zapis sanitizovanou chybu ridiciho spojeni bez uniku tracebacku na drat ani do logu (L-12)."""
+    if ctx.events is None:
+        return
+    with contextlib.suppress(Exception):
+        await ctx.events.internal_error(
+            where,
+            type(exc).__name__,
+            client_address=getattr(session, "client_address", ""),
+        )
+
+
+async def _push_register(ctx: RelayContext, session, command: dict) -> dict:
+    """Registrace mobilniho push tokenu; v produkci vychoze vypnuta (`push_disabled`, H-06)."""
+    auth = _require_registered(session, command)
+    if auth is None:
+        return _not_allowed(ctx)
+    realm, _user_id, device_id = auth
+    if not ctx.config.push_enabled or ctx.push is None or not ctx.push.enabled:
+        return {"status": "push_disabled"}
+    return await ctx.push.register_token(
+        realm,
+        device_id,
+        str(command.get("platform", "")),
+        str(command.get("token", "")),
+    )
+
+
+async def _push_unregister(ctx: RelayContext, session, command: dict) -> dict:
+    """Odregistrace mobilniho push tokenu; v produkci vychoze vypnuta (`push_disabled`, H-06)."""
+    auth = _require_registered(session, command)
+    if auth is None:
+        return _not_allowed(ctx)
+    realm, _user_id, device_id = auth
+    if not ctx.config.push_enabled or ctx.push is None or not ctx.push.enabled:
+        return {"status": "push_disabled"}
+    return await ctx.push.unregister_token(realm, device_id)
+
+
 #: Prikaz jadra -> vyrizovac `async (ctx, session, command) -> vysledek | None`.
 HANDLERS = {
     "lookup_device": hello.lookup_device,
@@ -204,6 +243,8 @@ HANDLERS = {
     "invite_status": _invite_status,
     "contact_remove": _contact_remove,
     "group_edges_sync": _group_edges_sync,
+    "push_register": _push_register,
+    "push_unregister": _push_unregister,
     "close_transport": _close_transport,
 }
 
@@ -258,17 +299,25 @@ class ControlSession:
         async with self._lock:
             if self.closed:
                 return
-            with contextlib.suppress(self.ctx.core.ApError):
-                self.core.receive(data, self.ctx.clock.now_ms())   # chybu obalu jadro zapise a spojeni zavre
-            await self._process()
+            try:
+                with contextlib.suppress(self.ctx.core.ApError):
+                    self.core.receive(data, self.ctx.clock.now_ms())   # chybu obalu jadro zapise a spojeni zavre
+                await self._process()
+            except Exception as exc:  # noqa: BLE001 - L-12: fail closed bez uniku tracebacku na drat
+                await _log_control_error(self.ctx, self, "receive", exc)
+                await self._fail_closed()
 
     async def tick(self) -> None:
         """Casove meze spojeni (handshake, ping, ticho, neregistrovane spojeni)."""
         async with self._lock:
             if self.closed:
                 return
-            self.core.tick(self.ctx.clock.now_ms())
-            await self._process()
+            try:
+                self.core.tick(self.ctx.clock.now_ms())
+                await self._process()
+            except Exception as exc:  # noqa: BLE001 - L-12: fail closed
+                await _log_control_error(self.ctx, self, "tick", exc)
+                await self._fail_closed()
 
     async def transport_closed(self, reason: str) -> None:
         """WebSocket skoncil (`peer` / `network` / `protocol`)."""
@@ -307,7 +356,23 @@ class ControlSession:
 
     async def _drain(self) -> None:
         async with self._lock:
-            await self._process()
+            try:
+                await self._process()
+            except Exception as exc:  # noqa: BLE001 - L-12: fail closed
+                await _log_control_error(self.ctx, self, "drain", exc)
+                await self._fail_closed()
+
+    async def _fail_closed(self) -> None:
+        """Bezpecne ukonci automat i WebSocket bez odeslani detailu chyby na drat (L-12)."""
+        self._outbox.clear()
+        self._later.clear()
+        if not self.core.state()["closed"]:
+            with contextlib.suppress(Exception):
+                self.core.close("shutdown")
+        self.state = self.core.state()
+        with contextlib.suppress(Exception):
+            await self.ctx.events.write_core(self.core.take_log())
+        await self._cleanup()
 
     async def _process(self) -> None:
         """Vyrid prikazy automatu a frontu doruceni, pak odesli vystup a zapis log."""
@@ -334,25 +399,46 @@ class ControlSession:
 
     async def _handle(self, command) -> None:
         ctx = self.ctx
-        handler = HANDLERS[command["command"]]
+        cmd_name = str(command.get("command", ""))
+        handler = HANDLERS.get(cmd_name)
         self.state = self.core.state()          # vyrizovac vidi stav, ve kterem jadro prikaz vydalo
-        try:
-            result = await handler(ctx, self, command)
-        except (RedisError, OSError):
+        internal_fault = False
+        if handler is None:
+            internal_fault = True
+            await _log_control_error(ctx, self, f"unknown_command:{cmd_name}", KeyError(cmd_name))
             result = ctx.core.result("unavailable", retry_after=UNAVAILABLE_RETRY_SECONDS)
+        else:
+            try:
+                result = await handler(ctx, self, command)
+            except (RedisError, OSError):
+                result = ctx.core.result("unavailable", retry_after=UNAVAILABLE_RETRY_SECONDS)
+            except Exception as exc:  # noqa: BLE001 - L-12: catch-all bez uniku Python tracebacku
+                internal_fault = True
+                await _log_control_error(ctx, self, f"handler:{cmd_name}", exc)
+                result = ctx.core.result("unavailable", retry_after=UNAVAILABLE_RETRY_SECONDS)
         if command["awaits_result"] and not self.core.state()["closed"]:
             now_ms = ctx.clock.now_ms()
             try:
                 self.core.complete(command["id"], result, now_ms)
-            except ctx.core.ApError:
+            except (ctx.core.ApError, ValueError, TypeError):
                 # Vysledek, ktery k prikazu nepatri, je chyba relay; zarizeni nesmi cekat navzdy.
-                self.core.complete(command["id"], ctx.core.result("unavailable"), now_ms)
+                fallback = ("not_allowed" if isinstance(result, dict)
+                            and result.get("status") == "push_disabled" else "unavailable")
+                self.core.complete(command["id"], ctx.core.result(fallback), now_ms)
+        if internal_fault:
+            self._later.clear()
+            await self._fail_closed()
+            return
         self.state = self.core.state()
         await ctx.events.write_core(self.core.take_log())
         later, self._later = self._later, []
         for action in later:
-            with contextlib.suppress(RedisError, OSError):
+            try:
                 await action()
+            except (RedisError, OSError):
+                pass
+            except Exception as exc:  # noqa: BLE001 - L-12: sanitizovane zalogovani selhani deferred akce
+                await _log_control_error(ctx, self, f"later:{cmd_name}", exc)
 
     async def _flush(self) -> None:
         await self.ctx.events.write_core(self.core.take_log())
@@ -421,7 +507,15 @@ async def control_handler(request: web.Request) -> web.WebSocketResponse:
             reason = "network"
     except (ConnectionError, asyncio.TimeoutError):
         reason = "network"
+    except Exception as exc:  # noqa: BLE001 - L-12: catch-all na urovni WebSocket smycky, fail closed
+        reason = "network"
+        await _log_control_error(ctx, session, "control_handler", exc)
+        if not ws.closed:
+            with contextlib.suppress(Exception):
+                await ws.close(code=1011)
     finally:
-        await session.transport_closed(reason)
-        await session.settle()
+        with contextlib.suppress(Exception):
+            await session.transport_closed(reason)
+        with contextlib.suppress(Exception):
+            await session.settle()
     return ws

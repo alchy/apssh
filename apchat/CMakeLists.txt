@@ -16,20 +16,15 @@ else()
     set(_apchat_default_gui ON)
 endif()
 option(APCHAT_WITH_GUI "Stavet desktopove GUI nad ithaca::gui" ${_apchat_default_gui})
-set(ITHACA_LIB_WITH_GUI ${APCHAT_WITH_GUI} CACHE BOOL "" FORCE)
-set(ITHACA_LIB_WITH_AP ON CACHE BOOL "" FORCE)
-set(ITHACA_LIB_WITH_AUDIO OFF CACHE BOOL "")
-set(ITHACA_LIB_WITH_MIDI OFF CACHE BOOL "")
-set(ITHACA_LIB_WITH_VIEW3D OFF CACHE BOOL "")
-set(ITHACA_LIB_BUILD_TESTS OFF CACHE BOOL "")
-set(ITHACA_LIB_POSITION_INDEPENDENT_CODE ON CACHE BOOL "")
-# Vse, co jde do sdilene knihovny apchat (apchat_core i cile knihovny), musi byt -fPIC (Linux, macOS).
-# Volba knihovny plati jen v jejim adresari, proto i tady pro cele apchat.
-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-# EXCLUDE_FROM_ALL: stavi se jen cile, ktere apchat pouzije (ne priklady knihovny).
-add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib" ithaca-lib EXCLUDE_FROM_ALL)
+option(APCHAT_ENABLE_TEST_HOOKS "Enable test capture/hooks (forbidden in Release)" OFF)
+if(APCHAT_ENABLE_TEST_HOOKS)
+    if(CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
+        message(FATAL_ERROR "APCHAT_ENABLE_TEST_HOOKS=ON is strictly forbidden in Release/MinSizeRel builds!")
+    endif()
+    add_compile_options($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:__APCHAT_TEST_HOOKS_FORBIDDEN_IN_RELEASE__>)
+endif()
 
-# Hardening priznaky prekladace a linkeru pro Release buildy.
+# Hardening priznaky prekladace a linkeru pro Release buildy (MUSI byt pred add_subdirectory(ithaca-lib), M-21).
 if(MSVC)
     add_compile_options($<$<CONFIG:Release>:/GS> $<$<CONFIG:Release>:/guard:cf>)
     add_link_options($<$<CONFIG:Release>:/DYNAMICBASE> $<$<CONFIG:Release>:/NXCOMPAT>
@@ -41,6 +36,20 @@ else()
         add_link_options($<$<CONFIG:Release>:-Wl,-z,relro,-z,now> $<$<CONFIG:Release>:-Wl,-z,noexecstack>)
     endif()
 endif()
+
+set(ITHACA_LIB_WITH_GUI ${APCHAT_WITH_GUI} CACHE BOOL "" FORCE)
+set(ITHACA_GUI_ENABLE_TEST_CAPTURE ${APCHAT_ENABLE_TEST_HOOKS} CACHE BOOL "" FORCE)
+set(ITHACA_LIB_WITH_AP ON CACHE BOOL "" FORCE)
+set(ITHACA_LIB_WITH_AUDIO OFF CACHE BOOL "")
+set(ITHACA_LIB_WITH_MIDI OFF CACHE BOOL "")
+set(ITHACA_LIB_WITH_VIEW3D OFF CACHE BOOL "")
+set(ITHACA_LIB_BUILD_TESTS OFF CACHE BOOL "")
+set(ITHACA_LIB_POSITION_INDEPENDENT_CODE ON CACHE BOOL "")
+# Vse, co jde do sdilene knihovny apchat (apchat_core i cile knihovny), musi byt -fPIC (Linux, macOS).
+# Volba knihovny plati jen v jejim adresari, proto i tady pro cele apchat.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# EXCLUDE_FROM_ALL: stavi se jen cile, ktere apchat pouzije (ne priklady knihovny).
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib" ithaca-lib EXCLUDE_FROM_ALL)
 
 option(APCHAT_BUILD_TESTS "Stavet testy apchat" ${PROJECT_IS_TOP_LEVEL})
 
@@ -304,17 +313,33 @@ if(NOT ANDROID AND NOT IOS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp"
     if(APCHAT_WITH_GUI)
         ithaca_add_executable(apchat
             SOURCES app/main.cpp app/chat_gui_app.cpp
-            DEPS apchat_transport_v2 apchat_core ithaca::gui ithaca::view ithaca::process
+            DEPS apchat_transport_v2 ithaca::gui ithaca::view ithaca::process
                  ithaca::ap_device ithaca::ap_codec ithaca::crypto ithaca::json ithaca::core
             OUTPUT_DIR "${PROJECT_BINARY_DIR}")
         target_compile_definitions(apchat PRIVATE APCHAT_HAS_GUI=1)
         target_include_directories(apchat PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
+        set_target_properties(apchat PROPERTIES
+            C_VISIBILITY_PRESET hidden
+            CXX_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN ON
+            ENABLE_EXPORTS OFF)
+        if(APCHAT_ENABLE_TEST_HOOKS)
+            target_compile_definitions(apchat PRIVATE APCHAT_ENABLE_TEST_HOOKS=1)
+        endif()
 
         ithaca_add_executable(apchat-totp-helper
             SOURCES app/totp_helper_main.cpp app/totp_helper_app.cpp
-            DEPS apchat_totp ithaca::gui ithaca::view ithaca::process ithaca::json ithaca::core
+            DEPS apchat_totp ithaca::gui ithaca::view ithaca::io ithaca::json ithaca::core
             OUTPUT_DIR "${PROJECT_BINARY_DIR}")
         target_include_directories(apchat-totp-helper PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
+        set_target_properties(apchat-totp-helper PROPERTIES
+            C_VISIBILITY_PRESET hidden
+            CXX_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN ON
+            ENABLE_EXPORTS OFF)
+        if(APCHAT_ENABLE_TEST_HOOKS)
+            target_compile_definitions(apchat-totp-helper PRIVATE APCHAT_ENABLE_TEST_HOOKS=1)
+        endif()
 
         # Staticka pojistka izolace apchat-totp-helper: NULA SQLite, NULA chat/v2, NULA site!
         _apchat_collect_transitive_links(_totp_helper_all_links apchat-totp-helper)
@@ -331,15 +356,23 @@ if(NOT ANDROID AND NOT IOS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp"
     else()
         ithaca_add_executable(apchat
             SOURCES app/main.cpp
-            DEPS apchat_transport_v2 apchat_core ithaca::ap_device ithaca::ap_codec ithaca::crypto ithaca::json ithaca::core
+            DEPS apchat_transport_v2 ithaca::ap_device ithaca::ap_codec ithaca::crypto ithaca::json ithaca::core
             OUTPUT_DIR "${PROJECT_BINARY_DIR}")
         target_compile_definitions(apchat PRIVATE APCHAT_HAS_GUI=0)
         target_include_directories(apchat PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
+        set_target_properties(apchat PROPERTIES
+            C_VISIBILITY_PRESET hidden
+            CXX_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN ON
+            ENABLE_EXPORTS OFF)
+        if(APCHAT_ENABLE_TEST_HOOKS)
+            target_compile_definitions(apchat PRIVATE APCHAT_ENABLE_TEST_HOOKS=1)
+        endif()
     endif()
 
-    # Staticka pojistka izolace programu apchat: NIKDY apchat_totp* ani sdilene apchat_v2_shared/apchat_shared!
+    # Staticka pojistka izolace programu apchat: NIKDY legacy v1 apchat_core, NIKDY apchat_totp* ani sdilene apchat_v2_shared/apchat_shared (M-48)!
     _apchat_collect_transitive_links(_apchat_exe_all_links apchat)
-    foreach(_forbidden IN ITEMS apchat_totp apchat_totp_c apchat_totp_shared apchat_v2_shared apchat_shared)
+    foreach(_forbidden IN ITEMS apchat_core apchat_totp apchat_totp_c apchat_totp_shared apchat_v2_shared apchat_shared)
         if(_forbidden IN_LIST _apchat_exe_all_links)
             message(FATAL_ERROR "Bezpecnostni poruseni: program apchat nesmi linkovat ${_forbidden}!")
         endif()
@@ -434,14 +467,36 @@ if(APCHAT_BUILD_TESTS)
     if(APCHAT_WITH_GUI)
         ithaca_add_test(test_apchat_gui
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/gui/test_apchat_gui.cpp"
-            apchat_transport_v2 apchat_totp ithaca::gui ithaca::view ithaca::process ithaca::json ithaca::core)
+            apchat_transport_v2 apchat_totp ithaca::gui ithaca::view ithaca::process ithaca::io ithaca::json ithaca::core)
         target_sources(test_apchat_gui PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/app/chat_gui_app.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/app/totp_helper_app.cpp")
+        target_compile_definitions(test_apchat_gui PRIVATE APCHAT_BUILDING_GUI_TESTS=1)
         target_include_directories(test_apchat_gui PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/app"
             "${CMAKE_CURRENT_SOURCE_DIR}/include")
     endif()
+
+    set(_apchat_release_hooks_gate "${CMAKE_CURRENT_BINARY_DIR}/TestReleaseHooksGate.cmake")
+    file(WRITE "${_apchat_release_hooks_gate}" [=[
+file(REMOVE_RECURSE "${TEST_BINARY_DIR}")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -S "${TEST_SOURCE_DIR}" -B "${TEST_BINARY_DIR}"
+            -DCMAKE_BUILD_TYPE=Release -DAPCHAT_ENABLE_TEST_HOOKS=ON
+    RESULT_VARIABLE _rc
+    OUTPUT_VARIABLE _out
+    ERROR_VARIABLE  _err)
+file(REMOVE_RECURSE "${TEST_BINARY_DIR}")
+if(_rc EQUAL 0)
+    message(FATAL_ERROR "Expected CMake configure to fail for Release + APCHAT_ENABLE_TEST_HOOKS=ON, but it succeeded!")
+endif()
+]=])
+    add_test(NAME test_apchat_cmake_release_hooks_gate
+        COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/_test_l29_gate"
+                -P "${_apchat_release_hooks_gate}")
+    set_tests_properties(test_apchat_cmake_release_hooks_gate PROPERTIES TIMEOUT 60)
 
     ithaca_find_python(APCHAT_PYTHON)
     if(APCHAT_PYTHON)
@@ -464,7 +519,8 @@ if(APCHAT_BUILD_TESTS)
             "APCHAT_TOTP_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apchat/totp/totp_c.h"
             "AP_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include/ithaca/ap/ap_c.h"
             "ITHACA_LIB_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib"
-            "APCHAT_PROGRAM=$<TARGET_FILE:apchat>")
+            "APCHAT_PROGRAM=$<TARGET_FILE:apchat>"
+            "APCHAT_TEST_HOOKS_ENABLED=$<BOOL:${APCHAT_ENABLE_TEST_HOOKS}>")
         if(TARGET apchat-totp-helper)
             list(APPEND _apchat_py_env "APCHAT_TOTP_HELPER_PROGRAM=$<TARGET_FILE:apchat-totp-helper>")
         endif()

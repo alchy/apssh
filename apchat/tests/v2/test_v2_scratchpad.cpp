@@ -245,3 +245,64 @@ TEST_CASE("scratchpad: per-field LWW konvergence Edit vs Rename a Edit vs Delete
     CHECK(l2->text_version == r2->text_version);
     CHECK(l2->version == r2->version);
 }
+
+TEST_CASE("scratchpad: L-20 ochrana proti Lamport clock poisoning (skok max +1024)") {
+    ScratchpadEngine eng;
+    const auto cid   = convId(0x44);
+    const auto pid   = padId(0x01);
+    const auto dev_a = dev(0x10);
+    const auto dev_b = dev(0x20);
+
+    // 1. Create od utocnika se skokem > 1024 musi selhat.
+    ScratchpadUpdate poisoned_create;
+    poisoned_create.op = ScratchpadOp::Create;
+    poisoned_create.pad_id = pid;
+    poisoned_create.version = LamportVersion{1025, 0, dev_b};
+    poisoned_create.title = "Poison";
+    poisoned_create.text = "x ";
+    poisoned_create.updated_at_ms = 1000;
+    auto bad_create_res = eng.applyUpdate(cid, poisoned_create);
+    CHECK(!bad_create_res.ok());
+    CHECK(bad_create_res.error().code == ErrorCode::InvalidArgument);
+    CHECK(eng.findPad(cid, pid) == nullptr);
+
+    // 2. Platne lokalni vytvoreni (counter == 1).
+    auto create_ok = eng.makeCreate(cid, pid, dev_a, "Poznamky", "Prvni ", 1000);
+    REQUIRE(create_ok.ok());
+    REQUIRE(eng.applyUpdate(cid, create_ok.value()).ok());
+    REQUIRE(eng.findPad(cid, pid)->version.counter == 1);
+
+    // 3. Skok presne o +1024 (1 -> 1025) je povoleny (offline davka editaci).
+    ScratchpadUpdate boundary_jump;
+    boundary_jump.op = ScratchpadOp::Edit;
+    boundary_jump.pad_id = pid;
+    boundary_jump.version = LamportVersion{1 + kMaxScratchpadLamportJump, 1, dev_b};
+    boundary_jump.text = "Po offline davce ";
+    boundary_jump.updated_at_ms = 2000;
+    REQUIRE(eng.applyUpdate(cid, boundary_jump).ok());
+    CHECK(eng.findPad(cid, pid)->version.counter == 1025);
+
+    // 4. Skok o +1025 (1025 -> 2050) i UINT64_MAX / kMaxSeqV2 clock poisoning MUSI byt odmitnut!
+    for (const uint64_t bad_counter : {
+             uint64_t{1025} + kMaxScratchpadLamportJump + 1,
+             kMaxSeqV2,
+             UINT64_MAX,
+         }) {
+        ScratchpadUpdate poison;
+        poison.op = ScratchpadOp::Edit;
+        poison.pad_id = pid;
+        poison.version = LamportVersion{bad_counter, 1025, dev_b};
+        poison.text = "Otraveny pad ";
+        poison.updated_at_ms = 3000;
+        auto res = eng.applyUpdate(cid, poison);
+        CHECK(!res.ok());
+        CHECK(res.error().code == ErrorCode::InvalidArgument);
+    }
+
+    // 5. Pad zustava plne editovatelny (counter == 1026).
+    auto next_edit = eng.makeEdit(cid, pid, dev_a, "Cisty dalsi zaznam ", 4000);
+    REQUIRE(next_edit.ok());
+    CHECK(next_edit.value().version.counter == 1026);
+    REQUIRE(eng.applyUpdate(cid, next_edit.value()).ok());
+    CHECK(eng.findPad(cid, pid)->text == "Cisty dalsi zaznam ");
+}

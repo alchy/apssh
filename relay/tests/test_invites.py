@@ -466,3 +466,105 @@ async def test_control_handlers_dispatch_invites_and_contact_remove():
     assert await control.HANDLERS["invite_status"](ctx, sess_b, {"handle": h3}) == {
         "status": "ok", "outcome": "rejected",
     }
+
+
+async def test_m10_contact_remove_terminates_active_legs_purges_groups_and_suppresses_presence():
+    """M-10: `contact_remove` ihned ukonci otevrene datove nohy A<->B, smaze skupiny a zabrani sondovani pritomnosti."""
+    import io
+    from aiohttp import WSMsgType
+    from aiohttp.test_utils import TestClient, TestServer
+    from ap_relay import groups
+    from ap_relay.app import build_context, create_relay_app, prepare
+    from ap_relay.context import Timing
+    from ap_relay.push import MemoryPushGateway, PushService
+    from ap_relay.store import NewList
+    from conftest import CapturingMailer, TOTP_KEY
+    from fake_device import PROXY_SECRET, proxy_headers
+
+    cfg = build_config({
+        "public_host": "relay.example.org",
+        "admin.realm": "apchat",
+        "push.enabled": True,
+        "realm.apchat.slots_total": 16,
+        "realm.apchat.contacts_enabled": True,
+        "realm.apchat.client_role_applications": ["chat"],
+    }, Secrets(service_key=bytes(32), proxy_secret=PROXY_SECRET, totp_key=TOTP_KEY))
+    redis = fakeredis.FakeAsyncRedis()
+    clock = FakeClock(START)
+    push_gw = MemoryPushGateway()
+    ctx = build_context(
+        cfg, CORE, redis, CapturingMailer(), clock=clock,
+        timing=Timing(leg_pair_seconds=2.0, timers=False),
+        stdout=io.StringIO(), stderr=io.StringIO(),
+    )
+    ctx.push = PushService(ctx.store, clock, push_gw, enabled=True)
+    await prepare(ctx)
+
+    dev_a, dev_b = b"\xa1" * 32, b"\xb2" * 32
+    for uid, did, name in (("u_alice", dev_a, "Alice"), ("u_bob", dev_b, "Bob")):
+        await ctx.store.create_user(uid, "apchat", f"{uid}@example.test", b"s", clock.now())
+        await ctx.store.set_user(uid, state="active", user_public_key=b"\x11" * 32)
+        await ctx.store.store_account_list(
+            uid, "apchat",
+            NewList(b"signed", 1, b"\x22" * 32, ({"device_id": did, "name": name, "device_class": "phone"},)),
+        )
+        await ctx.store.save_device_info(did, {"device_name": name, "device_class": "phone", "role": "client"})
+
+    sess_a = await _online(ctx, "u_alice", dev_a)
+    sess_b = await _online(ctx, "u_bob", dev_b)
+    await ctx.push.register_token("apchat", dev_a, "apns", "alice-tok")
+    await ctx.push.register_token("apchat", dev_b, "apns", "bob-tok")
+
+    # Navazani obousmerneho kontaktu a oboustrannych skupin
+    assert await ctx.store.add_contact_edge("apchat", "u_alice", "u_bob", 512) is None
+    gid_ab = b"\x55" * 16
+    assert (await groups.group_edges_sync(
+        ctx, realm="apchat", actor_user_id="u_alice", group_id=gid_ab, members=["u_alice", "u_bob"],
+    ))["status"] == "ok"
+
+    client = TestClient(TestServer(create_relay_app(ctx)))
+    await client.start_server()
+    try:
+        # Otevreme aktivni meziuctovou datovou relaci `chat` mezi Alici a Bobem
+        opened = await connect.open_session(ctx, sess_a, {
+            "realm": "apchat", "user_id": "u_alice", "target_device_id": dev_b, "application": "chat",
+        })
+        assert opened["status"] == "ok"
+        incoming = sess_b.inbox.pop()
+        assert incoming["type"] == "incoming_session"
+
+        leg_a = await client.ws_connect("/ap/v1/leg/1", headers=proxy_headers())
+        leg_b = await client.ws_connect("/ap/v1/leg/1", headers=proxy_headers())
+        await leg_a.send_bytes(opened["session_token"])
+        await leg_b.send_bytes(incoming["session_token"])
+        await leg_a.send_bytes(b"pred-remove")
+        msg = await leg_b.receive(timeout=3)
+        assert msg.type == WSMsgType.BINARY and msg.data == b"pred-remove"
+
+        # Alice provede `contact_remove("u_bob")` -> datove nohy se IHNED zavrou, skupiny zmizi, zadne oznameni Bobovi
+        sess_b.inbox.clear()
+        assert await invites.contact_remove(
+            ctx, realm="apchat", user_id="u_alice", peer_user_id="u_bob",
+        ) == {"status": "ok"}
+        assert sess_b.inbox == []
+
+        close_a = await leg_a.receive(timeout=3)
+        close_b = await leg_b.receive(timeout=3)
+        assert close_a.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING)
+        assert close_b.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING)
+
+        # Skupinova hrana je vycistena a zadna strana uz neotevre `chat` ani nezjisti pritomnost (`not_allowed`, NE `peer_offline`!)
+        assert not await groups.can_connect_group(ctx.store, "apchat", "u_alice", "u_bob")
+        await ctx.store.clear_presence(dev_a, f"conn-{dev_a.hex()[:8]}")
+        probe_from_b = await connect.open_session(ctx, sess_b, {
+            "realm": "apchat", "user_id": "u_bob", "target_device_id": dev_a, "application": "chat",
+        })
+        assert probe_from_b == {"status": "not_allowed"}
+        assert push_gw.sent == []  # zadny push wake pro odebrany kontakt!
+
+        probe_from_a = await connect.open_session(ctx, sess_a, {
+            "realm": "apchat", "user_id": "u_alice", "target_device_id": dev_b, "application": "chat",
+        })
+        assert probe_from_a == {"status": "not_allowed"}
+    finally:
+        await client.close()

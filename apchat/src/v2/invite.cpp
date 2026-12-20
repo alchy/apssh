@@ -117,7 +117,7 @@ Result<InviteCode> generateInviteCode() {
     return code;
 }
 
-Result<std::string> formatInviteCode(const InviteHandle& handle, ByteView secret_k) {
+Result<std::string> formatCompactInviteCode(const InviteHandle& handle, ByteView secret_k) {
     if (secret_k.size() != kInviteSecretSize) {
         return makeError(ErrorCode::InvalidArgument, "invite: secret_k must be 16 bytes");
     }
@@ -135,9 +135,8 @@ Result<std::string> formatInviteCode(const InviteHandle& handle, ByteView secret
     bits[25] = static_cast<uint8_t>((crc & 0x03u) << 6);   // bity 202..204 (spodni 6 bitu) jsou 0
 
     std::string out;
-    out.reserve(kInviteCodeChars + (kInviteCodeChars / 4));
+    out.reserve(kInviteCodeChars);
     for (size_t i = 0; i < kInviteCodeChars; ++i) {
-        if (i > 0 && (i % 4) == 0) out.push_back('-');
         const size_t bit_pos  = i * 5;
         const size_t byte_idx = bit_pos / 8;
         const size_t bit_off  = bit_pos % 8;
@@ -155,12 +154,72 @@ Result<std::string> formatInviteCode(const InviteHandle& handle, ByteView secret
     return out;
 }
 
+Result<std::string> formatInviteCode(const InviteHandle& handle, ByteView secret_k) {
+    auto compact_res = formatCompactInviteCode(handle, secret_k);
+    if (!compact_res.ok()) return compact_res.error();
+    auto& compact = compact_res.value();
+
+    std::string out;
+    out.reserve(kInviteCodeChars + (kInviteCodeChars / 4));
+    for (size_t i = 0; i < compact.size(); ++i) {
+        if (i > 0 && (i % 4) == 0) out.push_back('-');
+        out.push_back(compact[i]);
+    }
+    crypto::secureZero(compact.data(), compact.size());
+    return out;
+}
+
+Result<std::string> formatInviteUri(const InviteHandle& handle, ByteView secret_k) {
+    auto compact_res = formatCompactInviteCode(handle, secret_k);
+    if (!compact_res.ok()) return compact_res.error();
+    std::string uri;
+    uri.reserve(kInviteUriPrefixV2.size() + compact_res.value().size());
+    uri.append(kInviteUriPrefixV2);
+    uri.append(compact_res.value());
+    crypto::secureZero(compact_res.value().data(), compact_res.value().size());
+    return uri;
+}
+
+Result<std::string> normalizeInviteUri(std::string_view uri_or_code) {
+    auto parsed = parseInviteCode(uri_or_code);
+    if (!parsed.ok()) return parsed.error();
+    return formatInviteUri(parsed.value().handle, parsed.value().secret_k.view());
+}
+
 Result<InviteCode> parseInviteCode(std::string_view encoded) {
+    auto isSpace = [](char c) noexcept {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    };
+    while (!encoded.empty() && isSpace(encoded.front())) encoded.remove_prefix(1);
+    while (!encoded.empty() && isSpace(encoded.back())) encoded.remove_suffix(1);
+    if (encoded.empty()) {
+        return makeError(ErrorCode::Format, "invite: empty invite token or URI");
+    }
+
+    bool is_uri = false;
+    if (encoded.find("://") != std::string_view::npos || encoded.find(':') != std::string_view::npos) {
+        if (encoded.size() <= kInviteUriPrefixV2.size()) {
+            return makeError(ErrorCode::Format, "invite: invalid canonical invite URI");
+        }
+        auto toLowerAscii = [](char c) noexcept -> char {
+            return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        };
+        for (size_t i = 0; i < kInviteUriPrefixV2.size(); ++i) {
+            if (toLowerAscii(encoded[i]) != kInviteUriPrefixV2[i]) {
+                return makeError(ErrorCode::Format,
+                                 "invite: unsupported URI prefix (expected apchat://invite/v2/<token>)");
+            }
+        }
+        encoded.remove_prefix(kInviteUriPrefixV2.size());
+        is_uri = true;
+    }
+
     std::array<uint8_t, kInviteCodeChars> symbols{};
     size_t count = 0;
 
     for (const char ch : encoded) {
-        if (ch == '-' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') continue;
+        if (ch == '-') continue;
+        if (!is_uri && isSpace(ch)) continue;
         const int v = decodeCrockfordChar(ch);
         if (v < 0) {
             crypto::secureZero(symbols.data(), symbols.size());

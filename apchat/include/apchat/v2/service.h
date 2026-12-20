@@ -49,21 +49,23 @@ struct RelayFailoverConfig {
 };
 
 struct ChatServiceV2Config {
-    std::string                         store_dir;
-    crypto::SecretBytes                 master_key;
-    std::unique_ptr<crypto::DeviceKeys> device_keys;         // zpetna kompatibilita (pouzije se, kdyz shared_device_keys == nullptr)
-    std::shared_ptr<crypto::DeviceKeys> shared_device_keys;  // preferovane sdilene klice s ithaca::ap::device::Device
-    UserFp                              self_user_fp{};      // kdyz je same nuly, odvodi se z user_public_key / signingPublicKey
-    std::optional<crypto::P256PublicKey> self_user_public_key;
-    crypto::SecretBytes                 self_user_private_key;  // volitelny 32 B P-256 skalar pro podpis SignedDeviceList
-    std::vector<uint8_t>                self_signed_device_list;
-    StoreQuotaConfig                    quota{};
-    std::string                         primary_relay;
-    std::optional<RelayEndpointConfig>  secondary_relay;
-    RelayFailoverConfig                 failover_policy{};
-    uint64_t                            big_blob_rate_bytes_per_sec = kDefaultBigBlobRateBps;
-    uint64_t                            big_blob_burst_bytes        = kDefaultBigBlobBurstBytes;
-    size_t                              max_queued_events           = 4096;
+    std::string                            store_dir;
+    crypto::SecretBytes                    master_key;
+    std::unique_ptr<crypto::DeviceKeys>    device_keys;         // zpetna kompatibilita (pouzije se, kdyz shared_device_keys == nullptr)
+    std::shared_ptr<crypto::DeviceKeys>    shared_device_keys;  // preferovane sdilene klice s ithaca::ap::device::Device
+    std::string                            self_user_id;
+    UserFp                                 self_user_fp{};      // kdyz je same nuly, odvodi se z user_public_key / signingPublicKey
+    std::optional<crypto::P256PublicKey>   self_user_public_key;
+    crypto::SecretBytes                    self_user_private_key;  // volitelny 32 B P-256 skalar pro podpis SignedDeviceList
+    std::vector<uint8_t>                   self_signed_device_list;
+    StoreQuotaConfig                       quota{};
+    std::string                            primary_relay;
+    std::optional<crypto::X25519PublicKey> primary_service_key;
+    std::optional<RelayEndpointConfig>     secondary_relay;
+    RelayFailoverConfig                    failover_policy{};
+    uint64_t                               big_blob_rate_bytes_per_sec = kDefaultBigBlobRateBps;
+    uint64_t                               big_blob_burst_bytes        = kDefaultBigBlobBurstBytes;
+    size_t                                 max_queued_events           = 4096;
 };
 
 struct AttachmentResult {
@@ -72,9 +74,11 @@ struct AttachmentResult {
 };
 
 struct CreatedInvite {
-    std::string          code;      // 41 znaku Crockford Base32 (formatovany po 4 znacich)
-    InviteHandle         handle{};  // 8 B
-    std::vector<uint8_t> box_a;     // sifrovany AEAD box_a
+    std::string          code;          // 41 znaku Crockford Base32 (formatovany po 4 znacich)
+    std::string          compact_code;  // 41 znaku Crockford Base32 bez pomlcek
+    std::string          uri;           // kanonicke URI apchat://invite/v2/<41-znaku>
+    InviteHandle         handle{};      // 8 B
+    std::vector<uint8_t> box_a;         // sifrovany AEAD box_a
 };
 
 struct VerifiedInvite {
@@ -178,10 +182,69 @@ struct LifecycleChangedEvent {
 
 struct InviteUpdatedEvent {
     InviteHandle          handle{};
-    std::string           state;    // "created" | "fetched" | "accepted" | "completed" | "cancelled" | "rejected"
+    std::string           state;    // "created" | "fetched" | "accepted" | "completed" | "cancelled" | "rejected" | "failed"
     std::optional<UserFp> peer_user_fp;
     std::string           peer_name;
     std::string           safety_code_formatted;
+    std::string           uri;
+    std::string           error;
+    std::vector<uint8_t>  box_a;
+    std::vector<uint8_t>  box_b;
+};
+
+struct GatewayChangedEvent {
+    bool        connected            = false;
+    std::string gateway_state;       // "disconnected" | "connecting" | "connected_primary" | "connected_secondary" | "pin_mismatch" | "dns_pin_missing" | "throttled"
+    bool        primary_pin_mismatch = false;
+    std::string pin_source;          // "unset" | "manual" | "dns_txt" | "tofu_unverified"
+    std::string active_relay;
+    std::string user_id;
+    std::string error;
+    int64_t     retry_after_sec      = 0;
+};
+
+struct RegistrationUpdatedEvent {
+    std::string state;        // "totp_required" | "completed" | "device_add_completed" | "devices_updated" | "failed"
+    std::string user_id;
+    std::string totp_secret;
+    std::string totp_uri;
+    std::string error;
+};
+
+struct PairRequestEvent {
+    std::string kind;          // "pairing_code_ready" | "approval_requested" | "totp_required"
+    std::string pairing_code;
+    DeviceId    new_device_id{};
+    std::string device_name;
+};
+
+struct DeliveryUpdatedEvent {
+    ConversationId conv_id{};
+    DeviceId       peer_device_id{};
+    DeviceId       origin_device_id{};
+    StreamId       stream{};
+    uint64_t       have_seq   = 0;
+    uint64_t       read_seq   = 0;
+    uint64_t       read_at_ms = 0;
+};
+
+struct BlobReadyEvent {
+    ConversationId conv_id{};
+    BlobId         blob_id{};
+    uint64_t       size_bytes = 0;
+    std::string    mime;
+    std::string    filename;
+};
+
+struct ReminderUpdatedEvent {
+    ConversationId conv_id{};
+    ReminderRecord reminder;
+};
+
+struct SecurityAlertEvent {
+    std::string             subcode;
+    std::string             message;
+    std::optional<DeviceId> peer_device_id;
 };
 
 using ServiceEventV2 = std::variant<
@@ -193,7 +256,14 @@ using ServiceEventV2 = std::variant<
     GroupUpdatedEvent,
     BlobProgressEvent,
     LifecycleChangedEvent,
-    InviteUpdatedEvent>;
+    InviteUpdatedEvent,
+    GatewayChangedEvent,
+    RegistrationUpdatedEvent,
+    PairRequestEvent,
+    DeliveryUpdatedEvent,
+    BlobReadyEvent,
+    ReminderUpdatedEvent,
+    SecurityAlertEvent>;
 
 const char* serviceEventV2Name(const ServiceEventV2& ev) noexcept;
 
@@ -222,16 +292,30 @@ public:
     // Callbacky pro propojeni transportni vrstvy (IthacaTransportAdapter) bez cyklicke zavislosti.
     void setContactPeersSyncCallback(std::function<void()> cb);
     void setGroupEdgesSyncCallback(std::function<void(const ConversationId&)> cb);
+    void setOutboundReadyCallback(std::function<void()> cb);
     void setTransportDisconnectCallback(std::function<void()> cb);
     void setTransportWipeCallback(std::function<void()> cb);
+    void setOrderedWipeCallbacks(std::function<Status()> stop_transport_cb,
+                                 std::function<Status()> shred_profile_cb,
+                                 std::function<Status()> delete_transport_keys_cb);
+    void setSecretStoreDeleteCallback(std::function<Status()> delete_secret_cb);
+    void setLiveTransportAttached(bool attached);
 
-    // Nastaveni skutecne identity uctu (user_public_key + SignedDeviceList) z Device/profilu.
+    // Nastaveni skutecne identity uctu (user_id + account_fp + user_public_key + SignedDeviceList) z Device/profilu.
     Status setSelfIdentity(const crypto::P256PublicKey& user_public_key,
                            std::vector<uint8_t> signed_device_list);
+    Status setSelfAccountIdentity(std::string_view user_id,
+                                  const UserFp& account_fp,
+                                  const std::optional<crypto::P256PublicKey>& user_public_key = std::nullopt,
+                                  std::vector<uint8_t> signed_device_list = {});
+    Status setRelayConfig(std::string_view primary_relay,
+                          std::optional<crypto::X25519PublicKey> primary_service_key = std::nullopt,
+                          std::optional<RelayEndpointConfig> secondary_relay = std::nullopt);
 
     // Bez-deadlockovy udalostni model (nulovy polling).
     // Wake callback se vzdy vola MIMO vsechny interni zamky.
     void                        setWakeCallback(WakeCallback cb);
+    void                        emitExternalEvent(ServiceEventV2 ev);
     std::vector<ServiceEventV2> drainEvents();
     std::vector<ServiceEventV2> waitEvents(int timeout_ms);
     uint64_t                    droppedEvents() const noexcept;
@@ -243,12 +327,17 @@ public:
     Status onPushWake(uint32_t budget_ms);
 
     // Identita a konfigurace site.
-    DeviceId                            deviceId() const noexcept;
-    UserFp                              selfUserFp() const noexcept;
-    std::shared_ptr<crypto::DeviceKeys> sharedDeviceKeys() const noexcept;
-    std::string                         primaryRelay() const;
-    std::optional<RelayEndpointConfig>  secondaryRelay() const;
-    RelayFailoverConfig                 failoverPolicy() const noexcept;
+    DeviceId                                            deviceId() const noexcept;
+    UserFp                                              selfUserFp() const noexcept;
+    std::string                                         selfUserId() const;
+    std::optional<crypto::P256PublicKey>                selfUserPublicKey() const;
+    std::vector<uint8_t>                                selfSignedDeviceList() const;
+    std::vector<std::pair<DeviceId, crypto::P256PublicKey>> ownAccountDevices() const;
+    std::shared_ptr<crypto::DeviceKeys>                 sharedDeviceKeys() const noexcept;
+    std::string                                         primaryRelay() const;
+    std::optional<crypto::X25519PublicKey>              primaryServiceKey() const;
+    std::optional<RelayEndpointConfig>                  secondaryRelay() const;
+    RelayFailoverConfig                                 failoverPolicy() const noexcept;
 
     // ---- Domenove operace (Single Gate na Core Worker vlakne) ----
     Result<StoredMessage>    sendText(const ConversationId& conv_id, std::string_view text);
@@ -283,6 +372,9 @@ public:
     Status                                 setMyPresence(PresenceStateV2 state, std::string_view note);
     PresenceFrameV2                        myPresence();
     Status                                 upsertContact(const ContactRecord& contact);
+    Status                                 upsertContactUntrusted(const ContactRecord& contact);
+    Status                                 verifyContactSafetyCode(const UserFp& user_fp,
+                                                                   std::string_view expected_safety_code = {});
     Result<std::vector<ContactRecord>>     listContacts();
     Status                                 setContactVisibility(const UserFp& user_fp, bool visible);
     Status                                 blockContact(const UserFp& user_fp, bool blocked);
@@ -361,15 +453,26 @@ public:
 
     // ---- InboundDispatcher (Single Gate ze sitove vrstvy) ----
     Status onPeerConnected(const DeviceId& peer_device, const std::optional<UserFp>& peer_account_fp);
+    Status onLivePeerSessionOpened(const DeviceId& peer_device, const std::optional<UserFp>& peer_account_fp);
     Status onPeerFrame(const DeviceId& peer_device, const std::optional<UserFp>& peer_account_fp,
                        const FrameV2& frame, const std::array<uint8_t, 65>& peer_signing_pub);
     void   onPeerDisconnected(const DeviceId& peer_device);
 
-    // ---- 5stupnova QoS fronta (P0..P4) + token-bucket pro big + EWMA ETA ----
+    // ---- 5stupnova QoS fronta (P0..P4) + per-peer adresovani (M-05) + token-bucket pro big + EWMA ETA ----
     Status                              enqueueOutboundFrame(FrameV2 frame, bool blob_is_big = false);
+    Status                              enqueueOutboundFrameForPeer(const DeviceId& peer_device,
+                                                                    FrameV2 frame, bool blob_is_big = false);
     std::optional<OutboundFrameItem>    takeNextOutboundFrame(uint64_t now_ms = 0, bool allow_bulk = true);
+    std::optional<OutboundFrameItem>    takeNextOutboundFrameForPeer(const DeviceId& peer_device,
+                                                                     uint64_t now_ms = 0,
+                                                                     bool allow_bulk = true);
+    std::vector<DeviceId>               peersWithPendingOutbound();
     size_t                              outboundQueueSize();
+    size_t                              outboundQueueSizeForPeer(const DeviceId& peer_device);
     std::optional<BlobTransferProgress> blobProgress(const BlobId& blob_id);
+
+    // Testovaci hook pro overeni exception bariery na worker vlakne (M-06).
+    Status                              debugRunTaskForTesting(std::function<Status()> fn);
 
 private:
     struct Impl;

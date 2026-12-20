@@ -80,6 +80,7 @@ class RelayContext:
     timing: Timing = field(default_factory=Timing)
     hub: Hub = field(default_factory=Hub)
     push: PushService | None = None
+    leg_broker: object | None = None
 
     @property
     def redis(self):

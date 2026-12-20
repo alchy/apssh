@@ -167,6 +167,13 @@ Result<ScratchpadApplyResult> ScratchpadEngine::applyUpdate(const ConversationId
     auto& conv_pads = conversations_[conv_id];
     auto it = conv_pads.find(update.pad_id);
 
+    const uint64_t local_lamport = (it == conv_pads.end()) ? uint64_t{0} : it->second.version.counter;
+    if (update.version.counter > local_lamport &&
+        (update.version.counter - local_lamport) > kMaxScratchpadLamportJump) {
+        return makeError(ErrorCode::InvalidArgument,
+                         "scratchpad: Lamport clock jump exceeds allowed window (1024)");
+    }
+
     if (it == conv_pads.end()) {
         // Novy pad: kontrola stropu 32 padu na konverzaci.
         if (conv_pads.size() >= kMaxPadsPerConversation) {

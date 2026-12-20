@@ -1,5 +1,5 @@
 // @component apchat_totp_c
-// @purpose   Implementace izolovaneho C ABI enklavy TOTP (libapchat_totp): zadna sit, zadny ChatStoreV2, nulovani pameti pres secureZero.
+// @purpose   Implementace izolovaneho C ABI enklavy TOTP (libapchat_totp): thread-safe mutex, zadna sit, zadny ChatStoreV2, secureZero.
 // @depends   core, crypto, ap_c, apchat_totp
 // @thread    any
 #include <apchat/totp/totp_c.h>
@@ -11,13 +11,16 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -57,6 +60,12 @@ uint64_t currentUnixTimeSec() noexcept {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(dur).count());
 }
 
+uint64_t currentUnixTimeMs() noexcept {
+    const auto dur = std::chrono::system_clock::now().time_since_epoch();
+    if (dur.count() <= 0) return 0;
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(dur).count());
+}
+
 class CallbackVaultKeyPort final : public VaultKeyPort {
 public:
     explicit CallbackVaultKeyPort(const apchat_totp_key_port_callbacks& cb) noexcept : callbacks_(cb) {}
@@ -68,10 +77,15 @@ public:
             } catch (...) {
             }
         }
+        destroy_key_cb_ = nullptr;
         crypto::secureZero(&callbacks_, sizeof(callbacks_));
     }
 
     void armDestroy() noexcept { destroy_armed_ = true; }
+
+    void setDestroyKeyCallback(int32_t (*destroy_key)(void* user_data)) noexcept {
+        destroy_key_cb_ = destroy_key;
+    }
 
     Result<std::vector<uint8_t>> wrapKey(ByteView raw_master_key) override {
         std::vector<uint8_t> out(4096, 0);
@@ -127,20 +141,44 @@ public:
         return okStatus();
     }
 
+    Status destroyKey() override {
+        if (destroy_key_cb_ != nullptr) {
+            const int32_t rc = destroy_key_cb_(callbacks_.user_data);
+            if (rc != AP_OK) {
+                return makeError(errorCodeFromAp(rc), "TotpVault: destroy_key callback failed");
+            }
+            return okStatus();
+        }
+        if (callbacks_.read_epoch != nullptr && callbacks_.write_epoch != nullptr) {
+            uint64_t epoch = 0;
+            if (callbacks_.read_epoch(callbacks_.user_data, &epoch) == AP_OK &&
+                epoch < std::numeric_limits<uint64_t>::max()) {
+                const int32_t wrc = callbacks_.write_epoch(callbacks_.user_data, epoch + 1);
+                if (wrc != AP_OK) {
+                    return makeError(errorCodeFromAp(wrc), "TotpVault: write_epoch during reset failed");
+                }
+            }
+        }
+        return okStatus();
+    }
+
 private:
     apchat_totp_key_port_callbacks callbacks_{};
+    int32_t (*destroy_key_cb_)(void* user_data) = nullptr;
     bool                           destroy_armed_ = false;
 };
 
 }  // namespace
 
 struct apchat_totp_vault {
+    mutable std::mutex                    mtx;
     std::unique_ptr<CallbackVaultKeyPort> key_port;
     std::unique_ptr<TotpVault>            vault;
 };
 
 struct apchat_totp_multi_qr {
-    MultiQrAssembler assembler;
+    mutable std::mutex mtx;
+    MultiQrAssembler   assembler;
 };
 
 namespace {
@@ -268,17 +306,29 @@ Result<crypto::SecretBytes> parseQrKeyHex(const char* hex) {
     return out;
 }
 
-Status listCodesAtLocked(const apchat_totp_vault* vault, uint64_t now_sec, ap_buffer* out_json) {
+// Obnovi puvodni seznam polozek v RAM, pokud nasledny zapis na disk (save) selze (L-25 transakcnost).
+void rollbackVaultEntries(TotpVault& v, const std::vector<TotpEntryInfo>& before_infos) noexcept {
+    auto cur = v.listEntries();
+    if (!cur.ok()) return;
+    for (const auto& info : cur.value()) {
+        const bool existed = std::any_of(before_infos.begin(), before_infos.end(),
+                                         [&](const TotpEntryInfo& b) { return b.id == info.id; });
+        if (!existed) {
+            (void)v.removeEntry(info.id);
+        }
+    }
+}
+
+Status listCodesAtUnlocked(const TotpVault& totp, uint64_t now_sec, ap_buffer* out_json) {
     resetBuffer(out_json);
-    if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
     if (out_json == nullptr) return invalidArg("out_json is NULL");
 
-    auto entries = vault->vault->listEntries();
+    auto entries = totp.listEntries();
     if (!entries.ok()) return entries.error();
 
     Json arr = Json::array();
     for (const auto& info : entries.value()) {
-        auto code = vault->vault->generateCode(info.id, now_sec);
+        auto code = totp.generateCode(info.id, now_sec);
         if (!code.ok()) return code.error();
         const uint32_t rem = info.period > 0
             ? static_cast<uint32_t>(info.period - (now_sec % info.period))
@@ -305,13 +355,12 @@ Status listCodesAtLocked(const apchat_totp_vault* vault, uint64_t now_sec, ap_bu
     return st;
 }
 
-Status finalizeMultiQrImportLocked(const MultiQrAssembler& assembler, apchat_totp_vault* vault,
-                                   const char* qr_key_hex, const char* pin6, size_t pin6_len,
-                                   ap_buffer* out_json) {
-    if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+Status finalizeMultiQrImportUnlocked(const MultiQrAssembler& assembler, TotpVault& totp,
+                                     const char* qr_key_hex, const char* pin6, size_t pin6_len,
+                                     ap_buffer* out_json) {
     if (pin6 == nullptr && pin6_len > 0) return invalidArg("pin6 is NULL with non-zero length");
     if (pin6 == nullptr || pin6_len == 0) return invalidArg("pin6 is empty");
-    if (!vault->vault->isUnlocked()) {
+    if (!totp.isUnlocked()) {
         return makeError(ErrorCode::VerificationFailed, "TotpVault: vault is locked");
     }
 
@@ -321,10 +370,18 @@ Status finalizeMultiQrImportLocked(const MultiQrAssembler& assembler, apchat_tot
     auto imported = assembler.finalize(qr_key.value().view(), std::string_view(pin6, pin6_len));
     if (!imported.ok()) return imported.error();
 
-    auto stats = mergeTotpEntries(*vault->vault, imported.value());
+    auto before = totp.listEntries();
+    if (!before.ok()) return before.error();
+
+    auto stats = mergeTotpEntries(totp, imported.value());
     if (!stats.ok()) return stats.error();
 
-    if (const Status st = vault->vault->save(); !st.ok()) return st;
+    if (stats.value().added > 0) {
+        if (const Status st = totp.save(); !st.ok()) {
+            rollbackVaultEntries(totp, before.value());
+            return st;
+        }
+    }
 
     if (out_json != nullptr) {
         return giveJson(out_json, Json{
@@ -376,6 +433,7 @@ int apchat_totp_open_with_key_port(const char* vault_path, uint32_t kdf_iteratio
         }
         VaultOptions opts;
         opts.allow_fast_kdf_for_tests = false;
+        opts.allow_pin_only_for_tests = false;
         if (kdf_iterations != 0) {
             if (kdf_iterations < kMinPinKdfIterations || kdf_iterations > kMaxPinKdfIterations) {
                 return invalidArg("kdf_iterations must be 0 or within [600000, 2000000]");
@@ -409,53 +467,81 @@ int apchat_totp_open(const char* vault_path, uint32_t kdf_iterations, apchat_tot
     return apchat_totp_open_with_key_port(vault_path, kdf_iterations, nullptr, out);
 }
 
+int apchat_totp_set_destroy_key_callback(apchat_totp_vault* vault,
+                                         int32_t (*destroy_key)(void* user_data)) {
+    return guardedCall([&]() -> Status {
+        if (vault == nullptr) return invalidArg("vault is NULL");
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->key_port) {
+            return invalidArg("vault does not use custom key_port callbacks");
+        }
+        vault->key_port->setDestroyKeyCallback(destroy_key);
+        return okStatus();
+    });
+}
+
 void apchat_totp_free(apchat_totp_vault* vault) {
     if (vault == nullptr) return;
-    if (vault->vault) {
-        vault->vault->lock();
-        vault->vault.reset();
+    {
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (vault->vault) {
+            vault->vault->lock();
+            vault->vault.reset();
+        }
+        vault->key_port.reset();
     }
-    vault->key_port.reset();
     delete vault;
 }
 
 int apchat_totp_reset_vault(apchat_totp_vault* vault) {
     return guardedCall([&]() -> Status {
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
         return vault->vault->resetVault();
     });
 }
 
 int apchat_totp_create_pin(apchat_totp_vault* vault, const char* pin, size_t pin_len) {
     return guardedCall([&]() -> Status {
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (pin == nullptr && pin_len > 0) return invalidArg("pin is NULL with non-zero length");
         if (pin == nullptr || pin_len == 0) return invalidArg("pin is empty");
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
         return vault->vault->createWithPin(std::string_view(pin, pin_len));
     });
 }
 
 int apchat_totp_unlock_pin(apchat_totp_vault* vault, const char* pin, size_t pin_len, uint64_t now_ms) {
     return guardedCall([&]() -> Status {
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (pin == nullptr && pin_len > 0) return invalidArg("pin is NULL with non-zero length");
         if (pin == nullptr || pin_len == 0) return invalidArg("pin is empty");
-        return vault->vault->unlockWithPin(std::string_view(pin, pin_len), now_ms);
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
+        // M-11: Vzdy clampovat caller_now_ms na std::max(caller_now_ms, systemNowMs()) + monotonni progresi enklavy.
+        const uint64_t clamped_ms = std::max(now_ms, currentUnixTimeMs());
+        return vault->vault->unlockWithPin(std::string_view(pin, pin_len), clamped_ms);
     });
 }
 
 int apchat_totp_unlock_pin_now(apchat_totp_vault* vault, const char* pin, size_t pin_len) {
     return guardedCall([&]() -> Status {
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (pin == nullptr && pin_len > 0) return invalidArg("pin is NULL with non-zero length");
         if (pin == nullptr || pin_len == 0) return invalidArg("pin is empty");
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
         return vault->vault->unlockWithPinNow(std::string_view(pin, pin_len));
     });
 }
 
 int apchat_totp_lock(apchat_totp_vault* vault) {
     return guardedCall([&]() -> Status {
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
         vault->vault->lock();
         return okStatus();
     });
@@ -464,8 +550,10 @@ int apchat_totp_lock(apchat_totp_vault* vault) {
 int apchat_totp_is_unlocked(const apchat_totp_vault* vault, int* out_unlocked) {
     return guardedCall([&]() -> Status {
         if (out_unlocked != nullptr) *out_unlocked = 0;
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (out_unlocked == nullptr) return invalidArg("out_unlocked is NULL");
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
         *out_unlocked = vault->vault->isUnlocked() ? 1 : 0;
         return okStatus();
     });
@@ -475,19 +563,29 @@ int apchat_totp_add_uri(apchat_totp_vault* vault, const char* otpauth_uri, size_
                         ap_buffer* out_entry_json) {
     return guardedCall([&]() -> Status {
         resetBuffer(out_entry_json);
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (otpauth_uri == nullptr && uri_len > 0) return invalidArg("otpauth_uri is NULL with non-zero length");
         if (otpauth_uri == nullptr || uri_len == 0) return invalidArg("otpauth_uri is empty");
 
-        auto parsed = parseOtpAuthUri(std::string_view(otpauth_uri, uri_len));
-        if (!parsed.ok()) return parsed.error();
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
 
-        TotpEntry entry = parsed.take();
-        const TotpEntryInfo info{entry.id, entry.issuer, entry.account,
-                                 entry.algorithm, entry.digits, entry.period};
+        auto before = vault->vault->listEntries();
+        if (!before.ok()) return before.error();
 
-        if (const Status st = vault->vault->addEntry(std::move(entry)); !st.ok()) return st;
-        if (const Status st = vault->vault->save(); !st.ok()) return st;
+        auto info_res = vault->vault->importUri(std::string_view(otpauth_uri, uri_len));
+        if (!info_res.ok()) return info_res.error();
+        const TotpEntryInfo& info = info_res.value();
+
+        auto after = vault->vault->listEntries();
+        if (!after.ok()) return after.error();
+
+        if (after.value().size() > before.value().size()) {
+            if (const Status st = vault->vault->save(); !st.ok()) {
+                (void)vault->vault->removeEntry(info.id);
+                return st;
+            }
+        }
 
         if (out_entry_json != nullptr) {
             Json j{
@@ -506,23 +604,47 @@ int apchat_totp_add_uri(apchat_totp_vault* vault, const char* otpauth_uri, size_
 
 int apchat_totp_remove_entry(apchat_totp_vault* vault, const char* entry_id_hex) {
     return guardedCall([&]() -> Status {
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         auto id = parseEntryIdHex(entry_id_hex);
         if (!id.ok()) return id.error();
+
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
+
+        auto snapshot = vault->vault->exportEntries();
+        if (!snapshot.ok()) return snapshot.error();
+
         if (const Status st = vault->vault->removeEntry(id.value()); !st.ok()) return st;
-        return vault->vault->save();
+        if (const Status st = vault->vault->save(); !st.ok()) {
+            for (auto& item : snapshot.value()) {
+                if (item.id == id.value()) {
+                    (void)vault->vault->addEntry(std::move(item));
+                    break;
+                }
+            }
+            return st;
+        }
+        return okStatus();
     });
 }
 
 int apchat_totp_list_codes(const apchat_totp_vault* vault, uint64_t now_sec, ap_buffer* out_json) {
     return guardedCall([&]() -> Status {
-        return listCodesAtLocked(vault, now_sec, out_json);
+        resetBuffer(out_json);
+        if (vault == nullptr) return invalidArg("vault is NULL");
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
+        return listCodesAtUnlocked(*vault->vault, now_sec, out_json);
     });
 }
 
 int apchat_totp_list_codes_now(const apchat_totp_vault* vault, ap_buffer* out_json) {
     return guardedCall([&]() -> Status {
-        return listCodesAtLocked(vault, currentUnixTimeSec(), out_json);
+        resetBuffer(out_json);
+        if (vault == nullptr) return invalidArg("vault is NULL");
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
+        return listCodesAtUnlocked(*vault->vault, currentUnixTimeSec(), out_json);
     });
 }
 
@@ -530,18 +652,21 @@ int apchat_totp_verify_current_code(const apchat_totp_vault* vault, const char* 
                                     const char* code6, int* out_matched) {
     return guardedCall([&]() -> Status {
         if (out_matched != nullptr) *out_matched = 0;
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (out_matched == nullptr) return invalidArg("out_matched is NULL");
         if (code6 == nullptr) return invalidArg("code6 is NULL");
 
-        Result<bool> matched = false;
+        std::optional<TotpEntryId> parsed_id;
         if (entry_id_hex != nullptr && entry_id_hex[0] != '\0') {
             auto id = parseEntryIdHex(entry_id_hex);
             if (!id.ok()) return id.error();
-            matched = vault->vault->verifyCurrentCode(&id.value(), std::string_view(code6));
-        } else {
-            matched = vault->vault->verifyCurrentCode(nullptr, std::string_view(code6));
+            parsed_id = id.value();
         }
+
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
+
+        auto matched = vault->vault->verifyCurrentCode(parsed_id ? &(*parsed_id) : nullptr, std::string_view(code6));
         if (!matched.ok()) return matched.error();
         *out_matched = matched.value() ? 1 : 0;
         return okStatus();
@@ -553,10 +678,13 @@ int apchat_totp_export_aptotp(const apchat_totp_vault* vault,
                               ap_buffer* out_buf) {
     return guardedCall([&]() -> Status {
         resetBuffer(out_buf);
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (passphrase == nullptr && passphrase_len > 0) return invalidArg("passphrase is NULL with non-zero length");
         if (passphrase == nullptr || passphrase_len == 0) return invalidArg("passphrase is empty");
         if (out_buf == nullptr) return invalidArg("out_buf is NULL");
+
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
 
         auto entries = vault->vault->exportEntries();
         if (!entries.ok()) return entries.error();
@@ -574,11 +702,14 @@ int apchat_totp_import_aptotp(apchat_totp_vault* vault,
                               ap_buffer* out_json) {
     return guardedCall([&]() -> Status {
         resetBuffer(out_json);
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (data == nullptr && data_len > 0) return invalidArg("data is NULL with non-zero length");
         if (data == nullptr || data_len == 0) return invalidArg("data is empty");
         if (passphrase == nullptr && passphrase_len > 0) return invalidArg("passphrase is NULL with non-zero length");
         if (passphrase == nullptr || passphrase_len == 0) return invalidArg("passphrase is empty");
+
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
         if (!vault->vault->isUnlocked()) {
             return makeError(ErrorCode::VerificationFailed, "TotpVault: vault is locked");
         }
@@ -586,10 +717,18 @@ int apchat_totp_import_aptotp(apchat_totp_vault* vault,
         auto imported = importAptotp(ByteView(data, data_len), std::string_view(passphrase, passphrase_len));
         if (!imported.ok()) return imported.error();
 
+        auto before = vault->vault->listEntries();
+        if (!before.ok()) return before.error();
+
         auto stats = mergeTotpEntries(*vault->vault, imported.value());
         if (!stats.ok()) return stats.error();
 
-        if (const Status st = vault->vault->save(); !st.ok()) return st;
+        if (stats.value().added > 0) {
+            if (const Status st = vault->vault->save(); !st.ok()) {
+                rollbackVaultEntries(*vault->vault, before.value());
+                return st;
+            }
+        }
 
         if (out_json != nullptr) {
             return giveJson(out_json, Json{
@@ -606,10 +745,13 @@ int apchat_totp_export_multi_qr(const apchat_totp_vault* vault,
                                 ap_buffer* out_json) {
     return guardedCall([&]() -> Status {
         resetBuffer(out_json);
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (pin6 == nullptr && pin6_len > 0) return invalidArg("pin6 is NULL with non-zero length");
         if (pin6 == nullptr || pin6_len == 0) return invalidArg("pin6 is empty");
         if (out_json == nullptr) return invalidArg("out_json is NULL");
+
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
 
         auto entries = vault->vault->exportEntries();
         if (!entries.ok()) return entries.error();
@@ -617,7 +759,6 @@ int apchat_totp_export_multi_qr(const apchat_totp_vault* vault,
         auto exported = exportMultiQr(entries.value(), std::string_view(pin6, pin6_len));
         if (!exported.ok()) return exported.error();
 
-        // Sestaveni JSON primo do predem rezervovaneho bufferu presne velikosti (0 realokaci, bez nlohmann::json::dump).
         constexpr std::string_view kPrefix = "{\"transfer_id\":\"";
         constexpr std::string_view kMid1   = "\",\"qr_key_hex\":\"";
         constexpr std::string_view kMid2   = "\",\"frames\":[";
@@ -659,7 +800,7 @@ int apchat_totp_import_multi_qr(apchat_totp_vault* vault,
                                 ap_buffer* out_json) {
     return guardedCall([&]() -> Status {
         resetBuffer(out_json);
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (frames == nullptr && frame_count > 0) return invalidArg("frames is NULL with non-zero frame_count");
         if (frames == nullptr || frame_count == 0) return invalidArg("frames is empty");
         if (frame_count > kMaxMultiQrFrames * 4) return invalidArg("frame_count exceeds limit");
@@ -671,7 +812,10 @@ int apchat_totp_import_multi_qr(apchat_totp_vault* vault,
                 return st;
             }
         }
-        return finalizeMultiQrImportLocked(assembler, vault, qr_key_hex, pin6, pin6_len, out_json);
+
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
+        return finalizeMultiQrImportUnlocked(assembler, *vault->vault, qr_key_hex, pin6, pin6_len, out_json);
     });
 }
 
@@ -698,6 +842,7 @@ int apchat_totp_multi_qr_feed(apchat_totp_multi_qr* assembler,
         if (frame == nullptr && frame_len > 0) return invalidArg("frame is NULL with non-zero length");
         if (frame == nullptr || frame_len == 0) return invalidArg("frame is empty");
 
+        std::lock_guard<std::mutex> lock(assembler->mtx);
         if (const Status st = assembler->assembler.addFrame(std::string_view(frame, frame_len)); !st.ok()) {
             return st;
         }
@@ -720,7 +865,11 @@ int apchat_totp_multi_qr_finalize_import(apchat_totp_multi_qr* assembler,
     return guardedCall([&]() -> Status {
         resetBuffer(out_json);
         if (assembler == nullptr) return invalidArg("assembler is NULL");
-        return finalizeMultiQrImportLocked(assembler->assembler, vault, qr_key_hex, pin6, pin6_len, out_json);
+        if (vault == nullptr) return invalidArg("vault is NULL");
+
+        std::scoped_lock lock(assembler->mtx, vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
+        return finalizeMultiQrImportUnlocked(assembler->assembler, *vault->vault, qr_key_hex, pin6, pin6_len, out_json);
     });
 }
 
@@ -741,10 +890,13 @@ int apchat_totp_export_entry_uri(const apchat_totp_vault* vault,
                                  ap_buffer* out_uri) {
     return guardedCall([&]() -> Status {
         resetBuffer(out_uri);
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (out_uri == nullptr) return invalidArg("out_uri is NULL");
         auto id = parseEntryIdHex(entry_id_hex);
         if (!id.ok()) return id.error();
+
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
 
         auto uri = vault->vault->exportEntryUri(id.value());
         if (!uri.ok()) return uri.error();
@@ -757,8 +909,10 @@ int apchat_totp_export_entry_uri(const apchat_totp_vault* vault,
 int apchat_totp_backoff_status(const apchat_totp_vault* vault, ap_buffer* out_json) {
     return guardedCall([&]() -> Status {
         resetBuffer(out_json);
-        if (vault == nullptr || !vault->vault) return invalidArg("vault is NULL");
+        if (vault == nullptr) return invalidArg("vault is NULL");
         if (out_json == nullptr) return invalidArg("out_json is NULL");
+        std::lock_guard<std::mutex> lock(vault->mtx);
+        if (!vault->vault) return invalidArg("vault is NULL");
         return giveJson(out_json, Json{
             {"failed_attempts", vault->vault->failedAttempts()},
             {"lockout_until_ms", vault->vault->lockoutUntilMs()},

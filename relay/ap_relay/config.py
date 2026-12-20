@@ -29,6 +29,7 @@ ENV_SMTP_PASSWORD = "AP_RELAY_SMTP_PASSWORD"
 ENV_PROXY_SECRET = "AP_RELAY_PROXY_SECRET"      # hodnota hlavicky X-Ap-Proxy
 ENV_REDIS_PASSWORD = "AP_RELAY_REDIS_PASSWORD"
 ENV_TOTP_KEY = "AP_RELAY_TOTP_KEY"              # AES-256-GCM pro tajemstvi TOTP, base64 32 B
+ENV_DOWNLOAD_PUBKEY = "AP_RELAY_DOWNLOAD_PUBKEY"  # volitelny 64-hex Ed25519 verejny klic vydavatele baliku
 
 ALL_SECRETS = (ENV_SERVICE_KEY, ENV_SMTP_PASSWORD, ENV_PROXY_SECRET, ENV_REDIS_PASSWORD, ENV_TOTP_KEY)
 # Heslo SMTP muze byt prazdne: bez smtp.username se k poste nikdo neprihlasuje (viz build_config).
@@ -43,6 +44,7 @@ _REALM_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 _NODE = re.compile(r"[a-z0-9]{1,16}")
 _VERSION = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
 _APPLICATION = re.compile(r"[a-z][a-z0-9]{0,31}")
+_ED25519_PUBKEY_HEX = re.compile(r"[0-9a-fA-F]{64}")
 
 #: Pomocna aplikace prime cesty (vyhrazene jmeno protokolu, ne aplikace). Zarizeni s roli `client`
 #: ji prijima, kdyz prijima aspon jednu aplikaci - stejne pravidlo jako fasada zarizeni v knihovne.
@@ -79,8 +81,17 @@ DEFAULTS: dict[str, object] = {
     "connect.client_role_applications": [],
     # Programy ke stazeni pribalene v obrazu (manifest.json); chybejici slozka = nic ke stazeni.
     "download.directory": "/opt/ap/download",
+    # Volitelny 64-hex Ed25519 verejny klic vydavatele pro kryptograficke overeni baliku ke stazeni (H-07).
+    "download.signing_public_key": "",
     # Strop poctu kontaktu (hran v `contact_edges`) na jeden ucet (contacts.md kap. 4).
     "contacts.max_edges": 512,
+    # Mobilni push probuzeni je v produkci vychoze vypnute a odlozene do v1.1 (H-06).
+    "push.enabled": False,
+}
+
+_KEY_ALIASES: dict[str, str] = {
+    "push_enabled": "push.enabled",
+    "download_signing_public_key": "download.signing_public_key",
 }
 
 
@@ -127,7 +138,8 @@ class RelayConfig:
     secrets: Secrets
 
     def __getitem__(self, key: str):
-        return self.values[key]
+        canonical = _KEY_ALIASES.get(key, key)
+        return self.values[canonical]
 
     @property
     def node(self) -> str:
@@ -162,6 +174,16 @@ class RelayConfig:
     @property
     def contacts_max_edges(self) -> int:
         return int(self.values["contacts.max_edges"])
+
+    @property
+    def push_enabled(self) -> bool:
+        """Je povoleno mobilni push probuzeni (v produkci vychoze False, odlozeno do v1.1)?"""
+        return bool(self.values["push.enabled"])
+
+    @property
+    def download_signing_public_key(self) -> str:
+        """Volitelny 64-hex Ed25519 verejny klic vydavatele pro overeni stahovanych artefaktu."""
+        return str(self.values["download.signing_public_key"])
 
     def contacts_enabled_for(self, realm: str) -> bool:
         """Jsou v danem realmu povoleny kontakty (`invite_*`, `contact_edges`, `group_edges`)?"""
@@ -216,23 +238,28 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
     """Over hodnoty, doplň vychozi a sloz realmy."""
     values = dict(DEFAULTS)
     realms: dict[str, dict] = {}
-    for key, value in raw.items():
-        match = _REALM_KEY.fullmatch(key)
+    seen_canonical: dict[str, object] = {}
+    for raw_key, value in raw.items():
+        match = _REALM_KEY.fullmatch(raw_key)
         if match:
             realms.setdefault(match.group(1), {})[match.group(2)] = value
             continue
+        key = _KEY_ALIASES.get(raw_key, raw_key)
         if key not in DEFAULTS:
-            raise ConfigError(f"neznamy klic konfigurace: {key!r}")
+            raise ConfigError(f"neznamy klic konfigurace: {raw_key!r}")
+        if key in seen_canonical and seen_canonical[key] != value:
+            raise ConfigError(f"konflikt konfigurace u {raw_key!r}: {seen_canonical[key]!r} vs {value!r}")
         expected = type(DEFAULTS[key])
         if expected is int and (isinstance(value, bool) or not isinstance(value, int)):
-            raise ConfigError(f"{key} musi byt cele cislo")
+            raise ConfigError(f"{raw_key} musi byt cele cislo")
         if expected is bool and not isinstance(value, bool):
-            raise ConfigError(f"{key} musi byt true/false")
+            raise ConfigError(f"{raw_key} musi byt true/false")
         if expected is str and not isinstance(value, str):
-            raise ConfigError(f"{key} musi byt text")
+            raise ConfigError(f"{raw_key} musi byt text")
         if expected is list and (not isinstance(value, list)
                                  or not all(isinstance(item, str) for item in value)):
-            raise ConfigError(f"{key} musi byt seznam textu")
+            raise ConfigError(f"{raw_key} musi byt seznam textu")
+        seen_canonical[key] = value
         values[key] = value
 
     if not _NODE.fullmatch(str(values["node"])):
@@ -249,6 +276,13 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
         raise ConfigError("smtp.timeout_seconds musi byt >= 1")
     if not 0 <= int(values["contacts.max_edges"]) <= 100_000:
         raise ConfigError("contacts.max_edges musi byt 0 ... 100 000")
+    dl_pubkey = str(values["download.signing_public_key"]).strip()
+    if dl_pubkey:
+        if not _ED25519_PUBKEY_HEX.fullmatch(dl_pubkey):
+            raise ConfigError("download.signing_public_key musi byt 64 hex znaku (Ed25519 verejny klic)")
+        values["download.signing_public_key"] = dl_pubkey.lower()
+    else:
+        values["download.signing_public_key"] = ""
     minimum = str(values["minimum_client_version"])
     if minimum and not _VERSION.fullmatch(minimum):
         raise ConfigError("minimum_client_version ma tvar hlavni.mensi.oprava")
@@ -336,4 +370,17 @@ def load_config(conf_dir: Path, environ: Mapping[str, str] | None = None,
     """Cela konfigurace pro start relay."""
     environ = os.environ if environ is None else environ
     secrets = load_secrets(environ, required)
-    return build_config(read_conf_dir(conf_dir), secrets)
+    merged = read_conf_dir(conf_dir)
+    env_dl_pubkey = environ.get(ENV_DOWNLOAD_PUBKEY, "").strip()
+    if env_dl_pubkey:
+        existing = str(
+            merged.get("download.signing_public_key")
+            or merged.get("download_signing_public_key")
+            or ""
+        ).strip()
+        if existing and existing.lower() != env_dl_pubkey.lower():
+            raise ConfigError(
+                f"konflikt konfigurace u 'download.signing_public_key' ({ENV_DOWNLOAD_PUBKEY})"
+            )
+        merged["download.signing_public_key"] = env_dl_pubkey
+    return build_config(merged, secrets)

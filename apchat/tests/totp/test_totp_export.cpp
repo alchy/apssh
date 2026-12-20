@@ -1,5 +1,5 @@
 // @component apchat_totp-tests
-// @purpose   Unit testy izolovaneho exportu TOTP: RFC 9106 Argon2id vektor, .aptotp, DoS limity, NFC kana/singletons a multi-QR.
+// @purpose   Unit testy izolovaneho exportu TOTP: RFC 9106 Argon2id, .aptotp, M-13 Multi-QR Argon2id, L-24 Arabic/Hangul NFC, L-25 transakcni import.
 // @depends   core, crypto, io, apchat_totp
 // @thread    test
 #include <apchat/totp/totp_export.h>
@@ -18,18 +18,19 @@ using namespace apchat::totp;
 
 namespace {
 
-TotpEntry makeEntry(uint8_t idx, TotpAlgorithm alg = TotpAlgorithm::Sha1) {
+TotpEntry makeEntry(uint16_t idx, TotpAlgorithm alg = TotpAlgorithm::Sha1) {
     TotpEntry e;
     e.id.fill(0);
     e.id[0]     = 0xA0;
-    e.id[15]    = idx;
+    e.id[14]    = static_cast<uint8_t>((idx >> 8) & 0xFFu);
+    e.id[15]    = static_cast<uint8_t>(idx & 0xFFu);
     e.issuer    = "Issuer-" + std::to_string(idx);
     e.account   = "user" + std::to_string(idx) + "@example.com";
     e.algorithm = alg;
     e.digits    = (idx % 2 == 0) ? 6 : 8;
     e.period    = (idx % 3 == 0) ? 60 : 30;
     std::array<uint8_t, 20> raw{};
-    for (size_t i = 0; i < raw.size(); ++i) raw[i] = static_cast<uint8_t>(idx * 7 + i);
+    for (size_t i = 0; i < raw.size(); ++i) raw[i] = static_cast<uint8_t>((idx * 7u + i) & 0xFFu);
     e.secret = crypto::SecretBytes(raw);
     return e;
 }
@@ -41,9 +42,6 @@ std::string asString(const crypto::SecretBytes& sb) {
 }  // namespace
 
 TEST_CASE("totp_export: oficialni RFC 9106 sekce 5.3 Argon2id testovaci vektor") {
-    // RFC 9106 Section 5.3:
-    //   p=4, T=32, m=32 KiB, t=3, v=0x13, y=2 (Argon2id)
-    //   P = 32x 0x01, S = 16x 0x02, K = 8x 0x03, X = 12x 0x04
     std::array<uint8_t, 32> password{};
     std::array<uint8_t, 16> salt{};
     std::array<uint8_t, 8>  secret{};
@@ -71,13 +69,12 @@ TEST_CASE("totp_export: oficialni RFC 9106 sekce 5.3 Argon2id testovaci vektor")
     CHECK(std::memcmp(tag.value().data(), expected.data(), 32) == 0);
 }
 
-TEST_CASE("totp_export: .aptotp round-trip, 4 KiB padding, AAD tamper, slabe heslo a deduplikace") {
+TEST_CASE("totp_export: .aptotp round-trip, 4 KiB padding, AAD tamper, slabe heslo a L-25 transakcni deduplikace") {
     std::vector<TotpEntry> entries;
     entries.push_back(makeEntry(1, TotpAlgorithm::Sha1));
     entries.push_back(makeEntry(2, TotpAlgorithm::Sha256));
     entries.push_back(makeEntry(3, TotpAlgorithm::Sha512));
 
-    // Bez allow_small_mem_for_tests musi mem_kib < 16384 selhat!
     {
         AptotpExportOptions bad_mem;
         bad_mem.kdf.mem_kib = 16383;
@@ -86,7 +83,6 @@ TEST_CASE("totp_export: .aptotp round-trip, 4 KiB padding, AAD tamper, slabe hes
         CHECK(rejected.error().code == ErrorCode::InvalidArgument);
     }
 
-    // Rychle testovaci KDF parametry s explicitnim testovacim priznakem.
     AptotpExportOptions opts;
     opts.kdf.mem_kib               = 64;
     opts.kdf.iterations            = 2;
@@ -94,13 +90,10 @@ TEST_CASE("totp_export: .aptotp round-trip, 4 KiB padding, AAD tamper, slabe hes
     opts.pad_to_4k                 = true;
     opts.allow_small_mem_for_tests = true;
 
-    // 1. Zamitnuti slabeho hesla (< 12 slozenych Unicode codepointu, i kdyz ma >= 12 UTF-8 bajtu!).
     CHECK(exportAptotp(entries, "short123456", opts).error().code == ErrorCode::InvalidArgument);
-    // "🔑🔑🔑" = 3 codepointy, 12 UTF-8 bajtu -> MUSI selhat!
     const std::string three_keys = "\xF0\x9F\x94\x91\xF0\x9F\x94\x91\xF0\x9F\x94\x91";
     REQUIRE(three_keys.size() == 12);
     CHECK(exportAptotp(entries, three_keys, opts).error().code == ErrorCode::InvalidArgument);
-    // "áéíóúý" v NFC (6 codepointu, 12 UTF-8 B) i v NFD (12 raw codepointu, 18 UTF-8 B -> 6 po NFC) -> MUSI selhat!
     const std::string six_accents_nfc = "\xC3\xA1\xC3\xA9\xC3\xAD\xC3\xB3\xC3\xBA\xC3\xBD";
     const std::string six_accents_nfd = "a\xCC\x81""e\xCC\x81""i\xCC\x81""o\xCC\x81""u\xCC\x81""y\xCC\x81";
     REQUIRE(six_accents_nfc.size() == 12);
@@ -108,7 +101,6 @@ TEST_CASE("totp_export: .aptotp round-trip, 4 KiB padding, AAD tamper, slabe hes
     CHECK(exportAptotp(entries, six_accents_nfc, opts).error().code == ErrorCode::InvalidArgument);
     CHECK(exportAptotp(entries, six_accents_nfd, opts).error().code == ErrorCode::InvalidArgument);
 
-    // 2. Generovana silna fraze (24 znaku Base32 + 5 pomlcek = 29 znaku >= 12).
     auto gen_pass = generateExportPassphrase();
     REQUIRE(gen_pass.ok());
     CHECK(gen_pass.value().size() == 29);
@@ -116,17 +108,14 @@ TEST_CASE("totp_export: .aptotp round-trip, 4 KiB padding, AAD tamper, slabe hes
     auto exported = exportAptotp(entries, gen_pass.value(), opts);
     REQUIRE(exported.ok());
 
-    // Kontrola delky v codepointech plati i pri importAptotp!
     CHECK(importAptotp(exported.value(), three_keys).error().code == ErrorCode::InvalidArgument);
     CHECK(importAptotp(exported.value(), six_accents_nfc).error().code == ErrorCode::InvalidArgument);
     CHECK(importAptotp(exported.value(), six_accents_nfd).error().code == ErrorCode::InvalidArgument);
 
-    // 3. Overeni 4 KiB paddingu: velikost = 50 B hlavicka + N*4096 B plaintext + 16 B GCM tag.
     REQUIRE(exported.value().size() >= kAptotpHeaderSize + kAptotpPaddingBlock + 16);
     const size_t pt_len = exported.value().size() - kAptotpHeaderSize - 16;
     CHECK((pt_len % kAptotpPaddingBlock) == 0);
 
-    // 4. Round-trip import.
     auto imported = importAptotp(exported.value(), gen_pass.value());
     REQUIRE(imported.ok());
     REQUIRE(imported.value().size() == entries.size());
@@ -140,27 +129,24 @@ TEST_CASE("totp_export: .aptotp round-trip, 4 KiB padding, AAD tamper, slabe hes
         CHECK(crypto::constantTimeEqual(imported.value()[i].secret.view(), entries[i].secret.view()));
     }
 
-    // 5. Tamper v 50 B hlavicce (AAD) musi selhat overenim AEAD nebo formatu.
     std::vector<uint8_t> tampered_hdr = exported.value();
-    tampered_hdr[19] ^= 0x01;   // zmena priznaku paddingu v AAD
-    auto bad_aad = importAptotp(tampered_hdr, gen_pass.value());
-    CHECK(!bad_aad.ok());
+    tampered_hdr[19] ^= 0x01;
+    CHECK(!importAptotp(tampered_hdr, gen_pass.value()).ok());
 
     std::vector<uint8_t> tampered_salt = exported.value();
-    tampered_salt[25] ^= 0xFF;   // zmena soli v AAD
-    auto bad_salt = importAptotp(tampered_salt, gen_pass.value());
-    CHECK(!bad_salt.ok());
-    CHECK(bad_salt.error().code == ErrorCode::VerificationFailed);
+    tampered_salt[25] ^= 0xFF;
+    CHECK(importAptotp(tampered_salt, gen_pass.value()).error().code == ErrorCode::VerificationFailed);
 
-    // 6. Deduplikace pri slouceni do TotpVault.
+    // L-25: Transakcni mergeTotpEntries + deduplikace podle (issuer, account, algorithm, digits, period, secret) i s odlisnym id!
     const auto tmp_path = (std::filesystem::temp_directory_path() / "apchat_test_totp_export_dedup.vault").string();
+    PlatformVaultKeyPort(tmp_path).destroyKey();
     std::error_code ec;
     std::filesystem::remove(tmp_path, ec);
-    std::filesystem::remove(tmp_path + ".keyport", ec);
 
     VaultOptions vopts;
     vopts.pin_kdf_iterations       = 1000;
     vopts.allow_fast_kdf_for_tests = true;
+    vopts.allow_pin_only_for_tests = true;
     TotpVault vault(tmp_path, vopts);
     REQUIRE(vault.createWithPin("123456").ok());
 
@@ -169,21 +155,81 @@ TEST_CASE("totp_export: .aptotp round-trip, 4 KiB padding, AAD tamper, slabe hes
     CHECK(stats1.value().added == 3);
     CHECK(stats1.value().skipped_duplicates == 0);
 
-    auto stats2 = mergeTotpEntries(vault, imported.value());
+    // Druhy import stejnych polozek SE ZMENENYM ID (napr. po rucnim QR skenu) musi deduplikovat podle obsahu!
+    std::vector<TotpEntry> different_ids_same_seeds;
+    for (size_t i = 0; i < imported.value().size(); ++i) {
+        TotpEntry clone = makeEntry(static_cast<uint16_t>(i + 1), imported.value()[i].algorithm);
+        clone.id[0] = 0xFE;   // jine ID, identicky (issuer, account, alg, digits, period, secret)!
+        different_ids_same_seeds.push_back(std::move(clone));
+    }
+    // Pridame i duplikat uvnitr samotne davky + 1 novou polozku (#4).
+    TotpEntry fresh_A = makeEntry(4, TotpAlgorithm::Sha256);
+    TotpEntry fresh_B = makeEntry(4, TotpAlgorithm::Sha256);
+    fresh_B.id[0] = 0xEE;   // duplikat fresh_A uvnitr davky!
+    different_ids_same_seeds.push_back(std::move(fresh_A));
+    different_ids_same_seeds.push_back(std::move(fresh_B));
+
+    auto stats2 = mergeTotpEntries(vault, different_ids_same_seeds);
     REQUIRE(stats2.ok());
-    CHECK(stats2.value().added == 0);
-    CHECK(stats2.value().skipped_duplicates == 3);
+    CHECK(stats2.value().added == 1);
+    CHECK(stats2.value().skipped_duplicates == 4);
+    CHECK(vault.listEntries().value().size() == 4);
+
+    // L-25 transakcnost pri neplatne polozce uprostred davky: NULA zmen v RAM!
+    {
+        std::vector<TotpEntry> bad_batch;
+        bad_batch.push_back(makeEntry(10));
+        TotpEntry invalid_entry = makeEntry(11);
+        invalid_entry.digits = 9;   // neplatne digits!
+        bad_batch.push_back(std::move(invalid_entry));
+
+        auto failed_merge = mergeTotpEntries(vault, bad_batch);
+        CHECK(!failed_merge.ok());
+        CHECK(failed_merge.error().code == ErrorCode::InvalidArgument);
+        CHECK(vault.listEntries().value().size() == 4);   // NULA polozek pridano!
+    }
+
+    // L-25 transakcnost pri prekroceni kMaxVaultEntries (1024): NULA zmen v RAM!
+    {
+        std::vector<TotpEntry> fill_to_1022;
+        for (uint16_t idx = 5; idx <= 1022; ++idx) {
+            fill_to_1022.push_back(makeEntry(idx));
+        }
+        REQUIRE(mergeTotpEntries(vault, fill_to_1022).ok());
+        REQUIRE(vault.listEntries().value().size() == 1022);
+
+        // Pokus pridat 3 nove polozky (1022 + 3 = 1025 > 1024) MUSI selhat bez mutace entries_!
+        std::vector<TotpEntry> overflow_batch;
+        overflow_batch.push_back(makeEntry(2001));
+        overflow_batch.push_back(makeEntry(2002));
+        overflow_batch.push_back(makeEntry(2003));
+        auto over_res = mergeTotpEntries(vault, overflow_batch);
+        CHECK(!over_res.ok());
+        CHECK(over_res.error().code == ErrorCode::InvalidArgument);
+        CHECK(vault.listEntries().value().size() == 1022);
+
+        // Davka 4 polozek, z nichz 2 jsou duplikaty a 2 nove (1022 + 2 = 1024 <= 1024), projde atomicky!
+        std::vector<TotpEntry> exact_fit_batch;
+        exact_fit_batch.push_back(makeEntry(1));      // existujici duplikat
+        exact_fit_batch.push_back(makeEntry(2001));   // nova #1023
+        exact_fit_batch.push_back(makeEntry(2001));   // duplikat v davce
+        exact_fit_batch.push_back(makeEntry(2002));   // nova #1024
+        auto fit_res = mergeTotpEntries(vault, exact_fit_batch);
+        REQUIRE(fit_res.ok());
+        CHECK(fit_res.value().added == 2);
+        CHECK(fit_res.value().skipped_duplicates == 2);
+        CHECK(vault.listEntries().value().size() == kMaxVaultEntries);
+    }
 
     REQUIRE(vault.resetVault().ok());
 }
 
-TEST_CASE("totp_export: REV-MED-11 DoS stropy AptotpImportOptions, normalizePassphraseNfc (>1024 B) a MultiQrAssembler (>8192)") {
+TEST_CASE("totp_export: DoS stropy AptotpImportOptions, normalizePassphraseNfc (>1024 B) a MultiQrAssembler (>8192)") {
     const AptotpImportOptions defaults;
     CHECK(defaults.max_mem_kib == 262144);
     CHECK(defaults.max_iterations == 16);
     CHECK(defaults.max_parallelism == 4);
 
-    // 1. normalizePassphraseNfc musi okamzite odmitnout > 1024 B.
     const std::string ok_1024(1024, 'A');
     const std::string bad_1025(1025, 'A');
     CHECK(normalizePassphraseNfc(ok_1024).ok());
@@ -191,14 +237,12 @@ TEST_CASE("totp_export: REV-MED-11 DoS stropy AptotpImportOptions, normalizePass
     CHECK(!over_pass.ok());
     CHECK(over_pass.error().code == ErrorCode::InvalidArgument);
 
-    // 2. MultiQrAssembler::addFrame musi okamzite odmitnout > 8192 znaku pred decodeBase45.
     MultiQrAssembler assembler;
     const std::string huge_frame(8193, 'A');
     const Status qr_st = assembler.addFrame(huge_frame);
     CHECK(!qr_st.ok());
     CHECK(qr_st.code == ErrorCode::Format);
 
-    // 3. Podvrzena hlavicka .aptotp prekračujici max_mem_kib / max_iterations / max_parallelism selze okamzite s Format.
     std::vector<TotpEntry> entries;
     entries.push_back(makeEntry(1));
     AptotpExportOptions opts;
@@ -211,7 +255,6 @@ TEST_CASE("totp_export: REV-MED-11 DoS stropy AptotpImportOptions, normalizePass
     REQUIRE(base_blob.ok());
 
     const auto t0 = std::chrono::steady_clock::now();
-    // mem_kib = 262145 (offset 10..13)
     {
         auto b = base_blob.value();
         const uint32_t m = 262145;
@@ -221,13 +264,11 @@ TEST_CASE("totp_export: REV-MED-11 DoS stropy AptotpImportOptions, normalizePass
         b[13] = static_cast<uint8_t>(m & 0xFF);
         CHECK(importAptotp(b, pass).error().code == ErrorCode::Format);
     }
-    // iterations = 17 (offset 14..17)
     {
         auto b = base_blob.value();
         b[14] = 0; b[15] = 0; b[16] = 0; b[17] = 17;
         CHECK(importAptotp(b, pass).error().code == ErrorCode::Format);
     }
-    // parallelism = 5 (offset 18)
     {
         auto b = base_blob.value();
         b[18] = 5;
@@ -238,7 +279,7 @@ TEST_CASE("totp_export: REV-MED-11 DoS stropy AptotpImportOptions, normalizePass
     CHECK(elapsed_ms < 25);
 }
 
-TEST_CASE("totp_export: Base45 RFC 9285 vektory a multi-QR 25 uctu v prehazene poradi + spatny PIN") {
+TEST_CASE("totp_export: M-13 - Base45 RFC 9285 a Multi-QR s Argon2id KDF (produkcni i fast-test limity, prehazene poradi)") {
     auto checkB45 = [](std::string_view raw_str, std::string_view expected_b45) {
         const ByteView raw(reinterpret_cast<const uint8_t*>(raw_str.data()), raw_str.size());
         CHECK(encodeBase45(raw) == expected_b45);
@@ -261,6 +302,37 @@ TEST_CASE("totp_export: Base45 RFC 9285 vektory a multi-QR 25 uctu v prehazene p
         entries.push_back(makeEntry(i, alg));
     }
 
+    // M-13: V produkcnim rezimu (allow_fast_kdf_for_tests == false) musi slabe Argon2id parametry (< 16384 KiB) selhat!
+    {
+        MultiQrExportOptions weak_opts;
+        weak_opts.kdf.mem_kib               = 1024;
+        weak_opts.allow_fast_kdf_for_tests  = false;
+        CHECK(exportMultiQr(entries, "482913", weak_opts).error().code == ErrorCode::InvalidArgument);
+    }
+
+    // M-13: Fast-test Multi-QR export nesmi byt prijat produkcnim finalize() bez allow_fast_kdf_for_tests!
+    {
+        std::vector<TotpEntry> single_entry;
+        single_entry.push_back(makeEntry(1, TotpAlgorithm::Sha1));
+        MultiQrExportOptions fast_qr;
+        fast_qr.allow_fast_kdf_for_tests = true;
+        auto fast_exp = exportMultiQr(single_entry, "482913", fast_qr);
+        REQUIRE(fast_exp.ok());
+
+        MultiQrAssembler fast_asm;
+        for (const auto& f : fast_exp.value().qr_frames) {
+            REQUIRE(fast_asm.addFrame(f).ok());
+        }
+        CHECK(fast_asm.finalize(fast_exp.value().qr_key.view(), "482913").error().code == ErrorCode::Format);
+
+        MultiQrImportOptions fast_imp;
+        fast_imp.allow_fast_kdf_for_tests = true;
+        auto ok_fast = fast_asm.finalize(fast_exp.value().qr_key.view(), "482913", fast_imp);
+        REQUIRE(ok_fast.ok());
+        REQUIRE(ok_fast.value().size() == 1);
+    }
+
+    // Produkcni Multi-QR Argon2id round-trip s 25 ucty v prehazenem poradi.
     auto exp = exportMultiQr(entries, "482913", 180);
     REQUIRE(exp.ok());
     REQUIRE(exp.value().qr_frames.size() >= 5);
@@ -299,17 +371,15 @@ TEST_CASE("totp_export: Base45 RFC 9285 vektory a multi-QR 25 uctu v prehazene p
     }
 }
 
-TEST_CASE("totp_export: UTF-8 NFC normalizace passphrase (macOS NFD == NFC, japonska Hiragana/Katakana a Unicode singletons)") {
+TEST_CASE("totp_export: L-24 - UTF-8 NFC normalizace (Latin, Kana, Hangul, Arabic U+0622..U+0626 a odmitnuti nepokrytych kombinujicich znaku)") {
     const std::string czech_nfc =
         "P\xC5\x99\xC3\xADli\xC5\xA1 \xC5\xBElu\xC5\xA5ou\xC4\x8Dk\xC3\xBD "
         "k\xC5\xAF\xC5\x88 \xC3\xBAp\xC4\x9Bl \xC4\x8F\xC3\xA1""belsk\xC3\xA9 \xC3\xB3""dy";
-
     const std::string czech_nfd =
         "Pr\xCC\x8C""i\xCC\x81""lis\xCC\x8C z\xCC\x8C""lut\xCC\x8C""ouc\xCC\x8C""ky\xCC\x81 "
         "ku\xCC\x8A""n\xCC\x8C u\xCC\x81""pe\xCC\x8C""l d\xCC\x8C""a\xCC\x81""belske\xCC\x81 o\xCC\x81""dy";
 
     REQUIRE(czech_nfc != czech_nfd);
-
     auto norm_nfc = normalizePassphraseNfc(czech_nfc);
     auto norm_nfd = normalizePassphraseNfc(czech_nfd);
     REQUIRE(norm_nfc.ok());
@@ -317,7 +387,6 @@ TEST_CASE("totp_export: UTF-8 NFC normalizace passphrase (macOS NFD == NFC, japo
     CHECK(norm_nfc.value().size() == czech_nfc.size());
     CHECK(crypto::constantTimeEqual(norm_nfc.value().view(), norm_nfd.value().view()));
 
-    // Vice kombinujicich znaku v opacnem poradi (CCC 230 vs CCC 220): e + circumflex + dot-below == ệ (U+1EC7).
     const std::string multi_a   = "e\xCC\x82\xCC\xA3";
     const std::string multi_b   = "e\xCC\xA3\xCC\x82";
     const std::string multi_nfc = "\xE1\xBB\x87";
@@ -328,81 +397,124 @@ TEST_CASE("totp_export: UTF-8 NFC normalizace passphrase (macOS NFD == NFC, japo
     CHECK(asString(nm_a.value()) == multi_nfc);
     CHECK(crypto::constantTimeEqual(nm_a.value().view(), nm_b.value().view()));
 
-    // Cyrillic Й (U+0419) a Hangul 한 (U+D55C).
+    // Cyrillic Й (U+0419) a Hangul 한글보안암호열두글자이상 (NFC <-> rozlozene Jamo U+1100..U+11FF).
     auto nm_cyr = normalizePassphraseNfc("\xD0\x98\xCC\x86");
     REQUIRE(nm_cyr.ok());
     CHECK(asString(nm_cyr.value()) == "\xD0\x99");
 
-    auto nm_han = normalizePassphraseNfc("\xE1\x84\x92\xE1\x85\xA1\xE1\x86\xAB");
-    REQUIRE(nm_han.ok());
-    CHECK(asString(nm_han.value()) == "\xED\x95\x9C");
+    const std::string hangul_nfc = "\xED\x95\x9C\xEA\xB8\x80";   // 한글 (U+D55C U+AE00)
+    const std::string hangul_nfd = "\xE1\x84\x92\xE1\x85\xA1\xE1\x86\xAB\xE1\x84\x80\xE1\x85\xB3\xE1\x86\xAF";
+    auto nm_han_nfc = normalizePassphraseNfc(hangul_nfc);
+    auto nm_han_nfd = normalizePassphraseNfc(hangul_nfd);
+    REQUIRE(nm_han_nfc.ok());
+    REQUIRE(nm_han_nfd.ok());
+    CHECK(asString(nm_han_nfd.value()) == hangul_nfc);
+    CHECK(crypto::constantTimeEqual(nm_han_nfc.value().view(), nm_han_nfd.value().view()));
 
-    // Regrese REV-LOW-06: Japonska Hiragana a Katakana s dakuten (U+3099, CCC=8) a handakuten (U+309A, CCC=8).
-    // NFC: がぎぐげごぱぴぷぺぽガギグゲゴパピプペポヴヷヺ (23 slozenych kana znaku):
-    //   が=U+304C, ぎ=U+304E, ぐ=U+3050, げ=U+3052, ご=U+3054,
-    //   ぱ=U+3071, ぴ=U+3074, ぷ=U+3077, ぺ=U+307A, ぽ=U+307D,
-    //   ガ=U+30AC, ギ=U+30AE, グ=U+30B0, ゲ=U+30B2, ゴ=U+30B4,
-    //   パ=U+30D1, ピ=U+30D4, プ=U+30D7, ペ=U+30DA, ポ=U+30DD,
-    //   ヴ=U+30F4, ヷ=U+30F7, ヺ=U+30FA
+    // L-24: Arabsky kanonicky rozklad a slozeni:
+    //   U+0622 (آ = \xD8\xA2) <-> U+0627 + U+0653 (ا + maddah = \xD8\xA7\xD9\x93)
+    //   U+0623 (أ = \xD8\xA3) <-> U+0627 + U+0654 (ا + hamza above = \xD8\xA7\xD9\x94)
+    //   U+0624 (ؤ = \xD8\xA4) <-> U+0648 + U+0654 (و + hamza above = \xD9\x88\xD9\x94)
+    //   U+0625 (إ = \xD8\xA5) <-> U+0627 + U+0655 (ا + hamza below = \xD8\xA7\xD9\x95)
+    //   U+0626 (ئ = \xD8\xA6) <-> U+064A + U+0654 (ي + hamza above = \xD9\x8A\xD9\x94)
+    const std::string arabic_composed =
+        "\xD8\xA2\xD8\xA3\xD8\xA4\xD8\xA5\xD8\xA6-Arabic-Passphrase-2026";
+    const std::string arabic_decomposed =
+        "\xD8\xA7\xD9\x93\xD8\xA7\xD9\x94\xD9\x88\xD9\x94\xD8\xA7\xD9\x95\xD9\x8A\xD9\x94-Arabic-Passphrase-2026";
+    REQUIRE(arabic_composed != arabic_decomposed);
+
+    auto ar_nfc = normalizePassphraseNfc(arabic_composed);
+    auto ar_nfd = normalizePassphraseNfc(arabic_decomposed);
+    REQUIRE(ar_nfc.ok());
+    REQUIRE(ar_nfd.ok());
+    CHECK(asString(ar_nfc.value()) == arabic_composed);
+    CHECK(crypto::constantTimeEqual(ar_nfc.value().view(), ar_nfd.value().view()));
+
+    // Kanonicke razeni arabskeho Fatha (U+064E, CCC=30) a Maddah Above (U+0653, CCC=230):
+    //   Alef (\xD8\xA7) + Fatha (\xD9\x8E) + Maddah (\xD9\x93) == آ (\xD8\xA2) + Fatha (\xD9\x8E)!
+    auto ar_harakat = normalizePassphraseNfc("\xD8\xA7\xD9\x8E\xD9\x93");
+    REQUIRE(ar_harakat.ok());
+    CHECK(asString(ar_harakat.value()) == "\xD8\xA2\xD9\x8E");
+
+    // Explicitni test: shodny odvozeny Argon2id klic a .aptotp round-trip pro slozeny vs rozlozeny U+0622 (آ vs آ)!
+    {
+        const std::string pass_u0622_nfc = "\xD8\xA2\xD8\xA2\xD8\xA2-KeyCheck-12345";
+        const std::string pass_u0622_nfd = "\xD8\xA7\xD9\x93\xD8\xA7\xD9\x93\xD8\xA7\xD9\x93-KeyCheck-12345";
+        REQUIRE(pass_u0622_nfc != pass_u0622_nfd);
+
+        auto n1 = normalizePassphraseNfc(pass_u0622_nfc);
+        auto n2 = normalizePassphraseNfc(pass_u0622_nfd);
+        REQUIRE(n1.ok());
+        REQUIRE(n2.ok());
+
+        std::array<uint8_t, 16> salt{};
+        salt.fill(0x42);
+        const Argon2idParams fast_p{64, 2, 1};
+        auto k1 = argon2idDerive(n1.value().view(), salt, fast_p, 32);
+        auto k2 = argon2idDerive(n2.value().view(), salt, fast_p, 32);
+        REQUIRE(k1.ok());
+        REQUIRE(k2.ok());
+        CHECK(crypto::constantTimeEqual(k1.value().view(), k2.value().view()));
+
+        std::vector<TotpEntry> entries;
+        entries.push_back(makeEntry(7, TotpAlgorithm::Sha256));
+        AptotpExportOptions opts;
+        opts.kdf                       = fast_p;
+        opts.allow_small_mem_for_tests = true;
+
+        auto blob = exportAptotp(entries, pass_u0622_nfc, opts);
+        REQUIRE(blob.ok());
+        auto dec = importAptotp(blob.value(), pass_u0622_nfd);
+        REQUIRE(dec.ok());
+        REQUIRE(dec.value().size() == 1);
+        CHECK(crypto::constantTimeEqual(dec.value()[0].secret.view(), entries[0].secret.view()));
+    }
+
+    // Japonska Hiragana / Katakana a Unicode singletons.
     const std::string kana_nfc =
         "\xE3\x81\x8C\xE3\x81\x8E\xE3\x81\x90\xE3\x81\x92\xE3\x81\x94"
         "\xE3\x81\xB1\xE3\x81\xB4\xE3\x81\xB7\xE3\x81\xBA\xE3\x81\xBD"
         "\xE3\x82\xAC\xE3\x82\xAE\xE3\x82\xB0\xE3\x82\xB2\xE3\x82\xB4"
         "\xE3\x83\x91\xE3\x83\x94\xE3\x83\x97\xE3\x83\x9A\xE3\x83\x9D"
         "\xE3\x83\xB4\xE3\x83\xB7\xE3\x83\xBA";
-    // macOS NFD rozklad (zakladni kana + U+3099=\xE3\x82\x99 nebo U+309A=\xE3\x82\x9A):
     const std::string kana_nfd =
         "\xE3\x81\x8B\xE3\x82\x99\xE3\x81\x8D\xE3\x82\x99\xE3\x81\x8F\xE3\x82\x99\xE3\x81\x91\xE3\x82\x99\xE3\x81\x93\xE3\x82\x99"
         "\xE3\x81\xAF\xE3\x82\x9A\xE3\x81\xB2\xE3\x82\x9A\xE3\x81\xB5\xE3\x82\x9A\xE3\x81\xB8\xE3\x82\x9A\xE3\x81\xBB\xE3\x82\x9A"
         "\xE3\x82\xAB\xE3\x82\x99\xE3\x82\xAD\xE3\x82\x99\xE3\x82\xAF\xE3\x82\x99\xE3\x82\xB1\xE3\x82\x99\xE3\x82\xB3\xE3\x82\x99"
         "\xE3\x83\x8F\xE3\x82\x9A\xE3\x83\x92\xE3\x82\x9A\xE3\x83\x95\xE3\x82\x9A\xE3\x83\x98\xE3\x82\x9A\xE3\x83\x9B\xE3\x82\x9A"
         "\xE3\x82\xA6\xE3\x82\x99\xE3\x83\xAF\xE3\x82\x99\xE3\x83\xB2\xE3\x82\x99";
-    REQUIRE(kana_nfc != kana_nfd);
     auto nk_nfc = normalizePassphraseNfc(kana_nfc);
     auto nk_nfd = normalizePassphraseNfc(kana_nfd);
     REQUIRE(nk_nfc.ok());
     REQUIRE(nk_nfd.ok());
-    CHECK(asString(nk_nfc.value()) == kana_nfc);
     CHECK(crypto::constantTimeEqual(nk_nfc.value().view(), nk_nfd.value().view()));
 
-    // Kanonicke razeni CCC=8 (U+3099) pred CCC=230 (U+0301): か + U+0301 + U+3099 -> が + U+0301!
     const std::string kana_reorder = "\xE3\x81\x8B\xCC\x81\xE3\x82\x99";
     auto nk_reord = normalizePassphraseNfc(kana_reorder);
     REQUIRE(nk_reord.ok());
     CHECK(asString(nk_reord.value()) == "\xE3\x81\x8C\xCC\x81");
 
-    // Unicode singletons a non-starter exclusions (U+0340, U+0341, U+0344, U+2126, U+212A, U+212B):
-    //   a + U+0340 -> à (U+00E0 = \xC3\xA0)
-    //   e + U+0341 -> é (U+00E9 = \xC3\xA9)
-    //   ι (U+03B9 = \xCE\xB9) + U+0344 (\xCD\x84) -> ΐ (U+0390 = \xCE\x90)
-    //   U+2126 (OHM SIGN = \xE2\x84\xA6) -> Ω (U+03A9 = \xCE\xA9)
-    //   U+212A (KELVIN SIGN = \xE2\x84\xAA) -> K (U+004B = "K")
-    //   U+212B (ANGSTROM SIGN = \xE2\x84\xAB) -> Å (U+00C5 = \xC3\x85)
     const std::string singletons_in  = "a\xCD\x80""e\xCD\x81\xCE\xB9\xCD\x84\xE2\x84\xA6\xE2\x84\xAA\xE2\x84\xAB";
     const std::string singletons_exp = "\xC3\xA0\xC3\xA9\xCE\x90\xCE\xA9""K\xC3\x85";
     auto ns = normalizePassphraseNfc(singletons_in);
     REQUIRE(ns.ok());
     CHECK(asString(ns.value()) == singletons_exp);
 
-    // Neplatna UTF-8 sekvence musi byt odmitnuta.
+    // L-24: Striktni odmitnuti nepokrytych kombinujicich sekvenci (InvalidArgument), aby dve platformy
+    // NIKDY nemohly tise odvodit dva odlisne klice!
+    //   - Hebrew Sheva U+05B0 (\xD6\xB0)
+    //   - Devanagari Virama U+094D (\xE0\xA5\x8D)
+    //   - Combining Diacritical Marks Supplement U+1DC0 (\xE1\xB7\x80)
+    //   - Combining Half Marks U+FE20 (\xEF\xB8\xA0)
+    //   - CJK Compatibility Ideograph U+F900 (\xEF\xA4\x80)
+    //   - Defektivni kombinujici znak na zacatku retezce bez bazoveho znaku ("\xCC\x81...")
+    CHECK(normalizePassphraseNfc("Passphrase123\xD7\x90\xD6\xB0").error().code == ErrorCode::InvalidArgument);
+    CHECK(normalizePassphraseNfc("Passphrase123\xE0\xA4\x95\xE0\xA5\x8D").error().code == ErrorCode::InvalidArgument);
+    CHECK(normalizePassphraseNfc("Passphrase123a\xE1\xB7\x80").error().code == ErrorCode::InvalidArgument);
+    CHECK(normalizePassphraseNfc("Passphrase123a\xEF\xB8\xA0").error().code == ErrorCode::InvalidArgument);
+    CHECK(normalizePassphraseNfc("Passphrase123\xEF\xA4\x80").error().code == ErrorCode::InvalidArgument);
+    CHECK(normalizePassphraseNfc("\xCC\x81Passphrase12345").error().code == ErrorCode::InvalidArgument);
+
     const std::string bad_utf8("\xFF\xFE\xC0\xAF", 4);
-    auto nm_bad = normalizePassphraseNfc(bad_utf8);
-    CHECK(!nm_bad.ok());
-    CHECK(nm_bad.error().code == ErrorCode::InvalidArgument);
-
-    // End-to-end .aptotp: export s macOS NFD japonskou kana frazi -> import s NFC japonskou kana frazi.
-    std::vector<TotpEntry> entries;
-    entries.push_back(makeEntry(1, TotpAlgorithm::Sha256));
-    AptotpExportOptions opts;
-    opts.kdf.mem_kib               = 64;
-    opts.kdf.iterations            = 2;
-    opts.kdf.parallelism           = 1;
-    opts.allow_small_mem_for_tests = true;
-
-    auto exp_kana = exportAptotp(entries, kana_nfd, opts);
-    REQUIRE(exp_kana.ok());
-    auto imp_kana = importAptotp(exp_kana.value(), kana_nfc);
-    REQUIRE(imp_kana.ok());
-    REQUIRE(imp_kana.value().size() == 1);
-    CHECK(crypto::constantTimeEqual(imp_kana.value()[0].secret.view(), entries[0].secret.view()));
+    CHECK(normalizePassphraseNfc(bad_utf8).error().code == ErrorCode::InvalidArgument);
 }

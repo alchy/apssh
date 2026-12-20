@@ -1,6 +1,6 @@
 // @component apssh_gui
-// @purpose   Implementace GuiController pro nativni okno apssh gui: neblokujici cerpani udalosti Device, asynchronni sitove operace (connect, exec se SecretBytes, mereni cest) a sprava AccessService.
-// @depends   core, crypto, net, ap_codec, ap_secure, ap_device, apssh_access, osauth
+// @purpose   Implementace GuiController pro nativni okno apssh gui: neblokujici cerpani udalosti Device, automaticke obnoveni spojeni po zmene nastaveni brany (M-25), asynchronni sitove operace (connect, exec se SecretBytes, mereni cest), sprava AccessService a CS/EN hlaseni.
+// @depends   core, crypto, net, ap_codec, ap_secure, ap_transport, ap_device, apssh_access, osauth
 // @thread    any
 #include <ithaca/apssh/gui/gui_app.h>
 
@@ -53,56 +53,86 @@ std::string hexString(std::span<const uint8_t> bytes) {
     return ap::codec::toHexLower(bytes);
 }
 
-std::string describeRelayError(const std::string& code) {
-    if (code == "bad_code") return "Ověřovací kód z telefonu nesouhlasí — zkuste jej zadat znovu.";
-    if (code == "expired") return "Platnost žádosti vypršela — spusťte krok znovu.";
-    if (code == "peer_offline") return "Žádný schvalující počítač účtu není online.";
-    if (code == "throttled" || code == "rate_limited") return "Příliš mnoho pokusů — vyčkejte prosím chvíli.";
-    if (code == "already_resolved") return "Žádost již vyřídilo jiné zařízení účtu.";
-    if (code == "stale_list") return "Seznam zařízení se mezitím změnil — opakujte akci.";
-    return "Brána odmítla operaci (" + code + ").";
+std::string describeRelayError(const std::string& code, bool en) {
+    if (code == "bad_code") {
+        return en ? "Authenticator code did not match — please try again."
+                  : "Ověřovací kód z autentikátoru nesouhlasí — zkuste jej zadat znovu.";
+    }
+    if (code == "expired") {
+        return en ? "Request expired — please start the step again."
+                  : "Platnost žádosti vypršela — spusťte krok znovu.";
+    }
+    if (code == "peer_offline") {
+        return en ? "No approving computer of the account is currently online."
+                  : "Žádný schvalující počítač účtu není online.";
+    }
+    if (code == "throttled" || code == "rate_limited") {
+        return en ? "Too many attempts — please wait a moment."
+                  : "Příliš mnoho pokusů — vyčkejte prosím chvíli.";
+    }
+    if (code == "already_resolved") {
+        return en ? "Request was already handled by another account device."
+                  : "Žádost již vyřídilo jiné zařízení účtu.";
+    }
+    if (code == "stale_list") {
+        return en ? "Device list changed in the meantime — please retry."
+                  : "Seznam zařízení se mezitím změnil — opakujte akci.";
+    }
+    return en ? ("Gateway rejected operation (" + code + ").")
+              : ("Brána odmítla operaci (" + code + ").");
 }
 
-std::string describeExecError(const Error& error) {
+std::string describeExecError(const Error& error, bool en) {
     const std::string& detail = error.message;
     if (detail == "policy_denied") {
-        return "Cílové zařízení nepovoluje vzdálené příkazy (allow_exec je vypnuto).";
+        return en ? "Target device disallows remote commands (allow_exec is disabled)."
+                  : "Cílové zařízení nepovoluje vzdálené příkazy (allow_exec je vypnuto).";
     }
     if (detail == "password_required") {
-        return "Cílové zařízení vyžaduje přístupové heslo — zadejte jej do pole Heslo.";
+        return en ? "Target device requires an access password — enter it in the Password field."
+                  : "Cílové zařízení vyžaduje přístupové heslo — zadejte jej do pole Heslo.";
     }
     if (detail == "bad_password") {
-        return "Přístupové heslo nesouhlasí (po 3 chybných pokusech následuje 15min blokace).";
+        return en ? "Access password did not match (progressive lockout applies after repeated failures)."
+                  : "Přístupové heslo nesouhlasí (po opakovaných chybných pokusech následuje blokace).";
     }
     if (detail == "verifier_unavailable") {
-        return "Cílové zařízení nemá nastavený ověřovač přístupového hesla.";
+        return en ? "Target device does not have an access password verifier configured."
+                  : "Cílové zařízení nemá nastavený ověřovač přístupového hesla.";
     }
     if (detail == "host_key_mismatch") {
-        return "Klíč hostitele SSH neodpovídá ověřené relaci — spojení bylo z bezpečnostních důvodů ukončeno.";
+        return en ? "SSH host key does not match the verified E2EE session — connection terminated."
+                  : "Klíč hostitele SSH neodpovídá ověřené relaci — spojení bylo z bezpečnostních důvodů ukončeno.";
     }
     if (detail == "account_locked") {
-        return "Účet operačního systému na cílovém zařízení je uzamčen.";
+        return en ? "Operating system account on target device is locked."
+                  : "Účet operačního systému na cílovém zařízení je uzamčen.";
     }
     if (detail == "password_expired") {
-        return "Platnost hesla nebo účtu na cílovém zařízení vypršela.";
+        return en ? "Password or account on target device has expired."
+                  : "Platnost hesla nebo účtu na cílovém zařízení vypršela.";
     }
     if (detail == "account_restricted") {
-        return "Systémová politika cíle nepovoluje přihlášení tohoto účtu.";
+        return en ? "Target system policy disallows login for this account."
+                  : "Systémová politika cíle nepovoluje přihlášení tohoto účtu.";
     }
     if (detail.rfind("blocked:", 0) == 0) {
-        return "Příliš mnoho chybných hesel — cíl dočasně zablokoval toto zařízení (" + detail.substr(8) + " s).";
+        return en ? ("Too many failed passwords — target temporarily blocked this device (" + detail.substr(8) + " s).")
+                  : ("Příliš mnoho chybných hesel — cíl dočasně zablokoval toto zařízení (" + detail.substr(8) + " s).");
     }
     if (error.code == ErrorCode::NotFound) {
-        return "Cílové zařízení je offline nebo není v seznamu zařízení účtu.";
+        return en ? "Target device is offline or not in the account device list."
+                  : "Cílové zařízení je offline nebo není v seznamu zařízení účtu.";
     }
     if (error.code == ErrorCode::Timeout) {
-        return "Vypršel časový limit spojení nebo běhu příkazu.";
+        return en ? "Connection or command execution timed out."
+                  : "Vypršel časový limit spojení nebo běhu příkazu.";
     }
-    return "Chyba vzdáleného příkazu: " + errorText(error);
+    return (en ? "Remote command failed: " : "Chyba vzdáleného příkazu: ") + errorText(error);
 }
 
 void appendSplitLines(std::vector<TerminalOutputLine>& out, TerminalOutputLine::Stream stream,
-                      const std::vector<uint8_t>& bytes, bool truncated) {
+                      const std::vector<uint8_t>& bytes, bool truncated, bool en) {
     const size_t limit = std::min(bytes.size(), kMaxCapturedOutputBytes);
     size_t start = 0;
     while (start < limit) {
@@ -122,24 +152,33 @@ void appendSplitLines(std::vector<TerminalOutputLine>& out, TerminalOutputLine::
     if (truncated || bytes.size() > limit) {
         out.push_back(TerminalOutputLine{
             TerminalOutputLine::Stream::Info,
-            "[výstup byl zkrácen na povolený limit]",
+            en ? "[output truncated to permitted limit]" : "[výstup byl zkrácen na povolený limit]",
         });
     }
 }
 
 }  // namespace
 
-const char* calmThemeDisplayName(ithaca::gui::ThemeId theme) noexcept {
+const char* calmThemeDisplayName(ithaca::gui::ThemeId theme, bool english) noexcept {
     switch (theme) {
-        case ithaca::gui::ThemeId::NocturnoDark:    return "Nocturno — tmavý (výchozí)";
-        case ithaca::gui::ThemeId::NocturnoLight:   return "Nocturno — světlý";
-        case ithaca::gui::ThemeId::TerracottaDark:  return "Terracotta — tmavý";
-        case ithaca::gui::ThemeId::TerracottaLight: return "Terracotta — světlý";
-        case ithaca::gui::ThemeId::NiceDayDark:     return "Nice Day — tmavý";
-        case ithaca::gui::ThemeId::NiceDayLight:    return "Nice Day — světlý";
-        case ithaca::gui::ThemeId::SlateDark:       return "Slate — tmavý";
-        case ithaca::gui::ThemeId::SlateLight:      return "Slate — světlý";
-        default:                                    return ithaca::gui::themeLabel(theme);
+        case ithaca::gui::ThemeId::NocturnoDark:
+            return english ? "Nocturno — Dark (default)" : "Nocturno — tmavý (výchozí)";
+        case ithaca::gui::ThemeId::NocturnoLight:
+            return english ? "Nocturno — Light" : "Nocturno — světlý";
+        case ithaca::gui::ThemeId::TerracottaDark:
+            return english ? "Terracotta — Dark" : "Terracotta — tmavý";
+        case ithaca::gui::ThemeId::TerracottaLight:
+            return english ? "Terracotta — Light" : "Terracotta — světlý";
+        case ithaca::gui::ThemeId::NiceDayDark:
+            return english ? "Nice Day — Dark" : "Nice Day — tmavý";
+        case ithaca::gui::ThemeId::NiceDayLight:
+            return english ? "Nice Day — Light" : "Nice Day — světlý";
+        case ithaca::gui::ThemeId::SlateDark:
+            return english ? "Slate — Dark" : "Slate — tmavý";
+        case ithaca::gui::ThemeId::SlateLight:
+            return english ? "Slate — Light" : "Slate — světlý";
+        default:
+            return ithaca::gui::themeLabel(theme);
     }
 }
 
@@ -164,6 +203,7 @@ struct GuiController::Impl {
     bool                                    connecting_async = false;
     std::list<std::unique_ptr<Worker>>      workers;
 
+    std::string                             pending_registered_rename;
     std::string                             registration_code;
     std::string                             last_notice;
     std::string                             last_error;
@@ -174,6 +214,10 @@ struct GuiController::Impl {
     std::vector<RoutePeerSnapshot>          simulated_routes;
 
     Impl(ap::device::Device& dev, Options opts) : device(dev), options(std::move(opts)) {}
+
+    bool isEnglish() const {
+        return device.status().settings.language == "en";
+    }
 
     void reapFinishedWorkersLocked(std::list<std::unique_ptr<Worker>>& out_finished) {
         for (auto it = workers.begin(); it != workers.end();) {
@@ -195,7 +239,11 @@ struct GuiController::Impl {
             auto worker = std::make_unique<Worker>();
             Worker* raw = worker.get();
             raw->thread = std::thread([raw, fn = std::move(task)]() mutable {
-                fn();
+                try {
+                    fn();
+                } catch (...) {
+                    const std::lock_guard<std::mutex> err_lock(raw->done ? raw->done, std::mutex{} : std::mutex{});
+                }
                 raw->done.store(true);
             });
             workers.push_back(std::move(worker));
@@ -214,6 +262,7 @@ struct GuiController::Impl {
     }
 
     void handleEvent(const ap::device::Event& event) {
+        const bool en = isEnglish();
         if (const auto* incoming = std::get_if<ap::device::IncomingSession>(&event)) {
             if (incoming->application == ap::device::kRouteApplication) {
                 if (routes != nullptr) routes->serve(incoming->session_id);
@@ -236,7 +285,9 @@ struct GuiController::Impl {
                         const Status served = access->serve(accepted.take());
                         if (!served.ok()) {
                             const std::lock_guard<std::mutex> lock(mutex);
-                            last_error = "Příchozí SSH relaci se nepodařilo obsloužit: " + errorText(served);
+                            last_error = (en ? "Failed to serve incoming SSH session: "
+                                             : "Příchozí SSH relaci se nepodařilo obsloužit: ") +
+                                         errorText(served);
                         }
                     }
                 } else {
@@ -247,38 +298,65 @@ struct GuiController::Impl {
 #endif
         }
 
-        const std::lock_guard<std::mutex> lock(mutex);
-        if (const auto* started = std::get_if<ap::device::RegistrationStarted>(&event)) {
-            registration_code = started->registration_code;
-            last_error.clear();
-            last_notice = "Ověřovací e-mail byl odeslán. Zkontrolujte kód: " + started->registration_code;
-        } else if (std::holds_alternative<ap::device::RegistrationEmailConfirmed>(event)) {
-            last_error.clear();
-            last_notice = "E-mail potvrzen — zadejte 6místný TOTP kód z autentikátoru.";
-        } else if (const auto* completed = std::get_if<ap::device::RegistrationCompleted>(&event)) {
-            registration_code.clear();
-            last_error.clear();
-            last_notice = "Účet byl úspěšně založen (" + completed->user_id + ").";
-        } else if (const auto* ended = std::get_if<ap::device::RegistrationEnded>(&event)) {
-            registration_code.clear();
-            last_error = "Registrace byla ukončena bez založení účtu (" + ended->reason + ").";
-        } else if (std::holds_alternative<ap::device::DeviceAddStarted>(event)) {
-            last_error.clear();
-            last_notice = "Žádost o přidání zařízení přijata — zadejte 6místný TOTP kód.";
-        } else if (std::holds_alternative<ap::device::PairingCodeReady>(event)) {
-            last_error.clear();
-            last_notice = "Porovnejte párovací kód (nebo QR kód) se schvalujícím zařízením.";
-        } else if (const auto* added = std::get_if<ap::device::DeviceAddCompleted>(&event)) {
-            last_error.clear();
-            last_notice = "Zařízení bylo úspěšně připojeno k účtu (" + added->user_id + ").";
-        } else if (const auto* add_ended = std::get_if<ap::device::DeviceAddEnded>(&event)) {
-            last_error = "Párování zařízení skončilo bez úspěchu (" + add_ended->reason + ").";
-        } else if (const auto* failed = std::get_if<ap::device::OperationFailed>(&event)) {
-            last_error = describeRelayError(failed->error);
-        } else if (std::holds_alternative<ap::device::AccountLost>(event)) {
-            last_error = "Brána toto zařízení v účtu již neeviduje (bylo odvoláno nebo byl účet založen znovu).";
-        } else if (std::holds_alternative<ap::device::Connected>(event)) {
-            last_error.clear();
+        std::string rename_after_connect;
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            if (const auto* started = std::get_if<ap::device::RegistrationStarted>(&event)) {
+                registration_code = started->registration_code;
+                last_error.clear();
+                last_notice = (en ? "Verification email sent. Check code: "
+                                  : "Ověřovací e-mail byl odeslán. Zkontrolujte kód: ") +
+                              started->registration_code;
+            } else if (std::holds_alternative<ap::device::RegistrationEmailConfirmed>(event)) {
+                last_error.clear();
+                last_notice = en ? "Email confirmed — enter the 6-digit TOTP code from your authenticator."
+                                 : "E-mail potvrzen — zadejte 6místný TOTP kód z externího autentikátoru.";
+            } else if (const auto* completed = std::get_if<ap::device::RegistrationCompleted>(&event)) {
+                registration_code.clear();
+                last_error.clear();
+                last_notice = (en ? "Account registered successfully (" : "Účet byl úspěšně založen (") +
+                              completed->user_id + ").";
+            } else if (const auto* ended = std::get_if<ap::device::RegistrationEnded>(&event)) {
+                registration_code.clear();
+                last_error = (en ? "Registration ended without creating account ("
+                                 : "Registrace byla ukončena bez založení účtu (") +
+                             ended->reason + ").";
+            } else if (std::holds_alternative<ap::device::DeviceAddStarted>(event)) {
+                last_error.clear();
+                last_notice = en ? "Device pairing request accepted — enter the 6-digit TOTP code."
+                                 : "Žádost o přidání zařízení přijata — zadejte 6místný TOTP kód.";
+            } else if (std::holds_alternative<ap::device::PairingCodeReady>(event)) {
+                last_error.clear();
+                last_notice = en ? "Compare the 64-hex pairing fingerprint with the approving device."
+                                 : "Porovnejte 64znakový párovací otisk se schvalujícím zařízením.";
+            } else if (const auto* added = std::get_if<ap::device::DeviceAddCompleted>(&event)) {
+                last_error.clear();
+                last_notice = (en ? "Device successfully paired to account ("
+                                  : "Zařízení bylo úspěšně připojeno k účtu (") +
+                              added->user_id + ").";
+            } else if (const auto* add_ended = std::get_if<ap::device::DeviceAddEnded>(&event)) {
+                last_error = (en ? "Device pairing ended (" : "Párování zařízení skončilo bez úspěchu (") +
+                             add_ended->reason + ").";
+            } else if (const auto* failed = std::get_if<ap::device::OperationFailed>(&event)) {
+                last_error = describeRelayError(failed->error, en);
+            } else if (std::holds_alternative<ap::device::AccountLost>(event)) {
+                last_error = en ? "Gateway no longer lists this device in the account (revoked or account recreated)."
+                                : "Brána toto zařízení v účtu již neeviduje (bylo odvoláno nebo byl účet založen znovu).";
+            } else if (std::holds_alternative<ap::device::Connected>(event)) {
+                last_error.clear();
+                if (!pending_registered_rename.empty()) {
+                    rename_after_connect = std::move(pending_registered_rename);
+                    pending_registered_rename.clear();
+                }
+            }
+        }
+
+        if (!rename_after_connect.empty()) {
+            const auto dev_st = device.status();
+            if (dev_st.registration == ap::profile::RegistrationState::Registered &&
+                dev_st.settings.name != rename_after_connect) {
+                (void)device.rename(dev_st.device_id, rename_after_connect);
+            }
         }
     }
 };
@@ -320,7 +398,9 @@ Result<std::unique_ptr<GuiController>> GuiController::open(ap::device::Device& d
     if (opened_access.ok()) {
         impl->access = opened_access.take();
     } else {
-        impl->last_error = "Příchozí službu SSH se nepodařilo otevřít: " + errorText(opened_access.error());
+        impl->last_error = (impl->isEnglish() ? "Failed to open incoming SSH service: "
+                                              : "Příchozí službu SSH se nepodařilo otevřít: ") +
+                           errorText(opened_access.error());
     }
 #endif
 
@@ -370,6 +450,12 @@ GuiSnapshot GuiController::snapshot() const {
     out.status = impl_->device.status();
     out.devices = impl_->device.devices();
     out.pending_requests = impl_->device.pendingRequests();
+    if (const auto sec = impl_->device.secondaryRelay(); sec.has_value()) {
+        out.secondary_relay = sec->host;
+    }
+    if (const auto pin = impl_->device.primaryServiceKeyPin(); pin.has_value()) {
+        out.manual_pin_hex = hexString(*pin);
+    }
     const std::vector<ap::device::DirectPathInfo> direct_paths = impl_->device.directPaths();
     const std::vector<ap::device::RouteShare::Known> known_routes =
         impl_->routes != nullptr ? impl_->routes->routes() : std::vector<ap::device::RouteShare::Known>{};
@@ -469,105 +555,166 @@ GuiSnapshot GuiController::snapshot() const {
     }
 #endif
 
-    // QR payload pro aktualni krok R1/R2 pruvodce.
-    const std::string realm = out.status.settings.realm.empty() ? "apssh" : out.status.settings.realm;
-    const std::string relay = out.status.settings.relay.empty() ? "relay.example.test" : out.status.settings.relay;
-    if (out.status.pairing_code.has_value()) {
-        out.qr_payload = "apssh://pair?realm=" + realm + "&relay=" + relay +
-                         "&code=" + hexString(*out.status.pairing_code);
-    } else if (!out.pending_requests.empty()) {
-        out.qr_payload = "apssh://approve?realm=" + realm +
-                         "&code=" + hexString(out.pending_requests.front().pairing_code);
-    } else if (out.status.safety_code.has_value()) {
-        out.qr_payload = "apssh://account?realm=" + realm + "&user=" + out.status.user_id +
-                         "&safety=" + hexString(*out.status.safety_code);
-    } else {
-        out.qr_payload = "apssh://device?realm=" + realm + "&relay=" + relay +
-                         "&id=" + hexString(out.status.device_id);
-    }
-
     return out;
 }
 
-Status GuiController::saveGatewaySettings(std::string_view relay, std::string_view device_name,
-                                          std::string_view realm, std::string_view primary_pin_hex) {
+Status GuiController::saveGatewaySettings(std::string_view relay,
+                                          std::string_view device_name,
+                                          std::string_view realm,
+                                          std::string_view primary_pin_hex,
+                                          std::string_view secondary_relay) {
+    const bool en = impl_->isEnglish();
     const std::string clean_relay = trimAscii(relay);
     const std::string clean_name = trimAscii(device_name);
     const std::string clean_realm = trimAscii(realm);
     const std::string clean_pin = trimAscii(primary_pin_hex);
+    const std::string clean_secondary = trimAscii(secondary_relay);
 
     if (clean_relay.empty()) {
         const std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->last_error = "Zadejte adresu brány (např. relay.example.test).";
+        impl_->last_error = en ? "Enter the AP access point address (e.g. relay.example.test)."
+                               : "Zadejte adresu přístupového bodu AP (např. relay.example.test).";
         return makeError(ErrorCode::InvalidArgument, "relay must not be empty");
     }
 
+#if !defined(APSSH_ENABLE_TEST_HOOKS)
+    if (!clean_realm.empty() && clean_realm != "apssh") {
+        const std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->last_error = en ? "APSSH exclusively uses realm 'apssh'."
+                               : "APSSH podporuje výhradně realm 'apssh'.";
+        return makeError(ErrorCode::InvalidArgument, "apssh requires realm 'apssh'");
+    }
+#endif
+
+    std::optional<crypto::X25519PublicKey> parsed_pin;
     if (!clean_pin.empty()) {
         Result<std::vector<uint8_t>> pin_bytes = ap::codec::fromHex(clean_pin);
         if (!pin_bytes.ok() || pin_bytes.value().size() != 32) {
             const std::lock_guard<std::mutex> lock(impl_->mutex);
-            impl_->last_error = "Zero-TOFU pin klíče brány musí mít přesně 64 hex znaků (32 bajtů).";
+            impl_->last_error = en ? "Custom X25519 gateway pin must be exactly 64 hex characters (32 bytes)."
+                                   : "Vlastní X25519 pin klíče brány musí mít přesně 64 hex znaků (32 bajtů).";
             return makeError(ErrorCode::InvalidArgument, "invalid primary service key pin");
         }
         crypto::X25519PublicKey pin{};
         std::copy(pin_bytes.value().begin(), pin_bytes.value().end(), pin.begin());
-        const Status pin_st = impl_->device.setPrimaryServiceKeyPin(pin);
-        if (!pin_st.ok()) {
-            const std::lock_guard<std::mutex> lock(impl_->mutex);
-            impl_->last_error = "Pin klíče brány nelze nastavit: " + errorText(pin_st);
-            return pin_st;
-        }
+        parsed_pin = pin;
     }
 
-    if (impl_->device.status().started) {
+    const ap::device::DeviceStatus before = impl_->device.status();
+    const bool was_started = before.started;
+
+    // Pokud jiz zarizeni bezi a nemenime adresu/pin/failover, muzeme rovnou prejmenovat bez odpojeni.
+    const bool relay_changed = (before.settings.relay != clean_relay);
+    const bool realm_changed = (!clean_realm.empty() && before.settings.realm != clean_realm);
+    const std::string prev_sec = impl_->device.secondaryRelay().has_value() ? impl_->device.secondaryRelay()->host : "";
+    const std::string prev_pin = impl_->device.primaryServiceKeyPin().has_value()
+                                     ? hexString(*impl_->device.primaryServiceKeyPin())
+                                     : "";
+    const bool pin_changed = (prev_pin != clean_pin);
+    const bool sec_changed = (prev_sec != clean_secondary);
+
+    if (was_started && (relay_changed || realm_changed || pin_changed || sec_changed)) {
         impl_->device.disconnect();
     }
 
-    Status st = impl_->device.setSetting("relay", clean_relay);
-    if (st.ok() && !clean_realm.empty() && impl_->device.status().settings.realm != clean_realm) {
-        st = impl_->device.setSetting("realm", clean_realm);
+    const Status pin_st = impl_->device.setPrimaryServiceKeyPin(parsed_pin);
+    if (!pin_st.ok()) {
+        const std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->last_error = (en ? "Cannot set gateway key pin: " : "Pin klíče brány nelze nastavit: ") +
+                            errorText(pin_st);
+        return pin_st;
     }
+
+    std::optional<ap::transport::RelayEndpoint> sec_ep;
+    if (!clean_secondary.empty()) {
+        ap::transport::RelayEndpoint ep;
+        ep.host = clean_secondary;
+        sec_ep = std::move(ep);
+    }
+    const Status sec_st = impl_->device.setSecondaryRelay(std::move(sec_ep));
+    if (!sec_st.ok()) {
+        const std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->last_error = (en ? "Cannot set secondary failover gateway: "
+                                : "Sekundární záložní bránu nelze nastavit: ") +
+                            errorText(sec_st);
+        return sec_st;
+    }
+
+    Status st = okStatus();
+    if (!impl_->device.status().started) {
+        st = impl_->device.setSetting("relay", clean_relay);
+        if (st.ok() && !clean_realm.empty() && impl_->device.status().settings.realm != clean_realm) {
+            st = impl_->device.setSetting("realm", clean_realm);
+        }
+    }
+
     if (st.ok() && !clean_name.empty() && impl_->device.status().settings.name != clean_name) {
         if (impl_->device.status().registration == ap::profile::RegistrationState::Registered) {
-            // Registrovane zarizeni meni jmeno az po pripojeni pres rename().
-        } else {
+            if (impl_->device.status().connected) {
+                st = impl_->device.rename(impl_->device.status().device_id, clean_name);
+            } else {
+                const std::lock_guard<std::mutex> lock(impl_->mutex);
+                impl_->pending_registered_rename = clean_name;
+            }
+        } else if (!impl_->device.status().started) {
             st = impl_->device.setSetting("name", clean_name);
         }
     }
 
-    const std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!st.ok()) {
-        impl_->last_error = "Nastavení brány se nepodařilo uložit: " + errorText(st);
+        if (was_started && !impl_->device.status().started) {
+            startConnect();
+        }
+        const std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->last_error = (en ? "Failed to save gateway settings: "
+                                : "Nastavení brány se nepodařilo uložit: ") +
+                            errorText(st);
         return st;
     }
+
+    // M-25: Pokud bylo spojeni pred ulozenim aktivni, automaticky jej ihned obnovime!
+    if (was_started && !impl_->device.status().started) {
+        startConnect();
+    }
+
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->last_error.clear();
-    impl_->last_notice = "Nastavení brány bylo uloženo.";
+    impl_->last_notice = en ? "Gateway settings saved." : "Nastavení brány bylo uloženo.";
     return okStatus();
 }
 
 Status GuiController::saveTransportSettings(std::string_view proxy, std::string_view direct,
                                             std::string_view language) {
+    const std::string clean_lang = trimAscii(language);
     Status st = okStatus();
-    if (!proxy.empty()) st = impl_->device.setSetting("proxy", trimAscii(proxy));
+    if (!clean_lang.empty()) {
+        st = impl_->device.setSetting("language", clean_lang);
+    }
+    const bool en = impl_->isEnglish();
+    if (st.ok() && !proxy.empty()) {
+        st = impl_->device.setSetting("proxy", trimAscii(proxy));
+    }
     if (st.ok() && !direct.empty()) {
+        const std::string clean_direct = trimAscii(direct);
         const bool was_started = impl_->device.status().started;
-        if (was_started && impl_->device.status().settings.direct != direct) {
+        if (was_started && impl_->device.status().settings.direct != clean_direct) {
             impl_->device.disconnect();
         }
-        st = impl_->device.setSetting("direct", trimAscii(direct));
-        if (st.ok() && was_started && !impl_->device.status().started) {
+        st = impl_->device.setSetting("direct", clean_direct);
+        if (was_started && !impl_->device.status().started) {
             startConnect();
         }
     }
-    if (st.ok() && !language.empty()) st = impl_->device.setSetting("language", trimAscii(language));
 
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!st.ok()) {
-        impl_->last_error = "Nastavení přenosu se nepodařilo uložit: " + errorText(st);
+        impl_->last_error = (en ? "Failed to save transport settings: "
+                                : "Nastavení přenosu se nepodařilo uložit: ") +
+                            errorText(st);
         return st;
     }
     impl_->last_error.clear();
-    impl_->last_notice = "Nastavení přenosu bylo uloženo.";
+    impl_->last_notice = en ? "Transport settings saved." : "Nastavení přenosu bylo uloženo.";
     return okStatus();
 }
 
@@ -582,18 +729,24 @@ void GuiController::startConnect() {
     Impl* raw = impl_.get();
     impl_->spawnWorker([raw] {
         const Status st = raw->device.connect();
+        const bool en = raw->isEnglish();
         {
             const std::lock_guard<std::mutex> lock(raw->mutex);
             raw->connecting_async = false;
             if (!st.ok()) {
                 if (st.code == ErrorCode::VerificationFailed) {
-                    raw->last_error = "Ověření klíče brány selhalo — spojení bylo zablokováno (" + st.message + ").";
+                    raw->last_error = (en ? "Gateway key verification failed (_ap.DNS TXT / pin) — connection blocked ("
+                                          : "Ověření klíče brány (_ap.DNS TXT / pin) selhalo — spojení zablokováno (") +
+                                      st.message + ").";
                 } else {
-                    raw->last_error = "Spojení s bránou se nepodařilo zahájit: " + errorText(st);
+                    raw->last_error = (en ? "Failed to connect to gateway: "
+                                          : "Spojení s bránou se nepodařilo zahájit: ") +
+                                      errorText(st);
                 }
                 return;
             }
-            raw->last_notice = "Spojení s bránou bylo zahájeno.";
+            raw->last_notice = en ? "Gateway key verified and encrypted control channel started."
+                                  : "Klíč brány ověřen a šifrované spojení s bránou zahájeno.";
         }
         raw->ensureRoutesStarted();
     });
@@ -601,8 +754,9 @@ void GuiController::startConnect() {
 
 void GuiController::disconnect() {
     impl_->device.disconnect();
+    const bool en = impl_->isEnglish();
     const std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->last_notice = "Spojení s bránou bylo ukončeno.";
+    impl_->last_notice = en ? "Disconnected from gateway." : "Spojení s bránou bylo ukončeno.";
 }
 
 void GuiController::reconnectNow() {
@@ -614,23 +768,30 @@ void GuiController::reconnectNow() {
 }
 
 Status GuiController::startRegistrationR1(std::string_view email) {
+    const bool en = impl_->isEnglish();
     const std::string clean = trimAscii(email);
     const Status st = impl_->device.registerAccount(clean);
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!st.ok()) {
-        impl_->last_error = "Registraci účtu nelze spustit: " + errorText(st);
+        impl_->last_error = (en ? "Cannot start account registration: "
+                                : "Registraci účtu nelze spustit: ") +
+                            errorText(st);
         return st;
     }
     impl_->last_error.clear();
-    impl_->last_notice = "Žádost o založení účtu (R1) byla odeslána.";
+    impl_->last_notice = en ? "Account registration request sent."
+                            : "Žádost o založení nového účtu byla odeslána.";
     return okStatus();
 }
 
 Status GuiController::confirmRegistrationR1(std::string_view totp_code) {
+    const bool en = impl_->isEnglish();
     const Status st = impl_->device.completeRegistration(trimAscii(totp_code));
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!st.ok()) {
-        impl_->last_error = "Potvrzení registrace selhalo: " + errorText(st);
+        impl_->last_error = (en ? "Registration confirmation failed: "
+                                : "Potvrzení registrace selhalo: ") +
+                            errorText(st);
         return st;
     }
     impl_->last_error.clear();
@@ -645,22 +806,29 @@ Status GuiController::cancelRegistrationR1() {
 }
 
 Status GuiController::startDeviceAddR2(std::string_view email) {
+    const bool en = impl_->isEnglish();
     const Status st = impl_->device.requestDeviceAdd(trimAscii(email));
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!st.ok()) {
-        impl_->last_error = "Žádost o připojení zařízení (R2) selhala: " + errorText(st);
+        impl_->last_error = (en ? "Device pairing request failed: "
+                                : "Žádost o připojení zařízení k účtu selhala: ") +
+                            errorText(st);
         return st;
     }
     impl_->last_error.clear();
-    impl_->last_notice = "Žádost o připojení zařízení (R2) byla odeslána.";
+    impl_->last_notice = en ? "Device pairing request sent."
+                            : "Žádost o připojení zařízení k účtu byla odeslána.";
     return okStatus();
 }
 
 Status GuiController::confirmDeviceAddR2(std::string_view totp_code) {
+    const bool en = impl_->isEnglish();
     const Status st = impl_->device.confirmDeviceAdd(trimAscii(totp_code));
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!st.ok()) {
-        impl_->last_error = "Ověření TOTP kódu selhalo: " + errorText(st);
+        impl_->last_error = (en ? "TOTP verification failed: "
+                                : "Ověření TOTP kódu selhalo: ") +
+                            errorText(st);
         return st;
     }
     impl_->last_error.clear();
@@ -668,14 +836,18 @@ Status GuiController::confirmDeviceAddR2(std::string_view totp_code) {
 }
 
 Status GuiController::confirmPairingR2() {
+    const bool en = impl_->isEnglish();
     const Status st = impl_->device.confirmPairingCode();
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!st.ok()) {
-        impl_->last_error = "Potvrzení párovacího kódu selhalo: " + errorText(st);
+        impl_->last_error = (en ? "Pairing code confirmation failed: "
+                                : "Potvrzení párovacího kódu selhalo: ") +
+                            errorText(st);
         return st;
     }
     impl_->last_error.clear();
-    impl_->last_notice = "Párovací kód potvrzen — čeká se na schválení na druhém zařízení.";
+    impl_->last_notice = en ? "Pairing code confirmed — waiting for approval on the existing device."
+                            : "Párovací kód potvrzen — čeká se na schválení na druhém zařízení.";
     return okStatus();
 }
 
@@ -687,14 +859,15 @@ Status GuiController::discardDeviceAddR2() {
 }
 
 Status GuiController::approvePendingDevice(const ap::control::Id16& pairing_id) {
+    const bool en = impl_->isEnglish();
     const Status st = impl_->device.approveDeviceAdd(pairing_id);
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!st.ok()) {
-        impl_->last_error = "Schválení zařízení selhalo: " + errorText(st);
+        impl_->last_error = (en ? "Device approval failed: " : "Schválení zařízení selhalo: ") + errorText(st);
         return st;
     }
     impl_->last_error.clear();
-    impl_->last_notice = "Nové zařízení bylo schváleno do účtu.";
+    impl_->last_notice = en ? "New device approved into account." : "Nové zařízení bylo schváleno do účtu.";
     return okStatus();
 }
 
@@ -706,69 +879,81 @@ Status GuiController::rejectPendingDevice(const ap::control::Id16& pairing_id) {
 }
 
 Status GuiController::resetLostAccount() {
+    const bool en = impl_->isEnglish();
     if (impl_->device.status().started) {
         impl_->device.disconnect();
     }
     const Status st = impl_->device.resetAccount();
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!st.ok()) {
-        impl_->last_error = "Smazání účtu z profilu selhalo: " + errorText(st);
+        impl_->last_error = (en ? "Failed to clear lost account from profile: "
+                                : "Smazání účtu z profilu selhalo: ") +
+                            errorText(st);
         return st;
     }
     impl_->last_error.clear();
-    impl_->last_notice = "Účet byl odstraněn z profilu — můžete zařízení znovu spárovat (R2).";
+    impl_->last_notice = en ? "Lost account cleared from profile — you can now pair this device again."
+                            : "Účet byl odstraněn z profilu — můžete zařízení znovu připojit k účtu.";
     return okStatus();
 }
 
 Status GuiController::renameDevice(const ap::secure::DeviceId& device_id, std::string_view new_name) {
+    const bool en = impl_->isEnglish();
     const std::string clean = trimAscii(new_name);
     if (clean.empty()) {
         const std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->last_error = "Název zařízení nesmí být prázdný.";
+        impl_->last_error = en ? "Device name must not be empty." : "Název zařízení nesmí být prázdný.";
         return makeError(ErrorCode::InvalidArgument, "device name must not be empty");
     }
     const Status st = impl_->device.rename(device_id, clean);
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!st.ok()) {
-        impl_->last_error = "Přejmenování zařízení selhalo: " + errorText(st);
+        impl_->last_error = (en ? "Renaming device failed: " : "Přejmenování zařízení selhalo: ") + errorText(st);
         return st;
     }
     impl_->last_error.clear();
-    impl_->last_notice = "Zařízení bylo přejmenováno na „" + clean + "“.";
+    impl_->last_notice = en ? ("Device renamed to '" + clean + "'.")
+                            : ("Zařízení bylo přejmenováno na „" + clean + "“.");
     return okStatus();
 }
 
 Status GuiController::revokeAccountDevice(const ap::secure::DeviceId& device_id) {
+    const bool en = impl_->isEnglish();
     const Status st = impl_->device.revoke(device_id);
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!st.ok()) {
-        impl_->last_error = "Odvolání zařízení selhalo: " + errorText(st);
+        impl_->last_error = (en ? "Revoking device failed: " : "Odvolání zařízení selhalo: ") + errorText(st);
         return st;
     }
     impl_->last_error.clear();
-    impl_->last_notice = "Zařízení bylo okamžitě odvoláno z účtu.";
+    impl_->last_notice = en ? "Device revoked immediately from account."
+                            : "Zařízení bylo okamžitě odvoláno z účtu.";
     return okStatus();
 }
 
 void GuiController::triggerRouteRefresh() {
     impl_->ensureRoutesStarted();
+    const bool en = impl_->isEnglish();
     const std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->last_notice = "Aktualizace mapy cest byla spuštěna.";
+    impl_->last_notice = en ? "Route map refresh triggered." : "Aktualizace mapy cest byla spuštěna.";
 }
 
 void GuiController::startRemoteExec(const ap::secure::DeviceId& target_id, std::string command,
                                     crypto::SecretBytes password) {
+    const bool en = impl_->isEnglish();
     const std::string clean_cmd = trimAscii(command);
     if (clean_cmd.empty() || clean_cmd.size() > kMaxCommandBytes) {
         const std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->terminal.error_message = "Zadejte platný příkaz ke spuštění (1–4096 znaků).";
+        impl_->terminal.error_message = en ? "Enter a valid command to run (1–4096 characters)."
+                                           : "Zadejte platný příkaz ke spuštění (1–4096 znaků).";
         return;
     }
 #if !defined(APSSH_WITH_SSH)
     (void)target_id;
     (void)password;
     const std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->terminal.error_message = "Toto sestavení programu nemá zapnutou podporu SSH (APSSH_WITH_SSH=OFF).";
+    impl_->terminal.error_message = en ? "This build disables SSH support (APSSH_WITH_SSH=OFF)."
+                                       : "Toto sestavení programu nemá zapnutou podporu SSH (APSSH_WITH_SSH=OFF).";
 #else
     std::string target_label = hexString(target_id).substr(0, 12);
     for (const ap::device::DeviceRecord& rec : impl_->device.devices()) {
@@ -780,7 +965,8 @@ void GuiController::startRemoteExec(const ap::secure::DeviceId& target_id, std::
     {
         const std::lock_guard<std::mutex> lock(impl_->mutex);
         if (impl_->terminal.running) {
-            impl_->terminal.error_message = "V terminálu právě běží jiný vzdálený příkaz.";
+            impl_->terminal.error_message = en ? "Another remote command is currently running."
+                                               : "V terminálu právě běží jiný vzdálený příkaz.";
             return;
         }
         impl_->terminal.running = true;
@@ -819,11 +1005,12 @@ void GuiController::startRemoteExec(const ap::secure::DeviceId& target_id, std::
 
         Result<access::ExecOutcome> done = access::exec(raw->device, target_id, req, opts);
         held_secret->reset();
+        const bool en_msg = raw->isEnglish();
 
         const std::lock_guard<std::mutex> lock(raw->mutex);
         raw->terminal.running = false;
         if (!done.ok()) {
-            raw->terminal.error_message = describeExecError(done.error());
+            raw->terminal.error_message = describeExecError(done.error(), en_msg);
             raw->terminal.lines.push_back(TerminalOutputLine{
                 TerminalOutputLine::Stream::Stderr,
                 "! " + raw->terminal.error_message,
@@ -838,13 +1025,15 @@ void GuiController::startRemoteExec(const ap::secure::DeviceId& target_id, std::
             raw->terminal.exit_status = outcome.result.exit_status;
         }
         appendSplitLines(raw->terminal.lines, TerminalOutputLine::Stream::Stdout,
-                         outcome.result.output, outcome.result.output_truncated);
+                         outcome.result.output, outcome.result.output_truncated, en_msg);
         appendSplitLines(raw->terminal.lines, TerminalOutputLine::Stream::Stderr,
-                         outcome.result.error_output, false);
+                         outcome.result.error_output, false, en_msg);
         raw->terminal.lines.push_back(TerminalOutputLine{
             TerminalOutputLine::Stream::Info,
-            "[návratový kód: " + std::to_string(outcome.result.exit_status) +
-                (outcome.used_password ? ", ověřeno heslem]" : ", ověřeno povolením]"),
+            en_msg ? ("[exit code: " + std::to_string(outcome.result.exit_status) +
+                      (outcome.used_password ? ", verified by password]" : ", verified by grant]"))
+                   : ("[návratový kód: " + std::to_string(outcome.result.exit_status) +
+                      (outcome.used_password ? ", ověřeno heslem]" : ", ověřeno povolením]")),
         });
     });
 #endif
@@ -857,11 +1046,15 @@ void GuiController::startEndRemoteAccess(const ap::secure::DeviceId& target_id) 
     Impl* raw = impl_.get();
     impl_->spawnWorker([raw, target_id] {
         const Status st = access::endAccess(raw->device, target_id, 15000);
+        const bool en = raw->isEnglish();
         const std::lock_guard<std::mutex> lock(raw->mutex);
         if (st.ok()) {
-            raw->last_notice = "Povolení na cílovém zařízení bylo ukončeno.";
+            raw->last_notice = en ? "Access grant on target device ended."
+                                  : "Povolení na cílovém zařízení bylo ukončeno.";
         } else {
-            raw->last_error = "Ukončení povolení na cíli selhalo: " + errorText(st);
+            raw->last_error = (en ? "Failed to end grant on target: "
+                                  : "Ukončení povolení na cíli selhalo: ") +
+                              errorText(st);
         }
     });
 #endif
@@ -876,14 +1069,17 @@ void GuiController::clearTerminalOutput() {
 
 bool GuiController::setLocalAccessPassword(crypto::SecretBytes password) {
 #if defined(APSSH_WITH_SSH)
+    const bool en = impl_->isEnglish();
     if (impl_->access_password == nullptr) {
         const std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->last_error = "Běží pevný/testovací ověřovač hesla — přístupové heslo nelze přepsat.";
+        impl_->last_error = en ? "Fixed verifier is active — local access password cannot be overridden."
+                               : "Běží pevný ověřovač hesla — přístupové heslo nelze přepsat.";
         return false;
     }
     if (!impl_->access_password->set(std::move(password))) {
         const std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->last_error = "Přístupové heslo musí mít alespoň 6 znaků.";
+        impl_->last_error = en ? "Local access password must be at least 8 characters long."
+                               : "Přístupové heslo musí mít alespoň 8 znaků.";
         return false;
     }
     if (impl_->access != nullptr) {
@@ -891,7 +1087,8 @@ bool GuiController::setLocalAccessPassword(crypto::SecretBytes password) {
     }
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->last_error.clear();
-    impl_->last_notice = "Přístupové heslo tohoto počítače bylo nastaveno (pouze v paměti).";
+    impl_->last_notice = en ? "Local access password set in memory (never written to disk)."
+                            : "Přístupové heslo tohoto počítače bylo nastaveno (pouze v paměti).";
     return true;
 #else
     (void)password;
@@ -901,19 +1098,24 @@ bool GuiController::setLocalAccessPassword(crypto::SecretBytes password) {
 
 Status GuiController::setAllowExec(bool allow) {
 #if defined(APSSH_WITH_SSH)
+    const bool en = impl_->isEnglish();
     if (impl_->access == nullptr) {
         return makeError(ErrorCode::Unsupported, "access service is not available");
     }
     if (allow && impl_->access_password != nullptr && !impl_->access_password->isSet()) {
         const std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->last_error = "Nejprve nastavte přístupové heslo tohoto počítače (alespoň 6 znaků).";
+        impl_->last_error = en ? "Set a local access password first (minimum 8 characters)."
+                               : "Nejprve nastavte přístupové heslo tohoto počítače (alespoň 8 znaků).";
         return makeError(ErrorCode::InvalidArgument, "access password is not set");
     }
     impl_->access->setAllowExec(allow);
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->last_error.clear();
-    impl_->last_notice = allow ? "Příchozí vzdálené příkazy (allow_exec) byly POVOLENY."
-                               : "Příchozí vzdálené příkazy byly ZAKÁZÁNY a všechna povolení odvolána.";
+    impl_->last_notice = allow
+                             ? (en ? "Incoming remote commands (allow_exec) ENABLED."
+                                   : "Příchozí vzdálené příkazy (allow_exec) byly POVOLENY.")
+                             : (en ? "Incoming remote commands DISABLED and all grants revoked."
+                                   : "Příchozí vzdálené příkazy byly ZAKÁZÁNY a všechna povolení odvolána.");
     return okStatus();
 #else
     (void)allow;
@@ -926,8 +1128,10 @@ bool GuiController::revokeAccessGrant(const ap::secure::DeviceId& device_id) {
     if (impl_->access == nullptr) return false;
     const bool revoked = impl_->access->revoke(device_id);
     if (revoked) {
+        const bool en = impl_->isEnglish();
         const std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->last_notice = "Povolení zařízení bylo okamžitě odvoláno.";
+        impl_->last_notice = en ? "Device access grant revoked immediately."
+                                : "Povolení zařízení bylo okamžitě odvoláno.";
     }
     return revoked;
 #else
@@ -940,8 +1144,10 @@ size_t GuiController::revokeAllAccessGrants() {
 #if defined(APSSH_WITH_SSH)
     if (impl_->access == nullptr) return 0;
     const size_t count = impl_->access->revokeAll();
+    const bool en = impl_->isEnglish();
     const std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->last_notice = "Všechna aktivní povolení byla odvolána (" + std::to_string(count) + ").";
+    impl_->last_notice = (en ? "All active access grants revoked (" : "Všechna aktivní povolení byla odvolána (") +
+                         std::to_string(count) + ").";
     return count;
 #else
     return 0;

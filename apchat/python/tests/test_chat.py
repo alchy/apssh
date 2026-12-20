@@ -23,6 +23,7 @@ from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
 from test_device import Watch, wait_until
 
 RELAY, ADDRESS = device_relay.start()
+SERVICE_KEY_PIN = bytes.fromhex(device_relay.WORLD["service_key"])
 TRANSPORT = {"test_root": TEST_ROOT_FILE.read_bytes(), "connect_timeout_ms": 5000, "open_timeout_ms": 8000}
 RECONNECT = {"first_delay_ms": 100, "max_delay_ms": 400}
 EMAIL = "tomas@example.test"
@@ -88,7 +89,13 @@ class ChatFlow(unittest.TestCase):
     def open(self, name: str, label: str, plain: bool = False) -> ap.Device:
         # plain = apssh s roli client bez chatu (relaci chat potichu odmitne)
         extra = {"client_role_applications": []} if plain else {}
-        device = apchat.open_device(self.profile(name), transport=TRANSPORT, reconnect=RECONNECT, **extra)
+        device = apchat.open_device(
+            self.profile(name),
+            transport=TRANSPORT,
+            reconnect=RECONNECT,
+            primary_service_key_pin=SERVICE_KEY_PIN,
+            **extra,
+        )
         device.set_setting("name", label)
         device.set_setting("role", "client")   # jako program apchat
         device.set_setting("relay", ADDRESS)
@@ -97,7 +104,12 @@ class ChatFlow(unittest.TestCase):
         return device
 
     def test_new_profile_registers_in_the_apchat_realm(self):
-        device = apchat.open_device(self.profile("realm"), transport=TRANSPORT, reconnect=RECONNECT)
+        device = apchat.open_device(
+            self.profile("realm"),
+            transport=TRANSPORT,
+            reconnect=RECONNECT,
+            primary_service_key_pin=SERVICE_KEY_PIN,
+        )
         self.cleanups.append(device.free)
         self.assertEqual(device.status().settings.realm, apchat.CHAT_REALM)
         self.assertEqual(apchat.CHAT_REALM, "apchat")

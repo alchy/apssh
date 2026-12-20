@@ -1,23 +1,37 @@
 package com.autumnpartials.apchat.bridge
 
+import android.os.Process
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import android.system.Os
+import android.system.OsConstants
+import java.io.File
+import java.io.FileOutputStream
 import java.math.BigInteger
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
+import java.security.SecureRandom
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
+import java.util.Arrays
+import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
 
 enum class HardwareSecurityLevel {
     StrongBox,
@@ -35,39 +49,33 @@ data class HardwareKeyResult(
 )
 
 /**
- * Cisty Kotlin kodek pro kanonicky prevod ECDSA P-256 ASN.1 DER podpisu -> raw 64 B (r || s)
- * vcetne striktni DER kanonicnosti (H3) a Low-S normalizace (s <= n/2) dle protokolu ap.
+ * Pure Kotlin codec for canonical ECDSA P-256 ASN.1 DER -> raw 64 B (`r || s`) conversion
+ * with strict DER canonicity and Low-S normalization (`s <= n/2`).
  */
 object EcDsaDerCodec {
-    // Rad krivky NIST P-256 (secp256r1)
     val P256_ORDER: BigInteger = BigInteger(
         "FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551",
         16
     )
     val P256_HALF_ORDER: BigInteger = P256_ORDER.shiftRight(1)
 
-    /**
-     * Prevede striktne kanonickou ASN.1 DER SEQUENCE { INTEGER r, INTEGER s }
-     * na kanonickych 64 bajtu (32 B r || 32 B s) s vynucenou Low-S normalizaci.
-     */
     fun derToRaw64(derSignature: ByteArray, normalizeLowS: Boolean = true): ByteArray {
-        require(derSignature.size >= 8) { "DER podpis je prilis kratky" }
+        require(derSignature.size >= 8) { "DER signature too short" }
         var idx = 0
-        require(derSignature[idx++].toInt() == 0x30) { "Chybi ASN.1 SEQUENCE (0x30)" }
+        require(derSignature[idx++].toInt() == 0x30) { "Missing ASN.1 SEQUENCE (0x30)" }
 
-        // H3: Pro P-256 je platna delka SEQUENCE vzdy short-form 6..70 bajtu (zadny long-form 0x81).
         val seqLenByte = derSignature[idx++].toInt() and 0xFF
         require((seqLenByte and 0x80) == 0 && seqLenByte in 6..70) {
-            "Nekanonicka delka ASN.1 SEQUENCE pro P-256: $seqLenByte"
+            "Non-canonical ASN.1 SEQUENCE length for P-256: $seqLenByte"
         }
-        require(idx + seqLenByte == derSignature.size) { "Delka ASN.1 SEQUENCE neodpovida velikosti pole" }
+        require(idx + seqLenByte == derSignature.size) { "ASN.1 SEQUENCE length mismatch" }
 
         val (r, nextAfterR) = readDerInteger(derSignature, idx)
         val (sRaw, endIdx) = readDerInteger(derSignature, nextAfterR)
-        require(endIdx == derSignature.size) { "Nadbytecna data za (r, s) v DER podpisu" }
+        require(endIdx == derSignature.size) { "Trailing bytes after (r, s) in DER signature" }
 
-        require(r.signum() > 0 && r < P256_ORDER) { "r mimo platny rozsah P-256" }
-        require(sRaw.signum() > 0 && sRaw < P256_ORDER) { "s mimo platny rozsah P-256" }
+        require(r.signum() > 0 && r < P256_ORDER) { "r out of P-256 range" }
+        require(sRaw.signum() > 0 && sRaw < P256_ORDER) { "s out of P-256 range" }
 
         val s = if (normalizeLowS && sRaw > P256_HALF_ORDER) {
             P256_ORDER.subtract(sRaw)
@@ -82,68 +90,62 @@ object EcDsaDerCodec {
     }
 
     private fun readDerInteger(buf: ByteArray, start: Int): Pair<BigInteger, Int> {
-        require(start + 2 <= buf.size) { "Neocekavany konec pred ASN.1 INTEGER" }
-        require(buf[start].toInt() == 0x02) { "Ocekavan tag ASN.1 INTEGER (0x02)" }
+        require(start + 2 <= buf.size) { "Unexpected EOF before ASN.1 INTEGER" }
+        require(buf[start].toInt() == 0x02) { "Expected ASN.1 INTEGER tag (0x02)" }
         val len = buf[start + 1].toInt() and 0xFF
         require(len in 1..33 && start + 2 + len <= buf.size) {
-            "Neplatna delka ASN.1 INTEGER: $len"
+            "Invalid ASN.1 INTEGER length: $len"
         }
         val slice = buf.copyOfRange(start + 2, start + 2 + len)
-        // Odmitneme zaporny DER integer (MSB == 1 bez predrazene 0x00)
-        require((slice[0].toInt() and 0x80) == 0) { "Zaporny ASN.1 INTEGER neni povolen" }
-        // H3: Vedouci 0x00 bajt je povolen VYHRADNE tehdy, kdyz nasledujici bajt ma nastaveny MSB (0x80).
+        require((slice[0].toInt() and 0x80) == 0) { "Negative ASN.1 INTEGER forbidden" }
         if (len > 1 && slice[0].toInt() == 0x00) {
             require((slice[1].toInt() and 0x80) != 0) {
-                "Nekanonicky padding ASN.1 INTEGER"
+                "Non-canonical ASN.1 INTEGER leading zero padding"
             }
         }
         return BigInteger(1, slice) to (start + 2 + len)
     }
 
     internal fun writeUnsigned32(value: BigInteger, dst: ByteArray, dstOffset: Int) {
-        require(value.signum() >= 0) { "Zaporna hodnota neni povolena" }
+        require(value.signum() >= 0) { "Negative value forbidden" }
         val raw = value.toByteArray()
         val srcOffset = if (raw.size > 32 && raw[0].toInt() == 0) raw.size - 32 else 0
         val copyLen = raw.size - srcOffset
-        require(copyLen <= 32) { "Hodnota presahuje 32 bajtu" }
+        require(copyLen <= 32) { "Value exceeds 32 bytes" }
         val pad = 32 - copyLen
         System.arraycopy(raw, srcOffset, dst, dstOffset + pad, copyLen)
     }
 }
 
 /**
- * Hardwarovy Android Keystore P-256 adapter (minSdk 31+) se StrongBox fallbackem a FAIL-CLOSED politikou:
- * - Generuje DVA oddelene EC P-256 klice v Android Keystore:
- *   1. Podpisovy klic (`ap.<realm>.device.ecdsa_p256.primary`, `PURPOSE_SIGN`, `DIGEST_SHA256`)
- *   2. Dohodovy klic (`ap.<realm>.device.ecdh_p256.agreement`, `PURPOSE_AGREE_KEY`)
- * - Nejprve zkusi StrongBox; pri `StrongBoxUnavailableException` prejde na TEE.
- * - Pokud vysledny klic NENI v StrongBox ani TEE, FAIL-CLOSED: klic ihned smaze a vyhodi SecurityException!
- * - Implementuje vsechny callbacky pro C ABI `ap_device_keys_callbacks` (`signingPublicKeySec1`,
- *   `agreementPublicKeySec1`, `signDer`, `agreeX` pres `KeyAgreement.getInstance("ECDH", "AndroidKeyStore")`,
- *   `deleteKeys`, `keyStoreName`).
+ * Hardware-backed Android Keystore P-256 + AES-256-GCM adapter (minSdk 31+) with fail-closed policy:
+ * - Two separate hardware EC P-256 keys (`PURPOSE_SIGN` and `PURPOSE_AGREE_KEY`) in StrongBox / TEE.
+ * - Atomic `master.wrap` persistence (`temp file` + `0600` + `fsync` + `ATOMIC_MOVE` + parent dir `fsync`)
+ *   using hardware-backed AES-256-GCM `ap.<realm>.core.master.kek` (C-05, M-28).
+ * - UTF-8 `ByteArray` `keyStoreNameUtf8()` callback for JNI (L-34).
  */
 class AndroidKeystoreAdapter(
     private val realm: String
 ) {
     init {
         require(realm == "apchat" || realm == "apssh") {
-            "Nepodporovany realm '$realm' (povoleno pouze 'apchat' nebo 'apssh')"
+            "Unsupported realm '$realm'"
         }
     }
 
     @Volatile
     private var resolvedSecurityLevel: HardwareSecurityLevel = HardwareSecurityLevel.TrustedEnvironment
 
-    /** Stabilni per-realm alias podpisoveho hardwaroveho klice zarizeni (ECDSA P-256). */
+    private val masterWrapLock = Any()
+
     fun primaryAlias(): String = "ap.$realm.device.ecdsa_p256.primary"
 
-    /** Oddeleny per-realm alias pro hardwarovou dohodu klice ECDH P-256 (API 31+ PURPOSE_AGREE_KEY). */
     fun agreementAlias(): String = "ap.$realm.device.ecdh_p256.agreement"
 
-    /** minSdk = 31 garantuje nativni podporu `KeyProperties.PURPOSE_AGREE_KEY` pro EC P-256. */
+    fun coreMasterKekAlias(): String = "ap.$realm.core.master.kek"
+
     fun supportsHardwareKeyAgreement(): Boolean = true
 
-    /** Zajisti existenci obou oddelenych HW P-256 klicu (podpisoveho i dohodoveho). */
     fun ensureBothKeysReady(): Pair<HardwareKeyResult, HardwareKeyResult> {
         val signing = generateOrLoadHardwareKey()
         val agreement = generateOrLoadAgreementKey()
@@ -163,15 +165,15 @@ class AndroidKeystoreAdapter(
         if (!ks.containsAlias(alias)) {
             level = generateKeyFailClosed(alias, purposes)
             val cert = ks.getCertificate(alias)
-                ?: throw SecurityException("Chybi verejny klic pro alias $alias")
+                ?: throw SecurityException("Missing certificate for alias $alias")
             ecPub = cert.publicKey as? ECPublicKey
-                ?: throw SecurityException("Verejny klic pro alias $alias neni ECPublicKey")
+                ?: throw SecurityException("Public key for alias $alias is not ECPublicKey")
         } else {
             val entry = ks.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
-                ?: throw SecurityException("Alias $alias neni PrivateKeyEntry")
+                ?: throw SecurityException("Alias $alias is not PrivateKeyEntry")
             level = verifyHardwareBackingFailClosed(ks, alias, entry.privateKey)
             ecPub = entry.certificate.publicKey as? ECPublicKey
-                ?: throw SecurityException("Verejny klic pro alias $alias neni ECPublicKey")
+                ?: throw SecurityException("Public key for alias $alias is not ECPublicKey")
         }
         resolvedSecurityLevel = level
         val sec1 = encodeSec1Uncompressed65(ecPub)
@@ -185,18 +187,12 @@ class AndroidKeystoreAdapter(
         )
     }
 
-    // ---- Callbacky volane z C++ JNI (ap_device_keys_callbacks) ----
+    // ---- Callbacks invoked from C++ JNI (ap_device_keys_callbacks) ----
 
-    /** Verejny podpisovy klic P-256 jako 65 B SEC1 uncompressed (0x04 || X || Y). */
     fun signingPublicKeySec1(): ByteArray = generateOrLoadHardwareKey().publicKeySec1
 
-    /** Verejny dohodovy klic P-256 jako 65 B SEC1 uncompressed (0x04 || X || Y). */
     fun agreementPublicKeySec1(): ByteArray = generateOrLoadAgreementKey().publicKeySec1
 
-    /**
-     * Podepise zpravu podpisovym klicem ECDSA-P256-SHA256 v Android Keystore a vrati ASN.1 DER podpis.
-     * Prevod na kanonicky 64B Low-S r || s provadi C++ pres `apchat_v2_p256_der_to_raw64`.
-     */
     fun signDer(payload: ByteArray): ByteArray {
         val alias = primaryAlias()
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -204,7 +200,7 @@ class AndroidKeystoreAdapter(
             generateOrLoadHardwareKey()
         }
         val privateKey = ks.getKey(alias, null) as? PrivateKey
-            ?: throw SecurityException("Podpisovy klic $alias nebyl nalezen v Android Keystore")
+            ?: throw SecurityException("Signing key $alias not found in Android Keystore")
         verifyHardwareBackingFailClosed(ks, alias, privateKey)
 
         val sig = Signature.getInstance("SHA256withECDSA")
@@ -213,13 +209,9 @@ class AndroidKeystoreAdapter(
         return sig.sign()
     }
 
-    /**
-     * Skutecne hardwarove ECDH P-256 pres `KeyAgreement.getInstance("ECDH", "AndroidKeyStore")`.
-     * Prijima 65 B SEC1 verejny klic protejsku a vraci 32 B sdilene tajemstvi (souradnice X).
-     */
     fun agreeX(peerPublicKeySec1: ByteArray): ByteArray {
         require(peerPublicKeySec1.size == 65 && peerPublicKeySec1[0] == 0x04.toByte()) {
-            "Neplatny 65B SEC1 verejny klic P-256"
+            "Invalid 65B SEC1 P-256 public key"
         }
         val alias = agreementAlias()
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -227,7 +219,7 @@ class AndroidKeystoreAdapter(
             generateOrLoadAgreementKey()
         }
         val privateKey = ks.getKey(alias, null) as? PrivateKey
-            ?: throw SecurityException("Dohodovy klic $alias nebyl nalezen v Android Keystore")
+            ?: throw SecurityException("Agreement key $alias not found in Android Keystore")
         verifyHardwareBackingFailClosed(ks, alias, privateKey)
 
         val peerKey = decodeSec1PublicKey(peerPublicKeySec1)
@@ -236,12 +228,11 @@ class AndroidKeystoreAdapter(
         ka.doPhase(peerKey, true)
         val sharedSecret = ka.generateSecret()
         require(sharedSecret.size == 32) {
-            "Neocekavana delka ECDH P-256 tajemstvi: ${sharedSecret.size}"
+            "Unexpected ECDH P-256 secret length: ${sharedSecret.size}"
         }
         return sharedSecret
     }
 
-    /** Jmeno HW uloziste klicu pro `ap_device_keys_callbacks.key_store_name`. */
     fun keyStoreName(): String {
         runCatching { ensureBothKeysReady() }
         return when (resolvedSecurityLevel) {
@@ -251,10 +242,9 @@ class AndroidKeystoreAdapter(
         }
     }
 
-    /**
-     * Smaze OBA HW klice tohoto realmu (podpisovy i dohodovy) v Android Keystore.
-     * Vraci `0` (`AP_OK`) pri uspechu, `9` (`AP_DEVICE`) pri chybe Keystore.
-     */
+    /** L-34: UTF-8 `ByteArray` variant for JNI without `GetStringUTFChars`. */
+    fun keyStoreNameUtf8(): ByteArray = keyStoreName().toByteArray(Charsets.UTF_8)
+
     fun deleteKeys(): Int {
         return try {
             val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -266,47 +256,180 @@ class AndroidKeystoreAdapter(
             if (ks.containsAlias(agrAlias)) {
                 ks.deleteEntry(agrAlias)
             }
-            0
+            if (!ks.containsAlias(sigAlias) && !ks.containsAlias(agrAlias)) 0 else 9
         } catch (_: Throwable) {
             9 // AP_DEVICE
         }
     }
 
+    // ---- Atomic hardware-wrapped local DB master key (master.wrap · C-05, M-28) ----
+
     /**
-     * Bezpecne smaze konkretni klic z Android Keystore v ramci daneho realmu.
-     * Zakazuje krizove mazani klice z jineho realmu.
+     * Loads or generates the 32B local DB master key wrapped by hardware-backed AES-256-GCM
+     * (`ap.<realm>.core.master.kek`), writing `master.wrap` atomically (`temp file` + `0600` +
+     * `fsync` + `ATOMIC_MOVE`). Fails closed (`SecurityException`) if an existing `master.wrap`
+     * is truncated, corrupted, or tampered — NEVER silently overwrites an existing `master.wrap`!
      */
-    fun deleteKey(alias: String): Boolean {
-        require(alias.startsWith("ap.$realm.")) {
-            "Krizove mazani klice z jineho realmu je zakazano ($alias vs $realm)"
+    fun loadOrCreateWrappedMasterKeyHex(storeDir: File): ByteArray = synchronized(masterWrapLock) {
+        ensurePrivateDir0700(storeDir)
+        val wrapFile = File(storeDir, MASTER_WRAP_NAME)
+        val kek = loadOrCreateCoreMasterKekFailClosed()
+
+        val rawKey = ByteArray(32)
+        try {
+            if (wrapFile.exists()) {
+                val blob = wrapFile.readBytes()
+                if (isVersionedWrapBlob(blob)) {
+                    val header = blob.copyOfRange(0, WRAP_HEADER_LEN)
+                    val iv = blob.copyOfRange(WRAP_HEADER_LEN, WRAP_HEADER_LEN + GCM_IV_LEN)
+                    val ct = blob.copyOfRange(WRAP_HEADER_LEN + GCM_IV_LEN, blob.size)
+                    val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+                    cipher.init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_BITS, iv))
+                    cipher.updateAAD(buildMasterWrapAad(header))
+                    val plain = cipher.doFinal(ct)
+                    try {
+                        if (plain.size != 32) {
+                            throw SecurityException("Invalid unwrapped DB master key size")
+                        }
+                        System.arraycopy(plain, 0, rawKey, 0, 32)
+                    } finally {
+                        Arrays.fill(plain, 0.toByte())
+                    }
+                } else if (blob.size == GCM_IV_LEN + 32 + 16) {
+                    // Legacy 60-byte unheadered master.wrap -> decrypt fail-closed & upgrade atomically to v1
+                    val iv = blob.copyOfRange(0, GCM_IV_LEN)
+                    val ct = blob.copyOfRange(GCM_IV_LEN, blob.size)
+                    val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+                    cipher.init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_BITS, iv))
+                    val plain = cipher.doFinal(ct)
+                    try {
+                        if (plain.size != 32) {
+                            throw SecurityException("Invalid legacy DB master key size")
+                        }
+                        System.arraycopy(plain, 0, rawKey, 0, 32)
+                    } finally {
+                        Arrays.fill(plain, 0.toByte())
+                    }
+                    writeEncryptedMasterWrapAtomic(wrapFile, kek, rawKey)
+                } else {
+                    throw SecurityException("Fail-closed: corrupted master.wrap header or size")
+                }
+            } else {
+                SecureRandom().nextBytes(rawKey)
+                writeEncryptedMasterWrapAtomic(wrapFile, kek, rawKey)
+            }
+            return bytesToHexUtf8(rawKey)
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            throw SecurityException("Fail-closed: unable to unwrap local DB master key", e)
+        } finally {
+            Arrays.fill(rawKey, 0.toByte())
         }
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        if (!ks.containsAlias(alias)) {
-            return false
-        }
-        ks.deleteEntry(alias)
-        return true
     }
 
-    /** Smaze oba HW klice tohoto realmu (podpisovy i dohodovy) pri wipe zarizeni. */
-    fun deleteAllRealmKeys() {
-        deleteKeys()
+    /**
+     * Shreds `master.wrap` with zeros + `fsync` + `delete()` and deletes `ap.<realm>.core.master.kek`
+     * from Android Keystore. Returns `true` only when verified deleted (H-21).
+     */
+    fun deleteWrappedMasterKey(storeDir: File): Boolean = synchronized(masterWrapLock) {
+        val wrapFile = File(storeDir, MASTER_WRAP_NAME)
+        val fileOk = shredAndDeleteFile(wrapFile)
+        val ksOk = try {
+            val alias = coreMasterKekAlias()
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (ks.containsAlias(alias)) {
+                ks.deleteEntry(alias)
+            }
+            !ks.containsAlias(alias)
+        } catch (_: Throwable) {
+            false
+        }
+        fileOk && ksOk
     }
 
-    fun signCanonicalRaw64(alias: String, payload: ByteArray): ByteArray {
-        require(alias.startsWith("ap.$realm.")) {
-            "Krizove pouziti klice z jineho realmu je zakazano ($alias vs $realm)"
-        }
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val privateKey = ks.getKey(alias, null) as? PrivateKey
-            ?: throw SecurityException("Klic $alias nebyl nalezen v Android Keystore")
-        verifyHardwareBackingFailClosed(ks, alias, privateKey)
+    private fun writeEncryptedMasterWrapAtomic(wrapFile: File, kek: SecretKey, rawKey32: ByteArray) {
+        val header = byteArrayOf(
+            WRAP_MAGIC[0],
+            WRAP_MAGIC[1],
+            WRAP_MAGIC[2],
+            WRAP_MAGIC[3],
+            WRAP_VERSION,
+            GCM_IV_LEN.toByte()
+        )
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, kek)
+        val iv = cipher.iv
+        require(iv != null && iv.size == GCM_IV_LEN) { "Invalid AES-GCM IV length" }
+        cipher.updateAAD(buildMasterWrapAad(header))
+        val ct = cipher.doFinal(rawKey32)
 
-        val sig = Signature.getInstance("SHA256withECDSA")
-        sig.initSign(privateKey)
-        sig.update(payload)
-        val der = sig.sign()
-        return EcDsaDerCodec.derToRaw64(der, normalizeLowS = true)
+        val payload = ByteArray(header.size + iv.size + ct.size)
+        System.arraycopy(header, 0, payload, 0, header.size)
+        System.arraycopy(iv, 0, payload, header.size, iv.size)
+        System.arraycopy(ct, 0, payload, header.size + iv.size, ct.size)
+        writeAtomic0600(wrapFile, payload)
+    }
+
+    private fun isVersionedWrapBlob(blob: ByteArray): Boolean {
+        if (blob.size != WRAP_HEADER_LEN + GCM_IV_LEN + 32 + 16) return false
+        for (i in WRAP_MAGIC.indices) {
+            if (blob[i] != WRAP_MAGIC[i]) return false
+        }
+        return blob[4] == WRAP_VERSION && (blob[5].toInt() and 0xFF) == GCM_IV_LEN
+    }
+
+    private fun buildMasterWrapAad(header: ByteArray): ByteArray =
+        header + coreMasterKekAlias().toByteArray(Charsets.UTF_8)
+
+    private fun loadOrCreateCoreMasterKekFailClosed(): SecretKey {
+        val alias = coreMasterKekAlias()
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = if (ks.containsAlias(alias)) {
+            ks.getKey(alias, null) as? SecretKey
+        } else {
+            null
+        }
+        if (existing != null) {
+            verifyHardwareSecretKeyFailClosed(ks, alias, existing)
+            return existing
+        }
+        val generated = try {
+            generateCoreMasterKekWithSpec(alias, useStrongBox = true)
+        } catch (_: StrongBoxUnavailableException) {
+            generateCoreMasterKekWithSpec(alias, useStrongBox = false)
+        }
+        verifyHardwareSecretKeyFailClosed(ks, alias, generated)
+        return generated
+    }
+
+    private fun generateCoreMasterKekWithSpec(alias: String, useStrongBox: Boolean): SecretKey {
+        val spec = KeyGenParameterSpec.Builder(
+            alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .setIsStrongBoxBacked(useStrongBox)
+            .build()
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        gen.init(spec)
+        return gen.generateKey()
+    }
+
+    private fun verifyHardwareSecretKeyFailClosed(ks: KeyStore, alias: String, key: SecretKey) {
+        val factory = SecretKeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE)
+        val info = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
+        val isHardware = info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX ||
+            info.securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
+        if (!isHardware) {
+            runCatching { ks.deleteEntry(alias) }
+            throw SecurityException(
+                "Fail-closed: Android Keystore AES-256-GCM key $alias is not hardware-backed (StrongBox/TEE)."
+            )
+        }
     }
 
     private fun generateKeyFailClosed(alias: String, purposes: Int): HardwareSecurityLevel {
@@ -316,7 +439,6 @@ class AndroidKeystoreAdapter(
             val key = ks.getKey(alias, null) as PrivateKey
             return verifyHardwareBackingFailClosed(ks, alias, key)
         } catch (_: StrongBoxUnavailableException) {
-            // StrongBox neni na zarizeni pritomen -> fallback na TEE s fail-closed overenim
         }
 
         generateWithSpec(alias, purposes, useStrongBox = false)
@@ -351,12 +473,9 @@ class AndroidKeystoreAdapter(
         }
 
         if (level == HardwareSecurityLevel.SoftwareRejected) {
-            try {
-                ks.deleteEntry(alias)
-            } catch (_: Throwable) {
-            }
+            runCatching { ks.deleteEntry(alias) }
             throw SecurityException(
-                "Fail-closed: zarizeni neposkytuje hardwarove chraneny P-256 klic (StrongBox/TEE)."
+                "Fail-closed: device does not provide hardware-backed P-256 Keystore (StrongBox/TEE)."
             )
         }
         return level
@@ -364,7 +483,91 @@ class AndroidKeystoreAdapter(
 
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val MASTER_WRAP_NAME = "master.wrap"
+        private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_TAG_BITS = 128
+        private const val GCM_IV_LEN = 12
+        private const val WRAP_VERSION: Byte = 1
+        private const val WRAP_HEADER_LEN = 6
+        private val WRAP_MAGIC = "APMW".toByteArray(Charsets.US_ASCII)
         private val DEVICE_ID_DOMAIN = "ap-device/1".toByteArray(Charsets.US_ASCII)
+
+        fun ensurePrivateDir0700(dir: File): File {
+            if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
+                throw SecurityException("Unable to create private directory")
+            }
+            runCatching { Os.chmod(dir.absolutePath, 448) } // 0700
+            return dir
+        }
+
+        fun writeAtomic0600(target: File, payload: ByteArray) {
+            val dir = target.parentFile ?: throw SecurityException("Missing parent directory")
+            ensurePrivateDir0700(dir)
+            val tmp = File(dir, "${target.name}.tmp.${Process.myPid()}.${Thread.currentThread().id}")
+            try {
+                FileOutputStream(tmp).use { fos ->
+                    runCatching { Os.chmod(tmp.absolutePath, 384) } // 0600
+                    fos.write(payload)
+                    fos.flush()
+                    fos.fd.sync()
+                }
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+                runCatching { Os.chmod(target.absolutePath, 384) } // 0600
+                fsyncDirBestEffort(dir)
+            } catch (t: Throwable) {
+                runCatching { tmp.delete() }
+                throw t
+            }
+        }
+
+        fun shredAndDeleteFile(target: File): Boolean {
+            if (!target.exists()) return true
+            return try {
+                val len = target.length().coerceIn(32L, 65_536L).toInt()
+                val zeros = ByteArray(len)
+                runCatching {
+                    FileOutputStream(target).use { fos ->
+                        fos.write(zeros)
+                        fos.flush()
+                        fos.fd.sync()
+                    }
+                }
+                val deleted = target.delete() || !target.exists()
+                target.parentFile?.let { fsyncDirBestEffort(it) }
+                deleted
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        private fun fsyncDirBestEffort(dir: File) {
+            var fd: java.io.FileDescriptor? = null
+            try {
+                fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY, 0)
+                Os.fsync(fd)
+            } catch (_: Throwable) {
+            } finally {
+                if (fd != null) {
+                    runCatching { Os.close(fd) }
+                }
+            }
+        }
+
+        private fun bytesToHexUtf8(bytes: ByteArray): ByteArray {
+            val hexChars = "0123456789abcdef".toByteArray(Charsets.US_ASCII)
+            val out = ByteArray(bytes.size * 2)
+            for (i in bytes.indices) {
+                val v = bytes[i].toInt() and 0xFF
+                out[i * 2] = hexChars[v ushr 4]
+                out[i * 2 + 1] = hexChars[v and 0x0F]
+            }
+            return out
+        }
 
         fun encodeSec1Uncompressed65(ecPublicKey: ECPublicKey): ByteArray {
             val sec1 = ByteArray(65)
@@ -376,7 +579,7 @@ class AndroidKeystoreAdapter(
 
         fun decodeSec1PublicKey(sec1: ByteArray): ECPublicKey {
             require(sec1.size == 65 && sec1[0] == 0x04.toByte()) {
-                "Ocekavan 65B nekomprimovany SEC1 P-256 bod"
+                "Expected 65B uncompressed SEC1 P-256 point"
             }
             val x = BigInteger(1, sec1.copyOfRange(1, 33))
             val y = BigInteger(1, sec1.copyOfRange(33, 65))
@@ -389,7 +592,7 @@ class AndroidKeystoreAdapter(
 
         fun canonicalDeviceIdFromSec1(sec1: ByteArray): ByteArray {
             require(sec1.size == 65 && sec1[0] == 0x04.toByte()) {
-                "Neplatny 65B SEC1 klic"
+                "Invalid 65B SEC1 key"
             }
             val md = MessageDigest.getInstance("SHA-256")
             md.update(DEVICE_ID_DOMAIN)
@@ -398,10 +601,6 @@ class AndroidKeystoreAdapter(
             return md.digest()
         }
 
-        /**
-         * Kanonicky vypocet `device_id` presne dle `ithaca-lib/src/ap/secure/fingerprint.cpp`:
-         * `SHA-256("ap-device/1\0" || sec1_65B)`, kde `sec1_65B = 0x04 || X(32) || Y(32)`.
-         */
         fun canonicalDeviceId(ecPublicKey: ECPublicKey): ByteArray =
             canonicalDeviceIdFromSec1(encodeSec1Uncompressed65(ecPublicKey))
     }

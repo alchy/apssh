@@ -97,6 +97,8 @@ def _file_values(entry: downloads.DownloadFile) -> dict:
         "apps_commit": entry.apps_commit,
         "apps_commit_short": entry.apps_commit[:7],
         "apchat_version": entry.apchat_version,
+        "ed25519_sig": entry.ed25519_sig,
+        "signed": bool(entry.ed25519_sig),
         "folder": entry.file.removesuffix(".tar.gz").removesuffix(".zip").removesuffix(".apk"),
     }
 
@@ -117,6 +119,7 @@ async def _render_public_page(request: web.Request, template: str, active_page: 
     apssh_desktop = [item for item in desktop_files if "apssh" in item["programs"]]
     apssh_android = [item for item in android_files if "apssh" in item["programs"]]
     commit = available.library_commit
+    ed25519_pubkey = available.ed25519_pubkey or ctx.config.download_signing_public_key
     language = _language(request)
     text = pages.render(
         template, language,
@@ -127,6 +130,8 @@ async def _render_public_page(request: web.Request, template: str, active_page: 
         windows=windows, linux=linux,
         library_commit=commit, library_commit_short=commit[:7],
         apps_commit=available.apps_commit, apps_commit_short=available.apps_commit[:7],
+        ed25519_pubkey=ed25519_pubkey,
+        ed25519_pubkey_groups=_sha_groups(ed25519_pubkey) if ed25519_pubkey else "",
         relay_version=ctx.config.relay_version,
         library_url=LIBRARY_URL,
         active_page=active_page, page_path=page_path,
@@ -155,8 +160,37 @@ async def download(request: web.Request) -> web.StreamResponse:
     throttled = await _throttled(ctx, request, limits.DOWNLOAD)
     if throttled is not None:
         return throttled
-    entry = request.app[DOWNLOADS].get(request.match_info["name"])
+    requested = request.match_info["name"]
+    available: downloads.Downloads = request.app[DOWNLOADS]
+    entry = available.get(requested)
     if entry is None:
+        if requested.endswith(".sha256"):
+            base_entry = available.get(requested.removesuffix(".sha256"))
+            if base_entry is not None:
+                response = web.Response(
+                    text=f"{base_entry.sha256}  {base_entry.file}\n",
+                    content_type="text/plain",
+                    charset="utf-8",
+                    headers={
+                        "Content-Disposition": f'attachment; filename="{base_entry.file}.sha256"',
+                        "Cache-Control": "no-cache",
+                    },
+                )
+                _security_headers(response)
+                return response
+        elif requested.endswith(".sig"):
+            base_entry = available.get(requested.removesuffix(".sig"))
+            if base_entry is not None and base_entry.ed25519_sig:
+                response = web.Response(
+                    body=bytes.fromhex(base_entry.ed25519_sig),
+                    content_type="application/octet-stream",
+                    headers={
+                        "Content-Disposition": f'attachment; filename="{base_entry.file}.sig"',
+                        "Cache-Control": "no-cache",
+                    },
+                )
+                _security_headers(response)
+                return response
         raise web.HTTPNotFound(text='{"error":"not_found"}', content_type="application/json")
     if entry.file.endswith(".gz"):
         suffix = ".gz"

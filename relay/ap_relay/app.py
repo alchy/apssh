@@ -19,25 +19,31 @@ from aiohttp import web
 from . import control, downloads, expiry, home_page, leg, public_api, registration_page, stun
 from .admin_console import create_console_app
 from .clock import Clock
-from .config import RelayConfig
+from .config import ConfigError, RelayConfig
 from .context import RELAY, RelayContext, Timing
 from .core import Core, load_core
 from .events import EventLog
 from .mailer import Mailer, SmtpMailer
+from .push import PushService
 from .secret_box import SecretBox
 from .store import Store
 
 
 def build_context(config: RelayConfig, core: Core, redis, mailer: Mailer, *, clock=None,
-                  timing: Timing | None = None, stdout=None, stderr=None, push=None) -> RelayContext:
+                  timing: Timing | None = None, stdout=None, stderr=None, push=None,
+                  leg_broker: leg.LegBroker | None = None) -> RelayContext:
     clock = clock or Clock()
+    store = Store(redis)
     events = EventLog(core, clock, redis, node=config.node,
                       retention_days=int(config["audit.retention_days"]),
                       stream_lines=int(config["log.stream_lines"]), level=str(config["log.level"]),
                       stdout=stdout, stderr=stderr)
-    return RelayContext(config=config, core=core, store=Store(redis), events=events, mailer=mailer,
+    if push is None:
+        push = PushService(store, clock, None, enabled=False)
+    return RelayContext(config=config, core=core, store=store, events=events, mailer=mailer,
                         clock=clock, secret_box=SecretBox(config.secrets.totp_key),
-                        timing=timing or Timing(), push=push)
+                        timing=timing or Timing(), push=push,
+                        leg_broker=leg_broker or leg.LegBroker())
 
 
 def create_relay_app(ctx: RelayContext) -> web.Application:
@@ -45,12 +51,17 @@ def create_relay_app(ctx: RelayContext) -> web.Application:
     uvodni stranka se stazenim programu."""
     app = web.Application(middlewares=[public_api.proxy_guard], client_max_size=64 * 1024)
     app[RELAY] = ctx
-    app[home_page.DOWNLOADS] = downloads.load(Path(str(ctx.config["download.directory"])))
+    app[home_page.DOWNLOADS] = downloads.load(
+        Path(str(ctx.config["download.directory"])),
+        trusted_public_key=ctx.config.download_signing_public_key,
+    )
     app.router.add_get("/", home_page.home)
     app.router.add_get("/apchat", home_page.apchat_page)
     app.router.add_get("/apssh", home_page.apssh_page)
     app.router.add_get("/download/{name}", home_page.download)
-    app[leg.LEG_BROKER] = leg.LegBroker()
+    if ctx.leg_broker is None:
+        ctx.leg_broker = leg.LegBroker()
+    app[leg.LEG_BROKER] = ctx.leg_broker
     app.router.add_get("/healthz", public_api.healthz)
     app.router.add_get("/ap/v1/compat", public_api.compat)
     app.router.add_get("/ap/v1/realms", public_api.realms)
@@ -118,6 +129,11 @@ def format_dns_txt_banner(public_host: str, service_public_key: bytes) -> str:
 
 async def serve(config: RelayConfig) -> None:
     """Beh uzlu az do SIGTERM / SIGINT."""
+    if config.push_enabled:
+        raise ConfigError(
+            "push.enabled: produkcni mobilni push brana je odlozena do v1.1 "
+            "(MemoryPushGateway je povolena pouze v testech)"
+        )
     core = load_core(config.secrets.service_key, config.node)
     print(format_dns_txt_banner(str(config["public_host"]), core.service_public_key), file=sys.stderr, flush=True)
     mailer = SmtpMailer(str(config["smtp.host"]), int(config["smtp.port"]),

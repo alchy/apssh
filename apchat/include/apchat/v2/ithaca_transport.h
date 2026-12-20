@@ -14,40 +14,71 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace apchat::v2 {
 
 inline constexpr size_t           kAntiHolBacklogWatermarkBytes = 65536;  // 64 KiB
 inline constexpr std::string_view kApchatApplicationName        = "chat";
 inline constexpr std::string_view kApchatDefaultRealm           = "apchat";
+inline constexpr std::string_view kApchatKeychainServiceName    = "com.autumnpartials.apchat";
 
-struct IthacaTransportConfig {
-    std::string                                           profile_dir;
-    std::string                                           default_realm{kApchatDefaultRealm};
-    bool                                                  create_profile = true;
-    bool                                                  log_to_profile = false;
-    ithaca::log::Logger*                                  logger         = nullptr;
-    ithaca::ap::transport::TransportOptions               transport;
-    ithaca::ap::transport::ReconnectPolicy                reconnect{true, 1000, 30000, 0.2};
-    std::string                                           primary_relay;
-    std::optional<ithaca::ap::transport::RelayEndpoint>   secondary_relay;
-    std::optional<ithaca::ap::transport::RelayFailoverPolicy> failover_policy;
-    size_t                                                anti_hol_watermark_bytes = kAntiHolBacklogWatermarkBytes;
+// Abstraktni proudova relace peera (v produkci 1:1 obalka nad ithaca::ap::device::Session,
+// v unit testech umoznuje in-memory loopback simulaci s plnym automatickym pump vlaknem).
+class PeerSessionStream {
+public:
+    virtual ~PeerSessionStream() = default;
+    virtual ithaca::ap::control::Id16               sessionId() const noexcept = 0;
+    virtual DeviceId                                peerDeviceId() const noexcept = 0;
+    virtual std::optional<UserFp>                   peerAccountFp() const noexcept = 0;
+    virtual Status                                  waitOpen(int timeout_ms) = 0;
+    virtual Status                                  send(ByteView data) = 0;
+    virtual ithaca::ap::device::Session::Received   receive(int timeout_ms) = 0;
+    virtual size_t                                  sendBacklogBytes() const noexcept = 0;
+    virtual void                                    close() = 0;
 };
 
-// Adapter spojujici Single-Actor jadro ChatServiceV2 s fasadou ithaca::ap::device::Device.
-// - Konfiguruje Device::Options s contact_applications = {"chat"}, default_realm = "apchat",
-//   secondary_relay a failover_policy.
-// - Synchronizuje overena zarizeni kontaktu z ChatStoreV2::listAllContactDevices() do Device::setContactPeers().
-// - Synchronizuje skupinove hrany do relay pres Device::syncGroupEdges().
-// - Cte prichozi ramce z Session pres FrameReaderV2 -> ChatServiceV2::onPeerFrame().
-// - Odesila odchozi ramce z ChatServiceV2::takeNextOutboundFrame() s anti-HoL watermarkem (P3/P4 jen kdyz
-//   session.sendBacklogBytes() < watermark a fronty P0..P2 jsou prazdne).
-// - Propaguje onNetworkChanged() -> Device::reconnectNow() a wipeDevice() -> smazani profilu.
+struct LoopbackTransportHooks {
+    std::function<std::vector<ithaca::ap::device::Event>(int timeout_ms)> wait_events;
+    std::function<Result<std::unique_ptr<PeerSessionStream>>(const DeviceId& peer_device_id,
+                                                             std::string_view application,
+                                                             int timeout_ms)> connect_to;
+    std::function<Result<std::unique_ptr<PeerSessionStream>>(const ithaca::ap::control::Id16& session_id)>
+        accept_incoming;
+    std::function<Status(const ithaca::ap::control::Id16& session_id)> reject_incoming;
+};
+
+struct IthacaTransportConfig {
+    std::string                                               profile_dir;
+    std::string                                               default_realm{kApchatDefaultRealm};
+    bool                                                      create_profile = true;
+    bool                                                      log_to_profile = false;
+    bool                                                      allow_software_keys_for_tests = false;
+    bool                                                      require_service_key_pin       = true;
+    bool                                                      allow_unverified_tofu         = false;
+    ithaca::log::Logger*                                      logger                        = nullptr;
+    ithaca::ap::transport::TransportOptions                   transport;
+    ithaca::ap::transport::ReconnectPolicy                    reconnect{true, 1000, 30000, 0.2};
+    std::string                                               primary_relay;
+    std::optional<crypto::X25519PublicKey>                    primary_service_key;
+    std::optional<ithaca::ap::transport::RelayEndpoint>       secondary_relay;
+    std::optional<ithaca::ap::transport::RelayFailoverPolicy> failover_policy;
+    size_t                                                    anti_hol_watermark_bytes = kAntiHolBacklogWatermarkBytes;
+    int                                                       connect_timeout_ms       = 5000;
+    std::optional<LoopbackTransportHooks>                     loopback_hooks;
+};
+
+// Produkci bezpecne otevreni/vytvoreni HW klicu zarizeni pres PlatformDeviceKeys (C-07).
+// Software fallback je zakazan, pokud neni explicitne povolen `allow_software_keys_for_tests = true` pro headless testy.
+Result<std::shared_ptr<crypto::DeviceKeys>> openProfileDeviceKeys(const std::string& profile_dir,
+                                                                  bool allow_software_keys_for_tests = false);
+
+// Legacy softwarovy helper (ponechan pouze pro headless testovaci fixtury a legacy CLI kompatibilitu).
 Result<std::shared_ptr<crypto::DeviceKeys>> loadOrCreateProfileSoftwareDeviceKeys(const std::string& profile_dir);
 
 class IthacaTransportAdapter {
@@ -62,6 +93,9 @@ public:
     IthacaTransportAdapter(const IthacaTransportAdapter&) = delete;
     IthacaTransportAdapter& operator=(const IthacaTransportAdapter&) = delete;
 
+    // Synchronizuje skutecnou identitu uctu (user_id, account_fp, user_public_key, SignedDeviceList) z Device do ChatServiceV2 (H-02).
+    Status syncSelfIdentityFromDevice();
+
     // Synchronizuje vsechna overena neblokovana zarizeni kontaktu z ChatStoreV2 do Device::setContactPeers().
     Status syncContactPeers();
 
@@ -69,20 +103,34 @@ public:
     Status syncGroupEdges(const ConversationId& group_id);
     Status syncAllGroupEdges();
 
-    // Nastavi primarni relay (je-li zadan), synchronizuje kontakty a spusti Device::connect().
+    // Nastavi primarni relay (je-li zadan), synchronizuje kontakty, spusti Device::connect() a background pump vlakno (C-01).
     Status connect();
     void   disconnect();
-    // Odpoji Device, uvolni zamek profilu a bezpecne skartuje slozku profilu (volano z wipeDevice()).
+
+    // Usporadane kroky pro bezpecny wipeDevice() (H-04):
+    Status stopAndCloseSessions();
+    Status shredProfileDirectory();
+    Status deleteTransportHardwareKeys();
+    // Odpoji Device, skartuje slozku profilu a nakonec smaze HW klice.
     void   wipeProfileAndDisconnect();
+
+    // Synchronni jeden krok event + session pumpy pro deterministicke unit testy (C-01).
+    void   pumpOnce(int wait_events_ms = 0);
+    size_t activePeerSessionCount() const;
 
     // Mobilni/sitova zmena: oznami ChatServiceV2 a ihned vyvola Device::reconnectNow().
     Status onNetworkChanged();
+
+    // Aktualizace relay konfigurace a service key pinu za behu.
+    Status configureGateway(std::string_view primary_relay,
+                            std::optional<crypto::X25519PublicKey> primary_service_key = std::nullopt,
+                            std::optional<ithaca::ap::transport::RelayEndpoint> secondary_relay = std::nullopt);
 
     // ---- Pozvanky kontaktu a sprava hran (propojeni ChatServiceV2 <-> Device::invite* / removeContact) ----
     Result<CreatedInvite>   createInvite(std::string_view display_name = {}, ByteView signed_device_list = {});
     Status                  cancelInvite(const InviteHandle& handle);
     Status                  fetchInvite(const InviteHandle& handle);
-    Result<AcceptedInvite>  acceptInvite(std::string_view code, ByteView box_a,
+    Result<AcceptedInvite>  acceptInvite(std::string_view code, ByteView box_a = {},
                                          std::string_view display_name = {}, ByteView signed_device_list = {});
     Result<CompletedInvite> completeInvite(const InviteHandle& handle, ByteView box_b = {});
     Status                  rejectInvite(const InviteHandle& handle);
@@ -92,9 +140,13 @@ public:
     Status pumpSessionInbound(ithaca::ap::device::Session& session, FrameReaderV2& reader,
                               const crypto::P256PublicKey& peer_signing_pub, int timeout_ms = 0);
 
-    // Odesle az `max_frames` odchozich ramcu z QoS fronty s anti-HoL watermarkem pro P3/P4.
+    // Odesle az `max_frames` odchozich ramcu z legacy nebo per-peer QoS fronty s anti-HoL watermarkem pro P3/P4.
     Result<size_t> pumpSessionOutbound(ithaca::ap::device::Session& session, uint64_t now_ms = 0,
                                        size_t max_frames = 64);
+    Result<size_t> pumpSessionOutboundForPeer(ithaca::ap::device::Session& session,
+                                              const DeviceId& peer_device_id,
+                                              uint64_t now_ms = 0,
+                                              size_t max_frames = 64);
 
     bool shouldAllowBulkSend(const ithaca::ap::device::Session& session) const noexcept {
         return session.sendBacklogBytes() < config_.anti_hol_watermark_bytes;
@@ -106,12 +158,18 @@ public:
     size_t                            antiHolWatermarkBytes() const noexcept { return config_.anti_hol_watermark_bytes; }
 
 private:
+    struct Runtime;
+
     IthacaTransportAdapter(ChatServiceV2& service, IthacaTransportConfig config,
                            std::unique_ptr<ithaca::ap::device::Device> device) noexcept;
+
+    void startPumpWorkers();
+    void stopPumpWorkers();
 
     ChatServiceV2&                              service_;
     IthacaTransportConfig                       config_;
     std::unique_ptr<ithaca::ap::device::Device> device_;
+    std::unique_ptr<Runtime>                    rt_;
 };
 
 // Vytvori primy sifrovany UDP datagramovy kanal pro aktivni hovor (predava mediaKeyTx/mediaKeyRx z CallEngine

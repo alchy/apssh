@@ -150,6 +150,11 @@ def contact_edges(realm_name: str, user_id: str) -> str:
     return f"contact_edges:{realm_name}:{user_id}"
 
 
+def contact_cutoff(realm_name: str, user_id: str) -> str:
+    """Mnozina `peer_user_id`, s nimiz byla smazana hrana `contact_remove` (blokuje i skupinovy bypass do nove pozvanky)."""
+    return f"contact_cutoff:{realm_name}:{user_id}"
+
+
 def normalize_group_id(group_id: bytes | str) -> str | None:
     """Preved 16B identifikator skupiny nebo textovy `group_id` (1..64 ASCII bez mezer) na token klice."""
     if isinstance(group_id, (bytes, bytearray)):

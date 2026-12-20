@@ -22,12 +22,13 @@ namespace apchat::v2 {
 using InviteHandle = std::array<uint8_t, 8>;
 using SafetyCode   = std::array<uint8_t, 32>;
 
-inline constexpr size_t kInviteHandleSize         = 8;
-inline constexpr size_t kInviteSecretSize         = 16;
-inline constexpr size_t kInviteCodeChars          = 41;   // 205 bitu = 64 b (h) + 128 b (k) + 10 b (CRC-10) + 3 nulove bity
-inline constexpr size_t kMaxInviteNameBytes       = 64;
-inline constexpr size_t kMaxInviteDeviceListBytes = 12288;   // strop 12 KiB pro SignedDeviceList, aby CBOR + AEAD box neprekrocil 16 KiB
-inline constexpr size_t kMaxControlInviteBoxBytes = 16384;   // strop 16 KiB pro box_a / box_b na ridici lince
+inline constexpr size_t           kInviteHandleSize         = 8;
+inline constexpr size_t           kInviteSecretSize         = 16;
+inline constexpr size_t           kInviteCodeChars          = 41;   // 205 bitu = 64 b (h) + 128 b (k) + 10 b (CRC-10) + 3 nulove bity
+inline constexpr size_t           kMaxInviteNameBytes       = 64;
+inline constexpr size_t           kMaxInviteDeviceListBytes = 12288;   // strop 12 KiB pro SignedDeviceList, aby CBOR + AEAD box neprekrocil 16 KiB
+inline constexpr size_t           kMaxControlInviteBoxBytes = 16384;   // strop 16 KiB pro box_a / box_b na ridici lince
+inline constexpr std::string_view kInviteUriPrefixV2        = "apchat://invite/v2/";
 
 // Rozparsovana nebo vygenerovana pozvanka (h || k). Tajemstvi k zije jen v SecretBytes.
 struct InviteCode {
@@ -50,8 +51,19 @@ Result<InviteCode> generateInviteCode();
 // Zakoduje (h, k) do 41 znaku Crockford Base32 (bez I/L/O/U) s 10b CRC-10, formatovano po 4 znacich.
 Result<std::string> formatInviteCode(const InviteHandle& handle, ByteView secret_k);
 
-// Rozparsuje kod pozvanky (case-insensitive, ignoruje pomlcky a mezery).
-// Odmite I/L/O/U, nenulove 3 prebytecne bity nebo nesouhlasici 10b CRC-10 (ErrorCode::Format).
+// Zakoduje (h, k) do kompaktniho 41znakoveho Crockford Base32 tokenu bez pomlcek.
+Result<std::string> formatCompactInviteCode(const InviteHandle& handle, ByteView secret_k);
+
+// Zakoduje (h, k) do kanonickeho URI `apchat://invite/v2/<41-char-crockford-base32>`.
+Result<std::string> formatInviteUri(const InviteHandle& handle, ByteView secret_k);
+
+// Zvaliduje libovolny vstup (kanonicke URI `apchat://invite/v2/<token>` nebo holych 41 znaku Crockford Base32)
+// a vrati kanonicke URI `apchat://invite/v2/<41-char-crockford-base32>`.
+Result<std::string> normalizeInviteUri(std::string_view uri_or_code);
+
+// Jediny kanonicky parser pozvanek: prijima `apchat://invite/v2/<41-char-crockford-base32>` i holych
+// 41 znaku Crockford Base32 (case-insensitive, ignoruje volitelne pomlcky a mezery).
+// Odmita jine URI schema/verzi, I/L/O/U, nenulove 3 prebytecne bity nebo nesouhlasici 10b CRC-10 (ErrorCode::Format).
 Result<InviteCode> parseInviteCode(std::string_view encoded);
 
 // Jednosmerne klice pozvanky:

@@ -536,14 +536,29 @@ class Store:
     async def create_session(self, session_id: bytes, fields: Mapping[str, object],
                              tokens: Mapping[str, bytes], expires_at: int, now: int) -> None:
         """Relace a dva jednorazove tokeny (v Redisu jen jejich SHA-256)."""
+        stored = dict(fields)
+        for side, token in tokens.items():
+            stored[f"{side}_token_key"] = keys.leg_token(token)
         async with self.redis.pipeline(transaction=True) as pipe:
-            pipe.hset(keys.session(session_id), mapping=dict(fields))
+            pipe.hset(keys.session(session_id), mapping=stored)
             pipe.expire(keys.session(session_id), 86400)
             for side, token in tokens.items():
                 pipe.set(keys.leg_token(token),
                          json.dumps({"session_id": session_id.hex(), "side": side,
                                      "expires_at": expires_at}),
                          ex=max(1, expires_at - now) + 60)
+            await pipe.execute()
+
+    async def invalidate_session(self, session_id: bytes) -> None:
+        """Zneplatni relaci a pripadne dosud nespotrebovane jednorazove tokeny nohou (L-08 / M-10)."""
+        session_key = keys.session(session_id)
+        caller_tok, target_tok = await self.redis.hmget(session_key, "caller_token_key", "target_token_key")
+        async with self.redis.pipeline(transaction=True) as pipe:
+            if await self.redis.exists(session_key):
+                pipe.hset(session_key, "terminated", "1")
+            for raw_tok in (caller_tok, target_tok):
+                if raw_tok:
+                    pipe.delete(raw_tok.decode("utf-8"))
             await pipe.execute()
 
     async def take_leg_token(self, token: bytes) -> dict | None:
@@ -594,6 +609,12 @@ class Store:
                     return
                 except WatchError:
                     continue
+
+    async def delete_presence_many(self, device_ids: Iterable[bytes]) -> None:
+        """Okamzite smaz pritomnost odvolanych zarizeni bez cekani na uzavreni WebSocketu (L-08)."""
+        targets = [keys.presence(device_id) for device_id in device_ids]
+        if targets:
+            await self.redis.delete(*targets)
 
     # == pozvanky kontaktu (`invite_*`) =====================================
 
@@ -821,6 +842,8 @@ class Store:
                     if approve:
                         pipe.sadd(creator_edges, acceptor_user_id)
                         pipe.sadd(acceptor_edges, creator_user_id)
+                        pipe.srem(keys.contact_cutoff(realm, creator_user_id), acceptor_user_id)
+                        pipe.srem(keys.contact_cutoff(realm, acceptor_user_id), creator_user_id)
                     pipe.hdel(invite_key, "box_a")
                     pipe.hset(invite_key, mapping={
                         "state": new_state,
@@ -916,7 +939,24 @@ class Store:
     # == hrany kontaktu (`contact_edges`) ===================================
 
     async def has_contact_edge(self, realm: str, user_a: str, user_b: str) -> bool:
-        return bool(await self.redis.sismember(keys.contact_edges(realm, user_a), user_b))
+        """Over aktivni obousmernou (symetrickou) 1:1 hranu kontaktu mezi `user_a` a `user_b` (M-10)."""
+        if not user_a or not user_b or user_a == user_b:
+            return False
+        async with self.redis.pipeline(transaction=False) as pipe:
+            pipe.sismember(keys.contact_edges(realm, user_a), user_b)
+            pipe.sismember(keys.contact_edges(realm, user_b), user_a)
+            ab, ba = await pipe.execute()
+        return bool(ab and ba)
+
+    async def is_contact_cutoff(self, realm: str, user_a: str, user_b: str) -> bool:
+        """Zda byla mezi `user_a` a `user_b` zrusena hrana `contact_remove` bez nove oboustranne pozvanky."""
+        if not user_a or not user_b or user_a == user_b:
+            return False
+        async with self.redis.pipeline(transaction=False) as pipe:
+            pipe.sismember(keys.contact_cutoff(realm, user_a), user_b)
+            pipe.sismember(keys.contact_cutoff(realm, user_b), user_a)
+            ab, ba = await pipe.execute()
+        return bool(ab or ba)
 
     async def add_contact_edge(self, realm: str, user_a: str, user_b: str,
                                max_edges: int) -> str | None:
@@ -927,36 +967,91 @@ class Store:
             while True:
                 try:
                     await pipe.watch(key_a, key_b)
-                    if not await pipe.sismember(key_a, user_b):
-                        if await pipe.scard(key_a) >= max_edges or await pipe.scard(key_b) >= max_edges:
+                    already_ab = await pipe.sismember(key_a, user_b)
+                    already_ba = await pipe.sismember(key_b, user_a)
+                    if not (already_ab and already_ba):
+                        if ((not already_ab and await pipe.scard(key_a) >= max_edges)
+                                or (not already_ba and await pipe.scard(key_b) >= max_edges)):
                             await pipe.reset()
                             return "contact_limit"
                     pipe.multi()
                     pipe.sadd(key_a, user_b)
                     pipe.sadd(key_b, user_a)
+                    pipe.srem(keys.contact_cutoff(realm, user_a), user_b)
+                    pipe.srem(keys.contact_cutoff(realm, user_b), user_a)
                     await pipe.execute()
                     return None
                 except WatchError:
                     continue
 
+    async def purge_group_edges_between(self, realm: str, user_a: str, user_b: str) -> None:
+        """Okamzite vyrad `user_b` ze skupin spravovanych `user_a` a `user_a` ze skupin spravovanych `user_b` (M-10)."""
+        if not user_a or not user_b or user_a == user_b:
+            return
+        groups_a = {item.decode("utf-8") for item in await self.redis.smembers(keys.user_groups(realm, user_a))}
+        groups_b = {item.decode("utf-8") for item in await self.redis.smembers(keys.user_groups(realm, user_b))}
+        for group_token in sorted(groups_a | groups_b):
+            group_key = keys.group_edges_token(realm, group_token)
+            async with self.redis.pipeline(transaction=True) as pipe:
+                while True:
+                    try:
+                        await pipe.watch(group_key)
+                        raw = await pipe.hgetall(group_key)
+                        if not raw:
+                            await pipe.reset()
+                            break
+                        data = decode_hash(raw, integers=("updated_at",))
+                        admin_id = data["admin_user_id"]
+                        old_members = set(json.loads(data["members"]))
+                        to_purge: str | None = None
+                        if admin_id == user_a and user_b in old_members:
+                            to_purge = user_b
+                        elif admin_id == user_b and user_a in old_members:
+                            to_purge = user_a
+                        if to_purge is None:
+                            await pipe.reset()
+                            break
+                        remaining = old_members - {to_purge}
+                        pipe.multi()
+                        if not remaining:
+                            pipe.delete(group_key)
+                        else:
+                            pipe.hset(group_key, mapping={
+                                "admin_user_id": admin_id,
+                                "members": json.dumps(sorted(remaining)),
+                            })
+                        pipe.srem(keys.user_groups(realm, to_purge), group_token)
+                        await pipe.execute()
+                        break
+                    except WatchError:
+                        continue
+
     async def remove_contact_edge(self, realm: str, user_a: str, user_b: str) -> bool:
-        """Smaz spolecnou hranu obema stranam."""
+        """Smaz spolecnou hranu obema stranam, zaznamenej cut-off a hned vycisti oboustranne `group_edges` (M-10)."""
+        if not user_a or not user_b or user_a == user_b:
+            return False
         async with self.redis.pipeline(transaction=True) as pipe:
             pipe.srem(keys.contact_edges(realm, user_a), user_b)
             pipe.srem(keys.contact_edges(realm, user_b), user_a)
-            removed_a, removed_b = await pipe.execute()
+            pipe.sadd(keys.contact_cutoff(realm, user_a), user_b)
+            pipe.sadd(keys.contact_cutoff(realm, user_b), user_a)
+            removed_a, removed_b, _, _ = await pipe.execute()
+        await self.purge_group_edges_between(realm, user_a, user_b)
         return bool(removed_a or removed_b)
 
     async def contact_edges_of(self, realm: str, user_id: str) -> set[str]:
         return {item.decode() for item in await self.redis.smembers(keys.contact_edges(realm, user_id))}
 
     async def remove_all_contact_edges(self, realm: str, user_id: str) -> None:
-        """Reset uctu: smaz vsechny hrany kontaktu i pripadnou zivou pozvanku uctu."""
+        """Reset uctu: smaz vsechny hrany kontaktu, cut-off zaznamy i pripadnou zivou pozvanku uctu."""
         peers = await self.contact_edges_of(realm, user_id)
+        cutoffs = {item.decode() for item in await self.redis.smembers(keys.contact_cutoff(realm, user_id))}
         async with self.redis.pipeline(transaction=True) as pipe:
-            pipe.delete(keys.contact_edges(realm, user_id))
+            pipe.delete(keys.contact_edges(realm, user_id), keys.contact_cutoff(realm, user_id))
             for peer in peers:
                 pipe.srem(keys.contact_edges(realm, peer), user_id)
+            for peer in cutoffs:
+                pipe.srem(keys.contact_cutoff(realm, peer), user_id)
             await pipe.execute()
         live_hex = await self.redis.get(keys.invite_live(realm, user_id))
         if live_hex is not None:
@@ -1013,17 +1108,27 @@ class Store:
                     else:
                         admin_user_id = actor_user_id
                         old_members = set()
+                        is_self_leave = False
                         if members and actor_user_id not in members:
                             await pipe.reset()
                             return "not_allowed"
 
                     added = members - old_members
                     removed = old_members - members
-                    added_peers = added - {actor_user_id}
-                    if added_peers:
-                        await pipe.watch(actor_contacts_key)
-                        for peer_id in sorted(added_peers):
-                            if not await pipe.sismember(actor_contacts_key, peer_id):
+                    all_peers = members - {actor_user_id}
+                    if not is_self_leave and all_peers:
+                        actor_cutoff_key = keys.contact_cutoff(realm, actor_user_id)
+                        watch_keys = [actor_contacts_key, actor_cutoff_key]
+                        for peer_id in sorted(all_peers):
+                            watch_keys.append(keys.contact_edges(realm, peer_id))
+                            watch_keys.append(keys.contact_cutoff(realm, peer_id))
+                        await pipe.watch(*watch_keys)
+                        for peer_id in sorted(all_peers):
+                            ab = await pipe.sismember(actor_contacts_key, peer_id)
+                            ba = await pipe.sismember(keys.contact_edges(realm, peer_id), actor_user_id)
+                            cut_ab = await pipe.sismember(actor_cutoff_key, peer_id)
+                            cut_ba = await pipe.sismember(keys.contact_cutoff(realm, peer_id), actor_user_id)
+                            if not (ab and ba) or cut_ab or cut_ba:
                                 await pipe.reset()
                                 return "not_allowed"
                     if added:
@@ -1088,24 +1193,49 @@ class Store:
         await self.redis.delete(user_groups_key)
 
     async def share_group(self, realm: str, user_a: str, user_b: str) -> bool:
-        """Sdili oba ucty aspon jednu skupinu v danem realmu?"""
+        """Sdili oba ucty aktivni skupinu podlozenou obousmernymi kontakty a bez `contact_remove` cut-offu? (M-10)"""
         if not user_a or not user_b or user_a == user_b:
+            return False
+        if await self.is_contact_cutoff(realm, user_a, user_b):
             return False
         common = await self.redis.sinter(
             keys.user_groups(realm, user_a),
             keys.user_groups(realm, user_b),
         )
-        return bool(common)
+        for raw_token in common:
+            group_token = raw_token.decode("utf-8")
+            raw = await self.redis.hgetall(keys.group_edges_token(realm, group_token))
+            if not raw:
+                continue
+            data = decode_hash(raw, integers=("updated_at",))
+            admin_id = data.get("admin_user_id", "")
+            if not isinstance(admin_id, str) or not admin_id:
+                continue
+            members = set(json.loads(data["members"]))
+            if not ({admin_id, user_a, user_b} <= members):
+                continue
+            if user_a != admin_id and not await self.has_contact_edge(realm, admin_id, user_a):
+                continue
+            if user_b != admin_id and not await self.has_contact_edge(realm, admin_id, user_b):
+                continue
+            return True
+        return False
 
     async def accounts_may_connect(self, realm: str, user_a: str, user_b: str) -> bool:
-        """Maji ucty `user_a` a `user_b` v realmu aktivni 1:1 hranu kontaktu nebo spolecnou skupinu?"""
+        """Maji ucty `user_a` a `user_b` v realmu aktivni obousmerny kontakt nebo platnou spolecnou skupinu?"""
         if not user_a or not user_b:
             return False
         if user_a == user_b:
             return True
+        if await self.is_contact_cutoff(realm, user_a, user_b):
+            return False
         if await self.has_contact_edge(realm, user_a, user_b):
             return True
         return await self.share_group(realm, user_a, user_b)
+
+    async def may_see_presence(self, realm: str, viewer_user_id: str, target_user_id: str) -> bool:
+        """Smi `viewer_user_id` zjistovat pritomnost/stav `target_user_id` v realmu? (M-10)"""
+        return await self.accounts_may_connect(realm, viewer_user_id, target_user_id)
 
     # == push registrace a coalescing (`push_tokens`) =======================
 

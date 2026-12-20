@@ -4,6 +4,8 @@
 // @thread    test
 #include <apchat/v2/apchat_c_v2.h>
 #include <ithaca/crypto/p256.h>
+#include <ithaca/crypto/platform_device_keys.h>
+#include <ithaca/crypto/platform_secret_store.h>
 #include <ithaca/crypto/software_device_keys.h>
 
 #include <doctest.h>
@@ -402,7 +404,7 @@ TEST_CASE("v2_c_api: Faze A3 - kontakty block/delete, custom_attr_defs, scratchp
         CHECK(ver["safety_code_hex"].get<std::string>().size() == 64);
     }
 
-    // 9. CallEngine: snapshot("call_state") -> call_start -> call_hangup.
+    // 9. H-05: VoIP hovory jsou ciste odlozeny do v1.1 (APCHAT_V2_ERR_UNSUPPORTED + error_domain="call", subcode="deferred_v1_1").
     REQUIRE(apchat_v2_snapshot(svc, "call_state", nullptr, 0, &buf) == AP_OK);
     {
         const Json cs = parseBuf(buf);
@@ -416,19 +418,27 @@ TEST_CASE("v2_c_api: Faze A3 - kontakty block/delete, custom_attr_defs, scratchp
             {"audio_profile", "music_opus_hq"},
             {"video_enabled", true},
         }.dump();
-        REQUIRE(apchat_v2_dispatch_intent(svc, "call_start", p.data(), p.size(), &buf) == AP_OK);
-        const Json cs = parseBuf(buf);
-        apchat_v2_buffer_free(&buf);
-        CHECK(cs["state"].get<std::string>() == "outgoing_ringing");
-        CHECK(cs["audio_profile"].get<std::string>() == "music_opus_hq");
-        CHECK(cs["video_enabled"].get<bool>() == true);
-        CHECK(cs["call_id"].get<std::string>().size() == 32);
+        CHECK(apchat_v2_dispatch_intent(svc, "call_start", p.data(), p.size(), &buf) == APCHAT_V2_ERR_UNSUPPORTED);
+        CHECK(buf.data == nullptr);
+
+        ap_buffer err_buf{nullptr, 0};
+        REQUIRE(apchat_v2_last_error_json(&err_buf) == AP_OK);
+        const Json err_j = parseBuf(err_buf);
+        apchat_v2_buffer_free(&err_buf);
+        CHECK(err_j["error_domain"].get<std::string>() == "call");
+        CHECK(err_j["subcode"].get<std::string>() == "deferred_v1_1");
+
+        CHECK(apchat_v2_call_start(svc, p.data(), p.size(), &buf) == APCHAT_V2_ERR_UNSUPPORTED);
+        CHECK(apchat_v2_call_accept(svc, p.data(), p.size(), &buf) == APCHAT_V2_ERR_UNSUPPORTED);
+        CHECK(apchat_v2_call_mode(svc, p.data(), p.size(), &buf) == APCHAT_V2_ERR_UNSUPPORTED);
+        CHECK(apchat_v2_call_hangup(svc, nullptr, 0, &buf) == APCHAT_V2_ERR_UNSUPPORTED);
+        CHECK(apchat_v2_dispatch_intent(svc, "call_hangup", nullptr, 0, &buf) == APCHAT_V2_ERR_UNSUPPORTED);
     }
-    REQUIRE(apchat_v2_dispatch_intent(svc, "call_hangup", nullptr, 0, &buf) == AP_OK);
+    REQUIRE(apchat_v2_snapshot(svc, "call_state", nullptr, 0, &buf) == AP_OK);
     {
         const Json cs = parseBuf(buf);
         apchat_v2_buffer_free(&buf);
-        CHECK(cs["state"].get<std::string>() == "ended");
+        CHECK(cs["state"].get<std::string>() == "idle");
     }
 
     // 10. Zavrena sluzba musi odmitnout blob_reader_open.
@@ -601,4 +611,288 @@ TEST_CASE("v2_c_api: REV-CRIT-09 apchat_v2_open_with_keys, apchat_v2_p256_der_to
     CHECK(hw.destroy_calls.load() == 0);
     apchat_v2_free(svc);
     CHECK(hw.destroy_calls.load() == 1);
+}
+
+TEST_CASE("v2_c_api: C-03 kanonicke invite URI, H-12 zakaz key_verified bypassu, H-01/H-16/M-31/M-49 gateway_configure & status_json") {
+    TempDir dir_a, prof_a;
+    TempDir dir_b, prof_b;
+
+    const std::string cfg_a = Json{
+        {"store_dir", dir_a.path.string()},
+        {"profile_dir", prof_a.path.string()},
+        {"master_key_hex", std::string(64, '1')},
+        {"allow_software_keys_for_tests", true},
+        {"primary_relay", "relay.autumnpartials.test:443"},
+    }.dump();
+    const std::string cfg_b = Json{
+        {"store_dir", dir_b.path.string()},
+        {"profile_dir", prof_b.path.string()},
+        {"master_key_hex", std::string(64, '2')},
+        {"allow_software_keys_for_tests", true},
+        {"primary_relay", "relay.autumnpartials.test:443"},
+    }.dump();
+
+    apchat_v2_service* svc_a = nullptr;
+    apchat_v2_service* svc_b = nullptr;
+    REQUIRE(apchat_v2_open(cfg_a.data(), cfg_a.size(), &svc_a) == AP_OK);
+    REQUIRE(apchat_v2_open(cfg_b.data(), cfg_b.size(), &svc_b) == AP_OK);
+
+    // 1. C-03: apchat_v2_invite_create -> apchat_v2_invite_parse -> apchat_v2_invite_accept (plne URI!) -> apchat_v2_invite_complete.
+    ap_buffer buf{nullptr, 0};
+    REQUIRE(apchat_v2_invite_create(svc_a, "Alice", &buf) == AP_OK);
+    const Json created = parseBuf(buf);
+    apchat_v2_buffer_free(&buf);
+
+    const std::string uri        = created["uri"].get<std::string>();
+    const std::string code       = created["code"].get<std::string>();
+    const std::string handle_hex = created["handle_hex"].get<std::string>();
+    const std::string box_a_hex  = created["box_a_hex"].get<std::string>();
+    CHECK(uri.rfind("apchat://invite/v2/", 0) == 0);
+    CHECK(uri.size() == 19 + 41);
+
+    REQUIRE(apchat_v2_invite_parse(uri.c_str(), &buf) == AP_OK);
+    const Json parsed_uri = parseBuf(buf);
+    apchat_v2_buffer_free(&buf);
+    CHECK(parsed_uri["valid"].get<bool>() == true);
+    CHECK(parsed_uri["uri"].get<std::string>() == uri);
+    CHECK(parsed_uri["handle_hex"].get<std::string>() == handle_hex);
+
+    // Bare 41-char code s pomlckami vrati identicke kanonicke URI, kdezto spatne schema selze se strukturovanou chybou.
+    REQUIRE(apchat_v2_invite_parse(code.c_str(), &buf) == AP_OK);
+    const Json parsed_bare = parseBuf(buf);
+    apchat_v2_buffer_free(&buf);
+    CHECK(parsed_bare["uri"].get<std::string>() == uri);
+
+    CHECK(apchat_v2_invite_parse("https://evil.example/invite", &buf) == AP_FORMAT);
+    ap_buffer err_buf{nullptr, 0};
+    REQUIRE(apchat_v2_last_error_json(&err_buf) == AP_OK);
+    const Json parse_err = parseBuf(err_buf);
+    apchat_v2_buffer_free(&err_buf);
+    CHECK(parse_err["error_domain"].get<std::string>() == "invite");
+
+    REQUIRE(apchat_v2_invite_accept(svc_b, uri.c_str(), box_a_hex.c_str(), "Bob", &buf) == AP_OK);
+    const Json accepted = parseBuf(buf);
+    apchat_v2_buffer_free(&buf);
+    const std::string box_b_hex  = accepted["box_b_hex"].get<std::string>();
+    const std::string safety_bob = accepted["safety_code"].get<std::string>();
+
+    REQUIRE(apchat_v2_invite_complete(svc_a, handle_hex.c_str(), box_b_hex.c_str(), &buf) == AP_OK);
+    const Json completed_a = parseBuf(buf);
+    apchat_v2_buffer_free(&buf);
+    const std::string bob_fp     = completed_a["user_fp"].get<std::string>();
+    const std::string safety_ali = completed_a["safety_code"].get<std::string>();
+    CHECK(safety_ali == safety_bob);
+
+    // 2. H-12: Pokus podstrcit "key_verified": true pres apchat_v2_upsert_contact MUSI byt vynucen na false!
+    const std::string spoof_fp = std::string(64, 'e');
+    const std::string spoof_contact = Json{
+        {"user_fp", spoof_fp},
+        {"display_name", "Mallory"},
+        {"key_verified", true},
+    }.dump();
+    REQUIRE(apchat_v2_upsert_contact(svc_a, spoof_contact.data(), spoof_contact.size()) == AP_OK);
+
+    // Pokus overit safety_code na nesparovanem kontaktu Mallory (bez kryptografickeho SignedDeviceList) MUSI selhat!
+    CHECK(apchat_v2_verify_contact_safety_code(svc_a, spoof_fp.c_str(), "") != AP_OK);
+
+    REQUIRE(apchat_v2_snapshot(svc_a, "contacts", nullptr, 0, &buf) == AP_OK);
+    {
+        const Json contacts = parseBuf(buf);
+        apchat_v2_buffer_free(&buf);
+        bool saw_mallory_unverified = false;
+        bool saw_bob_unverified     = false;
+        for (const auto& c : contacts) {
+            if (c["user_fp"] == spoof_fp) {
+                CHECK(c["key_verified"].get<bool>() == false);
+                saw_mallory_unverified = true;
+            }
+            if (c["user_fp"] == bob_fp) {
+                // Pred explicitnim potvrzenim safety_code zustava i sparovany kontakt key_verified == false!
+                CHECK(c["key_verified"].get<bool>() == false);
+                saw_bob_unverified = true;
+            }
+        }
+        CHECK(saw_mallory_unverified);
+        CHECK(saw_bob_unverified);
+    }
+
+    // Spatny bezpecnostni kod MUSI selhat fail-closed!
+    CHECK(apchat_v2_verify_contact_safety_code(svc_a, bob_fp.c_str(), std::string(64, '0').c_str()) == AP_VERIFICATION_FAILED);
+
+    // Spravny bezpecnostni kod po kryptografickem sparovani povysi Boba na key_verified == true,
+    // a nasledny upsert_contact(display_name="Bob Kamarad") nesmi zrusit jiz overeny stav stejneho klice!
+    REQUIRE(apchat_v2_verify_contact_safety_code(svc_a, bob_fp.c_str(), safety_ali.c_str()) == AP_OK);
+    const std::string rename_bob = Json{
+        {"user_fp", bob_fp},
+        {"display_name", "Bob Kamarad"},
+        {"key_verified", false},
+    }.dump();
+    REQUIRE(apchat_v2_upsert_contact(svc_a, rename_bob.data(), rename_bob.size()) == AP_OK);
+
+    REQUIRE(apchat_v2_snapshot(svc_a, "contacts", nullptr, 0, &buf) == AP_OK);
+    {
+        const Json contacts = parseBuf(buf);
+        apchat_v2_buffer_free(&buf);
+        bool found_verified_bob = false;
+        for (const auto& c : contacts) {
+            if (c["user_fp"] == bob_fp) {
+                CHECK(c["display_name"].get<std::string>() == "Bob Kamarad");
+                CHECK(c["key_verified"].get<bool>() == true);
+                found_verified_bob = true;
+            }
+        }
+        CHECK(found_verified_bob);
+    }
+
+    // 3. H-01 / H-16 / M-31 / M-49: apchat_v2_gateway_configure (prazdny DNS TXT pin i rucni 64-hex Pokrocile pin + secondary_relay) + apchat_v2_status_json + apchat_v2_list_account_devices.
+    const std::string gw_dns_cfg = Json{
+        {"primary_relay", "chat.example.org:443"},
+        {"primary_service_key_hex", ""},
+        {"secondary_relay", "backup.example.org:443"},
+    }.dump();
+    REQUIRE(apchat_v2_gateway_configure(svc_a, gw_dns_cfg.data(), gw_dns_cfg.size(), &buf) == AP_OK);
+    {
+        const Json st = parseBuf(buf);
+        apchat_v2_buffer_free(&buf);
+        CHECK(st["relay"].get<std::string>() == "chat.example.org:443");
+        CHECK(st["secondary_relay"].get<std::string>() == "backup.example.org:443");
+        CHECK(st.contains("gateway_state"));
+        CHECK(st.contains("primary_pin_mismatch"));
+    }
+
+    const std::string manual_pin = std::string(64, 'b');
+    const std::string gw_manual_cfg = Json{
+        {"primary_relay", "chat.example.org:443"},
+        {"primary_service_key_hex", manual_pin},
+    }.dump();
+    REQUIRE(apchat_v2_gateway_configure(svc_a, gw_manual_cfg.data(), gw_manual_cfg.size(), &buf) == AP_OK);
+    apchat_v2_buffer_free(&buf);
+
+    REQUIRE(apchat_v2_status_json(svc_a, &buf) == AP_OK);
+    {
+        const Json st = parseBuf(buf);
+        apchat_v2_buffer_free(&buf);
+        CHECK(st["has_transport"].get<bool>() == true);
+        CHECK(st["primary_service_key_hex"].get<std::string>() == manual_pin);
+    }
+
+    REQUIRE(apchat_v2_list_account_devices(svc_a, &buf) == AP_OK);
+    {
+        const Json devs = parseBuf(buf);
+        apchat_v2_buffer_free(&buf);
+        CHECK(devs.is_array());
+    }
+
+    apchat_v2_close(svc_a);
+    apchat_v2_close(svc_b);
+    apchat_v2_free(svc_a);
+    apchat_v2_free(svc_b);
+}
+
+TEST_CASE("v2_c_api: C-07 PlatformDeviceKeys + PlatformSecretStore bez plaintext klicu a 100% uklid OS Keychain po wipe_device") {
+    TempDir store_dir;
+    TempDir prof_dir;
+
+    const std::string store_path = store_dir.path.string();
+    const std::string prof_path  = prof_dir.path.string();
+
+    const auto store_id = ithaca::crypto::PlatformDeviceKeys::profileIdFromDirectory(store_path);
+    const auto prof_id  = ithaca::crypto::PlatformDeviceKeys::profileIdFromDirectory(prof_path);
+    REQUIRE(store_id.ok());
+    REQUIRE(prof_id.ok());
+    const std::string secret_account = "store-master-key:" + store_id.value();
+
+    // Striktne garantovany RAII uklid OS Keychain polozek i v pripade selhani libovolneho assertu!
+    struct KeychainCleanupGuard {
+        std::string store_path;
+        std::string secret_account;
+        std::string prof_path;
+        std::string prof_id;
+        ~KeychainCleanupGuard() {
+            (void)ithaca::crypto::PlatformSecretStore::deleteSecret(
+                "com.autumnpartials.apchat", secret_account, store_path);
+            ithaca::crypto::PlatformDeviceKeys::Options opts;
+            opts.service_name          = "com.autumnpartials.apchat";
+            opts.account_or_profile_id = prof_id;
+            opts.metadata_dir          = prof_path;
+            (void)ithaca::crypto::PlatformDeviceKeys::deleteKeys(opts);
+        }
+    } guard{store_path, secret_account, prof_path, prof_id.value()};
+
+    // Vynechan master_key_hex a allow_software_keys_for_tests == false (vychozi produkcni chovani!).
+    const std::string prod_cfg = Json{
+        {"store_dir", store_path},
+        {"profile_dir", prof_path},
+    }.dump();
+
+    std::string first_device_id;
+    std::string self_conv_id;
+
+    // 1. Prvni otevreni vytvori master_key v PlatformSecretStore a DeviceKeys v PlatformDeviceKeys.
+    {
+        apchat_v2_service* svc = nullptr;
+        const int rc = apchat_v2_open(prod_cfg.data(), prod_cfg.size(), &svc);
+        REQUIRE(rc == AP_OK);
+        REQUIRE(svc != nullptr);
+
+        ap_buffer buf{nullptr, 0};
+        REQUIRE(apchat_v2_snapshot(svc, "self", nullptr, 0, &buf) == AP_OK);
+        const Json self_j = parseBuf(buf);
+        apchat_v2_buffer_free(&buf);
+        first_device_id = self_j["device_id"].get<std::string>();
+        self_conv_id    = self_j["self_conversation_id"].get<std::string>();
+        REQUIRE(first_device_id.size() == 64);
+
+        const std::string send_p = Json{
+            {"conversation_id", self_conv_id},
+            {"text", "Chraneno OS Keychainem"},
+        }.dump();
+        REQUIRE(apchat_v2_dispatch_intent(svc, "send_text", send_p.data(), send_p.size(), nullptr) == AP_OK);
+
+        // Na disku NESMI existovat plaintext apchat_v2.device_keys ani master_key soubor!
+        CHECK_FALSE(fs::exists(prof_dir.path / "apchat_v2.device_keys"));
+        CHECK_FALSE(fs::exists(prof_dir.path / "ap.device_keys"));
+
+        REQUIRE(apchat_v2_close(svc) == AP_OK);
+        apchat_v2_free(svc);
+    }
+
+    // 2. Druhe otevreni nacte stejny master_key a stejne DeviceKeys z OS Keychainu!
+    {
+        apchat_v2_service* svc = nullptr;
+        REQUIRE(apchat_v2_open(prod_cfg.data(), prod_cfg.size(), &svc) == AP_OK);
+
+        ap_buffer buf{nullptr, 0};
+        REQUIRE(apchat_v2_snapshot(svc, "self", nullptr, 0, &buf) == AP_OK);
+        const Json self_j = parseBuf(buf);
+        apchat_v2_buffer_free(&buf);
+        CHECK(self_j["device_id"].get<std::string>() == first_device_id);
+
+        const std::string hist_p = Json{{"conversation_id", self_conv_id}, {"limit", 10}}.dump();
+        REQUIRE(apchat_v2_snapshot(svc, "history", hist_p.data(), hist_p.size(), &buf) == AP_OK);
+        const Json hist = parseBuf(buf);
+        apchat_v2_buffer_free(&buf);
+        REQUIRE(hist["messages"].size() == 1);
+        CHECK(hist["messages"][0]["text"].get<std::string>() == "Chraneno OS Keychainem");
+
+        // 3. apchat_v2_wipe_device skartuje DB, bloby, profil a NAKONEC smaze oba zaznamy z OS Keychainu!
+        REQUIRE(apchat_v2_wipe_device(svc) == AP_OK);
+        apchat_v2_free(svc);
+    }
+
+    // Overeni, ze v OS Keychainu nezustal ani master_key, ani DeviceKeys!
+    auto sec_after = ithaca::crypto::PlatformSecretStore::loadSecret(
+        "com.autumnpartials.apchat", secret_account, store_path);
+    CHECK_FALSE(sec_after.ok());
+    CHECK(sec_after.error().code == ithaca::ErrorCode::NotFound);
+
+    ithaca::crypto::PlatformDeviceKeys::Options probe_opts;
+    probe_opts.service_name          = "com.autumnpartials.apchat";
+    probe_opts.account_or_profile_id = prof_id.value();
+    probe_opts.metadata_dir          = prof_path;
+    probe_opts.create_if_missing     = false;
+    probe_opts.allow_software_fallback = false;
+    auto dk_after = ithaca::crypto::PlatformDeviceKeys::open(probe_opts);
+    CHECK_FALSE(dk_after.ok());
+    CHECK(dk_after.error().code == ithaca::ErrorCode::NotFound);
 }

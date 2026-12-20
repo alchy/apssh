@@ -54,7 +54,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import com.autumnpartials.apchat.R
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -146,7 +148,7 @@ fun APGlobalVisibilityBar(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isInvisible) "Skrytý" else "Online",
+                            text = if (isInvisible) stringResource(R.string.vis_hidden) else stringResource(R.string.vis_online),
                             color = if (isInvisible) colors.statusOffline else colors.statusOnline,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -220,7 +222,7 @@ fun APGlobalVisibilityBar(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "☾ Sleep",
+                        text = stringResource(R.string.vis_sleep),
                         color = if (isSleep) colors.statusSleep else colors.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1324,10 +1326,72 @@ fun APReadOnlyFieldCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Kopírovat",
+                            text = stringResource(R.string.common_copy),
                             color = colors.textPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun APScrollableCopyId(
+    value: String,
+    onCopy: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAPColors.current
+    val scrollState = rememberScrollState()
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = colors.bgCode,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(scrollState)
+            ) {
+                Text(
+                    text = value.ifBlank { "—" },
+                    color = colors.textPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            if (value.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = colors.bgSurface,
+                    border = BorderStroke(1.dp, colors.borderStrong),
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onCopy(value) }
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.common_copy),
+                            color = colors.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }

@@ -61,8 +61,7 @@ async def open_session(ctx: RelayContext, session, command) -> dict:
                 and bool(target_user_id)
                 and target_user_id != user_id
                 and target_realm == realm
-                and application in CROSS_ACCOUNT_APPLICATIONS
-                and await ctx.store.accounts_may_connect(realm, user_id, target_user_id)):
+                and await accounts_may_connect(ctx.store, realm, user_id, target_user_id, application)):
             return ctx.core.result("not_allowed")
         expected_user = target_user_id
 
@@ -72,18 +71,23 @@ async def open_session(ctx: RelayContext, session, command) -> dict:
     target = ctx.hub.get(target_id)
     if (target is None or target.closed or target.user_id != expected_user
             or target.realm != realm or not await ctx.store.is_online(target_id, now)):
-        if ctx.push is not None:
+        if ctx.config.push_enabled and ctx.push is not None and ctx.push.enabled:
             await ctx.push.notify_wake(realm, target_id)
         return ctx.core.result("peer_offline")
 
     session_id = secrets.token_bytes(16)
     caller_token, target_token = secrets.token_bytes(32), secrets.token_bytes(32)
     await ctx.store.create_session(session_id, {
-        "realm": command["realm"], "user_id": user_id, "caller_device_id": session.device_id,
-        "target_device_id": target_id, "application": application,
-        "caller_address": session.client_address, "created_at": now,
+        "realm": command["realm"], "user_id": user_id, "target_user_id": expected_user,
+        "caller_device_id": session.device_id, "target_device_id": target_id,
+        "application": application, "caller_address": session.client_address, "created_at": now,
     }, {"caller": caller_token, "target": target_token},
         now + ctx.timing.session_token_seconds, now)
+    if ctx.leg_broker is not None:
+        ctx.leg_broker.register_session(
+            session_id, realm=realm, caller_user_id=user_id, target_user_id=expected_user,
+            caller_device_id=session.device_id, target_device_id=target_id, created_at=now,
+        )
     target.post({"type": "incoming_session", "session_id": session_id, "from_device_id": session.device_id,
                  "application": application, "session_token": target_token, "leg_node": ctx.node})
     return ctx.core.result("ok", id=session_id, session_token=caller_token, leg_node=ctx.node)

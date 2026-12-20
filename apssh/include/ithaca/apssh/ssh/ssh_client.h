@@ -69,6 +69,8 @@ struct ExecRequest {
     // nevejde, se zahodi (ExecResult::output_truncated), prikaz bezi dal a jeho navratovy kod plati.
     // S on_output se nepouzije.
     size_t max_output_bytes = kDefaultMaxOutputBytes;
+    // Volitelne preruseni (napr. SIGINT / SIGTERM v CLI): pri true okamzite ukonci spojeni i prikaz.
+    std::function<bool()> cancel;
 };
 
 struct ExecResult {

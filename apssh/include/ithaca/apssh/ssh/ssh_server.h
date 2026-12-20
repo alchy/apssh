@@ -70,6 +70,8 @@ struct ServerConfig {
     // Hodiny (ms od 1. 1. 1970 UTC) a cekani; prazdne = systemove. Testy je nahrazuji.
     std::function<uint64_t()>  clock_ms;
     std::function<void(int)>   sleep_ms;
+    // Volitelne zpetne volani okamzite po uspesnem prihlaseni (L-30: uvolneni slotu neovereneho spojeni).
+    std::function<void()>      on_authenticated;
 };
 
 // Jak spojeni dopadlo.

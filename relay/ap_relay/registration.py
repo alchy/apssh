@@ -183,15 +183,22 @@ async def create_account(ctx: RelayContext, session, command) -> dict:
     if outcome != "ok":
         return ctx.core.result(outcome, email=email)
 
+    revoked_others = set(revoked) - {session.device_id}
     if record["reset"]:
         await ctx.store.remove_all_contact_edges(realm, user_id)
         await ctx.store.remove_user_from_all_groups(realm, user_id)
         if revoked:
             await ctx.store.delete_push_tokens(realm, revoked)
+        if revoked_others:
+            await broadcast.revoke_devices(ctx, realm, revoked_others)
+        if ctx.leg_broker is not None:
+            await ctx.leg_broker.terminate_for_user_cross_account(
+                ctx, realm, user_id, reason="bye_revoked",
+            )
 
     async def afterwards() -> None:
         if record["reset"]:
-            broadcast.revoke(ctx, revoked - {session.device_id})
+            broadcast.revoke(ctx, revoked_others)
             subject, body = mailer.account_reset_email(now, session.client_address)
             await send_notice(ctx, session, email, subject, body, "account_reset", user_id=user_id, realm=realm)
         await broadcast.send_devices_status(ctx, user_id)

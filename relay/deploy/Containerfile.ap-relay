@@ -23,15 +23,20 @@
 #                 listen --allow-exec), podpora dynamicke `libssh.so*` s `$ORIGIN` RUNPATH (LGPL-2.1 §6b)
 #                 i zpetne kompatibilni staticke varianty, libstdc++ a libgcc staticky.
 #   build-apchat/ program `apchat` z apchat/ repozitare aplikaci (bez SSH).
-FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217 AS core
+FROM docker.io/library/python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS core
 
+ARG TARGETARCH
+ARG SOURCE_DATE_EPOCH=1735689600
 ARG ITHACA_LIB_REPOSITORY=https://github.com/alchy/ithaca-lib.git
 ARG ITHACA_LIB_COMMIT=39b1ee2308651e69de9963c844fd6ffbbb6ceccb
 ARG APPS_COMMIT=5ec70ffec1949b2d5f00a878597516e2f91a6b3c
+ARG AP_DOWNLOAD_PUBKEY=
+
+ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        build-essential cmake ninja-build git ca-certificates pkg-config \
+        build-essential cmake ninja-build git ca-certificates pkg-config openssl dpkg-dev \
         libpam0g-dev libsqlite3-dev \
         libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
         libxi-dev libxss-dev libxkbcommon-dev libgl1-mesa-dev libegl1-mesa-dev \
@@ -99,7 +104,12 @@ RUN cmake -S apps/apssh -B build-client -G Ninja \
  && cmake --build build-client --target apssh
 
 # Program apchat a izolovana enklava apchat-totp-helper (bez SSH). libstdc++, libgcc a libsqlite3 staticky.
-RUN SQLITE_STATIC="$(dpkg -L libsqlite3-dev | grep '/libsqlite3\.a$' | head -n 1)" \
+RUN MULTIARCH="$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo "$(uname -m)-linux-gnu")" \
+ && if [ -f "/usr/lib/${MULTIARCH}/libsqlite3.a" ]; then \
+        SQLITE_STATIC="/usr/lib/${MULTIARCH}/libsqlite3.a"; \
+    else \
+        SQLITE_STATIC="$(dpkg -L libsqlite3-dev | grep '/libsqlite3\.a$' | head -n 1)"; \
+    fi \
  && test -n "$SQLITE_STATIC" \
  && cmake -S apps/apchat -B build-apchat -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
@@ -175,26 +185,35 @@ RUN set -eu; \
     mkdir -p /tmp/apchat-smoke; cp "$chat" /tmp/apchat-smoke/apchat; \
     /tmp/apchat-smoke/apchat --profile /tmp/apchat-smoke/profil status; \
     rm -rf /tmp/apchat-smoke; \
+    if [ -s /run/secrets/ap_download_signing_key ]; then \
+        set -- "$@" --signing-key-file /run/secrets/ap_download_signing_key; \
+    elif [ -n "${AP_DOWNLOAD_PUBKEY:-}" ]; then \
+        set -- "$@" --signing-pubkey "$AP_DOWNLOAD_PUBKEY"; \
+    else \
+        set -- "$@" --auto-attest; \
+    fi; \
     python /src/package/downloads.py package --out /opt/ap/download \
         --readme /src/package/client-readme.txt \
         --library-source /src/ithaca-lib --library-commit "$ITHACA_LIB_COMMIT" \
         --apps-source /src/apps --apps-commit "$APPS_COMMIT" \
         --apssh-program "$program" --apchat-program "$chat" --apchat-helper "$helper" \
+        --arch "${TARGETARCH:-$(uname -m)}" \
         "$@" --glibc "$glibc" --dist /src/dist; \
+    python -c "import hashlib, json, pathlib; d = pathlib.Path('/opt/ap/download'); m = json.loads((d / 'manifest.json').read_text()); assert m['files']; [None for f in m['files'] if hashlib.sha256((d / f['file']).read_bytes()).hexdigest() == f['sha256'] or (_ for _ in ()).throw( RuntimeError(f['file']))]"; \
     rm -rf /tmp/apssh-shared
 
 # == Stage 2: relay ============================================================
-FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217
+FROM docker.io/library/python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 
-# UID napevno: rootless podman mapuje ucet sluzby na 1000 (--userns keep-id),
+# UID/GID napevno: rootless podman mapuje ucet sluzby na 1000:1000 (--userns keep-id),
 # na tom stoji prava soketu Redisu ve sdilenem adresari ipc/.
-RUN useradd --create-home --uid 1000 ap
+RUN groupadd --gid 1000 ap && useradd --create-home --uid 1000 --gid 1000 ap
 
 # Jadro: jen sdilena knihovna, hlavicka C API (cffi z ni cte deklarace) a balicek ithaca.ap.
 COPY --from=core /opt/ap/lib/libap.so /opt/ap/lib/libap.so
 COPY --from=core /opt/ap/include/ithaca/ap/ap_c.h /opt/ap/include/ap_c.h
 COPY --from=core /opt/ap/python/ithaca /opt/ap/python/ithaca
-# Programy apssh a apchat ke stazeni (jeden balik na system) a manifest (stranka / a /download/<soubor>).
+# Programy apssh a apchat ke stazeni (jeden balik na system), podpisy .sig a manifest.json.
 COPY --from=core /opt/ap/download /opt/ap/download
 ENV AP_LIBRARY=/opt/ap/lib/libap.so \
     AP_HEADER=/opt/ap/include/ap_c.h \
@@ -206,15 +225,17 @@ WORKDIR /app
 COPY requirements.lock ./
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.lock
 COPY ap_relay ./ap_relay
-RUN python -c "import ithaca.ap.server, ithaca.ap.core, ap_relay.app; ithaca.ap.core.event_catalog()" \
- && python -c "import json; print(json.load(open('/opt/ap/download/manifest.json'))['files'])"
+RUN python -c "import pathlib, ithaca.ap.server, ithaca.ap.core, ap_relay.app, ap_relay.downloads; ithaca.ap.core.event_catalog(); dl = ap_relay.downloads.load(pathlib.Path('/opt/ap/download')); assert dl.files and dl.ed25519_pubkey; print([f.file for f in dl.files])"
 
-# Zadne suid/sgid nastroje v obrazu (druha vrstva za no-new-privileges).
-RUN find / -xdev -perm /6000 -type f -exec chmod -s {} + 2>/dev/null || true \
+# Zadne suid/sgid bity na souborech ani adresarich (vcetne 2775 SGID na /var/mail; L-10).
+USER root
+RUN chmod a-s /var/mail 2>/dev/null || true \
+ && find / -xdev -perm /6000 -exec chmod a-s {} + 2>/dev/null || true \
+ && test -z "$(find / -xdev -perm /6000 2>/dev/null)" \
  && install -d -o ap -g ap -m 0755 /etc/ap-relay/conf.d \
  && install -d -o ap -g ap -m 0770 /ipc
 
-USER ap
+USER 1000:1000
 EXPOSE 23101 23100 3478/udp
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

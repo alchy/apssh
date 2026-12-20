@@ -19,8 +19,10 @@ import device_relay
 from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
 
 RELAY, ADDRESS = device_relay.start()
+SERVICE_KEY_HEX = device_relay.WORLD["service_key"]
 PROGRAM = os.environ.get("APCHAT_PROGRAM", "")
 TOTP_HELPER_PROGRAM = os.environ.get("APCHAT_TOTP_HELPER_PROGRAM", "")
+TEST_HOOKS_ENABLED = os.environ.get("APCHAT_TEST_HOOKS_ENABLED", "0") in ("1", "ON", "TRUE", "true")
 EMAIL = "tomas@example.test"
 LIMIT = 30.0
 
@@ -61,14 +63,31 @@ class ProgramAndWindowFlow(unittest.TestCase):
         pc_prof = self.profile("pc")
         nb_prof = self.profile("nb")
 
-        # 1. status na novem profilu bez spojeni i se spojenim.
+        # 1. status na novem profilu bez spojeni.
         st0 = self.run_cli("--profile", pc_prof, "--name", "pc-chat", "status")
         self.assertEqual(st0.returncode, 0, st0.stdout.decode("utf-8", "replace"))
         self.assertIn("unregistered", st0.stdout.decode("utf-8", "replace"))
 
-        # 2. register prvniho zarizeni (kod ze stdin).
-        reg = self.run_cli("--profile", pc_prof, "--relay", ADDRESS, "register", EMAIL,
-                           stdin_text=REGISTRATION_TOTP + "\n")
+        if not TEST_HOOKS_ENABLED:
+            # V produkcnim Release buildu (H-11) MUSI byt APSSH_TEST_ROOT_FILE ignorovano
+            # a --hidden / --frames zakazano!
+            reg_rel = self.run_cli("--profile", pc_prof, "--relay", ADDRESS, "--pin", SERVICE_KEY_HEX,
+                                   "register", EMAIL, stdin_text=REGISTRATION_TOTP + "\n")
+            self.assertNotEqual(reg_rel.returncode, 0)
+            self.assertNotIn("APSSH_TEST_ROOT_FILE", reg_rel.stdout.decode("utf-8", "replace"))
+
+            from ithaca import ap
+            held = ap.Device(nb_prof)
+            try:
+                locked = self.run_cli("--profile", nb_prof, "status")
+                self.assertEqual(locked.returncode, 4, locked.stdout.decode("utf-8", "replace"))
+            finally:
+                held.free()
+            return
+
+        # 2. register prvniho zarizeni s Zero-TOFU --pin (kod ze stdin, v test-hooks rezimu).
+        reg = self.run_cli("--profile", pc_prof, "--relay", ADDRESS, "--pin", SERVICE_KEY_HEX,
+                           "register", EMAIL, stdin_text=REGISTRATION_TOTP + "\n")
         self.assertEqual(reg.returncode, 0, reg.stdout.decode("utf-8", "replace"))
         self.assertIn("Account created:", reg.stdout.decode("utf-8", "replace"))
 
@@ -83,21 +102,22 @@ class ProgramAndWindowFlow(unittest.TestCase):
         approver.start()
         time.sleep(0.4)
 
-        add_res = self.run_cli("--profile", nb_prof, "--relay", ADDRESS, "--name", "notebook-chat",
-                               "device-add", EMAIL, stdin_text=DEVICE_ADD_TOTP + "\ny\n")
+        add_res = self.run_cli("--profile", nb_prof, "--relay", ADDRESS, "--pin", SERVICE_KEY_HEX,
+                               "--name", "notebook-chat", "device-add", EMAIL,
+                               stdin_text=DEVICE_ADD_TOTP + "\ny\n")
         approver.join(LIMIT)
         self.assertEqual(add_res.returncode, 0, add_res.stdout.decode("utf-8", "replace"))
         self.assertEqual(len(approve_out), 1)
         self.assertEqual(approve_out[0].returncode, 0, approve_out[0].stdout.decode("utf-8", "replace"))
 
-        # 4. devices, chat on, chat notes a history notes.
+        # 4. devices, chat on, chat notes a history notes (nad v2 ulozistem!).
         devs = self.run_cli("--profile", pc_prof, "devices")
         self.assertEqual(devs.returncode, 0, devs.stdout.decode("utf-8", "replace"))
         self.assertIn("pc-chat", devs.stdout.decode("utf-8", "replace"))
         self.assertIn("notebook-chat", devs.stdout.decode("utf-8", "replace"))
 
         on_res = self.run_cli("--profile", pc_prof, "chat", "on")
-        self.assertEqual(on_res.returncode, 0)
+        self.assertEqual(on_res.returncode, 0, on_res.stdout.decode("utf-8", "replace"))
 
         # Posleme zpravu do Poznamek (bez druheho beziciho procesu skonci kodem 5 = nedoruceno v limitu, ale ulozeno).
         send_res = self.run_cli("--profile", pc_prof, "--timeout", "1", "chat", "notes", "--", "Ahoj z CLI testu")
@@ -132,27 +152,31 @@ class ProgramAndWindowFlow(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(config_dir, "apchat", "ap.device.json")))
         self.assertFalse(os.path.exists(os.path.join(config_dir, "ap.device.json")))
 
-        # Nativni okno nad ithaca::gui (`window` i `gui`) s --hidden --frames vykresli snimky a ciste skonci (pokud prostredi ma displej / SDL backend).
         gui_prof = self.profile("gui_prof")
         win = self.run_cli("--profile", gui_prof, "--no-connect", "--hidden", "--frames", "3", "gui",
                            env_extra={"ITHACA_CONFIG_DIR": config_dir})
         out_txt = win.stdout.decode("utf-8", "replace")
-        # Na stroji s displejem (macOS/Windows/Wayland/X11) vrati 0; na cistem CI kontejneru bez grafiky muze SDL vratit Unsupported.
-        if "Unsupported" not in out_txt and "cannot open" not in out_txt.lower():
-            self.assertEqual(win.returncode, 0, out_txt)
-        self.assertTrue(os.path.isfile(os.path.join(gui_prof, "ap.device.json")))
+        if TEST_HOOKS_ENABLED:
+            if "Unsupported" not in out_txt and "cannot open" not in out_txt.lower():
+                self.assertEqual(win.returncode, 0, out_txt)
+            self.assertTrue(os.path.isfile(os.path.join(gui_prof, "ap.device.json")))
+        else:
+            # V Release buildu (H-11) musi byt test-capture priznak --hidden striktne odmitnut!
+            self.assertNotEqual(win.returncode, 0, out_txt)
 
     def test_totp_helper_ipc_stdio_isolation(self):
         if not TOTP_HELPER_PROGRAM or not os.path.isfile(TOTP_HELPER_PROGRAM):
-            self.skipTest("APCHAT_TOTP_HELPER_PROGRAM neni nastaven")
+            self.fail("APCHAT_TOTP_HELPER_PROGRAM neni nastaven: %r" % TOTP_HELPER_PROGRAM)
 
-        vault_path = os.path.join(self.folder.name, "ipc.totp.vault")
+        vault_path = os.path.join(self.folder.name, "totp_dir", "ipc.totp.vault")
         requests = "\n".join([
             json.dumps({"cmd": "status", "id": 1}),
             json.dumps({"cmd": "unlock", "pin": "123456", "id": 2}),
             json.dumps({"cmd": "add_uri", "uri": "otpauth://totp/X:a@example.test?secret=JBSWY3DPEHPK3PXP", "id": 3}),
-            json.dumps({"cmd": "verify_code", "code": "123456", "now_sec": 1000, "id": 4}),
-            json.dumps({"cmd": "lock", "id": 5}),
+            json.dumps({"cmd": "store_gateway_totp", "host": "relay.example.test", "account": "a@example.test", "secret": "JBSWY3DPEHPK3PXP", "id": 4}),
+            json.dumps({"cmd": "autofill_code", "host": "relay.example.test", "account": "a@example.test", "id": 5}),
+            json.dumps({"cmd": "verify_code", "code": "123456", "now_sec": 1000, "id": 6}),
+            json.dumps({"cmd": "lock", "id": 7}),
         ]) + "\n"
 
         proc = subprocess.run(
@@ -165,17 +189,47 @@ class ProgramAndWindowFlow(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
         lines = [json.loads(line) for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
-        self.assertEqual(len(lines), 5)
+        self.assertEqual(len(lines), 7)
 
-        # 1. status -> ok=True, exists=False, unlocked=False, zadne seedy.
-        self.assertEqual((lines[0]["id"], lines[0]["ok"], lines[0]["exists"], lines[0]["unlocked"]),
+        # 1. status -> ok=True, initialized=False, exists=False, unlocked=False, zadne seedy.
+        self.assertEqual((lines[0]["id"], lines[0]["ok"], lines[0]["initialized"], lines[0]["unlocked"]),
                          (1, True, False, False))
-        # 2..4. PIN, otpauth:// i now_sec jsou v IPC prisne zakazane!
+        # 2..6. PIN, add_uri, operace nad zamcenym trezorem i now_sec jsou v IPC odmitnuty!
         self.assertFalse(lines[1]["ok"])
         self.assertFalse(lines[2]["ok"])
         self.assertFalse(lines[3]["ok"])
-        # 5. lock -> ok=True, unlocked=False.
-        self.assertEqual((lines[4]["id"], lines[4]["ok"], lines[4]["unlocked"]), (5, True, False))
+        self.assertFalse(lines[4]["ok"])
+        self.assertFalse(lines[5]["ok"])
+        # 7. lock -> ok=True, unlocked=False.
+        self.assertEqual((lines[6]["id"], lines[6]["ok"], lines[6]["unlocked"]), (7, True, False))
+
+        # Single-instance FileLock (H-13): soubezna druha instance nad stejnou slozkou trezoru selze fail-closed!
+        holder = subprocess.Popen(
+            [TOTP_HELPER_PROGRAM, "--vault", vault_path, "--ipc-stdio"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            assert holder.stdin is not None and holder.stdout is not None
+            holder.stdin.write((json.dumps({"cmd": "status", "id": 10}) + "\n").encode("utf-8"))
+            holder.stdin.flush()
+            first_reply = json.loads(holder.stdout.readline().decode("utf-8"))
+            self.assertTrue(first_reply["ok"])
+
+            second = subprocess.run(
+                [TOTP_HELPER_PROGRAM, "--vault", vault_path, "--ipc-stdio"],
+                input=(json.dumps({"cmd": "status", "id": 11}) + "\n").encode("utf-8"),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=10.0,
+                check=False,
+            )
+            self.assertNotEqual(second.returncode, 0)
+        finally:
+            if holder.stdin:
+                holder.stdin.close()
+            holder.wait(timeout=10.0)
 
 
 if __name__ == "__main__":

@@ -203,3 +203,54 @@ TEST_CASE("invite: symetrie a formatovani kodu bezpecnosti") {
         }
     }
 }
+
+TEST_CASE("invite: C-03 kanonicke URI apchat://invite/v2/<41-char-crockford-base32> a normalizeInviteUri") {
+    auto gen = generateInviteCode();
+    REQUIRE(gen.ok());
+
+    auto compact = formatCompactInviteCode(gen.value().handle, gen.value().secret_k.view());
+    REQUIRE(compact.ok());
+    CHECK(compact.value().size() == kInviteCodeChars);
+
+    auto uri = formatInviteUri(gen.value().handle, gen.value().secret_k.view());
+    REQUIRE(uri.ok());
+    CHECK(uri.value() == std::string(kInviteUriPrefixV2) + compact.value());
+    CHECK(uri.value().size() == kInviteUriPrefixV2.size() + 41);
+
+    // Kanonicke URI i case-insensitive prefix s okolnimi mezerami se zparsuje na stejny (handle, secret_k).
+    auto parsed_uri = parseInviteCode(uri.value());
+    REQUIRE(parsed_uri.ok());
+    CHECK(parsed_uri.value().handle == gen.value().handle);
+    CHECK(crypto::constantTimeEqual(parsed_uri.value().secret_k.view(), gen.value().secret_k.view()));
+
+    std::string mixed_uri = "  APCHAT://Invite/V2/" + compact.value() + "\r\n";
+    auto parsed_mixed = parseInviteCode(mixed_uri);
+    REQUIRE(parsed_mixed.ok());
+    CHECK(parsed_mixed.value().handle == gen.value().handle);
+
+    // normalizeInviteUri prevede jak pomlckovy token, tak mixed-case URI na identicke kanonicke URI.
+    auto hyphenated = formatInviteCode(gen.value().handle, gen.value().secret_k.view());
+    REQUIRE(hyphenated.ok());
+    auto norm_from_token = normalizeInviteUri(hyphenated.value());
+    REQUIRE(norm_from_token.ok());
+    CHECK(norm_from_token.value() == uri.value());
+
+    auto norm_from_mixed = normalizeInviteUri(mixed_uri);
+    REQUIRE(norm_from_mixed.ok());
+    CHECK(norm_from_mixed.value() == uri.value());
+
+    // Cizi URI schemata, verze nebo nadbytecne segmenty cesty musi selhat s ErrorCode::Format.
+    const std::vector<std::string> bad_uris = {
+        "https://autumnpartials.com/invite/" + compact.value(),
+        "apchat://invite/v1/" + compact.value(),
+        "apchat://other/v2/" + compact.value(),
+        "apchat://invite/v2/" + compact.value() + "/extra",
+        "apchat://invite/v2/",
+    };
+    for (const std::string& bad : bad_uris) {
+        auto res = parseInviteCode(bad);
+        CHECK(!res.ok());
+        CHECK(res.error().code == ErrorCode::Format);
+        CHECK(!normalizeInviteUri(bad).ok());
+    }
+}

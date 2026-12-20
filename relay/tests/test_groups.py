@@ -105,13 +105,22 @@ async def test_group_removal_and_self_leave_revokes_routing():
     assert not await connect.accounts_may_connect(ctx.store, "apchat", "u_bob", "u_carol", "chat")
     assert await connect.accounts_may_connect(ctx.store, "apchat", "u_alice", "u_bob", "chat")
 
-    # Bezny clen u_bob muze odejit sam sebe (i bez 1:1 hrany B-C)
-    await ctx.store.remove_contact_edge("apchat", "u_alice", "u_bob")
+    # Bezny clen u_bob muze odejit sam sebe
     assert await connect.accounts_may_connect(ctx.store, "apchat", "u_alice", "u_bob", "chat")
     assert (await groups.group_edges_sync(
         ctx, realm="apchat", actor_user_id="u_bob", group_id=gid,
         members=["u_alice"],
     ))["status"] == "ok"
+    assert not await groups.can_connect_group(ctx.store, "apchat", "u_alice", "u_bob")
+
+    # Po znovupridani u_bob a naslednem `remove_contact_edge` smerovani i skupina okamzite zaniknou (M-10)
+    assert (await groups.group_edges_sync(
+        ctx, realm="apchat", actor_user_id="u_alice", group_id=gid,
+        members=["u_alice", "u_bob"],
+    ))["status"] == "ok"
+    assert await connect.accounts_may_connect(ctx.store, "apchat", "u_alice", "u_bob", "chat")
+    await ctx.store.remove_contact_edge("apchat", "u_alice", "u_bob")
+    assert not await groups.can_connect_group(ctx.store, "apchat", "u_alice", "u_bob")
     assert not await connect.accounts_may_connect(ctx.store, "apchat", "u_alice", "u_bob", "chat")
 
 
@@ -160,3 +169,104 @@ async def test_max_128_groups_per_user_and_control_handler():
 
     # Overeni registrace `group_edges_sync` v `control.HANDLERS` vcetne `remove=True`
     assert "group_edges_sync" in control.HANDLERS
+
+
+async def test_m10_bidirectional_contact_required_and_cutoff_blocks_reinjection():
+    """M-10: jednostranna hrana ani stara skupina nepovoli `chat`/pritomnost; po `contact_remove` nutna nova 2stranna pozvanka."""
+    from ap_relay import invites, keys
+
+    ctx = _make_ctx()
+    gid_a = b"\x41" * 16
+    gid_b = b"\x42" * 16
+    gid_c = b"\x43" * 16
+
+    # 1. Jednostranny zapis v Redisu (bez obousmerneho potvrzeni B -> A) NESMI povolit `sync_group_edges` ani `connect`
+    await ctx.redis.sadd(keys.contact_edges("apchat", "u_alice"), "u_bob")
+    assert not await ctx.store.has_contact_edge("apchat", "u_alice", "u_bob")
+    assert not await connect.accounts_may_connect(ctx.store, "apchat", "u_alice", "u_bob", "chat")
+    assert await groups.group_edges_sync(
+        ctx, realm="apchat", actor_user_id="u_alice", group_id=gid_a,
+        members=["u_alice", "u_bob"],
+    ) == {"status": "not_allowed"}
+    await ctx.redis.delete(keys.contact_edges("apchat", "u_alice"))
+
+    # 2. Platne obousmerne hrany: Alice<->Bob, Alice<->Carol, Bob<->Carol
+    await _pair_contacts(ctx, "u_alice", "u_bob", "u_carol")
+    await _pair_contacts(ctx, "u_bob", "u_carol")
+
+    # Alice zalozi skupinu A {Alice, Bob, Carol}, Bob skupinu B {Bob, Alice}, Carol skupinu C {Carol, Alice, Bob}
+    assert (await groups.group_edges_sync(
+        ctx, realm="apchat", actor_user_id="u_alice", group_id=gid_a,
+        members=["u_alice", "u_bob", "u_carol"],
+    ))["status"] == "ok"
+    assert (await groups.group_edges_sync(
+        ctx, realm="apchat", actor_user_id="u_bob", group_id=gid_b,
+        members=["u_bob", "u_alice"],
+    ))["status"] == "ok"
+    assert (await groups.group_edges_sync(
+        ctx, realm="apchat", actor_user_id="u_carol", group_id=gid_c,
+        members=["u_carol", "u_alice", "u_bob"],
+    ))["status"] == "ok"
+
+    # 3. Alice zavola `contact_remove` na Boba:
+    #    - Bob okamzite vypadne z Aliciny skupiny `gid_a`, Alice vypadne z Bobovy skupiny `gid_b`
+    #    - Ani pres Carolinu spolecnou skupinu `gid_c` se Alice a Bob nespoji a nevidi pritomnost!
+    assert (await invites.contact_remove(
+        ctx, realm="apchat", user_id="u_alice", peer_user_id="u_bob",
+    ))["status"] == "ok"
+
+    edges_a = await ctx.store.get_group_edges("apchat", gid_a)
+    assert edges_a is not None and edges_a["members"] == {"u_alice", "u_carol"}
+    edges_b = await ctx.store.get_group_edges("apchat", gid_b)
+    assert edges_b is not None and edges_b["members"] == {"u_bob"}
+
+    for caller, target in (("u_alice", "u_bob"), ("u_bob", "u_alice")):
+        assert not await connect.accounts_may_connect(ctx.store, "apchat", caller, target, "chat")
+        assert not await groups.can_connect_group(ctx.store, "apchat", caller, target)
+        assert not await ctx.store.may_see_presence("apchat", caller, target)
+
+    # Carol stale smi komunikovat s obema (jeji hrany s Alici i Bobem zustaly nedotcene)
+    assert await connect.accounts_may_connect(ctx.store, "apchat", "u_carol", "u_alice", "chat")
+    assert await connect.accounts_may_connect(ctx.store, "apchat", "u_carol", "u_bob", "chat")
+
+    # 4. Pokus o opetovne podstrceni ex-kontaktu pres `sync_group_edges` (Alice nebo Bob) selze s `not_allowed`
+    assert await groups.group_edges_sync(
+        ctx, realm="apchat", actor_user_id="u_alice", group_id=gid_a,
+        members=["u_alice", "u_bob", "u_carol"],
+    ) == {"status": "not_allowed"}
+    assert await groups.group_edges_sync(
+        ctx, realm="apchat", actor_user_id="u_bob", group_id=gid_b,
+        members=["u_bob", "u_alice"],
+    ) == {"status": "not_allowed"}
+
+    # 5. Teprve nova oboustranna pozvanka (invite_create -> invite_accept -> invite_done) obnovi kontakt i skupiny
+    dev_a, dev_b = b"\x01" * 32, b"\x02" * 32
+    await ctx.store.set_presence(dev_a, "1", "conn-a", ctx.clock.now())
+
+    class _OnlineSess:
+        user_id = "u_alice"
+        realm = "apchat"
+        device_id = dev_a
+        closed = False
+
+        def post(self, _msg):
+            pass
+
+    ctx.hub.put(dev_a, _OnlineSess())
+    handle = b"\x99" * 8
+    assert (await invites.invite_create(
+        ctx, realm="apchat", user_id="u_alice", device_id=dev_a, handle=handle, box_a=b"box-a",
+    ))["status"] == "ok"
+    assert (await invites.invite_accept(
+        ctx, realm="apchat", user_id="u_bob", device_id=dev_b, handle=handle, box_b=b"box-b",
+    ))["status"] == "ok"
+    assert (await invites.invite_done(
+        ctx, realm="apchat", user_id="u_alice", handle=handle,
+    ))["status"] == "ok"
+
+    assert await connect.accounts_may_connect(ctx.store, "apchat", "u_alice", "u_bob", "chat")
+    assert await ctx.store.may_see_presence("apchat", "u_alice", "u_bob")
+    assert (await groups.group_edges_sync(
+        ctx, realm="apchat", actor_user_id="u_alice", group_id=gid_a,
+        members=["u_alice", "u_bob", "u_carol"],
+    ))["status"] == "ok"

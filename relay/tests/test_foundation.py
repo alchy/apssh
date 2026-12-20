@@ -49,12 +49,13 @@ def test_production_has_no_codec_and_no_test_code():
 
 def test_handlers_cover_core_commands():
     from ap_relay.control import HANDLERS
-    invite_commands = {
+    relay_extra_commands = {
         "invite_create", "invite_cancel", "invite_fetch", "invite_accept",
         "invite_done", "invite_reject", "invite_status", "contact_remove",
+        "push_register", "push_unregister",
     }
     assert set(ap.server.COMMANDS) <= set(HANDLERS)
-    assert set(HANDLERS) - set(ap.server.COMMANDS) <= invite_commands
+    assert set(HANDLERS) - set(ap.server.COMMANDS) <= relay_extra_commands
 
 
 def test_realm_max_devices_config():
@@ -173,7 +174,7 @@ def test_totp_window_and_qr():
     now = 1797120000
     assert totp.matching_step(secret, totp.code_for(secret, now - 30), now) == now // 30 - 1
     assert totp.matching_step(secret, totp.code_for(secret, now - 60), now) is None
-    assert totp.qr_svg(totp.provisioning_uri(secret, "ap-user-tomas@firma.cz", "ap")).startswith("<svg")
+    assert totp.qr_svg(totp.provisioning_uri(secret, "ap-user-tomas@example.test", "ap")).startswith("<svg")
 
 
 def test_deploy_example_config_loads():
@@ -218,9 +219,9 @@ async def test_contacts_default_false_numeric_bounds_and_mailer_hardening():
 
     # Ochrana SmtpMailer proti CRLF/NUL injection a vadne RFC5322 adrese (AM-10 / REV-LOW-01)
     mailer = SmtpMailer("127.0.0.1", 1, starttls=False, username="", password="", sender="ap <relay@example.org>")
-    assert await mailer.send("tomas@firma.cz\r\nBcc: evil@example.org", "Predmet", "Telo") is False
-    assert await mailer.send("tomas@firma.cz", "Predmet\nX-Injected: 1", "Telo") is False
-    assert await mailer.send("tomas\x00@firma.cz", "Predmet", "Telo") is False
+    assert await mailer.send("tomas@example.test\r\nBcc: evil@example.org", "Predmet", "Telo") is False
+    assert await mailer.send("tomas@example.test", "Predmet\nX-Injected: 1", "Telo") is False
+    assert await mailer.send("tomas\x00@example.test", "Predmet", "Telo") is False
     assert await mailer.send("neplatna adresa @@ bez domeny", "Predmet", "Telo") is False
 
 

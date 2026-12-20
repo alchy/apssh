@@ -215,10 +215,14 @@ async def invite_status(ctx: RelayContext, *, realm: str, user_id: str, handle: 
 
 
 async def contact_remove(ctx: RelayContext, *, realm: str, user_id: str, peer_user_id: str) -> dict:
-    """Smaz spolecnou hranu kontaktu obema stranam bez oznameni druhe strane (contacts.md kap. 10)."""
+    """Smaz spolecnou hranu kontaktu, vycisti skupinove hrany a utni aktivni datove nohy bez oznameni (M-10)."""
     if not ctx.config.contacts_enabled_for(realm):
         return _result(ctx, "not_allowed")
     if not peer_user_id or peer_user_id == user_id:
         return _result(ctx, "invalid")
     await ctx.store.remove_contact_edge(realm, user_id, peer_user_id)
+    if ctx.leg_broker is not None:
+        await ctx.leg_broker.terminate_between_users(
+            ctx, realm, user_id, peer_user_id, reason="bye_revoked",
+        )
     return _result(ctx, "ok")

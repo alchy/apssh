@@ -249,6 +249,7 @@ async def real_ws_relay():
     raw_cfg = {
         "public_host": "relay.example.org",
         "admin.realm": "apssh",
+        "push.enabled": True,
         "realm.apssh.slots_total": 32,
         "realm.apssh.contacts_enabled": False,
         "realm.apchat.slots_total": 32,
@@ -277,7 +278,7 @@ async def real_ws_relay():
         timing=Timing(leg_pair_seconds=1.0, timers=False),
         stdout=io.StringIO(), stderr=io.StringIO(),
     )
-    ctx.push = PushService(ctx.store, clock, push_gw)
+    ctx.push = PushService(ctx.store, clock, push_gw, enabled=True)
     records: list = []
     ctx.events.subscribers.append(records.append)
     await prepare(ctx)
@@ -358,7 +359,7 @@ async def test_e2e_r1_one_time_qr_and_cross_account_device_hijack_rejected(real_
     victim_id = Identity("victim", "PC-obet", device_class="computer", role="both")
     victim_dev, victim_uid, _victim_totp = await _register_via_control_client(
         ctx, http, clock, mailer, opened, victim_id,
-        email="tomas@firma.cz", realm="apssh", address="203.0.113.11",
+        email="tomas@example.test", realm="apssh", address="203.0.113.11",
     )
     await victim_dev.wait("devices_status_received")
 
@@ -366,7 +367,7 @@ async def test_e2e_r1_one_time_qr_and_cross_account_device_hijack_rejected(real_
     attacker_id = Identity("attacker", "PC-utocnik", device_class="computer", role="both")
     attacker_dev, attacker_uid, attacker_totp = await _register_via_control_client(
         ctx, http, clock, mailer, opened, attacker_id,
-        email="utocnik@firma.cz", realm="apssh", address="203.0.113.12",
+        email="utocnik@example.test", realm="apssh", address="203.0.113.12",
     )
     await attacker_dev.wait("devices_status_received")
 
@@ -438,7 +439,7 @@ async def test_e2e_r1_one_time_qr_and_cross_account_device_hijack_rejected(real_
     target_own_id = Identity("target-chat", "Telefon-cil", device_class="phone", role="client")
     target_chat_dev, target_chat_uid, _ = await _register_via_control_client(
         ctx, http, clock, mailer, opened, target_own_id,
-        email="cil@firma.cz", realm="apchat", allow_phone_user_key=True, address="203.0.113.14",
+        email="cil@example.test", realm="apchat", allow_phone_user_key=True, address="203.0.113.14",
     )
 
     target_id = Identity("target", "PC-cil", device_class="computer", role="both")
@@ -450,7 +451,7 @@ async def test_e2e_r1_one_time_qr_and_cross_account_device_hijack_rejected(real_
         realm="apssh", address="203.0.113.13",
     )
     opened.append(add_conn)
-    await add_conn.do("start_device_add", "utocnik@firma.cz")
+    await add_conn.do("start_device_add", "utocnik@example.test")
     created_add = await add_conn.wait("device_add_created")
     pairing_id = created_add["pairing_id"]
     await add_conn.do("confirm_device_add", pyotp.TOTP(attacker_totp).at(clock.now()))
@@ -480,7 +481,7 @@ async def test_e2e_cross_realm_pending_isolation_and_store_device_list_hijack(re
         realm="apssh", address="203.0.113.31",
     )
     opened.append(conn_ssh)
-    await conn_ssh.do("start_registration", "pending@firma.cz")
+    await conn_ssh.do("start_registration", "pending@example.test")
     await conn_ssh.wait("registration_created")
 
     conn_chat = await _open_control_client(
@@ -499,13 +500,13 @@ async def test_e2e_cross_realm_pending_isolation_and_store_device_list_hijack(re
     victim = Identity("victim-ssh", "PC-obet-2", device_class="computer", role="both")
     victim_conn, victim_uid, _ = await _register_via_control_client(
         ctx, http, clock, mailer, opened, victim,
-        email="obet2@firma.cz", realm="apssh", address="203.0.113.32",
+        email="obet2@example.test", realm="apssh", address="203.0.113.32",
     )
 
     attacker_phone = Identity("att-phone", "Telefon Utocnik", device_class="phone", role="client")
     att_conn, att_uid, _ = await _register_via_control_client(
         ctx, http, clock, mailer, opened, attacker_phone,
-        email="utocnik2@firma.cz", realm="apchat", allow_phone_user_key=True, address="203.0.113.33",
+        email="utocnik2@example.test", realm="apchat", allow_phone_user_key=True, address="203.0.113.33",
     )
     att_priv = _unwrap_user_private_key(attacker_phone.account["wrapped_user_key"], att_uid, attacker_phone.keys)
     att_v1 = ap.core.describe_device_list(attacker_phone.account["signed_device_list"])
@@ -554,7 +555,7 @@ async def test_e2e_apchat_atomic_migration_max_devices_and_phone_approver(real_w
     phone_a = Identity("phone-a", "Telefon A", device_class="phone", role="client")
     dev_a, user_id, totp_secret = await _register_via_control_client(
         ctx, http, clock, mailer, opened, phone_a,
-        email="alice@firma.cz", realm="apchat", allow_phone_user_key=True, address="203.0.113.21",
+        email="alice@example.test", realm="apchat", allow_phone_user_key=True, address="203.0.113.21",
     )
     await dev_a.wait("devices_status_received")
     assert phone_a.account["wrapped_user_key"] is not None
@@ -568,7 +569,7 @@ async def test_e2e_apchat_atomic_migration_max_devices_and_phone_approver(real_w
         realm="apchat", allow_phone_user_key=True, address="203.0.113.22",
     )
     opened.append(dev_extra)
-    await dev_extra.do("start_device_add", "alice@firma.cz")
+    await dev_extra.do("start_device_add", "alice@example.test")
     created_add = await dev_extra.wait("device_add_created")
     await dev_extra.do("confirm_device_add", pyotp.TOTP(totp_secret).at(clock.now()))
     await dev_extra.wait("device_add_code_ready")
@@ -653,7 +654,7 @@ async def test_e2e_apchat_atomic_migration_max_devices_and_phone_approver(real_w
     phone_m1 = Identity("phone-m1", "Telefon 1", device_class="phone", role="client")
     dev_m1, multi_uid, multi_totp = await _register_via_control_client(
         ctx, http, clock, mailer, opened, phone_m1,
-        email="multi@firma.cz", realm="apchat-multi", allow_phone_user_key=True, address="203.0.113.24",
+        email="multi@example.test", realm="apchat-multi", allow_phone_user_key=True, address="203.0.113.24",
     )
     await dev_m1.wait("devices_status_received")
 
@@ -663,7 +664,7 @@ async def test_e2e_apchat_atomic_migration_max_devices_and_phone_approver(real_w
         realm="apchat-multi", allow_phone_user_key=True, address="203.0.113.25",
     )
     opened.append(dev_m2)
-    await dev_m2.do("start_device_add", "multi@firma.cz")
+    await dev_m2.do("start_device_add", "multi@example.test")
     created_m2 = await dev_m2.wait("device_add_created")
     await dev_m2.do("confirm_device_add", pyotp.TOTP(multi_totp).at(clock.now()))
     await dev_m2.wait("device_add_code_ready")
@@ -700,6 +701,7 @@ async def live_tls_relay(tmp_path):
     cfg = build_config({
         "public_host": "relay.example.org",
         "admin.realm": "apssh",
+        "push.enabled": True,
         "realm.apssh.slots_total": 32,
         "realm.apssh.contacts_enabled": False,
         "realm.apchat.slots_total": 32,
@@ -721,7 +723,7 @@ async def live_tls_relay(tmp_path):
         timing=Timing(leg_pair_seconds=5.0),
         stdout=io.StringIO(), stderr=io.StringIO(),
     )
-    ctx.push = PushService(ctx.store, ctx.clock, push_gw)
+    ctx.push = PushService(ctx.store, ctx.clock, push_gw, enabled=True)
     records: list = []
     ctx.events.subscribers.append(records.append)
     await prepare(ctx)
@@ -763,6 +765,7 @@ async def live_tls_relay(tmp_path):
 async def _register_live_device(
     profile_dir: Path,
     relay_host: str,
+    service_public_key: bytes,
     cert_pem: bytes,
     ssl_client: ssl.SSLContext,
     mailer: CapturingMailer,
@@ -778,6 +781,7 @@ async def _register_live_device(
         log=False,
         transport={"test_root": cert_pem},
         default_realm="apchat",
+        primary_service_key_pin=service_public_key,
         allow_phone_user_key=True,
         client_role_applications=["chat"],
         contact_applications=contact_applications or ["chat"],
@@ -862,20 +866,20 @@ async def test_e2e_invites_cross_account_connect_groups_and_r3_reset(live_tls_re
         # 1. Registrace Alice, Boba a Carol v realmu `apchat`
         # Alice povoli klientovi poslat na drat i `shell`, abychom overili ze relay `connect("shell")` odmitne!
         alice, alice_uid, alice_totp = await _register_live_device(
-            tmp_path / "alice", relay_host, cert_pem, ssl_client, mailer,
-            name="AlicePhone", email="alice@firma.cz", contact_applications=["chat", "shell"],
+            tmp_path / "alice", relay_host, ctx.core.service_public_key, cert_pem, ssl_client, mailer,
+            name="AlicePhone", email="alice@example.test", contact_applications=["chat", "shell"],
         )
         devices_to_free.append(alice)
 
         bob, bob_uid, _bob_totp = await _register_live_device(
-            tmp_path / "bob", relay_host, cert_pem, ssl_client, mailer,
-            name="BobPhone", email="bob@firma.cz",
+            tmp_path / "bob", relay_host, ctx.core.service_public_key, cert_pem, ssl_client, mailer,
+            name="BobPhone", email="bob@example.test",
         )
         devices_to_free.append(bob)
 
         carol, carol_uid, _carol_totp = await _register_live_device(
-            tmp_path / "carol", relay_host, cert_pem, ssl_client, mailer,
-            name="CarolPhone", email="carol@firma.cz",
+            tmp_path / "carol", relay_host, ctx.core.service_public_key, cert_pem, ssl_client, mailer,
+            name="CarolPhone", email="carol@example.test",
         )
         devices_to_free.append(carol)
 
@@ -1021,8 +1025,8 @@ async def test_e2e_invites_cross_account_connect_groups_and_r3_reset(live_tls_re
         #    smazani vsech starych `contact_edges` i `group_edges`!
         await ctx.push.register_token("apchat", alice_peer["device_id"], "fcm", "alice-old-fcm")
         alice_reset, reset_uid, _ = await _register_live_device(
-            tmp_path / "alice-reset", relay_host, cert_pem, ssl_client, mailer,
-            name="AliceNovyTelefon", email="alice@firma.cz",
+            tmp_path / "alice-reset", relay_host, ctx.core.service_public_key, cert_pem, ssl_client, mailer,
+            name="AliceNovyTelefon", email="alice@example.test",
             existing_totp_secret=alice_totp,
         )
         devices_to_free.append(alice_reset)

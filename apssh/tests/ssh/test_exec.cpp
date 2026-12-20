@@ -322,7 +322,7 @@ TEST_CASE("ssh: protejsek, ktery nemluvi uvodni vymenou, je chyba formatu na obo
 
 TEST_CASE("ssh: vstup prikazu, velky vystup a vystup po castech") {
     Target target;
-    target.access.grant(target.caller_id, 1);
+    target.access.grant(target.caller_id, target.clock_ms.load());
     Link link(target, 64 * 1024);   // maly proud: overuje zpetny tlak mostu
     auto connection = ssh::ClientConnection::open(link.callerStream(), callerConfig(nullptr));
     REQUIRE_MESSAGE(connection.ok(), errorText(connection.error()));
@@ -374,7 +374,7 @@ TEST_CASE("ssh: vstup prikazu, velky vystup a vystup po castech") {
 
 TEST_CASE("ssh: mez prikazu zavre spojeni a cil prikaz ukonci") {
     Target target;
-    target.access.grant(target.caller_id, 1);
+    target.access.grant(target.caller_id, target.clock_ms.load());
     Link link(target);
     auto connection = ssh::ClientConnection::open(link.callerStream(), callerConfig(nullptr));
     REQUIRE_MESSAGE(connection.ok(), errorText(connection.error()));
@@ -419,7 +419,7 @@ TEST_CASE("ssh: volajici zrusi sve povoleni (access-end@apssh); dalsi spojeni ch
 
 TEST_CASE("ssh: cil odvola povoleni - dalsi spojeni chce heslo") {
     Target target;
-    target.access.grant(target.caller_id, 1);
+    target.access.grant(target.caller_id, target.clock_ms.load());
     {
         Link link(target);
         auto connection = ssh::ClientConnection::open(link.callerStream(), callerConfig(nullptr));
@@ -442,7 +442,7 @@ TEST_CASE("ssh: skutecny shell uctu - stdout, stderr a navratovy kod") {
     Target target;
     std::unique_ptr<ssh::CommandRunner> runner = ssh::shellCommandRunner();
     target.custom_runner = runner.get();
-    target.access.grant(target.caller_id, 1);
+    target.access.grant(target.caller_id, target.clock_ms.load());
     Link link(target);
     auto connection = ssh::ClientConnection::open(link.callerStream(), callerConfig(nullptr));
     REQUIRE_MESSAGE(connection.ok(), errorText(connection.error()));
@@ -482,4 +482,84 @@ TEST_CASE("ssh: skutecny shell uctu - stdout, stderr a navratovy kod") {
 #else
     CHECK(line.back() == "echo x");
 #endif
+}
+
+TEST_CASE("ssh: M-22 vyprseni grantu po 30m necinnosti i po 8h maximalniho TTL vyzaduje znovu heslo") {
+    constexpr uint64_t kMinute = 60ull * 1000ull;
+    constexpr uint64_t kHour = 3600ull * 1000ull;
+
+    Target target;
+    std::atomic<int> asked{0};
+
+    // 1. Prvni spojeni s heslem vytvori grant.
+    {
+        Link link(target);
+        auto conn = ssh::ClientConnection::open(link.callerStream(), callerConfig(kTestPassword, &asked));
+        REQUIRE(conn.ok());
+        CHECK(conn.value()->usedPassword());
+        conn.value()->close();
+        link.waitServer();
+    }
+    CHECK(asked.load() == 1);
+
+    // 2. Po 20 minutach (< 30m idle) spojeni bez hesla projde a obnovi last_used_at.
+    target.clock_ms.fetch_add(20 * kMinute);
+    {
+        Link link(target);
+        auto conn = ssh::ClientConnection::open(link.callerStream(), callerConfig(nullptr));
+        REQUIRE(conn.ok());
+        CHECK_FALSE(conn.value()->usedPassword());
+        conn.value()->close();
+        link.waitServer();
+    }
+
+    // 3. Dalsich 20 minut (40m od vzniku, ale jen 20m od posledniho pouziti): stale platne!
+    target.clock_ms.fetch_add(20 * kMinute);
+    {
+        Link link(target);
+        auto conn = ssh::ClientConnection::open(link.callerStream(), callerConfig(nullptr));
+        REQUIRE(conn.ok());
+        conn.value()->close();
+        link.waitServer();
+    }
+
+    // 4. Po 30 minutach necinnosti grant vyprsi -> spojeni bez hesla selze s password_required.
+    target.clock_ms.fetch_add(30 * kMinute);
+    {
+        Link link(target);
+        auto conn = ssh::ClientConnection::open(link.callerStream(), callerConfig(nullptr));
+        REQUIRE_FALSE(conn.ok());
+        CHECK(conn.error().message == "password_required");
+        link.waitServer();
+    }
+
+    // 5. Znovu zadame heslo a udrzujeme aktivitu kazdych 20 minut az za hranici 8 hodin (max TTL).
+    {
+        Link link(target);
+        auto conn = ssh::ClientConnection::open(link.callerStream(), callerConfig(kTestPassword, &asked));
+        REQUIRE(conn.ok());
+        conn.value()->close();
+        link.waitServer();
+    }
+    CHECK(asked.load() == 2);
+
+    for (int step = 0; step < 23; ++step) {   // 23 * 20 min = 7h 40m (< 8h)
+        target.clock_ms.fetch_add(20 * kMinute);
+        Link link(target);
+        auto conn = ssh::ClientConnection::open(link.callerStream(), callerConfig(nullptr));
+        REQUIRE(conn.ok());
+        conn.value()->close();
+        link.waitServer();
+    }
+
+    // Dalsich 20 minut = presne 8 hodin od granted_at -> i pres aktivitu pred 20m vyprsi max TTL!
+    target.clock_ms.fetch_add(20 * kMinute);
+    static_assert(24 * 20 * kMinute == 8 * kHour);
+    {
+        Link link(target);
+        auto conn = ssh::ClientConnection::open(link.callerStream(), callerConfig(nullptr));
+        REQUIRE_FALSE(conn.ok());
+        CHECK(conn.error().message == "password_required");
+        link.waitServer();
+    }
 }

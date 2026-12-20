@@ -478,3 +478,177 @@ TEST_CASE("v2_service: REV-CRIT-05/REV-HIGH-07/REV-HIGH-08 deterministicka fallb
     REQUIRE(svc_a->wipeDevice().ok());
     CHECK(svc_a->outboundQueueSize() == 0);
 }
+
+namespace {
+
+void writeBe32Buf(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+
+std::vector<uint8_t> makeSmallBmffBox(const char (&fourcc)[5], std::span<const uint8_t> payload) {
+    std::vector<uint8_t> b;
+    writeBe32Buf(b, static_cast<uint32_t>(8u + payload.size()));
+    b.insert(b.end(), fourcc, fourcc + 4);
+    b.insert(b.end(), payload.begin(), payload.end());
+    return b;
+}
+
+void writeLargeMp4ToFile(const fs::path& file_path, bool inject_gps_in_moov, size_t mdat_payload_bytes) {
+    const std::vector<uint8_t> ftyp_body = {'i', 's', 'o', 'm', 0, 0, 0, 0, 'i', 's', 'o', 'm', 'm', 'p', '4', '2'};
+    const auto ftyp = makeSmallBmffBox("ftyp", ftyp_body);
+
+    const std::vector<uint8_t> mdhd_body(24, 0x00);
+    const auto mdhd = makeSmallBmffBox("mdhd", mdhd_body);
+    const auto mdia = makeSmallBmffBox("mdia", mdhd);
+    const auto trak = makeSmallBmffBox("trak", mdia);
+
+    std::vector<uint8_t> moov_body = trak;
+    if (inject_gps_in_moov) {
+        const std::string gps = "+50.0755+014.4378/";
+        const auto xyz = makeSmallBmffBox("\xA9xyz", std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(gps.data()), gps.size()));
+        const auto udta = makeSmallBmffBox("udta", xyz);
+        moov_body.insert(moov_body.end(), udta.begin(), udta.end());
+    }
+    const auto moov = makeSmallBmffBox("moov", moov_body);
+
+    FILE* f = std::fopen(file_path.string().c_str(), "wb");
+    REQUIRE(f != nullptr);
+    REQUIRE(std::fwrite(ftyp.data(), 1, ftyp.size(), f) == ftyp.size());
+    REQUIRE(std::fwrite(moov.data(), 1, moov.size(), f) == moov.size());
+
+    // Hlavicka velkeho mdat boxu.
+    std::vector<uint8_t> mdat_hdr;
+    writeBe32Buf(mdat_hdr, static_cast<uint32_t>(8u + mdat_payload_bytes));
+    mdat_hdr.insert(mdat_hdr.end(), {'m', 'd', 'a', 't'});
+    REQUIRE(std::fwrite(mdat_hdr.data(), 1, mdat_hdr.size(), f) == mdat_hdr.size());
+
+    // Zapiseme >8 MiB mediovych dat, vcetne doslovnych sekvenci "©xyz", "GPS ", "Exif\0\0" a "XMP "!
+    const std::string mdat_noise = "\xA9xyz+50.0755+014.4378/ GPS gps loci Exif\0\0 XMP ";
+    std::vector<uint8_t> block(65536, 0x3C);
+    std::memcpy(block.data() + 128, mdat_noise.data(), mdat_noise.size());
+
+    size_t written = 0;
+    while (written < mdat_payload_bytes) {
+        const size_t n = std::min<size_t>(block.size(), mdat_payload_bytes - written);
+        REQUIRE(std::fwrite(block.data(), 1, n, f) == n);
+        written += n;
+    }
+    std::fclose(f);
+}
+
+}  // namespace
+
+TEST_CASE("v2_service: M-06 exception bariera na workeru, M-08 >8 MiB streamovany MP4 a L-19 is_invisible ochrana soukromi") {
+    TempDir tmp;
+    auto dk = std::shared_ptr<ithaca::crypto::DeviceKeys>(ithaca::crypto::SoftwareDeviceKeys::generate().take());
+
+    ChatServiceV2Config cfg;
+    cfg.store_dir          = tmp.path.string();
+    cfg.master_key         = makeMasterKey(0xE1);
+    cfg.shared_device_keys = dk;
+    auto svc = ChatServiceV2::open(std::move(cfg)).take();
+    const auto self_conv = selfConversationIdV2(svc->selfUserFp()).take();
+
+    // 1. M-06: Vyhozeni std::exception i cizi vyjimky uvnitr worker ulohy NESMI shodit ani zaseknout actor vlakno!
+    auto ex1 = svc->debugRunTaskForTesting([]() -> Status {
+        throw std::runtime_error("simulated worker exception");
+    });
+    CHECK_FALSE(ex1.ok());
+    CHECK(ex1.code == ErrorCode::Internal);
+
+    auto ex2 = svc->debugRunTaskForTesting([]() -> Status {
+        throw 12345;
+    });
+    CHECK_FALSE(ex2.ok());
+    CHECK(ex2.code == ErrorCode::Internal);
+
+    // Worker dale normalne zpracovava zpravy.
+    REQUIRE(svc->sendText(self_conv, "Worker zije i po vyjimkach!").ok());
+
+    // 2. M-08: >8 MiB MP4 se sekvenci "©xyz" / "GPS " uvnitr mdat MUSI projit, kdezto "©xyz" v moov/udta MUSI byt odmitnut!
+    constexpr size_t kBigMdatBytes = 8u * 1024u * 1024u + 512u * 1024u;  // 8.5 MiB > 8 MiB streaming prah
+    const fs::path clean_mp4_path = tmp.path / "clean_8m5.mp4";
+    writeLargeMp4ToFile(clean_mp4_path, /*inject_gps_in_moov=*/false, kBigMdatBytes);
+
+#if defined(_WIN32)
+    int fd_clean = ::_open(clean_mp4_path.string().c_str(), _O_RDONLY | _O_BINARY);
+#else
+    int fd_clean = ::open(clean_mp4_path.string().c_str(), O_RDONLY);
+#endif
+    REQUIRE(fd_clean >= 0);
+    auto clean_att = svc->importAndSendAttachmentFd(self_conv, fd_clean, "video/mp4", "video_ok.mp4", "Ciste video");
+#if defined(_WIN32)
+    ::_close(fd_clean);
+#else
+    ::close(fd_clean);
+#endif
+    REQUIRE(clean_att.ok());
+    CHECK(clean_att.value().blob.media_kind == "mp4");
+    CHECK(clean_att.value().blob.mode == "big");
+
+    const fs::path gps_mp4_path = tmp.path / "gps_8m5.mp4";
+    writeLargeMp4ToFile(gps_mp4_path, /*inject_gps_in_moov=*/true, kBigMdatBytes);
+#if defined(_WIN32)
+    int fd_gps = ::_open(gps_mp4_path.string().c_str(), _O_RDONLY | _O_BINARY);
+#else
+    int fd_gps = ::open(gps_mp4_path.string().c_str(), O_RDONLY);
+#endif
+    REQUIRE(fd_gps >= 0);
+    auto gps_att = svc->importAndSendAttachmentFd(self_conv, fd_gps, "video/mp4", "video_gps.mp4", "Video s GPS");
+#if defined(_WIN32)
+    ::_close(fd_gps);
+#else
+    ::close(fd_gps);
+#endif
+    CHECK_FALSE(gps_att.ok());
+    CHECK(gps_att.error().code == ErrorCode::InvalidArgument);
+
+    // 3. L-19: Kdyz je is_invisible == true, sluzba neprozrazuje online pritomnost ani potvrzeni o precteni (ReadFrameV2)!
+    auto peer_dk = std::shared_ptr<ithaca::crypto::DeviceKeys>(ithaca::crypto::SoftwareDeviceKeys::generate().take());
+    const UserFp peer_fp = ithaca::ap::secure::userKeyFingerprint(peer_dk->signingPublicKey()).take();
+    const DeviceId peer_dev = ithaca::ap::secure::deviceIdOf(peer_dk->signingPublicKey()).take();
+    ContactRecord peer_contact;
+    peer_contact.user_fp      = peer_fp;
+    peer_contact.display_name = "Peer";
+    peer_contact.key_verified = true;
+    REQUIRE(svc->upsertContact(peer_contact).ok());
+    REQUIRE(svc->setContactDevices(peer_fp, {ContactDeviceRecord{peer_fp, peer_dev, peer_dk->signingPublicKey()}}).ok());
+
+    AppSettingsRecord priv;
+    priv.is_invisible = true;
+    REQUIRE(svc->saveAppSettings(priv).ok());
+    CHECK(svc->myPresence().state == PresenceStateV2::Unavailable);
+
+    // Vycistime pripadne predchozi ramce pro peera.
+    while (svc->takeNextOutboundFrameForPeer(peer_dev).has_value()) {}
+
+    const ConversationId dm_conv = contactConversationIdV2(svc->selfUserFp(), peer_fp).take();
+    MessageFrameV2 inbound_msg;
+    inbound_msg.conversation_id  = dm_conv;
+    inbound_msg.origin_device_id = peer_dev;
+    inbound_msg.stream.fill(0x01);
+    inbound_msg.seq              = 1;
+    inbound_msg.sent_at_ms       = 1750000000000ull;
+    inbound_msg.kind             = "text.1";
+    ithaca::ap::codec::CborValue payload = ithaca::ap::codec::CborValue::map();
+    payload.set("text", ithaca::ap::codec::CborValue::text("Jsi tam?"));
+    inbound_msg.payload_cbor     = ithaca::ap::codec::encodeCbor(payload);
+    REQUIRE(signEnvelope(inbound_msg, *peer_dk).ok());
+    REQUIRE(svc->onPeerFrame(peer_dev, peer_fp, inbound_msg, peer_dk->signingPublicKey()).ok());
+
+    // Oznaceni konverzace za prectenou v rezimu is_invisible NESMI zaradit zadny ReadFrameV2 pro peer_dev!
+    while (svc->takeNextOutboundFrameForPeer(peer_dev).has_value()) {}
+    REQUIRE(svc->markRead(dm_conv).ok());
+    while (auto item = svc->takeNextOutboundFrameForPeer(peer_dev)) {
+        CHECK_FALSE(std::holds_alternative<ReadFrameV2>(item->frame));
+        if (const auto* pf = std::get_if<PresenceFrameV2>(&item->frame)) {
+            CHECK(pf->state == PresenceStateV2::Unavailable);
+        }
+    }
+
+    REQUIRE(svc->close().ok());
+}

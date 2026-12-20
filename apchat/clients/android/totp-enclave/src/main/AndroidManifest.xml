@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Camera used strictly offline inside :totp for otpauth:// and 1..N Multi-QR scanning -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <application>
+        <!--
+            Physically isolated UI Activity of the TOTP enclave in OS process ":totp":
+            - android:process=":totp" (separate address space, prctl PR_SET_DUMPABLE=0)
+            - ZERO libapchat_v2.so and ZERO network socket usage
+            - Permanent WindowManager.LayoutParams.FLAG_SECURE
+        -->
+        <activity
+            android:name="com.autumnpartials.apchat.totp.enclave.TotpEnclaveActivity"
+            android:process=":totp"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!--
+            Physically isolated Binder Service of the TOTP enclave in OS process ":totp":
+            - Enforces callingUid == myUid and processName.endsWith(":totp")
+            - Loads ONLY libapchat_totp_jni.so (linking ONLY libapchat_totp.so)
+        -->
+        <service
+            android:name="com.autumnpartials.apchat.totp.enclave.TotpEnclaveService"
+            android:process=":totp"
+            android:exported="false"
+            android:isolatedProcess="false"
+            android:stopWithTask="true" />
+    </application>
+
+</manifest>

@@ -21,3 +21,6 @@ docs/plans/
 .claude/settings.local.json
 *.tmp
 __pycache__/
+
+# lokální testovací prostředí auditu (SDK, emulátor, nástroje) — nikdy necommitovat
+/.testenv/

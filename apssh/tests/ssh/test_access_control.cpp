@@ -5,8 +5,12 @@
 
 #include "ssh_test_util.h"
 
+#include <ithaca/io/private_file.h>
+
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -277,4 +281,148 @@ TEST_CASE("access_control: overeni hesla uctu jedno po druhem - cekajici vidi bl
     waiter.join();
     CHECK_FALSE(waited.started);
     CHECK(waited.blocked_until_ms == failure.blocked_until_ms);
+}
+
+TEST_CASE("access_control: M-22 grant_ttl_ms (8h) a grant_idle_ms (30m) s obnovou last_used_at") {
+    constexpr uint64_t kHour = 3600ull * 1000ull;
+    ssh::AccessControl access;   // vychozi: grant_ttl_ms = 8h, grant_idle_ms = 30m
+    const ap::secure::DeviceId dev = deviceId(0x44);
+    const uint64_t t0 = 1'700'000'000'000ull;
+
+    access.grant(dev, t0);
+    REQUIRE(access.grants(t0).size() == 1);
+    CHECK(access.grants(t0)[0].granted_at_ms == t0);
+    CHECK(access.grants(t0)[0].last_used_at_ms == t0);
+
+    // Tesne pred 30m idle timeoutem: hasGrant neprodluzuje last_used_at, useGrant ano.
+    CHECK(access.hasGrant(dev, t0 + 30 * kMinute - 1));
+    CHECK(access.grants(t0 + 30 * kMinute - 1)[0].last_used_at_ms == t0);
+
+    CHECK(access.useGrant(dev, t0 + 20 * kMinute));
+    CHECK(access.grants(t0 + 20 * kMinute)[0].granted_at_ms == t0);
+    CHECK(access.grants(t0 + 20 * kMinute)[0].last_used_at_ms == t0 + 20 * kMinute);
+
+    // V case t0 + 49m59s (29m59s od posledniho pouziti) je grant stale platny.
+    CHECK(access.hasGrant(dev, t0 + 50 * kMinute - 1));
+    // V case t0 + 50m (presne 30m od last_used_at) grant vyprsi na necinnost.
+    CHECK_FALSE(access.useGrant(dev, t0 + 50 * kMinute));
+    CHECK_FALSE(access.hasGrant(dev, t0 + 50 * kMinute));
+    CHECK(access.grants(t0 + 50 * kMinute).empty());
+
+    // Nove udeleni po vyprseni zapise novy granted_at_ms; udrzovani aktivity neprekroci 8h TTL.
+    const uint64_t t1 = t0 + 2 * kHour;
+    access.grant(dev, t1);
+    for (uint64_t elapsed = 15 * kMinute; elapsed < 8 * kHour; elapsed += 15 * kMinute) {
+        REQUIRE(access.useGrant(dev, t1 + elapsed));
+    }
+    CHECK(access.hasGrant(dev, t1 + 8 * kHour - 1));
+    // Presne v t1 + 8h vyprsi absolutni TTL i pres aktivitu pred < 15 minutami.
+    CHECK_FALSE(access.useGrant(dev, t1 + 8 * kHour));
+    CHECK_FALSE(access.hasGrant(dev, t1 + 8 * kHour));
+}
+
+TEST_CASE("access_control: L-30 progresivni eskalace blokace (15m -> 60m -> 240m) a reset po uspechu") {
+    ssh::AccessControl access;
+    const ap::secure::DeviceId dev = deviceId(0x55);
+    uint64_t now = 1'700'000'000'000ull;
+
+    // 1. blokace po 3 pokusech = 15 minut.
+    access.recordFailure(dev, "ucet", now);
+    access.recordFailure(dev, "ucet", now + 1000);
+    auto b1 = access.recordFailure(dev, "ucet", now + 2000);
+    CHECK(b1.blocked_until_ms == now + 2000 + 15 * kMinute);
+
+    // Po vyprseni 1. blokace (bez uspesneho prihlaseni): dalsi 3 chyby eskalují na 60 minut.
+    now = b1.blocked_until_ms + 1000;
+    CHECK(access.blockedUntil(dev, "ucet", now) == 0);
+    CHECK(access.attemptsLeft(dev, "ucet", now) == 3);
+    access.recordFailure(dev, "ucet", now);
+    access.recordFailure(dev, "ucet", now + 1000);
+    auto b2 = access.recordFailure(dev, "ucet", now + 2000);
+    CHECK(b2.blocked_until_ms == now + 2000 + 60 * kMinute);
+
+    // Eskalovana 60minutova blokace prezije export a import.
+    const std::string saved_b2 = access.exportState(now + 3000);
+    ssh::AccessControl imported;
+    REQUIRE(imported.importState(saved_b2, now + 3000).ok());
+    CHECK(imported.blockedUntil(dev, "ucet", now + 3000) == b2.blocked_until_ms);
+
+    // Po vyprseni 2. blokace: 3. po sobe jdouci blokace = 240 minut (4 hodiny).
+    now = b2.blocked_until_ms + 1000;
+    access.recordFailure(dev, "ucet", now);
+    access.recordFailure(dev, "ucet", now + 1000);
+    auto b3 = access.recordFailure(dev, "ucet", now + 2000);
+    CHECK(b3.blocked_until_ms == now + 2000 + 240 * kMinute);
+
+    // 4. po sobe jdouci blokace zustava na stropu 240 minut.
+    now = b3.blocked_until_ms + 1000;
+    access.recordFailure(dev, "ucet", now);
+    access.recordFailure(dev, "ucet", now + 1000);
+    auto b4 = access.recordFailure(dev, "ucet", now + 2000);
+    CHECK(b4.blocked_until_ms == now + 2000 + 240 * kMinute);
+
+    // Uspesne overeni hesla (recordSuccess) eskalaci vynuluje -> dalsi blokace je opet 15 minut.
+    now = b4.blocked_until_ms + 1000;
+    access.recordSuccess(dev, "ucet");
+    access.recordFailure(dev, "ucet", now);
+    access.recordFailure(dev, "ucet", now + 1000);
+    auto after_reset = access.recordFailure(dev, "ucet", now + 2000);
+    CHECK(after_reset.blocked_until_ms == now + 2000 + 15 * kMinute);
+}
+
+TEST_CASE("host_key: M-23 loadOrCreateFile vynuti 0700 slozku, 0600 soubor a odmitne symlink fail-closed") {
+    const std::filesystem::path base =
+        std::filesystem::temp_directory_path() /
+        ("apssh_host_key_m23_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    struct Cleanup {
+        std::filesystem::path p;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(p, ec);
+        }
+    } cleanup{base};
+
+    const std::filesystem::path profile_dir = base / "profile";
+    const std::filesystem::path key_file = profile_dir / "apssh.ssh_host_key";
+
+    // 1. Vytvoreni noveho klice zalozi 0700 slozku a 0600 soubor.
+    Result<ssh::HostKey> created = ssh::HostKey::loadOrCreateFile(key_file.generic_string());
+    REQUIRE_MESSAGE(created.ok(), errorText(created.error()));
+    const Result<bool> dir_priv = io::isPrivateDirectory(profile_dir.generic_string());
+    REQUIRE(dir_priv.ok());
+    CHECK(dir_priv.value());
+    const Result<bool> file_priv = io::isPrivateFile(key_file.generic_string());
+    REQUIRE(file_priv.ok());
+    CHECK(file_priv.value());
+
+#if !defined(_WIN32)
+    // 2. Uvolnena prava (0755 slozka, 0644 soubor) se pri nacteni zprisni zpet na 0700 / 0600.
+    std::error_code ec;
+    std::filesystem::permissions(profile_dir,
+                                 std::filesystem::perms::owner_all | std::filesystem::perms::group_read |
+                                     std::filesystem::perms::others_read,
+                                 ec);
+    std::filesystem::permissions(key_file,
+                                 std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
+                                     std::filesystem::perms::group_read | std::filesystem::perms::others_read,
+                                 ec);
+    CHECK_FALSE(io::isPrivateFile(key_file.generic_string()).valueOr(true));
+
+    Result<ssh::HostKey> reloaded = ssh::HostKey::loadOrCreateFile(key_file.generic_string());
+    REQUIRE_MESSAGE(reloaded.ok(), errorText(reloaded.error()));
+    CHECK(reloaded.value().fingerprint() == created.value().fingerprint());
+    CHECK(io::isPrivateDirectory(profile_dir.generic_string()).valueOr(false));
+    CHECK(io::isPrivateFile(key_file.generic_string()).valueOr(false));
+
+    // 3. Symlink na miste klice (i na platny cilovy klic) MUSI selhat fail-closed!
+    const std::filesystem::path real_target = base / "other_key";
+    std::filesystem::copy_file(key_file, real_target, ec);
+    std::filesystem::remove(key_file, ec);
+    std::filesystem::create_symlink(real_target, key_file, ec);
+    REQUIRE_FALSE(ec);
+
+    Result<ssh::HostKey> symlink_attempt = ssh::HostKey::loadOrCreateFile(key_file.generic_string());
+    CHECK_FALSE(symlink_attempt.ok());
+    CHECK(symlink_attempt.error().code == ErrorCode::Io);
+#endif
 }

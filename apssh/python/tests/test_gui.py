@@ -21,6 +21,8 @@ from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
 from test_device import Watch, wait_until
 
 RELAY, ADDRESS = device_relay.start()
+SERVICE_KEY = device_relay.WORLD["service_key"]
+SERVICE_KEY_BYTES = bytes.fromhex(SERVICE_KEY)
 PROGRAM = os.environ.get("APSSH_PROGRAM", "")
 EMAIL = "uzivatel@relay.example.test"
 TEST_PASSWORD = "zkusebni-heslo-gui-1"
@@ -107,7 +109,7 @@ class NativeGuiTests(unittest.TestCase):
 
     def run_cli(self, profile_name: str, *arguments: str, extra_env: dict | None = None,
                 stdin_text: str = "") -> subprocess.CompletedProcess:
-        env = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE))
+        env = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE), APSSH_TEST_SOFTWARE_KEYS="1")
         env.pop("ITHACA_CONFIG_DIR", None)
         env.pop("APSSH_TEST_ACCESS_PASSWORD", None)
         env.pop("APSSH_PROXY_PASSWORD", None)
@@ -166,6 +168,7 @@ class NativeGuiTests(unittest.TestCase):
         proc = self.run_cli(
             "gui-node",
             "--relay", ADDRESS,
+            "--service-key", SERVICE_KEY,
             "--realm", device_relay.WORLD["realm"],
             "--name", "Stanice-GUI",
             "--proxy", f"jan@127.0.0.1:{proxy.port}",
@@ -199,12 +202,14 @@ class NativeGuiTests(unittest.TestCase):
             realm=device_relay.WORLD["realm"],
             name="PC-target",
             transport=transport,
+            primary_service_key_pin=SERVICE_KEY_BYTES,
         ) as pc, apssh_app.Device(
             self.profile("mac-caller"),
             relay=ADDRESS,
             realm=device_relay.WORLD["realm"],
             name="Mac-caller",
             transport=transport,
+            primary_service_key_pin=SERVICE_KEY_BYTES,
         ) as mac:
             pc_watch, mac_watch = Watch(pc), Watch(mac)
             pc.connect_and_wait(20000)

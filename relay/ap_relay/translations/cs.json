@@ -64,6 +64,8 @@
   "home.requires_linux_tail": "nebo novější; apssh navíc systémovou knihovnu PAM (libpam.so.0). libstdc++, libgcc a (v apssh) libssh jsou zakompilované; apchat potřebuje jen glibc.",
   "home.no_windows": "Sestavení pro Windows u této verze relay není k dispozici.",
   "home.checksum_hint": "Kontrolní součet staženého souboru (porovnejte s SHA-256 výše – viz upozornění níže):",
+  "home.sig_verified": "Podpis Ed25519 ověřen relayem (.sig ke stažení)",
+  "home.sig_verify_hint": "Ověření podpisu vydavatele Ed25519 (.sig) veřejným klíčem získaným mimo relay:",
   "home.no_builds": "Sestavení programu není u tohoto relay k dispozici. Program si můžete sestavit ze zdrojů (odkazy níže); návod níže platí stejně.",
   "home.trust_title": "Upozornění: komu věříte, když program stahujete odsud",
   "home.trust_relay": "Program na této stránce posílá relay – a relay je podle návrhu protokolu ap nedůvěryhodný. Kdo ovládne server, může podvrhnout program i tuto stránku zároveň.",

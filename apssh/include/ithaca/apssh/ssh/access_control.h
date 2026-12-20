@@ -39,11 +39,14 @@ public:
     struct Options {
         int      max_failures = 3;                 // tolikate spatne heslo blokuje dvojici zarizeni x ucet
         int      max_account_failures = 5;         // tolikate spatne heslo napric vsemi zarizenimi blokuje cely ucet
-        uint64_t block_ms = 15ull * 60 * 1000;     // delka blokace; po teze dobe bez pokusu se pocitadlo nuluje
+        uint64_t block_ms = 15ull * 60 * 1000;     // zakladni delka 1. blokace (eskalace: 1x = 15m, 4x = 60m, 16x = 240m)
+        uint64_t grant_ttl_ms = 8ull * 3600ull * 1000ull;   // maximalni zivotnost povoleni (8 hodin)
+        uint64_t grant_idle_ms = 30ull * 60ull * 1000ull;   // vyprseni povoleni pri necinnosti (30 minut)
     };
     struct Grant {
         ap::secure::DeviceId device_id{};
         uint64_t         granted_at_ms = 0;
+        uint64_t         last_used_at_ms = 0;
     };
     struct FailureResult {
         int      attempts_left = 0;        // kolik pokusu zbyva do blokace
@@ -58,13 +61,18 @@ public:
     AccessControl() : AccessControl(Options{}) {}
     explicit AccessControl(Options options);
 
-    // ---- Povoleni (jen v pameti) ----
+    // ---- Povoleni (jen v pameti, s TTL a idle timeoutem M-22) ----
     bool   hasGrant(const ap::secure::DeviceId& device_id) const;
+    bool   hasGrant(const ap::secure::DeviceId& device_id, uint64_t now_ms);
+    // Overi platnost povoleni v case `now_ms` (TTL + idle) a pri uspechu obnovi `last_used_at_ms`
+    // (pouze dokud `now_ms - granted_at_ms < grant_ttl_ms`). Vyprsele povoleni smaze a vrati false.
+    bool   useGrant(const ap::secure::DeviceId& device_id, uint64_t now_ms);
     void   grant(const ap::secure::DeviceId& device_id, uint64_t now_ms);
     // true = povoleni existovalo a je zrusene.
     bool   revoke(const ap::secure::DeviceId& device_id);
     size_t revokeAll();
     std::vector<Grant> grants() const;
+    std::vector<Grant> grants(uint64_t now_ms);
 
     // ---- Pokusy o heslo (dvojice zarizeni x ucet) ----
     // Do kdy je dvojice blokovana; 0 = neni.
@@ -96,24 +104,32 @@ public:
     void        setChangeHandler(std::function<void()> handler);
 
 private:
+    struct GrantEntry {
+        uint64_t granted_at_ms = 0;
+        uint64_t last_used_at_ms = 0;
+    };
     struct Attempts {
         int      failures = 0;
+        int      strikes = 0;
         uint64_t last_failure_ms = 0;
         uint64_t blocked_until_ms = 0;
+        uint64_t last_block_end_ms = 0;
     };
     using Key = std::pair<ap::secure::DeviceId, std::string>;
 
+    bool      isGrantExpiredLocked(const GrantEntry& entry, uint64_t now_ms) const noexcept;
+    uint64_t  blockDurationForStrikes(int strikes) const noexcept;
     Attempts* liveEntry(const Key& key, uint64_t now_ms);                    // pod zamkem; vyprsele zaznamy maze
     Attempts* liveAccountEntry(const std::string& account, uint64_t now_ms); // pod zamkem; vyprsele zaznamy maze
 
-    Options                                   options_;
-    mutable std::mutex                        mutex_;
-    std::map<ap::secure::DeviceId, uint64_t>      grants_;
-    std::map<Key, Attempts>                   attempts_;
-    std::map<std::string, Attempts>           account_attempts_;
-    std::set<std::string>                     verifying_;    // ucty, jejichz heslo se prave overuje
-    std::condition_variable                   verified_;
-    std::function<void()>                     changed_;
+    Options                                      options_;
+    mutable std::mutex                           mutex_;
+    std::map<ap::secure::DeviceId, GrantEntry>   grants_;
+    std::map<Key, Attempts>                      attempts_;
+    std::map<std::string, Attempts>              account_attempts_;
+    std::set<std::string>                        verifying_;    // ucty, jejichz heslo se prave overuje
+    std::condition_variable                      verified_;
+    std::function<void()>                        changed_;
 };
 
 }  // namespace ithaca::apssh::ssh

@@ -401,19 +401,54 @@ async def test_without_downloads(tmp_path):
         await client.close()
 
 
+def _make_signed_test_apk(payload: bytes, *, include_sig_block: bool = True,
+                          scheme_id: int = 0x7109871A) -> bytes:
+    """Sestav minimalni platny ZIP/APK archiv s volitelnym blokem `APK Sig Block 42` (v2/v3)."""
+    import struct
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("AndroidManifest.xml", payload)
+    raw = buf.getvalue()
+    if not include_sig_block:
+        return raw
+
+    eocd_offset = raw.rfind(b"PK\x05\x06")
+    assert eocd_offset > 0
+    fields = list(struct.unpack_from("<4sHHHHIIH", raw, eocd_offset))
+    cd_offset = fields[6]
+    sig_payload = b"apk-v2-signature-block-0123456789abcdef"
+    pair = struct.pack("<QI", 4 + len(sig_payload), scheme_id) + sig_payload
+    block_size = len(pair) + 24
+    apk_sig_block = (
+        struct.pack("<Q", block_size)
+        + pair
+        + struct.pack("<Q", block_size)
+        + b"APK Sig Block 42"
+    )
+    fields[6] = cd_offset + len(apk_sig_block)
+    new_eocd = struct.pack("<4sHHHHIIH", *fields) + raw[eocd_offset + 22:]
+    return raw[:cd_offset] + apk_sig_block + raw[cd_offset:eocd_offset] + new_eocd
+
+
 async def test_package_and_download_android_apks(tmp_path):
     dist = _windows_dist(tmp_path)
-    apchat_apk = b"PK\x03\x04 fake apchat android apk"
-    apssh_apk = b"PK\x03\x04 fake apssh android apk"
-    # apchat s metadata JSON, apssh primo jako APK v dist/
-    (dist / "apchat-android.apk").write_bytes(apchat_apk)
-    (dist / "apchat-android.json").write_text(json.dumps({
-        "file": "apchat-android.apk", "system": "android-arm64", "library_commit": COMMIT,
-        "version": "0.1.0", "programs": ["apchat"], "apps_commit": APPS_COMMIT,
-        "apchat_version": "0.2.0", "size": len(apchat_apk),
-        "sha256": hashlib.sha256(apchat_apk).hexdigest(), "built_at": "2026-12-13T10:30:00Z",
-    }), encoding="utf-8")
-    (dist / "apssh-android.apk").write_bytes(apssh_apk)
+    apchat_apk = _make_signed_test_apk(b"apchat-android-v2-signed")
+    apssh_apk = _make_signed_test_apk(b"apssh-android-v3-signed", scheme_id=0xF05368C0)
+    for prog, fname, apk_bytes in (
+        ("apchat", "apchat-android.apk", apchat_apk),
+        ("apssh", "apssh-android.apk", apssh_apk),
+    ):
+        (dist / fname).write_bytes(apk_bytes)
+        (dist / f"{prog}-android.json").write_text(json.dumps({
+            "file": fname, "system": "android-arm64", "library_commit": COMMIT,
+            "version": "0.1.0", "programs": [prog], "apps_commit": APPS_COMMIT,
+            "apchat_version": "0.2.0" if prog == "apchat" else "",
+            "size": len(apk_bytes),
+            "sha256": hashlib.sha256(apk_bytes).hexdigest(),
+            "built_at": "2026-12-13T10:30:00Z",
+        }), encoding="utf-8")
 
     out, manifest = _package(tmp_path, dist)
     android_entries = [entry for entry in manifest["files"] if entry["system"] == "android-arm64"]
@@ -447,7 +482,7 @@ async def test_package_and_download_android_apks(tmp_path):
 def test_package_refuses_bad_android_metadata(tmp_path):
     dist = tmp_path / "dist"
     dist.mkdir()
-    apk = b"PK\x03\x04 fake apk"
+    apk = _make_signed_test_apk(b"valid-sig-wrong-commit")
     (dist / "apchat-android.apk").write_bytes(apk)
     (dist / "apchat-android.json").write_text(json.dumps({
         "file": "apchat-android.apk", "system": "android-arm64", "library_commit": OTHER_COMMIT,
@@ -456,6 +491,206 @@ def test_package_refuses_bad_android_metadata(tmp_path):
     }), encoding="utf-8")
     with pytest.raises(downloads.PackageError, match="commitu"):
         _package(tmp_path, dist)
+
+
+def test_h08_take_android_rejects_unrecorded_unsigned_and_tampered_apks(tmp_path):
+    """H-08: `take_android` i `downloads.load` odmitnou APK bez JSON metadat, bez `APK Sig Block 42` nebo s nesedícím SHA-256."""
+    lib_src = _library_source(tmp_path)
+    apps = _apps(tmp_path)
+
+    # 1. APK vhozeno do dist/ BEZ metadata JSON -> odmitnuto
+    dist_unrecorded = tmp_path / "dist-unrecorded"
+    dist_unrecorded.mkdir()
+    (dist_unrecorded / "apssh-android.apk").write_bytes(_make_signed_test_apk(b"unrecorded"))
+    with pytest.raises(downloads.PackageError, match="apssh-android.json"):
+        downloads.package(tmp_path / "out1", RELAY_ROOT / "deploy" / "client-readme.txt",
+                          lib_src, COMMIT, "2.34", dist_unrecorded, apps, arch="x86_64", now=START)
+
+    # Cizi *.apk v dist/ -> odmitnuto
+    dist_rogue = tmp_path / "dist-rogue"
+    dist_rogue.mkdir()
+    (dist_rogue / "rogue.apk").write_bytes(_make_signed_test_apk(b"rogue"))
+    with pytest.raises(downloads.PackageError, match="rogue.apk"):
+        downloads.package(tmp_path / "out-rogue", RELAY_ROOT / "deploy" / "client-readme.txt",
+                          lib_src, COMMIT, "2.34", dist_rogue, apps, arch="x86_64", now=START)
+
+    # 2. Obycejny ZIP (bez `APK Sig Block 42`) i se spravnym SHA-256 v JSON -> odmitnuto!
+    dist_unsigned = tmp_path / "dist-unsigned"
+    dist_unsigned.mkdir()
+    unsigned_apk = _make_signed_test_apk(b"unsigned-zip-only", include_sig_block=False)
+    (dist_unsigned / "apchat-android.apk").write_bytes(unsigned_apk)
+    (dist_unsigned / "apchat-android.json").write_text(json.dumps({
+        "file": "apchat-android.apk", "system": "android-arm64", "library_commit": COMMIT,
+        "version": "0.1.0", "programs": ["apchat"], "apps_commit": APPS_COMMIT,
+        "size": len(unsigned_apk), "sha256": hashlib.sha256(unsigned_apk).hexdigest(),
+    }), encoding="utf-8")
+    with pytest.raises(downloads.PackageError, match="APK Sig Block 42"):
+        downloads.package(tmp_path / "out2", RELAY_ROOT / "deploy" / "client-readme.txt",
+                          lib_src, COMMIT, "2.34", dist_unsigned, apps, arch="x86_64", now=START)
+
+    # 3. APK s `APK Sig Block 42`, ale s neznamym scheme_id (bez v2/v3 podpisu) -> odmitnuto!
+    dist_bad_scheme = tmp_path / "dist-bad-scheme"
+    dist_bad_scheme.mkdir()
+    bad_scheme_apk = _make_signed_test_apk(b"bad-scheme", scheme_id=0x12345678)
+    (dist_bad_scheme / "apchat-android.apk").write_bytes(bad_scheme_apk)
+    (dist_bad_scheme / "apchat-android.json").write_text(json.dumps({
+        "file": "apchat-android.apk", "system": "android-arm64", "library_commit": COMMIT,
+        "version": "0.1.0", "programs": ["apchat"], "apps_commit": APPS_COMMIT,
+        "size": len(bad_scheme_apk), "sha256": hashlib.sha256(bad_scheme_apk).hexdigest(),
+    }), encoding="utf-8")
+    with pytest.raises(downloads.PackageError, match="Scheme v2/v3"):
+        downloads.package(tmp_path / "out3", RELAY_ROOT / "deploy" / "client-readme.txt",
+                          lib_src, COMMIT, "2.34", dist_bad_scheme, apps, arch="x86_64", now=START)
+
+    # 4. Podvrzene (tampered) APK s nesedícím SHA-256 -> odmitnuto!
+    dist_tampered = tmp_path / "dist-tampered"
+    dist_tampered.mkdir()
+    good_apk = _make_signed_test_apk(b"good")
+    other_apk = _make_signed_test_apk(b"tampered!")
+    (dist_tampered / "apchat-android.apk").write_bytes(other_apk)
+    (dist_tampered / "apchat-android.json").write_text(json.dumps({
+        "file": "apchat-android.apk", "system": "android-arm64", "library_commit": COMMIT,
+        "version": "0.1.0", "programs": ["apchat"], "apps_commit": APPS_COMMIT,
+        "size": len(other_apk), "sha256": hashlib.sha256(good_apk).hexdigest(),
+    }), encoding="utf-8")
+    with pytest.raises(downloads.PackageError, match="SHA-256"):
+        downloads.package(tmp_path / "out4", RELAY_ROOT / "deploy" / "client-readme.txt",
+                          lib_src, COMMIT, "2.34", dist_tampered, apps, arch="x86_64", now=START)
+
+    # 5. I pri startu relaye (`downloads.load`) se nepodepsane APK v `/opt/ap/download` odmitne!
+    out_runtime = tmp_path / "out-runtime"
+    downloads.package(out_runtime, RELAY_ROOT / "deploy" / "client-readme.txt",
+                      lib_src, COMMIT, "2.34", None, apps, arch="x86_64", now=START)
+    (out_runtime / "apchat-android.apk").write_bytes(unsigned_apk)
+    m_data = json.loads((out_runtime / "manifest.json").read_text(encoding="utf-8"))
+    m_data["files"].append({
+        "file": "apchat-android.apk", "system": "android-arm64",
+        "size": len(unsigned_apk), "sha256": hashlib.sha256(unsigned_apk).hexdigest(),
+        "library_commit": COMMIT, "version": "0.1.0", "built_at": "2026-12-13T00:00:00Z",
+        "glibc": "", "programs": ["apchat"], "apps_commit": APPS_COMMIT, "apchat_version": "0.2.0",
+    })
+    (out_runtime / "manifest.json").write_text(json.dumps(m_data), encoding="utf-8")
+    loaded = downloads.load(out_runtime)
+    assert all(not f.file.endswith(".apk") for f in loaded.files)
+
+
+async def test_h07_ed25519_signed_downloads_sha256_sig_endpoints_and_tamper_rejection(tmp_path):
+    """H-07: Ed25519 podpis manifestu a baliku, endpointy `.sha256` a `.sig`, a odmitnuti podvrzenych/nepodepsanych baliku."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from ap_relay import config
+
+    lib_src = _library_source(tmp_path)
+    apps = _apps(tmp_path)
+    dist = _windows_dist(tmp_path)
+
+    seed = bytes(range(1, 33))
+    pub_hex = downloads.ed25519_public_key_from_seed(seed).hex()
+    out = tmp_path / "signed-dl"
+    manifest = downloads.package(
+        out, RELAY_ROOT / "deploy" / "client-readme.txt",
+        lib_src, COMMIT, "2.34", dist, apps, arch="x86_64", now=START,
+        signing_key=seed,
+    )
+    assert manifest["ed25519_pubkey"] == pub_hex
+    assert len(manifest["ed25519_manifest_sig"]) == 128
+
+    # Overeni env `AP_RELAY_DOWNLOAD_PUBKEY` v `config.load_config`
+    conf_dir = tmp_path / "conf.d"
+    conf_dir.mkdir()
+    (conf_dir / "10-relay.json").write_text(json.dumps({
+        "public_host": HOST,
+        "download.directory": str(out),
+    }), encoding="utf-8")
+    import base64
+    b64_32 = base64.b64encode(bytes(32)).decode("ascii")
+    loaded_cfg = config.load_config(conf_dir, {
+        config.ENV_SERVICE_KEY: b64_32,
+        config.ENV_TOTP_KEY: b64_32,
+        config.ENV_PROXY_SECRET: PROXY_SECRET,
+        config.ENV_REDIS_PASSWORD: "r",
+        config.ENV_DOWNLOAD_PUBKEY: pub_hex.upper(),
+    })
+    assert loaded_cfg.download_signing_public_key == pub_hex
+
+    ctx = build_context(loaded_cfg, CORE, fakeredis.FakeAsyncRedis(), CapturingMailer(),
+                        clock=FakeClock(START), timing=Timing(timers=False),
+                        stdout=io.StringIO(), stderr=io.StringIO())
+    await prepare(ctx)
+    client = TestClient(TestServer(create_relay_app(ctx)))
+    await client.start_server()
+    try:
+        page = await client.get("/", headers=proxy_headers())
+        assert page.status == 200
+        html = await page.text()
+        assert pub_hex in html
+        assert "openssl pkeyutl -verify" in html
+        pub_obj = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub_hex))
+
+        for entry in manifest["files"]:
+            fname = entry["file"]
+            assert f'href="/download/{fname}.sha256"' in html
+            assert f'href="/download/{fname}.sig"' in html
+
+            raw_resp = await client.get(f"/download/{fname}", headers=proxy_headers())
+            assert raw_resp.status == 200
+            artifact_bytes = await raw_resp.read()
+
+            sha_resp = await client.get(f"/download/{fname}.sha256", headers=proxy_headers())
+            assert sha_resp.status == 200
+            assert await sha_resp.text() == f"{entry['sha256']}  {fname}\n"
+
+            sig_resp = await client.get(f"/download/{fname}.sig", headers=proxy_headers())
+            assert sig_resp.status == 200
+            sig_bytes = await sig_resp.read()
+            assert len(sig_bytes) == 64
+            pub_obj.verify(sig_bytes, artifact_bytes)
+    finally:
+        await client.close()
+
+    # U nepodepsane slozky `.sha256` funguje, `.sig` vraci 404, a pri vyzadovanem `trusted_public_key` se nepodepsane baliky odmitnou!
+    unsigned_out = tmp_path / "unsigned-dl"
+    unsigned_manifest = downloads.package(
+        unsigned_out, RELAY_ROOT / "deploy" / "client-readme.txt",
+        lib_src, COMMIT, "2.34", None, apps, arch="x86_64", now=START,
+    )
+    assert downloads.load(unsigned_out, trusted_public_key=pub_hex) == downloads.EMPTY
+    unsigned_client, _ = await _client(unsigned_out)
+    try:
+        lin_file = unsigned_manifest["files"][0]["file"]
+        assert (await unsigned_client.get(f"/download/{lin_file}.sha256", headers=proxy_headers())).status == 200
+        assert (await unsigned_client.get(f"/download/{lin_file}.sig", headers=proxy_headers())).status == 404
+    finally:
+        await unsigned_client.close()
+
+    # Jiný `trusted_public_key` odmitne cely manifest
+    other_pub = downloads.ed25519_public_key_from_seed(bytes(range(33, 65))).hex()
+    assert downloads.load(out, trusted_public_key=other_pub) == downloads.EMPTY
+
+    # Podvrzeny `.sig` sidecar na disku nebo chybejici podpis nove pridane polozky -> polozka odmitnuta!
+    tampered_dir = tmp_path / "tampered-sig"
+    import shutil
+    shutil.copytree(out, tampered_dir)
+    first_file = manifest["files"][0]["file"]
+    (tampered_dir / f"{first_file}.sig").write_bytes(b"\x00" * 64)
+    loaded_after_tamper = downloads.load(tampered_dir, trusted_public_key=pub_hex)
+    assert first_file not in [f.file for f in loaded_after_tamper.files]
+    assert len(loaded_after_tamper.files) == 1
+
+
+def test_l11_deterministic_linux_archive_reproducibility(tmp_path):
+    """L-11: Dve nezavisla zabaleni se stejnym `SOURCE_DATE_EPOCH` / `now` vytvori bajtove shodny `.tar.gz` archiv."""
+    lib_src = _library_source(tmp_path)
+    apps = _apps(tmp_path)
+    out_a = tmp_path / "build-a"
+    out_b = tmp_path / "build-b"
+    m_a = downloads.package(out_a, RELAY_ROOT / "deploy" / "client-readme.txt",
+                            lib_src, COMMIT, "2.34", None, apps, arch="x86_64", now=1735689600)
+    m_b = downloads.package(out_b, RELAY_ROOT / "deploy" / "client-readme.txt",
+                            lib_src, COMMIT, "2.34", None, apps, arch="x86_64", now=1735689600)
+    file_a = out_a / m_a["files"][0]["file"]
+    file_b = out_b / m_b["files"][0]["file"]
+    assert file_a.read_bytes() == file_b.read_bytes()
+    assert m_a["files"][0]["sha256"] == m_b["files"][0]["sha256"]
 
 
 def test_package_with_apchat_totp_helper(tmp_path):

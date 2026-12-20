@@ -43,7 +43,7 @@ async def test_full_registration(relay):
     recipient, _subject, body = relay.mailer.sent[0]
     assert recipient == EMAIL and "https://relay.example.org/reg/" in body
     assert all(EMAIL not in record.message for record in relay.records)
-    assert any('"email_hint":"t***@firma.cz"' in record.message for record in relay.records)
+    assert any('"email_hint":"t***@example.test"' in record.message for record in relay.records)
     # ucet obsadil slot, relay drzi seznam, ktery podepsalo zarizeni
     assert await relay.ctx.store.realm_state("ap") == (256, False, 1)
     account = await relay.ctx.store.get_account_list(user_id)
@@ -129,13 +129,13 @@ async def test_full_and_locked_realm(relay):
     other = Identity("laptop", "PC-notebook")
     device = await relay.device(other, realm="firma")
     mark = relay.mark()
-    await device.do("start_registration", "jana@firma.cz")
+    await device.do("start_registration", "jana@example.test")
     failed = await device.wait("operation_failed")
     assert (failed["operation"], failed["error_code"]) == ("register", "realm_full")
     await relay.ctx.store.set_realm_value("ap", "locked", 1)
     await device.close()
     device = await relay.device(other, realm="ap")
-    await device.do("start_registration", "jana@firma.cz")
+    await device.do("start_registration", "jana@example.test")
     failed = await device.wait("operation_failed")
     assert failed["error_code"] == "realm_locked"
     assert relay.events(mark) == ["register realm_full step=register", "disconnect ok reason=bye_shutdown",

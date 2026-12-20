@@ -1,4 +1,84 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
+
+// MARK: - APScrollableCopyId (Variant 2 Horizontally Scrollable 64-hex ID + Copy Gadget)
+
+public struct APScrollableCopyId: View {
+    @Environment(\.apTheme) private var theme
+    @Environment(\.apLanguage) private var lang
+    private let value: String
+    private let label: String
+    @State private var didCopy: Bool = false
+
+    public init(_ value: String, label: String = "Device ID") {
+        self.value = value
+        self.label = label
+    }
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(value.isEmpty ? "—" : value)
+                    .font(APTypography.mono(11.5, weight: .medium))
+                    .foregroundStyle(theme.textPrimary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .textSelection(.enabled)
+                    .padding(.vertical, 2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !value.isEmpty {
+                Button {
+                    copyToPasteboard(value)
+                    didCopy = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(2))
+                        didCopy = false
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(didCopy ? lang.tr("Zkopírováno", "Copied") : lang.tr("Kopírovat", "Copy"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(didCopy ? theme.statusOnline : theme.textPrimary)
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 30)
+                    .background(theme.bgSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(didCopy ? theme.statusOnlineBorder : theme.borderStrong, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(lang.tr("Kopírovat", "Copy")) \(label)")
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 7)
+        .padding(.vertical, 6)
+        .background(theme.bgCode, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(theme.borderSubtle, lineWidth: 1)
+        )
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #elseif os(iOS)
+        UIPasteboard.general.string = text
+        #endif
+    }
+}
 
 // MARK: - StatusPill
 
@@ -84,6 +164,7 @@ public enum PresenceDisplayKind: Sendable, Equatable {
 
 public struct PresenceBadge: View {
     @Environment(\.apTheme) private var theme
+    @Environment(\.apLanguage) private var lang
 
     private let kind: PresenceDisplayKind
     private let compact: Bool
@@ -101,9 +182,9 @@ public struct PresenceBadge: View {
             case .online:
                 StatusPill("Online", tone: .online, showDot: true)
             case .sleep:
-                StatusPill("Sleep · nesleduje telefon", tone: .sleep, systemImage: "moon.fill")
+                StatusPill(lang.tr("Sleep · nesleduje telefon", "Sleep · away from phone"), tone: .sleep, systemImage: "moon.fill")
             case .unavailable:
-                StatusPill("Nedostupný", tone: .offline, systemImage: "circle.dashed")
+                StatusPill(lang.tr("Nedostupný", "Unavailable"), tone: .offline, systemImage: "circle.dashed")
             }
         }
     }
@@ -681,6 +762,7 @@ public struct APAlarmBadgeSummary: Sendable, Equatable {
 
 public struct APGlobalVisibilityBar: View {
     @Environment(\.apTheme) private var theme
+    @Environment(\.apLanguage) private var lang
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let isInvisible: Bool
@@ -727,7 +809,7 @@ public struct APGlobalVisibilityBar: View {
                         Text(isInvisible ? "○" : "●")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(isInvisible ? theme.statusOffline : theme.statusOnline)
-                        Text(isInvisible ? "Skrytý" : "Online")
+                        Text(isInvisible ? lang.tr("Skrytý", "Hidden") : "Online")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(isInvisible ? theme.textSecondary : theme.statusOnline)
                     }

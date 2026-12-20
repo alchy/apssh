@@ -48,6 +48,13 @@ uint64_t readBe64(const uint8_t* src) noexcept {
     return v;
 }
 
+uint32_t readBe32(const uint8_t* src) noexcept {
+    return (static_cast<uint32_t>(src[0]) << 24) |
+           (static_cast<uint32_t>(src[1]) << 16) |
+           (static_cast<uint32_t>(src[2]) << 8) |
+           static_cast<uint32_t>(src[3]);
+}
+
 std::array<uint8_t, kAadSize> makePageAad(DbFileRole role, uint64_t page_idx) noexcept {
     std::array<uint8_t, kAadSize> aad{};
     std::memcpy(aad.data(), kAadPrefix, sizeof(kAadPrefix));
@@ -74,8 +81,9 @@ struct VfsContext {
 
 struct AeadFile {
     sqlite3_file base{};
-    VfsContext*  ctx  = nullptr;
-    DbFileRole   role = DbFileRole::MainDb;
+    VfsContext*  ctx      = nullptr;
+    DbFileRole   role     = DbFileRole::MainDb;
+    bool         writable = false;
 };
 
 constexpr size_t alignedAeadFileSize() noexcept {
@@ -156,14 +164,47 @@ int loadLogicalSize(AeadFile* f, uint64_t& out_logical_size) {
         return SQLITE_OK;
     }
 
-    const uint64_t u_phys = static_cast<uint64_t>(phys_size);
-    if ((u_phys % kDbEncryptedPageBytes) != 0) {
-        return SQLITE_CORRUPT;
+    const uint64_t u_phys      = static_cast<uint64_t>(phys_size);
+    const uint64_t num_blocks  = u_phys / kDbEncryptedPageBytes;
+    const uint64_t tail_bytes  = u_phys % kDbEncryptedPageBytes;
+
+    if (f->role == DbFileRole::MainDb) {
+        if (num_blocks == 0) {
+            return SQLITE_CORRUPT;
+        }
+        if (tail_bytes != 0) {
+            // M-07: Pad pred xSync zanechal nezarovnany koncovy fragment AEAD stranky.
+            // Overime autentizovanou stranku 0 (SQLite hlavicku a pocet potvrzenych stranek)
+            // a ostrihneme pouze nepotvrzeny roztrzeny ocas bez zneplatneni potvrzenych stranek.
+            std::array<uint8_t, kDbPageSizeBytes> page0{};
+            const int p0_rc = readAndDecryptPage(f, 0, 0, page0.data());
+            if (p0_rc != SQLITE_OK) {
+                crypto::secureZero(page0.data(), page0.size());
+                return p0_rc;
+            }
+            const bool valid_sqlite_hdr = (std::memcmp(page0.data(), "SQLite format 3\0", 16) == 0);
+            const uint32_t hdr_pages    = valid_sqlite_hdr ? readBe32(page0.data() + 28) : 0u;
+            crypto::secureZero(page0.data(), page0.size());
+            if (!valid_sqlite_hdr || (hdr_pages > 0 && num_blocks < hdr_pages)) {
+                return SQLITE_CORRUPT;
+            }
+            if (f->writable) {
+                const sqlite3_int64 aligned = static_cast<sqlite3_int64>(num_blocks * kDbEncryptedPageBytes);
+                const int tr_rc = inner->pMethods->xTruncate(inner, aligned);
+                if (tr_rc != SQLITE_OK) return tr_rc;
+            }
+        }
+        out_logical_size = num_blocks * kDbPageSizeBytes;
+        return SQLITE_OK;
     }
 
-    const uint64_t num_blocks = u_phys / kDbEncryptedPageBytes;
-    if (f->role == DbFileRole::MainDb) {
-        out_logical_size = num_blocks * kDbPageSizeBytes;
+    if (num_blocks == 0) {
+        // Roztrzeny pocatecni zapis hlavicky prazdneho journal/WAL souboru pred xSync.
+        if (f->writable) {
+            const int tr_rc = inner->pMethods->xTruncate(inner, 0);
+            if (tr_rc != SQLITE_OK) return tr_rc;
+        }
+        out_logical_size = 0;
         return SQLITE_OK;
     }
 
@@ -180,7 +221,55 @@ int loadLogicalSize(AeadFile* f, uint64_t& out_logical_size) {
     if (num_blocks < 1 + needed_data_blocks) {
         return SQLITE_CORRUPT;
     }
+    if (tail_bytes != 0 && f->writable) {
+        const sqlite3_int64 aligned = static_cast<sqlite3_int64>(num_blocks * kDbEncryptedPageBytes);
+        const int tr_rc = inner->pMethods->xTruncate(inner, aligned);
+        if (tr_rc != SQLITE_OK) return tr_rc;
+    }
     out_logical_size = logical_size;
+    return SQLITE_OK;
+}
+
+int sanitizeCrashTailOnOpen(AeadFile* f) {
+    sqlite3_file* inner = innerFile(f);
+    sqlite3_int64 phys_size = 0;
+    const int fs_rc = inner->pMethods->xFileSize(inner, &phys_size);
+    if (fs_rc != SQLITE_OK) return fs_rc;
+    if (phys_size <= 0) return SQLITE_OK;
+
+    uint64_t logical_size = 0;
+    const int sz_rc = loadLogicalSize(f, logical_size);
+    if (sz_rc != SQLITE_OK) return sz_rc;
+
+    if (f->role == DbFileRole::MainDb) {
+        const uint64_t num_blocks = logical_size / kDbPageSizeBytes;
+        if (num_blocks >= 1) {
+            std::array<uint8_t, kDbPageSizeBytes> page_buf{};
+            const int p0_rc = readAndDecryptPage(f, 0, 0, page_buf.data());
+            if (p0_rc != SQLITE_OK) {
+                crypto::secureZero(page_buf.data(), page_buf.size());
+                return p0_rc;
+            }
+            const bool valid_hdr     = (std::memcmp(page_buf.data(), "SQLite format 3\0", 16) == 0);
+            const uint32_t hdr_pages = valid_hdr ? readBe32(page_buf.data() + 28) : 0u;
+            if (valid_hdr && hdr_pages >= 1) {
+                if (num_blocks < hdr_pages) {
+                    crypto::secureZero(page_buf.data(), page_buf.size());
+                    return SQLITE_CORRUPT;
+                }
+                if (f->writable && num_blocks > hdr_pages) {
+                    for (uint64_t b = hdr_pages; b < num_blocks; ++b) {
+                        if (readAndDecryptPage(f, b, physicalOffsetForDataPage(f->role, b), page_buf.data()) != SQLITE_OK) {
+                            const sqlite3_int64 valid_phys = static_cast<sqlite3_int64>(b * kDbEncryptedPageBytes);
+                            crypto::secureZero(page_buf.data(), page_buf.size());
+                            return inner->pMethods->xTruncate(inner, valid_phys);
+                        }
+                    }
+                }
+            }
+            crypto::secureZero(page_buf.data(), page_buf.size());
+        }
+    }
     return SQLITE_OK;
 }
 
@@ -481,6 +570,13 @@ int aeadVfsOpen(sqlite3_vfs* pVfs, const char* zName, sqlite3_file* pFile, int f
     f->base.pMethods = &kAeadIoMethods;
     f->ctx           = ctx;
     f->role          = roleFromOpenFlags(flags);
+    f->writable      = (flags & SQLITE_OPEN_READWRITE) != 0;
+
+    const int san_rc = sanitizeCrashTailOnOpen(f);
+    if (san_rc != SQLITE_OK) {
+        (void)aeadClose(&f->base);
+        return san_rc;
+    }
     return SQLITE_OK;
 }
 

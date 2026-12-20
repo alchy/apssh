@@ -49,15 +49,28 @@ async def group_edges_sync(ctx: RelayContext, *, realm: str, actor_user_id: str,
         existing = await ctx.store.get_group_edges(realm, group_id)
         if existing is None:
             return {"status": "ok", "member_count": 0}
+        is_admin = actor_user_id == existing["admin_user_id"]
         if not cleaned:
-            if actor_user_id == existing["admin_user_id"]:
+            if is_admin:
                 target_members: set[str] = set()
             elif actor_user_id in existing["members"]:
                 target_members = existing["members"] - {actor_user_id}
             else:
                 return {"status": "not_allowed"}
+        elif is_admin:
+            raw_remaining = existing["members"] - cleaned
+            filtered: set[str] = set()
+            for member_id in raw_remaining:
+                if member_id == actor_user_id or (
+                    await ctx.store.has_contact_edge(realm, actor_user_id, member_id)
+                    and not await ctx.store.is_contact_cutoff(realm, actor_user_id, member_id)
+                ):
+                    filtered.add(member_id)
+            target_members = filtered
+        elif cleaned == {actor_user_id} and actor_user_id in existing["members"]:
+            target_members = existing["members"] - {actor_user_id}
         else:
-            target_members = existing["members"] - cleaned
+            return {"status": "not_allowed"}
     else:
         target_members = cleaned
 

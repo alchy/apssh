@@ -125,8 +125,16 @@ async def store_device_list(ctx: RelayContext, session, command) -> dict:
     if outcome != "ok":
         return ctx.core.result(outcome)
     if removed:
-        await ctx.store.delete_push_tokens(realm, removed)
-    broadcast.revoke(ctx, removed)
+        await broadcast.revoke_devices(ctx, realm, removed)
+    if ctx.hub.get(session.device_id) is session:
+        async def notify_remaining() -> None:
+            await broadcast.send_device_list_update(ctx, user_id, exclude=(session.device_id,))
+            await broadcast.send_devices_status(ctx, user_id)
+
+        if hasattr(session, "later"):
+            session.later(notify_remaining)
+        else:
+            await notify_remaining()
     return ctx.core.result("ok")
 
 

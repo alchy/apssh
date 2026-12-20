@@ -64,6 +64,8 @@
   "home.requires_linux_tail": "or newer; apssh also needs the system PAM library (libpam.so.0). libstdc++, libgcc and (in apssh) libssh are compiled in; apchat needs only glibc.",
   "home.no_windows": "No Windows build is available with this relay version.",
   "home.checksum_hint": "Checksum of the downloaded file (compare with the SHA-256 above – see the warning below):",
+  "home.sig_verified": "Ed25519 signature verified by relay (.sig available)",
+  "home.sig_verify_hint": "Verify publisher Ed25519 signature (.sig) with an out-of-band public key:",
   "home.no_builds": "No program build is available on this relay. You can build the program from source (links below); the guide below applies all the same.",
   "home.trust_title": "Warning: whom you trust when downloading from here",
   "home.trust_relay": "The program on this page is served by the relay – and by design the relay is untrusted. Whoever controls the server can replace both the program and this page.",

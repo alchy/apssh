@@ -95,9 +95,9 @@ async def test_registration_limit_per_email_and_address(relay):
     assert refused["error_code"] == "throttled" and refused["retry_after"] >= 1
     assert relay.events(mark) == ["register throttled step=register limit=registration_email"]
     # i odmitnuty pokus se pocita do limitu adresy (5/h): zbyva jeden
-    assert (await _register_attempt(device, "jana@firma.cz"))["event"] == "registration_created"
+    assert (await _register_attempt(device, "jana@example.test"))["event"] == "registration_created"
     mark = relay.mark()
-    refused = await _register_attempt(device, "petr@firma.cz")
+    refused = await _register_attempt(device, "petr@example.test")
     assert refused["error_code"] == "throttled"
     assert relay.events(mark) == ["register throttled step=register limit=registration_address"]
 

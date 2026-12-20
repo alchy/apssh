@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import APDesignSystem
 import CAPChatV2
 
 // MARK: - Live APChat v2 C-ABI Error & Config
@@ -17,7 +18,10 @@ public struct LiveAPChatCoreError: Error, Sendable, Equatable, CustomStringConve
     }
 
     public var description: String {
-        "LiveAPChatCoreError(code: \(code), message: \(message))"
+        if let s = structuredError, !s.errorDomain.isEmpty {
+            return "LiveAPChatCoreError(code: \(code), domain: \(s.errorDomain), subcode: \(s.subcode), message: \(message))"
+        }
+        return "LiveAPChatCoreError(code: \(code), message: \(message))"
     }
 }
 
@@ -154,7 +158,6 @@ private func hwSignTrampoline(
         msgData = Data()
     }
     do {
-        // `signRawP256` jiz prevadi ASN.1 DER na 64 B Low-S pres `apchat_v2_p256_der_to_raw64`
         var sig = try box.keyPair.signing.signRawP256(message: msgData)
         defer { LiveAPChatCoreAdapter.secureZero(&sig) }
         guard sig.count == 64 else { return AP_DEVICE }
@@ -296,11 +299,8 @@ private func apchatV2WakeTrampoline(_ ctx: UnsafeMutableRawPointer?) {
     box.fire()
 }
 
-// MARK: - Live APChatCorePort Adapter (libapchat_v2.dylib, ZERO TOTP symbols)
+// MARK: - Live APChatCorePort Adapter (libapchat_v2.dylib, ZERO TOTP symbols, ZERO randomHex/synthetic fallbacks)
 
-/// Nativni Swift adapter napojeny primo na `libapchat_v2.dylib` (`apchat_c_v2.h`)
-/// pres `apchat_v2_open_with_keys` nad `SecureEnclaveKeyPair`.
-/// IZOLACE: Importuje VYHRADNE `CAPChatV2`, NIKDY `CAPChatTotp`.
 public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
     private let lock = NSLock()
     private var service: OpaquePointer?
@@ -311,20 +311,19 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
     public private(set) var selfDeviceIdHex: String = ""
     public private(set) var selfUserFpHex: String = ""
     public private(set) var selfConversationIdHex: String = ""
+    public let storeDirectoryPath: String
+    public let profileDirectoryPath: String?
+    public let deviceKeyBaseTag: String?
     private var lastCoreError: LiveAPChatCoreError?
 
-    // Konfigurace relayu pro gatewayState()
-    private var primaryRelayAddress: String = "relay.example.test:443"
+    private var primaryRelayAddress: String = ""
     private var secondaryRelayAddress: String?
     private var activeRelayIsSecondary: Bool = false
     private var lastMeasuredLatencyMs: Int = 0
     private var hasManualRelayOverride: Bool = false
 
-    // Lehke mapovani konverzaci a parovacich relaci (zadne mock hovory ani mock pripominky v RAM!)
     private var pendingPairingSessions: [String: APPairingSession] = [:]
-    private var knownReminderConversationMap: [String: String] = [:] // convHex -> original UI convId
-    private var lastCallPeerNameByConvHex: [String: String] = [:]
-    private var localMicMuted: Bool = false
+    private var knownReminderConversationMap: [String: String] = [:]
 
     public var lastError: LiveAPChatCoreError? {
         lock.lock()
@@ -344,6 +343,16 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         config: LiveAPChatCoreConfig,
         onHardwareKeysDestroyedForTests: (@Sendable () -> Void)?
     ) throws {
+        self.storeDirectoryPath = config.storeDir
+        self.profileDirectoryPath = config.profileDir
+        self.deviceKeyBaseTag = config.deviceKeyBaseTag ?? config.deviceKeyPair?.baseTag
+
+        // M-35: Ensure storeDir & profileDir have 0700 permissions and isExcludedFromBackup = true
+        try apCoreProtectDirectory(URL(fileURLWithPath: config.storeDir))
+        if let profileDir = config.profileDir, !profileDir.isEmpty {
+            try apCoreProtectDirectory(URL(fileURLWithPath: profileDir))
+        }
+
         let resolvedKeyPair: SecureEnclaveKeyPair?
         if let explicitPair = config.deviceKeyPair {
             resolvedKeyPair = explicitPair
@@ -386,9 +395,6 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         var outService: OpaquePointer?
         let openRc: Int32
         if let keyPair = resolvedKeyPair {
-            // Unmanaged zivotni cyklus dle kontraktu apchat_c_v2.h:
-            // `hw_keys->destroy` se vola VYHRADNE pri `apchat_v2_free` po uspesnem `apchat_v2_open_with_keys`,
-            // NIKDY pri selhani `apchat_v2_open_with_keys`!
             let hwBox = HardwareDeviceKeysBox(
                 keyPair: keyPair,
                 onDestroyForTests: onHardwareKeysDestroyedForTests
@@ -422,10 +428,21 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
 
         self.service = opened
 
-        if let selfData = try? snapshotJSON(kind: "self"),
+        if let statusObj = try? statusJSONObject(),
+           let selfObj = statusObj["self"] as? [String: Any] {
+            self.selfDeviceIdHex = (selfObj["device_id"] as? String) ?? ""
+            self.selfUserFpHex = (selfObj["user_fp"] as? String) ?? ""
+            self.selfConversationIdHex = (selfObj["self_conversation_id"] as? String) ?? ""
+        }
+        if selfConversationIdHex.isEmpty,
+           let selfData = try? snapshotJSON(kind: "self"),
            let obj = try? JSONSerialization.jsonObject(with: selfData) as? [String: Any] {
-            self.selfDeviceIdHex = (obj["device_id"] as? String) ?? ""
-            self.selfUserFpHex = (obj["user_fp"] as? String) ?? ""
+            if selfDeviceIdHex.isEmpty {
+                self.selfDeviceIdHex = (obj["device_id"] as? String) ?? ""
+            }
+            if selfUserFpHex.isEmpty {
+                self.selfUserFpHex = (obj["user_fp"] as? String) ?? ""
+            }
             self.selfConversationIdHex = (obj["self_conversation_id"] as? String) ?? ""
         }
     }
@@ -452,8 +469,6 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
 
     // MARK: - Lifecycle & Raw C-ABI Helpers
 
-    /// First-Run kontrola registrace: cte skutecny stav `"registered"` ze snapshotu `"gateway"`
-    /// (NIKOLI `!selfDeviceIdHex.isEmpty`, ktere je vzdy `true` i u neregistrovaneho zarizeni!).
     public var isDeviceRegistered: Bool {
         let gw = fetchGatewaySnapshot()
         return gw.registered || gw.registrationState == "registered"
@@ -472,72 +487,98 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
 
         let rc = apchat_v2_close(svc)
         guard rc == AP_OK else {
-            throw Self.makeLastError(code: rc)
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
         }
+    }
+
+    /// Direct C ABI call to `apchat_v2_status_json`.
+    public func statusJSON() throws -> Data {
+        let svc = try requireService()
+        var buf = ap_buffer(data: nil, size: 0)
+        defer { apchat_v2_buffer_free(&buf) }
+        let rc = apchat_v2_status_json(svc, &buf)
+        guard rc == AP_OK else {
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
+        }
+        return Self.copyBuffer(buf)
+    }
+
+    private func statusJSONObject() throws -> [String: Any] {
+        let data = try statusJSON()
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    /// Direct C ABI DoH lookup of `_ap.<host>` DNS TXT service key (`ap_dns_lookup_service_key`).
+    public static func dnsLookupServiceKey(host: String) throws -> [String: Any] {
+        let cleanHost = APGatewayUrlNormalizer.extractHost(host)
+        var buf = ap_buffer(data: nil, size: 0)
+        defer { ap_buffer_free(&buf) }
+        let rc = cleanHost.withCString { hostPtr in
+            ap_dns_lookup_service_key(hostPtr, &buf)
+        }
+        guard rc == AP_OK, let ptr = buf.data, buf.size > 0 else {
+            throw makeLastError(code: rc)
+        }
+        let data = Data(bytes: ptr, count: buf.size)
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
     public func onForegroundOrThrow() throws {
         let svc = try requireService()
         let rc = apchat_v2_on_foreground(svc)
         guard rc == AP_OK else {
-            throw Self.makeLastError(code: rc)
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
         }
+        recordError(nil)
     }
 
     public func onBackgroundOrThrow() throws {
         let svc = try requireService()
         let rc = apchat_v2_on_background(svc)
         guard rc == AP_OK else {
-            throw Self.makeLastError(code: rc)
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
         }
+        recordError(nil)
     }
 
     public func onNetworkChangedOrThrow() throws {
         let svc = try requireService()
         let rc = apchat_v2_on_network_changed(svc)
         guard rc == AP_OK else {
-            throw Self.makeLastError(code: rc)
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
         }
+        recordError(nil)
     }
 
     public func onForeground() {
-        do {
-            try onForegroundOrThrow()
-            recordError(nil)
-        } catch let err as LiveAPChatCoreError {
-            recordError(err)
-        } catch {
-            recordError(LiveAPChatCoreError(code: AP_INTERNAL, message: error.localizedDescription))
-        }
+        _ = try? onForegroundOrThrow()
     }
 
     public func onBackground() {
-        do {
-            try onBackgroundOrThrow()
-            recordError(nil)
-        } catch let err as LiveAPChatCoreError {
-            recordError(err)
-        } catch {
-            recordError(LiveAPChatCoreError(code: AP_INTERNAL, message: error.localizedDescription))
-        }
+        _ = try? onBackgroundOrThrow()
     }
 
     public func onNetworkChanged() {
-        do {
-            try onNetworkChangedOrThrow()
-            recordError(nil)
-        } catch let err as LiveAPChatCoreError {
-            recordError(err)
-        } catch {
-            recordError(LiveAPChatCoreError(code: AP_INTERNAL, message: error.localizedDescription))
-        }
+        _ = try? onNetworkChangedOrThrow()
     }
 
     public func onPushWake(budgetMs: UInt32) throws {
         let svc = try requireService()
         let rc = apchat_v2_on_push_wake(svc, budgetMs)
         guard rc == AP_OK else {
-            throw Self.makeLastError(code: rc)
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
         }
     }
 
@@ -593,8 +634,8 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         return expectOutput ? Self.copyBuffer(buf) : nil
     }
 
-    /// Streamuje prilohu z POSIX file descriptoru `fd` po 48 KiB blocich (zero plaintext na disku).
-    /// C++ jadro `fd` NEZAVIRA; vlastnictvi zustava volajicimu.
+    // MARK: - Streaming Attachment Import & Random-Access Blob Reader
+
     public func importBlob(
         fd: Int32,
         conversationIdHex: String,
@@ -616,9 +657,59 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             }
         }
         guard rc == AP_OK else {
-            throw Self.makeLastError(code: rc)
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
         }
+        recordError(nil)
         return Self.copyBuffer(buf)
+    }
+
+    public func importAttachmentFile(url: URL, conversationId: String, caption: String? = nil) throws {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+        }
+        let fd = url.path.withCString { pathPtr in
+            Darwin.open(pathPtr, O_RDONLY)
+        }
+        guard fd >= 0 else {
+            let err = LiveAPChatCoreError(
+                code: AP_IO,
+                message: "Cannot open attachment file (errno \(errno))",
+                structuredError: APStructuredCoreError(
+                    rc: AP_IO,
+                    code: "io_error",
+                    category: "storage",
+                    errorDomain: "blob",
+                    subcode: "open_failed",
+                    message: "Cannot open attachment file"
+                )
+            )
+            recordError(err)
+            throw err
+        }
+        defer { _ = Darwin.close(fd) }
+
+        let convHex = resolveConversationIdHex(conversationId, peerName: "")
+        let ext = url.pathExtension.lowercased()
+        let mimeHint: String? = switch ext {
+        case "jpg", "jpeg": "image/jpeg"
+        case "png": "image/png"
+        case "heic": "image/heic"
+        case "webp": "image/webp"
+        case "mp4", "m4v": "video/mp4"
+        case "mov": "video/quicktime"
+        case "pdf": "application/pdf"
+        default: nil
+        }
+        _ = try importBlob(
+            fd: fd,
+            conversationIdHex: convHex,
+            mimeHint: mimeHint,
+            filename: url.lastPathComponent,
+            caption: caption
+        )
     }
 
     public func openBlobReader(blobIdHex: String) throws -> LiveBlobReader {
@@ -628,12 +719,14 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             apchat_v2_blob_reader_open(svc, bidPtr, &readerPtr)
         }
         guard rc == AP_OK, let readerPtr else {
-            throw Self.makeLastError(code: rc)
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
         }
         return LiveBlobReader(handle: readerPtr)
     }
 
-    // MARK: - APChatCorePort: Events, 6-State Gateway & R1/R2 / Backup Intents
+    // MARK: - APChatCorePort: Events & Structured Errors
 
     public func setWakeCallback(_ callback: (@Sendable () -> Void)?) {
         lock.lock()
@@ -673,7 +766,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
                 if let msg = parseStoredMessage(item) {
                     result.append(.messageReceived(msg))
                 }
-            case "conversation_updated":
+            case "conversation_updated", "gateway_updated", "gateway_changed", "devices_changed":
                 result.append(.conversationsUpdated)
             case "presence_changed":
                 let stateStr = (item["state"] as? String) ?? "available"
@@ -709,10 +802,6 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
                 let state = (item["state"] as? String) ?? ""
                 let budgetMs = (item["budget_ms"] as? NSNumber)?.uint32Value ?? 0
                 result.append(.lifecycleChanged(state: state, budgetMs: budgetMs))
-            case "call_updated", "call_state_changed":
-                result.append(.callUpdated(fetchActiveCall()))
-            case "gateway_updated", "gateway_changed", "devices_changed":
-                result.append(.conversationsUpdated)
             default:
                 break
             }
@@ -727,7 +816,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         latencyMs: Int = 0
     ) {
         lock.lock()
-        primaryRelayAddress = primary.isEmpty ? "relay.example.test:443" : primary
+        primaryRelayAddress = primary
         secondaryRelayAddress = (secondary?.isEmpty == false) ? secondary : nil
         activeRelayIsSecondary = activeIsSecondary && (secondaryRelayAddress != nil)
         lastMeasuredLatencyMs = max(0, latencyMs)
@@ -742,17 +831,29 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         return recorded ?? Self.readLastErrorJson()
     }
 
+    // MARK: - Dedicated Gateway, Account Registration & Device Management C ABI (apchat_c_v2.h)
+
     public func fetchGatewaySnapshot() -> APGatewaySnapshot {
-        guard let data = try? snapshotJSON(kind: "gateway"),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return APGatewaySnapshot()
+        if let top = try? statusJSONObject() {
+            if let gwObj = top["gateway"] as? [String: Any] {
+                return Self.parseGatewaySnapshot(gwObj)
+            }
+            return Self.parseGatewaySnapshot(top)
         }
-        return Self.parseGatewaySnapshot(obj)
+        if let data = try? snapshotJSON(kind: "gateway"),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return Self.parseGatewaySnapshot(obj)
+        }
+        return APGatewaySnapshot()
     }
 
     public func fetchDevices() -> [APAccountDevice] {
-        guard let data = try? snapshotJSON(kind: "devices"),
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+        guard let svc = try? requireService() else { return [] }
+        var buf = ap_buffer(data: nil, size: 0)
+        defer { apchat_v2_buffer_free(&buf) }
+        guard apchat_v2_list_account_devices(svc, &buf) == AP_OK else { return [] }
+        let data = Self.copyBuffer(buf)
+        guard let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             return []
         }
         return arr.compactMap { item -> APAccountDevice? in
@@ -774,6 +875,60 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         }
     }
 
+    /// Direct C ABI binding to `apchat_v2_gateway_configure`:
+    /// - When `primaryServiceKeyHex` is empty/nil, C++ automatically performs Zero-TOFU `_ap.<FQDN>` DNS TXT over DoH!
+    /// - When a custom 64-hex pin is provided (from `▸ Pokročilé…`), pins that exact X25519 key.
+    @discardableResult
+    public func configureGateway(
+        primaryRelay: String,
+        primaryServiceKeyHex: String? = nil,
+        secondaryRelay: String? = nil,
+        secondaryServiceKeyHex: String? = nil,
+        connect: Bool = true
+    ) throws -> APGatewaySnapshot {
+        let svc = try requireService()
+        let normalizedPrimary = APGatewayUrlNormalizer.normalizeEndpoint(primaryRelay)
+        var payload: [String: Any] = [
+            "primary_relay": normalizedPrimary.isEmpty ? primaryRelay : normalizedPrimary,
+            "primary_service_key_hex": (primaryServiceKeyHex ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            "connect": connect
+        ]
+        if let secondaryRelay, !secondaryRelay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let normalizedSec = APGatewayUrlNormalizer.normalizeEndpoint(secondaryRelay)
+            payload["secondary_relay"] = normalizedSec.isEmpty ? secondaryRelay : normalizedSec
+        }
+        if let secondaryServiceKeyHex, !secondaryServiceKeyHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["secondary_service_key_hex"] = secondaryServiceKeyHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        lock.lock()
+        primaryRelayAddress = (payload["primary_relay"] as? String) ?? primaryRelay
+        secondaryRelayAddress = payload["secondary_relay"] as? String
+        lock.unlock()
+
+        var configData = try JSONSerialization.data(withJSONObject: payload, options: [])
+        defer { Self.secureZero(&configData) }
+
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_v2_buffer_free(&outBuf) }
+
+        let rc: Int32 = configData.withUnsafeBytes { raw in
+            let ptr = raw.baseAddress?.assumingMemoryBound(to: CChar.self)
+            return apchat_v2_gateway_configure(svc, ptr, raw.count, &outBuf)
+        }
+        guard rc == AP_OK else {
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
+        }
+        recordError(nil)
+        let outData = Self.copyBuffer(outBuf)
+        if let obj = try? JSONSerialization.jsonObject(with: outData) as? [String: Any] {
+            return Self.parseGatewaySnapshot(obj)
+        }
+        return fetchGatewaySnapshot()
+    }
+
     @discardableResult
     public func setRelayConfiguration(
         primaryRelay: String,
@@ -781,27 +936,13 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         secondaryRelay: String? = nil,
         secondaryServiceKeyHex: String? = nil
     ) throws -> APGatewaySnapshot {
-        var params: [String: Any] = [
-            "relay": primaryRelay,
-            "primary_service_key_hex": primaryServiceKeyHex
-        ]
-        if let secondaryRelay, !secondaryRelay.isEmpty {
-            params["secondary_relay"] = secondaryRelay
-        }
-        if let secondaryServiceKeyHex, !secondaryServiceKeyHex.isEmpty {
-            params["secondary_service_key_hex"] = secondaryServiceKeyHex
-        }
-
-        lock.lock()
-        primaryRelayAddress = primaryRelay
-        secondaryRelayAddress = (secondaryRelay?.isEmpty == false) ? secondaryRelay : nil
-        lock.unlock()
-
-        let out = try dispatchIntentOrRecordError(action: "set_relay", params: params)
-        if let out, let obj = try? JSONSerialization.jsonObject(with: out) as? [String: Any] {
-            return Self.parseGatewaySnapshot(obj)
-        }
-        return fetchGatewaySnapshot()
+        try configureGateway(
+            primaryRelay: primaryRelay,
+            primaryServiceKeyHex: primaryServiceKeyHex,
+            secondaryRelay: secondaryRelay,
+            secondaryServiceKeyHex: secondaryServiceKeyHex,
+            connect: false
+        )
     }
 
     @discardableResult
@@ -818,40 +959,56 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
     }
 
     public func setInvisible(_ invisible: Bool) {
-        do {
-            _ = try dispatchIntentOrRecordError(
-                action: "set_invisible",
-                params: ["invisible": invisible],
-                expectOutput: false
-            )
-        } catch {
-            // Pokud byl adapter otevren bez transportu, chybu jiz zaznamenal dispatchIntentOrRecordError
-        }
+        _ = try? dispatchIntentOrRecordError(
+            action: "set_invisible",
+            params: ["invisible": invisible],
+            expectOutput: false
+        )
     }
 
+    /// Direct C ABI binding to `apchat_v2_register_account` + `apchat_v2_submit_totp_code`.
     @discardableResult
     public func registerAccount(
         email: String? = nil,
         totpCode: String? = nil,
         cancel: Bool = false
     ) throws -> APGatewaySnapshot {
-        var params: [String: Any] = [:]
-        if let email, !email.isEmpty {
-            params["email"] = email
-        }
-        if let totpCode, !totpCode.isEmpty {
-            params["totp_code"] = totpCode
-        }
         if cancel {
-            params["cancel"] = true
+            let out = try dispatchIntentOrRecordError(action: "register_account", params: ["cancel": true])
+            if let out, let obj = try? JSONSerialization.jsonObject(with: out) as? [String: Any] {
+                return Self.parseGatewaySnapshot(obj)
+            }
+            return fetchGatewaySnapshot()
         }
-        let out = try dispatchIntentOrRecordError(action: "register_account", params: params)
-        if let out, let obj = try? JSONSerialization.jsonObject(with: out) as? [String: Any] {
-            return Self.parseGatewaySnapshot(obj)
+
+        let svc = try requireService()
+        if let email, !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var outBuf = ap_buffer(data: nil, size: 0)
+            defer { apchat_v2_buffer_free(&outBuf) }
+            let rc = email.trimmingCharacters(in: .whitespacesAndNewlines).withCString { emailPtr in
+                apchat_v2_register_account(svc, emailPtr, &outBuf)
+            }
+            guard rc == AP_OK else {
+                let err = Self.makeLastError(code: rc)
+                recordError(err)
+                throw err
+            }
+            recordError(nil)
+            if totpCode == nil || totpCode?.isEmpty == true {
+                let data = Self.copyBuffer(outBuf)
+                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    return Self.parseGatewaySnapshot(obj)
+                }
+            }
+        }
+
+        if let totpCode, !totpCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return try submitTotpCode(totpCode)
         }
         return fetchGatewaySnapshot()
     }
 
+    /// Direct C ABI binding to `apchat_v2_device_add` + `apchat_v2_submit_totp_code`.
     @discardableResult
     public func pairStart(
         email: String? = nil,
@@ -859,46 +1016,107 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         confirmPairing: Bool = false,
         discard: Bool = false
     ) throws -> APGatewaySnapshot {
-        var params: [String: Any] = [:]
-        if let email, !email.isEmpty {
-            params["email"] = email
+        if confirmPairing || discard {
+            var params: [String: Any] = [:]
+            if confirmPairing { params["confirm_pairing"] = true }
+            if discard { params["discard"] = true }
+            let out = try dispatchIntentOrRecordError(action: "pair_start", params: params)
+            if let out, let obj = try? JSONSerialization.jsonObject(with: out) as? [String: Any] {
+                return Self.parseGatewaySnapshot(obj)
+            }
+            return fetchGatewaySnapshot()
         }
-        if let totpCode, !totpCode.isEmpty {
-            params["totp_code"] = totpCode
+
+        let svc = try requireService()
+        if let email, !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var outBuf = ap_buffer(data: nil, size: 0)
+            defer { apchat_v2_buffer_free(&outBuf) }
+            let rc = email.trimmingCharacters(in: .whitespacesAndNewlines).withCString { emailPtr in
+                apchat_v2_device_add(svc, emailPtr, &outBuf)
+            }
+            guard rc == AP_OK else {
+                let err = Self.makeLastError(code: rc)
+                recordError(err)
+                throw err
+            }
+            recordError(nil)
         }
-        if confirmPairing {
-            params["confirm_pairing"] = true
+
+        if let totpCode, !totpCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return try submitTotpCode(totpCode)
         }
-        if discard {
-            params["discard"] = true
+        return fetchGatewaySnapshot()
+    }
+
+    /// Direct C ABI binding to `apchat_v2_submit_totp_code`.
+    @discardableResult
+    public func submitTotpCode(_ totpCode: String) throws -> APGatewaySnapshot {
+        let svc = try requireService()
+        let cleaned = totpCode.replacingOccurrences(of: " ", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var cBytes = Array(cleaned.utf8) + [0]
+        defer { apTotpLikeZero(&cBytes) }
+
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_v2_buffer_free(&outBuf) }
+
+        let rc: Int32 = cBytes.withUnsafeBufferPointer { buf in
+            let ptr = UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: CChar.self)
+            return apchat_v2_submit_totp_code(svc, ptr, &outBuf)
         }
-        let out = try dispatchIntentOrRecordError(action: "pair_start", params: params)
-        if let out, let obj = try? JSONSerialization.jsonObject(with: out) as? [String: Any] {
+        guard rc == AP_OK else {
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
+        }
+        recordError(nil)
+        let data = Self.copyBuffer(outBuf)
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             return Self.parseGatewaySnapshot(obj)
         }
         return fetchGatewaySnapshot()
     }
 
+    /// Direct C ABI binding to `apchat_v2_approve_device_add`.
     @discardableResult
     public func pairApprove(pairingIdHex: String, approve: Bool) throws -> APGatewaySnapshot {
-        let params: [String: Any] = [
-            "pairing_id": pairingIdHex,
-            "approve": approve
-        ]
-        let out = try dispatchIntentOrRecordError(action: "pair_approve", params: params)
-        if let out, let obj = try? JSONSerialization.jsonObject(with: out) as? [String: Any] {
+        let svc = try requireService()
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_v2_buffer_free(&outBuf) }
+
+        let rc = pairingIdHex.withCString { pidPtr in
+            apchat_v2_approve_device_add(svc, pidPtr, approve ? 1 : 0, &outBuf)
+        }
+        guard rc == AP_OK else {
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
+        }
+        recordError(nil)
+        let data = Self.copyBuffer(outBuf)
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             return Self.parseGatewaySnapshot(obj)
         }
         return fetchGatewaySnapshot()
     }
 
+    /// Direct C ABI binding to `apchat_v2_revoke_device`.
     public func revokeDevice(deviceIdHex: String) throws {
-        _ = try dispatchIntentOrRecordError(
-            action: "revoke_device",
-            params: ["device_id": deviceIdHex],
-            expectOutput: false
-        )
+        let svc = try requireService()
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_v2_buffer_free(&outBuf) }
+
+        let rc = deviceIdHex.withCString { devPtr in
+            apchat_v2_revoke_device(svc, devPtr, &outBuf)
+        }
+        guard rc == AP_OK else {
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
+        }
+        recordError(nil)
     }
+
+    // MARK: - Encrypted .apbackup Export / Import (H-19)
 
     public func exportBackup(path: String, passphrase: String, includeBlobs: Bool = true) throws {
         _ = try dispatchIntentOrRecordError(
@@ -909,6 +1127,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
                 "include_blobs": includeBlobs
             ]
         )
+        _ = Darwin.chmod(path, S_IRUSR | S_IWUSR)
     }
 
     public func importBackup(path: String, passphrase: String) throws -> APBackupImportSummary {
@@ -945,10 +1164,15 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         let isSecondary = activeRelayIsSecondary || gw.activeRelay == "secondary"
         let latency = lastMeasuredLatencyMs
         let manualOverride = hasManualRelayOverride
-        let errCat = lastCoreError?.structuredError?.category.lowercased()
+        let errStruct = lastCoreError?.structuredError
         lock.unlock()
 
-        if errCat == "mitm" || errCat == "network" || gw.gatewayStateCode == .pinMismatchMitm {
+        if gw.gatewayStateCode == .pinMismatchMitm || gw.primaryPinMismatch {
+            return .offline
+        }
+        if let errStruct,
+           (errStruct.category.lowercased() == "network"
+            || (errStruct.category.lowercased() == "mitm" && errStruct.errorDomain.lowercased() != "invite")) {
             return .offline
         }
 
@@ -978,22 +1202,30 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
 
     public func myPresence() -> APPresenceState {
         guard let data = try? snapshotJSON(kind: "self"),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let presence = obj["presence"] as? [String: Any],
-              let stateStr = presence["state"] as? String,
-              let parsed = APPresenceState(rawValue: stateStr) else {
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return .available
         }
-        return parsed
+        if let presence = obj["presence"] as? [String: Any],
+           let stateStr = presence["state"] as? String,
+           let parsed = APPresenceState(rawValue: stateStr) {
+            return parsed
+        }
+        if let stateStr = obj["presence_state"] as? String,
+           let parsed = APPresenceState(rawValue: stateStr) {
+            return parsed
+        }
+        return .available
     }
 
     public func setMyPresence(_ state: APPresenceState) {
-        _ = try? dispatchIntentJSON(
+        _ = try? dispatchIntentOrRecordError(
             action: "set_presence",
             params: ["state": state.rawValue, "note": ""],
             expectOutput: false
         )
     }
+
+    // MARK: - Conversations, Messages & Zero-Bubble Read Receipts
 
     public func fetchConversations() -> [APConversation] {
         guard let data = try? snapshotJSON(kind: "conversations"),
@@ -1007,13 +1239,15 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             let unread = (item["unread_count"] as? Int) ?? 0
             let lastMs = (item["last_sent_at_ms"] as? NSNumber)?.doubleValue ?? 0
             let peerFp = (item["peer_user_fp"] as? String) ?? id
+            let preview = (item["last_message_preview"] as? String) ?? ""
 
             let kind: APConversationKind
             switch kindStr {
             case "self", "self_notes":
                 kind = .selfNotes
             case "group":
-                kind = .group(memberCount: 0)
+                let count = (item["member_count"] as? Int) ?? 0
+                kind = .group(memberCount: count)
             default:
                 kind = .direct(contactId: peerFp)
             }
@@ -1025,7 +1259,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
                 kind: kind,
                 presence: .available,
                 unreadCount: unread,
-                lastMessagePreview: "",
+                lastMessagePreview: preview,
                 lastActivity: Date(timeIntervalSince1970: lastMs / 1000.0)
             )
         }
@@ -1040,12 +1274,11 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
               let msgs = obj["messages"] as? [[String: Any]] else {
             return []
         }
-        // C++ `snapshot("history")` vraci stranku od nejnovejsi po nejstarsi; pro UI timeline obratime na chronologicke poradi.
         return msgs.reversed().compactMap { parseStoredMessage($0) }
     }
 
     public func sendMessageOrThrow(conversationId: String, text: String, isQuickAck: Bool) throws -> APMessage {
-        guard let outData = try dispatchIntentJSON(
+        guard let outData = try dispatchIntentOrRecordError(
             action: "send_text",
             params: ["conversation_id": conversationId, "text": text],
             expectOutput: true
@@ -1088,9 +1321,21 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         }
     }
 
+    /// Sends a read receipt ONLY (`mark_read`) with zero text message bubble!
+    public func markConversationRead(conversationId: String) throws {
+        let convHex = resolveConversationIdHex(conversationId, peerName: "")
+        _ = try dispatchIntentOrRecordError(
+            action: "mark_read",
+            params: ["conversation_id": convHex],
+            expectOutput: false
+        )
+    }
+
     public func acceptBigTransfer(conversationId: String, messageId: String) -> APMessage? {
         nil
     }
+
+    // MARK: - Scratchpads
 
     public func fetchScratchpads(conversationId: String) -> [APScratchpad] {
         guard let data = try? snapshotJSON(
@@ -1104,8 +1349,8 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
     }
 
     public func createScratchpadOrThrow(conversationId: String, title: String) throws -> APScratchpad {
-        let padId = Self.randomHex(byteCount: 16)
-        guard let outData = try dispatchIntentJSON(
+        let padId = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        guard let outData = try dispatchIntentOrRecordError(
             action: "scratchpad_commit",
             params: [
                 "conversation_id": conversationId,
@@ -1128,52 +1373,26 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             return try createScratchpadOrThrow(conversationId: conversationId, title: title)
         } catch let err as LiveAPChatCoreError {
             recordError(err)
-            return APScratchpad(
-                id: "",
-                conversationId: conversationId,
-                title: "",
-                content: "",
-                lamportCounter: 0,
-                parentCounter: 0
-            )
+            return APScratchpad(id: "", conversationId: conversationId, title: "", content: "", lamportCounter: 0, parentCounter: 0)
         } catch {
             recordError(LiveAPChatCoreError(code: AP_INTERNAL, message: error.localizedDescription))
-            return APScratchpad(
-                id: "",
-                conversationId: conversationId,
-                title: "",
-                content: "",
-                lamportCounter: 0,
-                parentCounter: 0
-            )
+            return APScratchpad(id: "", conversationId: conversationId, title: "", content: "", lamportCounter: 0, parentCounter: 0)
         }
     }
 
     public func renameScratchpad(conversationId: String, padId: String, newTitle: String) -> APScratchpad? {
         let existingBody = fetchScratchpads(conversationId: conversationId)
             .first(where: { $0.id == padId })?.content ?? ""
-        return commitScratchpadInternal(
-            conversationId: conversationId,
-            padId: padId,
-            title: newTitle,
-            body: existingBody
-        )
+        return commitScratchpadInternal(conversationId: conversationId, padId: padId, title: newTitle, body: existingBody)
     }
 
-    public func commitScratchpadWordBoundary(
-        conversationId: String,
-        padId: String,
-        newContent: String
-    ) -> APScratchpad? {
+    public func commitScratchpadWordBoundary(conversationId: String, padId: String, newContent: String) -> APScratchpad? {
         let existingTitle = fetchScratchpads(conversationId: conversationId)
             .first(where: { $0.id == padId })?.title ?? ""
-        return commitScratchpadInternal(
-            conversationId: conversationId,
-            padId: padId,
-            title: existingTitle,
-            body: newContent
-        )
+        return commitScratchpadInternal(conversationId: conversationId, padId: padId, title: existingTitle, body: newContent)
     }
+
+    // MARK: - Contacts, Canonical Invite v2 & Two-Phase Safety Code Verification (C-04, M-33, M-41)
 
     public func fetchContacts() -> [APContact] {
         guard let data = try? snapshotJSON(kind: "contacts"),
@@ -1186,18 +1405,18 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             let visStr = (item["visibility"] as? String) ?? "visible"
             let visibility: APContactVisibility = (visStr == "invisible") ? .invisible : .visible
             let isBlocked = (item["blocked"] as? Bool) ?? (attrsBool(item["custom_attrs"], key: "blocked"))
+            let keyVerified = (item["key_verified"] as? Bool) ?? false
             let notifyOnline = (item["notify_online"] as? Bool) ?? false
             let lastSeenMs = (item["last_seen_ms"] as? NSNumber)?.doubleValue ?? 0
             let attrsDict = (item["custom_attrs"] as? [String: String]) ?? [:]
 
-            let company = attrsDict["company"] ?? ""
-            let nickname = attrsDict["nickname"] ?? displayName
-            let email = attrsDict["email"] ?? ""
-            let primaryPhone = attrsDict["primary_phone"] ?? ""
+            let company = attrsDict["company"] ?? ((item["company"] as? String) ?? "")
+            let nickname = attrsDict["nickname"] ?? ((item["nickname"] as? String)?.isEmpty == false ? (item["nickname"] as! String) : displayName)
+            let email = attrsDict["email"] ?? ((item["email"] as? String) ?? "")
+            let primaryPhone = attrsDict["primary_phone"] ?? ((item["phone"] as? String) ?? "")
             let secondaryPhone = attrsDict["secondary_phone"] ?? ""
             let storedSafety = attrsDict["safety_code"] ?? ""
 
-            // Zadne orezavani na 16 znaku: vzdy plny 64-hex safetyCode!
             let fullSafetyCode = storedSafety.count >= 64 ? storedSafety : userFp
 
             let reservedKeys: Set<String> = [
@@ -1224,6 +1443,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
                 customAttributes: customAttrs,
                 visibility: visibility,
                 isBlocked: isBlocked,
+                isKeyVerified: keyVerified,
                 presence: .available,
                 onlineAlertEnabled: notifyOnline,
                 lastSeen: lastSeenMs > 0 ? Date(timeIntervalSince1970: lastSeenMs / 1000.0) : nil,
@@ -1234,17 +1454,24 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
     }
 
     public func updateContact(_ contact: APContact) {
-        _ = try? dispatchIntentJSON(
-            action: "upsert_contact",
-            params: [
+        if let svc = try? requireService() {
+            let payload: [String: Any] = [
                 "user_fp": contact.id,
                 "display_name": contact.displayName,
                 "visibility": contact.visibility.rawValue,
                 "notify_online": contact.onlineAlertEnabled
-            ],
-            expectOutput: false
-        )
-        _ = try? dispatchIntentJSON(
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload) {
+                let rc: Int32 = data.withUnsafeBytes { raw in
+                    let ptr = raw.baseAddress?.assumingMemoryBound(to: CChar.self)
+                    return apchat_v2_upsert_contact(svc, ptr, raw.count)
+                }
+                if rc != AP_OK {
+                    recordError(Self.makeLastError(code: rc))
+                }
+            }
+        }
+        _ = try? dispatchIntentOrRecordError(
             action: "block_contact",
             params: [
                 "user_fp": contact.id,
@@ -1271,7 +1498,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
     }
 
     public func removeContact(contactId: String) {
-        _ = try? dispatchIntentJSON(
+        _ = try? dispatchIntentOrRecordError(
             action: "delete_contact",
             params: ["user_fp": contactId],
             expectOutput: false
@@ -1281,7 +1508,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
     public func createGroupConversationOrThrow(title: String, members: [[String: Any]] = []) throws -> APConversation {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveTitle = cleanTitle.isEmpty ? "Nová skupina" : cleanTitle
-        guard let outData = try dispatchIntentJSON(
+        guard let outData = try dispatchIntentOrRecordError(
             action: "create_group",
             params: ["name": effectiveTitle, "members": members],
             expectOutput: true
@@ -1336,7 +1563,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
     }
 
     public func updateContactVisibility(contactId: String, visibility: APContactVisibility) {
-        _ = try? dispatchIntentJSON(
+        _ = try? dispatchIntentOrRecordError(
             action: "set_contact_visibility",
             params: ["user_fp": contactId, "visible": visibility == .visible],
             expectOutput: false
@@ -1345,7 +1572,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
 
     public func updateContactOnlineAlert(contactId: String, enabled: Bool) {
         let existing = fetchContacts().first(where: { $0.id == contactId })
-        _ = try? dispatchIntentJSON(
+        _ = try? dispatchIntentOrRecordError(
             action: "upsert_contact",
             params: [
                 "user_fp": contactId,
@@ -1370,66 +1597,73 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         )
     }
 
-    public func createPairingSession() -> APPairingSession {
-        if let outData = try? dispatchIntentJSON(action: "invite_create", params: [:], expectOutput: true),
-           let obj = try? JSONSerialization.jsonObject(with: outData) as? [String: Any],
-           let code = obj["code"] as? String,
-           let handleHex = obj["handle_hex"] as? String {
-            let safetyHex = (obj["safety_code_hex"] as? String) ?? Self.randomHex(byteCount: 32)
-            let session = APPairingSession(
-                handleHex: handleHex,
-                qrPayload: "apchat://pair/v2?code=\(code)",
-                manualCode: code,
-                safetyCode: safetyHex,
-                proposedName: "",
-                alias: "",
-                expiresAt: Date().addingTimeInterval(300),
-                safetyCodeConfirmed: false
-            )
-            lock.lock()
-            pendingPairingSessions[session.id] = session
-            lock.unlock()
-            return session
-        }
+    /// Direct C ABI binding to `apchat_v2_invite_parse` (validates canonical `apchat://invite/v2/<41-chars>` or 41-char code).
+    public func parseInvite(_ uriOrCode: String) throws -> APInviteParsed {
+        let trimmed = uriOrCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_v2_buffer_free(&outBuf) }
 
-        lock.lock()
-        defer { lock.unlock() }
-        let fp = Self.randomHex(byteCount: 32)
-        let session = APPairingSession(
-            handleHex: String(fp.prefix(16)),
-            qrPayload: "apchat://pair/v2?fp=\(fp)&exp=300",
-            manualCode: "",
-            safetyCode: fp,
-            proposedName: "",
-            alias: "",
-            expiresAt: Date().addingTimeInterval(300),
-            safetyCodeConfirmed: false
-        )
-        pendingPairingSessions[session.id] = session
-        return session
+        let rc = trimmed.withCString { ptr in
+            apchat_v2_invite_parse(ptr, &outBuf)
+        }
+        guard rc == AP_OK else {
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
+        }
+        let data = Self.copyBuffer(outBuf)
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (obj["valid"] as? Bool) == true,
+              let uri = obj["uri"] as? String,
+              let code = obj["code"] as? String,
+              let compact = obj["compact_code"] as? String,
+              let handleHex = obj["handle_hex"] as? String else {
+            let err = LiveAPChatCoreError(code: AP_FORMAT, message: "invite_parse returned invalid payload")
+            recordError(err)
+            throw err
+        }
+        recordError(nil)
+        return APInviteParsed(valid: true, uri: uri, code: code, compactCode: compact, handleHex: handleHex)
     }
 
-    public func verifyInviteCode(_ code: String) -> APPairingSession? {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let outData = try? dispatchIntentJSON(
-            action: "invite_verify",
-            params: ["code": trimmed],
-            expectOutput: true
-        ),
-              let obj = try? JSONSerialization.jsonObject(with: outData) as? [String: Any],
-              (obj["valid"] as? Bool) == true,
-              let handleHex = obj["handle_hex"] as? String else {
-            return nil
+    /// Direct C ABI binding to `apchat_v2_invite_create` (ZERO `randomHex`, ZERO synthetic pairing URIs!).
+    public func createInvite(displayName: String) throws -> APPairingSession {
+        let svc = try requireService()
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_v2_buffer_free(&outBuf) }
+
+        let cleanName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rc = cleanName.withCString { namePtr in
+            apchat_v2_invite_create(svc, namePtr, &outBuf)
         }
-        let safetyHex = (obj["safety_code_hex"] as? String) ?? Self.randomHex(byteCount: 32)
-        let peerName = (obj["name"] as? String) ?? ""
+        guard rc == AP_OK else {
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
+        }
+        let data = Self.copyBuffer(outBuf)
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let uri = obj["uri"] as? String,
+              let code = obj["code"] as? String,
+              let handleHex = obj["handle_hex"] as? String else {
+            let err = LiveAPChatCoreError(code: AP_FORMAT, message: "invite_create returned invalid JSON")
+            recordError(err)
+            throw err
+        }
+
+        let boxAHex = (obj["box_a_hex"] as? String) ?? ""
+        let safetyHex = (obj["safety_code_hex"] as? String) ?? selfUserFpHex
+
         let session = APPairingSession(
+            role: .initiator,
             handleHex: handleHex,
-            qrPayload: "apchat://pair/v2?code=\(trimmed)",
-            manualCode: trimmed,
+            qrPayload: uri,
+            manualCode: code,
+            boxAHex: boxAHex,
+            boxBHex: "",
+            peerUserFp: "",
             safetyCode: safetyHex,
-            proposedName: peerName,
+            proposedName: "",
             alias: "",
             expiresAt: Date().addingTimeInterval(300),
             safetyCodeConfirmed: false
@@ -1437,7 +1671,166 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         lock.lock()
         pendingPairingSessions[session.id] = session
         lock.unlock()
+        recordError(nil)
         return session
+    }
+
+    /// Direct C ABI binding to `apchat_v2_invite_accept`.
+    public func acceptInvite(
+        uriOrCode: String,
+        boxAHex: String? = nil,
+        displayName: String = "APChat"
+    ) throws -> APPairingSession {
+        let svc = try requireService()
+        let parsed = try parseInvite(uriOrCode)
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_v2_buffer_free(&outBuf) }
+
+        let rc = parsed.uri.withCString { uriPtr in
+            withOptionalCString((boxAHex?.isEmpty == false) ? boxAHex : nil) { boxPtr in
+                displayName.withCString { namePtr in
+                    apchat_v2_invite_accept(svc, uriPtr, boxPtr, namePtr, &outBuf)
+                }
+            }
+        }
+        guard rc == AP_OK else {
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
+        }
+        let data = Self.copyBuffer(outBuf)
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let peerUserFp = (obj["peer_user_fp"] as? String) ?? (obj["user_fp"] as? String),
+              let safetyHex = (obj["safety_code_hex"] as? String) ?? (obj["safety_code"] as? String) else {
+            let err = LiveAPChatCoreError(code: AP_FORMAT, message: "invite_accept returned invalid JSON")
+            recordError(err)
+            throw err
+        }
+
+        let session = APPairingSession(
+            role: .acceptor,
+            handleHex: (obj["handle_hex"] as? String) ?? parsed.handleHex,
+            qrPayload: parsed.uri,
+            manualCode: parsed.code,
+            boxAHex: boxAHex ?? "",
+            boxBHex: (obj["box_b_hex"] as? String) ?? "",
+            peerUserFp: peerUserFp,
+            safetyCode: APSafetyCodeFormatter.canonicalHex(safetyHex),
+            proposedName: (obj["peer_name"] as? String) ?? "",
+            alias: (obj["peer_name"] as? String) ?? "",
+            expiresAt: Date().addingTimeInterval(300),
+            safetyCodeConfirmed: false
+        )
+        lock.lock()
+        pendingPairingSessions[session.id] = session
+        lock.unlock()
+        recordError(nil)
+        return session
+    }
+
+    /// Direct C ABI binding to `apchat_v2_invite_complete`.
+    public func completeInvite(
+        handleHex: String,
+        boxBHex: String? = nil
+    ) throws -> APPairingSession {
+        let svc = try requireService()
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_v2_buffer_free(&outBuf) }
+
+        let rc = handleHex.withCString { handlePtr in
+            withOptionalCString((boxBHex?.isEmpty == false) ? boxBHex : nil) { boxPtr in
+                apchat_v2_invite_complete(svc, handlePtr, boxPtr, &outBuf)
+            }
+        }
+        guard rc == AP_OK else {
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
+        }
+        let data = Self.copyBuffer(outBuf)
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let peerUserFp = (obj["peer_user_fp"] as? String) ?? (obj["user_fp"] as? String),
+              let safetyHex = (obj["safety_code_hex"] as? String) ?? (obj["safety_code"] as? String) else {
+            let err = LiveAPChatCoreError(code: AP_FORMAT, message: "invite_complete returned invalid JSON")
+            recordError(err)
+            throw err
+        }
+
+        let peerName = (obj["peer_name"] as? String) ?? ""
+        let canonicalSafety = APSafetyCodeFormatter.canonicalHex(safetyHex)
+
+        lock.lock()
+        let existingKey = pendingPairingSessions.first(where: { $0.value.handleHex == handleHex })?.key
+        let existing = existingKey.flatMap { pendingPairingSessions[$0] }
+        let session = APPairingSession(
+            id: existing?.id ?? UUID().uuidString,
+            role: .initiator,
+            handleHex: handleHex,
+            qrPayload: existing?.qrPayload ?? "",
+            manualCode: existing?.manualCode ?? "",
+            boxAHex: existing?.boxAHex ?? "",
+            boxBHex: boxBHex ?? "",
+            peerUserFp: peerUserFp,
+            safetyCode: canonicalSafety,
+            proposedName: peerName,
+            alias: (existing?.alias.isEmpty == false) ? existing!.alias : peerName,
+            expiresAt: existing?.expiresAt ?? Date().addingTimeInterval(300),
+            safetyCodeConfirmed: false
+        )
+        pendingPairingSessions[session.id] = session
+        lock.unlock()
+        recordError(nil)
+        return session
+    }
+
+    /// Two-Phase Contact Safety Code Verification (`apchat_v2_verify_contact_safety_code`, M-41).
+    /// Contact stays `key_verified == false` until this explicit check succeeds!
+    public func verifyContactSafetyCode(userFpHex: String, safetyCode: String) throws {
+        let svc = try requireService()
+        let rc = userFpHex.withCString { fpPtr in
+            safetyCode.withCString { scPtr in
+                apchat_v2_verify_contact_safety_code(svc, fpPtr, scPtr)
+            }
+        }
+        guard rc == AP_OK else {
+            let err = Self.makeLastError(code: rc)
+            recordError(err)
+            throw err
+        }
+        recordError(nil)
+    }
+
+    public func createPairingSession() -> APPairingSession? {
+        try? createInvite(displayName: "APChat")
+    }
+
+    public func verifyInviteCode(_ code: String) -> APPairingSession? {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        // First validate syntax & checksum via real `apchat_v2_invite_parse`
+        guard let parsed = try? parseInvite(trimmed), parsed.valid else {
+            return nil
+        }
+        // Attempt online relay accept; if offline (no Box A cached locally), return the parsed pending session
+        // ready for relay fetch or Box A exchange — NEVER generating fake randomHex fingerprints!
+        if let accepted = try? acceptInvite(uriOrCode: parsed.uri, boxAHex: nil, displayName: "APChat") {
+            return accepted
+        }
+        let pending = APPairingSession(
+            role: .acceptor,
+            handleHex: parsed.handleHex,
+            qrPayload: parsed.uri,
+            manualCode: parsed.code,
+            safetyCode: "",
+            proposedName: "",
+            alias: "",
+            expiresAt: Date().addingTimeInterval(300),
+            safetyCodeConfirmed: false
+        )
+        lock.lock()
+        pendingPairingSessions[pending.id] = pending
+        lock.unlock()
+        return pending
     }
 
     public func rejectPairing(sessionId: String) {
@@ -1446,12 +1839,70 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         lock.unlock()
         let handle = session?.handleHex ?? ""
         if handle.count == 16 {
+            let action = (session?.role == .initiator) ? "invite_cancel" : "invite_reject"
             _ = try? dispatchIntentJSON(
-                action: "invite_reject",
+                action: action,
                 params: ["handle_hex": handle],
                 expectOutput: false
             )
         }
+    }
+
+    public func completePairing(sessionId: String, alias: String) -> APContact? {
+        let trimmedAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAlias.isEmpty else { return nil }
+
+        lock.lock()
+        var session = pendingPairingSessions[sessionId]
+        lock.unlock()
+        guard var active = session, active.expiresAt > Date() else { return nil }
+
+        // If initiator hasn't fetched Box B yet, try `apchat_v2_invite_complete` via relay
+        if active.peerUserFp.isEmpty && active.role == .initiator && active.handleHex.count == 16 {
+            if let completed = try? completeInvite(handleHex: active.handleHex, boxBHex: active.boxBHex.isEmpty ? nil : active.boxBHex) {
+                active = completed
+            }
+        }
+        // If acceptor hasn't accepted Box A yet, try `apchat_v2_invite_accept` via relay
+        if active.peerUserFp.isEmpty && active.role == .acceptor && !active.qrPayload.isEmpty {
+            if let accepted = try? acceptInvite(uriOrCode: active.qrPayload, boxAHex: active.boxAHex.isEmpty ? nil : active.boxAHex, displayName: trimmedAlias) {
+                active = accepted
+            }
+        }
+
+        guard active.peerUserFp.count == 64, active.safetyCode.count >= 64 else {
+            return nil
+        }
+
+        // Phase 2 of Two-Phase Pairing (M-41): verify 64-hex safety code via C ABI BEFORE marking verified!
+        do {
+            try verifyContactSafetyCode(userFpHex: active.peerUserFp, safetyCode: active.safetyCode)
+        } catch {
+            return nil
+        }
+
+        lock.lock()
+        pendingPairingSessions.removeValue(forKey: sessionId)
+        session = nil
+        _ = session
+        lock.unlock()
+
+        if let svc = try? requireService() {
+            let payload: [String: Any] = [
+                "user_fp": active.peerUserFp,
+                "display_name": trimmedAlias,
+                "visibility": "visible",
+                "notify_online": false
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload) {
+                _ = data.withUnsafeBytes { raw in
+                    let ptr = raw.baseAddress?.assumingMemoryBound(to: CChar.self)
+                    return apchat_v2_upsert_contact(svc, ptr, raw.count)
+                }
+            }
+        }
+        addCustomAttribute(contactId: active.peerUserFp, key: "safety_code", value: active.safetyCode)
+        return fetchContacts().first(where: { $0.id == active.peerUserFp })
     }
 
     public func wipeDevice() throws {
@@ -1463,158 +1914,6 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             throw err
         }
         recordError(nil)
-    }
-
-    public func completePairing(sessionId: String, alias: String) -> APContact? {
-        let trimmedAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedAlias.isEmpty else { return nil }
-
-        lock.lock()
-        let session = pendingPairingSessions.removeValue(forKey: sessionId)
-        lock.unlock()
-        guard let session, session.expiresAt > Date() else { return nil }
-
-        let userFp = session.safetyCode.count == 64 ? session.safetyCode : Self.randomHex(byteCount: 32)
-        _ = try? dispatchIntentJSON(
-            action: "upsert_contact",
-            params: [
-                "user_fp": userFp,
-                "display_name": trimmedAlias,
-                "visibility": "visible",
-                "notify_online": false
-            ],
-            expectOutput: false
-        )
-        addCustomAttribute(contactId: userFp, key: "safety_code", value: session.safetyCode)
-        return fetchContacts().first(where: { $0.id == userFp })
-    }
-
-    // MARK: - Calls (100% C++ apchat_v2_dispatch_intent / apchat_v2_snapshot("call_state"))
-
-    public func fetchActiveCall() -> APActiveCall? {
-        guard let data = try? snapshotJSON(kind: "call_state"),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
-        return parseActiveCall(obj)
-    }
-
-    public func startCall(peerName: String, kind: APCallKind) -> APActiveCall {
-        startCall(conversationId: nil, peerName: peerName, kind: kind)
-    }
-
-    public func startCall(conversationId: String?, peerName: String, kind: APCallKind) -> APActiveCall {
-        let convHex = resolveConversationIdHex(conversationId, peerName: peerName)
-        lock.lock()
-        lastCallPeerNameByConvHex[convHex] = peerName
-        localMicMuted = false
-        lock.unlock()
-
-        do {
-            if let outData = try dispatchIntentOrRecordError(
-                action: "call_start",
-                params: [
-                    "conversation_id": convHex,
-                    "video": kind == .video,
-                    "audio_profile": "voice_opus"
-                ]
-            ),
-               let obj = try? JSONSerialization.jsonObject(with: outData) as? [String: Any],
-               let parsed = parseActiveCall(obj, fallbackPeerName: peerName) {
-                return parsed
-            }
-        } catch {
-            // Chybu jiz zaznamenal dispatchIntentOrRecordError
-        }
-
-        return fetchActiveCall() ?? APActiveCall(
-            id: "",
-            peerName: peerName,
-            kind: kind,
-            transport: .p2pDirect,
-            durationSeconds: 0,
-            bandwidthKbps: 0,
-            rttMs: 0,
-            packetLossPercent: 0.0,
-            videoResolutionLabel: "off",
-            isMuted: false,
-            isCameraEnabled: false,
-            isMusicModeEnabled: false,
-            audioCodecLabel: "Offline"
-        )
-    }
-
-    @discardableResult
-    public func acceptCall(callId: String? = nil, kind: APCallKind = .voice) throws -> APActiveCall? {
-        let resolvedId: String
-        if let callId, !callId.isEmpty {
-            resolvedId = callId
-        } else if let active = fetchActiveCall() {
-            resolvedId = active.id
-        } else {
-            throw LiveAPChatCoreError(code: AP_INVALID_ARGUMENT, message: "no active call_id to accept")
-        }
-
-        let out = try dispatchIntentOrRecordError(
-            action: "call_accept",
-            params: [
-                "call_id": resolvedId,
-                "video": kind == .video,
-                "audio_profile": "voice_opus"
-            ]
-        )
-        if let out, let obj = try? JSONSerialization.jsonObject(with: out) as? [String: Any] {
-            return parseActiveCall(obj)
-        }
-        return fetchActiveCall()
-    }
-
-    public func toggleCallMusicMode() -> APActiveCall? {
-        guard let current = fetchActiveCall(), !current.id.isEmpty else {
-            return nil
-        }
-        let nextProfile = current.isMusicModeEnabled ? "voice_opus" : "music_pcm_48k"
-        _ = try? dispatchIntentOrRecordError(
-            action: "call_mode",
-            params: [
-                "call_id": current.id,
-                "audio_profile": nextProfile,
-                "video_enabled": current.isCameraEnabled
-            ]
-        )
-        return fetchActiveCall()
-    }
-
-    public func toggleCallMute() -> APActiveCall? {
-        lock.lock()
-        localMicMuted.toggle()
-        lock.unlock()
-        return fetchActiveCall()
-    }
-
-    public func toggleCallCamera() -> APActiveCall? {
-        guard let current = fetchActiveCall(), !current.id.isEmpty else {
-            return nil
-        }
-        let nextVideo = !current.isCameraEnabled
-        let profile = current.isMusicModeEnabled ? "music_pcm_48k" : "voice_opus"
-        _ = try? dispatchIntentOrRecordError(
-            action: "call_mode",
-            params: [
-                "call_id": current.id,
-                "audio_profile": profile,
-                "video_enabled": nextVideo,
-                "video_resolution": nextVideo ? "720p" : "off"
-            ]
-        )
-        return fetchActiveCall()
-    }
-
-    public func endCall() {
-        lock.lock()
-        localMicMuted = false
-        lock.unlock()
-        _ = try? dispatchIntentOrRecordError(action: "call_hangup", params: [:])
     }
 
     // MARK: - Reminders (100% C++ apchat_v2_dispatch_intent / apchat_v2_snapshot("reminders"))
@@ -1664,7 +1963,6 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             }
         }
 
-        // Doplnime pripadne pripominky z globalniho snapshotu, pokud jejich konverzace jeste nebyla v mape
         if let data = try? snapshotJSON(kind: "reminders"),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let list = obj["reminders"] as? [[String: Any]] {
@@ -1707,7 +2005,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
                 return parsed
             }
         } catch {
-            // Chyba zaznamenana v lastError
+            // Structured error recorded in lastError
         }
 
         return APReminder(
@@ -1736,7 +2034,6 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
 
     public func declineReminder(conversationId: String, reminderId: String) -> APReminder? {
         let convHex = resolveReminderConversationHex(conversationId)
-        // Prijemce vola `reminder_decline`; vlastni navrhovatel (`proposer`) rusi nabidku pres `reminder_cancel`.
         if let outData = try? dispatchIntentJSON(
             action: "reminder_decline",
             params: ["conversation_id": convHex, "reminder_id": reminderId],
@@ -1786,14 +2083,6 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         return parseReminder(obj, conversationId: conversationId)
     }
 
-    public func tickReminders(now: Date? = nil) {
-        var params: [String: Any] = [:]
-        if let now {
-            params["now_ms"] = UInt64(max(0, Int64(now.timeIntervalSince1970 * 1000.0)))
-        }
-        _ = try? dispatchIntentOrRecordError(action: "reminder_tick", params: params)
-    }
-
     // MARK: - Notification Preferences (C++ snapshot("app_settings") / save_app_settings)
 
     public func fetchNotificationPreferences() -> APNotificationPreferences {
@@ -1818,9 +2107,8 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
            let soundsData = soundsJson.data(using: .utf8),
            let dict = try? JSONSerialization.jsonObject(with: soundsData) as? [String: String] {
             for (catRaw, soundRaw) in dict {
-                if let cat = APNotificationCategory(rawValue: catRaw),
-                   let snd = APNotificationSound(rawValue: soundRaw) {
-                    prefs.sounds[cat] = snd
+                if let cat = APNotificationCategory(rawValue: catRaw) {
+                    prefs.sounds[cat] = APNotificationSound.fromWireValue(soundRaw)
                 }
             }
         }
@@ -1878,7 +2166,18 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let svc = service, !isClosed else {
-            throw LiveAPChatCoreError(code: AP_INVALID_ARGUMENT, message: "service is closed")
+            throw LiveAPChatCoreError(
+                code: AP_INVALID_ARGUMENT,
+                message: "service is closed",
+                structuredError: APStructuredCoreError(
+                    rc: AP_INVALID_ARGUMENT,
+                    code: "closed",
+                    category: "internal",
+                    errorDomain: "service",
+                    subcode: "closed",
+                    message: "service is closed"
+                )
+            )
         }
         return svc
     }
@@ -1929,8 +2228,24 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             )
         }
 
+        let stepsArr = (obj["onboarding_steps"] as? [[String: Any]]) ?? []
+        let parsedSteps: [APOnboardingStep] = stepsArr.compactMap { s in
+            guard let id = s["id"] as? String else { return nil }
+            return APOnboardingStep(
+                id: id,
+                state: (s["state"] as? String) ?? "waiting",
+                detail: (s["detail"] as? String) ?? ""
+            )
+        }
+
+        let primaryMismatch = (obj["primary_pin_mismatch"] as? Bool) ?? false
+        var code = APGatewayConnectionCode.from(raw: stateRaw)
+        if primaryMismatch {
+            code = .pinMismatchMitm
+        }
+
         return APGatewaySnapshot(
-            gatewayStateCode: APGatewayConnectionCode.from(raw: stateRaw),
+            gatewayStateCode: code,
             hasTransport: (obj["has_transport"] as? Bool) ?? false,
             started: (obj["started"] as? Bool) ?? false,
             connected: (obj["connected"] as? Bool) ?? false,
@@ -1939,78 +2254,17 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             relay: (obj["relay"] as? String) ?? "",
             secondaryRelay: (obj["secondary_relay"] as? String) ?? "",
             activeRelay: (obj["active_relay"] as? String) ?? "primary",
+            pinSource: (obj["pin_source"] as? String) ?? "none",
+            primaryPinMismatch: primaryMismatch,
+            primaryServiceKeyHex: (obj["primary_service_key_hex"] as? String) ?? "",
             invisible: (obj["invisible"] as? Bool) ?? false,
             userId: (obj["user_id"] as? String) ?? "",
             selfDeviceId: (obj["self_device_id"] as? String) ?? "",
             safetyCodeHex: (obj["safety_code_hex"] as? String) ?? "",
             pairingCodeHex: (obj["pairing_code_hex"] as? String) ?? "",
             pendingOperation: (obj["pending_operation"] as? String) ?? "none",
-            pendingRequests: parsedRequests
-        )
-    }
-
-    private func parseActiveCall(_ obj: [String: Any], fallbackPeerName: String? = nil) -> APActiveCall? {
-        let state = ((obj["state"] as? String) ?? "idle").lowercased()
-        guard state != "idle", state != "ended",
-              let callId = obj["call_id"] as? String,
-              !callId.isEmpty else {
-            return nil
-        }
-
-        let convHex = (obj["conversation_id"] as? String) ?? ""
-        let videoEnabled = (obj["video_enabled"] as? Bool) ?? false
-        let videoRes = (obj["video_resolution"] as? String) ?? "off"
-        let audioProfile = (obj["audio_profile"] as? String) ?? "voice_opus"
-        let relayFallback = (obj["relay_fallback_allowed"] as? Bool) ?? true
-        let hasMediaKeys = (obj["has_media_keys"] as? Bool) ?? false
-
-        lock.lock()
-        let savedPeer = lastCallPeerNameByConvHex[convHex]
-        let muted = localMicMuted
-        lock.unlock()
-
-        let peerTitle: String
-        if let fallbackPeerName, !fallbackPeerName.isEmpty {
-            peerTitle = fallbackPeerName
-        } else if let savedPeer, !savedPeer.isEmpty {
-            peerTitle = savedPeer
-        } else if let conv = fetchConversations().first(where: { $0.id == convHex }) {
-            peerTitle = conv.title
-        } else {
-            peerTitle = String(convHex.prefix(12))
-        }
-
-        let isMusic = audioProfile.contains("music")
-        let codecLabel: String
-        switch audioProfile {
-        case "music_pcm_48k":
-            codecLabel = "PCM 48 kHz / 16-bit (Original Sound)"
-        case "music_opus_hq":
-            codecLabel = "Opus Fullband Music 192 kbps"
-        default:
-            codecLabel = "Opus 48 kbps (Voice + AEC/NS)"
-        }
-
-        let videoLabel = videoEnabled ? "\(videoRes == "off" ? "720p" : videoRes) · H.264 HW" : "Jen hlas"
-        let kind: APCallKind = (videoEnabled || videoRes != "off") ? .video : .voice
-        let transport: APCallTransport = (!hasMediaKeys && relayFallback && state == "connecting")
-            ? .relayFallback
-            : .p2pDirect
-
-        return APActiveCall(
-            id: callId,
-            peerName: peerTitle,
-            kind: kind,
-            transport: transport,
-            durationSeconds: (obj["duration_sec"] as? Int) ?? 0,
-            bandwidthKbps: (obj["estimated_kbps"] as? Int) ?? 0,
-            rttMs: (obj["rtt_ms"] as? Int) ?? 0,
-            packetLossPercent: Double((obj["loss_pct_x100"] as? Int) ?? 0) / 100.0,
-            videoResolutionLabel: videoLabel,
-            isMuted: muted,
-            isCameraEnabled: videoEnabled,
-            isMusicModeEnabled: isMusic,
-            audioCodecLabel: codecLabel
+            pendingRequests: parsedRequests,
+            onboardingSteps: parsedSteps
         )
     }
 
@@ -2020,6 +2274,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         }
         let proposerFp = (obj["proposer_user_fp"] as? String) ?? ""
         let fireMs = (obj["fire_at_ms"] as? NSNumber)?.doubleValue ?? 0
+        let createdMs = (obj["created_at_ms"] as? NSNumber)?.doubleValue ?? (Date().timeIntervalSince1970 * 1000.0)
         let snoozedMs = (obj["snoozed_until_ms"] as? NSNumber)?.doubleValue ?? 0
         let effectiveMs = snoozedMs > fireMs ? snoozedMs : fireMs
         let text = (obj["text"] as? String) ?? ""
@@ -2056,6 +2311,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             senderName: senderName,
             isOutgoing: isOutgoing,
             fireAt: Date(timeIntervalSince1970: effectiveMs / 1000.0),
+            createdAt: Date(timeIntervalSince1970: createdMs / 1000.0),
             text: text,
             state: mappedState,
             repeatWeekdaysMask: UInt8(clamping: maskInt & 0x7F)
@@ -2067,7 +2323,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             return rawId.lowercased()
         }
         let convs = fetchConversations()
-        if let match = convs.first(where: { $0.title == peerName && Self.isHex32($0.id) }) {
+        if !peerName.isEmpty, let match = convs.first(where: { $0.title == peerName && Self.isHex32($0.id) }) {
             return match.id.lowercased()
         }
         if let first = convs.first(where: { Self.isHex32($0.id) }) {
@@ -2099,9 +2355,9 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
     private static func isHex32(_ value: String) -> Bool {
         guard value.count == 32 else { return false }
         return value.unicodeScalars.allSatisfy { scalar in
-            (scalar.value >= 48 && scalar.value <= 57) || // 0-9
-            (scalar.value >= 65 && scalar.value <= 70) || // A-F
-            (scalar.value >= 97 && scalar.value <= 102)   // a-f
+            (scalar.value >= 48 && scalar.value <= 57) ||
+            (scalar.value >= 65 && scalar.value <= 70) ||
+            (scalar.value >= 97 && scalar.value <= 102)
         }
     }
 
@@ -2123,7 +2379,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         title: String,
         body: String
     ) -> APScratchpad? {
-        guard let outData = try? dispatchIntentJSON(
+        guard let outData = try? dispatchIntentOrRecordError(
             action: "scratchpad_commit",
             params: [
                 "conversation_id": conversationId,
@@ -2168,7 +2424,7 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
             isOutgoing: isOutgoing,
             body: text,
             sentAt: Date(timeIntervalSince1970: sentMs / 1000.0),
-            isQuickAck: overrideQuickAck ?? (text == "Mám to ✓")
+            isQuickAck: overrideQuickAck ?? false
         )
     }
 
@@ -2191,7 +2447,8 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         )
     }
 
-    public static func readLastErrorJson() -> APStructuredCoreError? {
+    /// Reads structured C ABI error from `apchat_v2_last_error_json` (H-18: full `error_domain`, `subcode`, `message`, `rc`).
+    public static func readLastErrorJson(fallbackRc: Int32 = 0) -> APStructuredCoreError? {
         var buf = ap_buffer(data: nil, size: 0)
         defer { apchat_v2_buffer_free(&buf) }
         guard apchat_v2_last_error_json(&buf) == AP_OK else { return nil }
@@ -2202,25 +2459,34 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
               let category = obj["category"] as? String else {
             return nil
         }
+        let rcVal = Int32((obj["rc"] as? Int) ?? Int(fallbackRc))
+        let errorDomain = (obj["error_domain"] as? String) ?? ""
+        let subcode = (obj["subcode"] as? String) ?? ""
+        let message = (obj["message"] as? String) ?? ""
         let relayError = (obj["relay_error"] as? String) ?? ""
         let retryAfter = (obj["retry_after_sec"] as? Int) ?? 0
         return APStructuredCoreError(
+            rc: rcVal,
             code: code,
             category: category,
+            errorDomain: errorDomain,
+            subcode: subcode,
+            message: message,
             relayError: relayError,
             retryAfterSec: retryAfter
         )
     }
 
     internal static func makeLastError(code: Int32) -> LiveAPChatCoreError {
-        let structured = readLastErrorJson()
+        let structured = readLastErrorJson(fallbackRc: code)
         var buf = ap_buffer(data: nil, size: 0)
         defer { apchat_v2_buffer_free(&buf) }
         if apchat_v2_last_error(&buf) == AP_OK, let ptr = buf.data, buf.size > 0 {
             let msg = String(decoding: UnsafeBufferPointer(start: ptr, count: buf.size), as: UTF8.self)
             return LiveAPChatCoreError(code: code, message: msg, structuredError: structured)
         }
-        return LiveAPChatCoreError(code: code, message: "apchat_v2 error \(code)", structuredError: structured)
+        let fallbackMsg = structured?.message.isEmpty == false ? structured!.message : "apchat_v2 error \(code)"
+        return LiveAPChatCoreError(code: code, message: fallbackMsg, structuredError: structured)
     }
 
     private func recordError(_ error: LiveAPChatCoreError?) {
@@ -2234,7 +2500,17 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
         guard count > 0 else { return }
         data.withUnsafeMutableBytes { rawBuf in
             if let base = rawBuf.baseAddress {
-                _ = memset_s(base, count, 0, count)
+                _ = Darwin.memset_s(base, count, 0, count)
+            }
+        }
+    }
+
+    private func apTotpLikeZero(_ bytes: inout [UInt8]) {
+        guard !bytes.isEmpty else { return }
+        let count = bytes.count
+        bytes.withUnsafeMutableBytes { raw in
+            if let base = raw.baseAddress {
+                _ = Darwin.memset_s(base, count, 0, count)
             }
         }
     }
@@ -2242,12 +2518,6 @@ public final class LiveAPChatCoreAdapter: APChatCorePort, @unchecked Sendable {
     private static func copyBuffer(_ buf: ap_buffer) -> Data {
         guard let ptr = buf.data, buf.size > 0 else { return Data() }
         return Data(bytes: ptr, count: buf.size)
-    }
-
-    private static func randomHex(byteCount: Int) -> String {
-        var bytes = [UInt8](repeating: 0, count: byteCount)
-        _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
-        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 }
 

@@ -40,7 +40,7 @@ from ap_relay.context import Timing  # noqa: E402
 
 START = 1797120000          # 2026-12-13 (stejny cas jako zlate vektory)
 TOTP_KEY = bytes(range(32))
-EMAIL = "tomas@firma.cz"
+EMAIL = "tomas@example.test"
 
 
 class FakeClock:

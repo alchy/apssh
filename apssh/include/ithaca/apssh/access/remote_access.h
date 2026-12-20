@@ -53,10 +53,20 @@ inline constexpr const char* kRealm = "apssh";
 inline constexpr const char* kHostKeyFile = "apssh.ssh_host_key";
 inline constexpr const char* kAttemptsFile = "apssh.ssh_attempts.json";
 
+// M-23: Vynuti soukromou slozku profilu (0700 / chraneny Windows DACL, bez koncoveho symlinku) a
+// soukroma prava (0600 / chraneny Windows DACL, bez symlinku) na vsech existujicich souborech profilu
+// (ap.json, ap.log, ap.device.json, ap.device_keys, ap.user_key.wrapped, ap.device_list.cbor,
+// apssh.ssh_host_key, apssh.ssh_attempts.json). Selze fail-closed, pokud je cesta symlink nebo
+// prava nejde zabezpecit.
+Status secureProfileDirectory(const std::string& directory);
+
+// Overi, ze slozku profilu nema zamcenou jiny proces (ap.lock). Chyba: Busy, Io.
+Status probeProfileUnlocked(const std::string& directory);
+
 // ---- Cil ----------------------------------------------------------------------------------------------
 
-// Nejmensi delka pristupoveho hesla apssh ve znacich (kodovych bodech) a nejvetsi delka v bajtech.
-inline constexpr size_t kAccessPasswordMin = 6;
+// Nejmensi delka pristupoveho hesla apssh ve znacich (kodovych bodech) a nejvetsi delka v bajtech (L-30: min 8 znaku).
+inline constexpr size_t kAccessPasswordMin = 8;
 inline constexpr size_t kAccessPasswordMaxBytes = 4096;
 
 // Pristupove heslo apssh: vlastni heslo, ktere si majitel cile zvoli po startu programu a ktere pak
@@ -86,9 +96,10 @@ public:
         std::shared_ptr<osauth::PasswordVerifier> verifier;
         // Spoustec prikazu; prazdne = shell uctu (ssh::shellCommandRunner).
         std::shared_ptr<ssh::CommandRunner>       runner;
-        ssh::AccessControl::Options               limits;                  // 3 pokusy, 15 minut
+        ssh::AccessControl::Options               limits;                  // 3 pokusy, eskalujici blokace
         int                                       failure_delay_ms = 1000; // zdrzeni po spatnem hesle
         size_t                                    max_connections = 16;    // soubezne relace vzdaleneho pristupu
+        size_t                                    max_unauthenticated_per_device = 2;   // L-30: max soubeznych neoverenych handshaku z 1 DeviceId
         int                                       open_timeout_ms = 30000; // otevreni relace a kroky SSH
     };
     struct Info {
@@ -103,6 +114,7 @@ public:
     struct Grant {
         ap::secure::DeviceId device_id{};
         uint64_t         granted_at_ms = 0;
+        uint64_t         last_used_at_ms = 0;
     };
 
     // Otevre sluzbu nad profilem zarizeni: nacte nebo vytvori klic hostitele, nacte stav pokusu a

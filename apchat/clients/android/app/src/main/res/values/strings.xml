@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">APChat</string>
+    <string name="tab_contacts">Contacts</string>
+    <string name="tab_chats">Chats</string>
+    <string name="tab_settings">Settings</string>
+    <string name="tab_totp">TOTP</string>
+
+    <string name="vis_online">Online</string>
+    <string name="vis_hidden">Hidden</string>
+    <string name="vis_sleep">☾ Sleep</string>
+
+    <string name="fatal_title">APChat Failed Closed (Security Lock)</string>
+    <string name="fatal_subtitle">Encrypted core or Hardware Keystore initialization failed. APChat never falls back to an unencrypted store.</string>
+    <string name="fatal_retry">Retry Core Startup</string>
+    <string name="fatal_wipe_recover">Wipe &amp; Reset Corrupted Store</string>
+    <string name="fatal_wipe_confirm_title">Reset Local Encrypted Store?</string>
+    <string name="fatal_wipe_confirm_desc">Shreds local encrypted database, Hardware Keystore keys, and TOTP enclave so this device can be re-initialized cleanly.</string>
+
+    <string name="wiz_first_run_title">APChat First-Time Setup</string>
+    <string name="wiz_modal_title">Device Registration Wizard</string>
+    <string name="wiz_step_kicker">Step %1$d of 4</string>
+    <string name="wiz_step1_heading">AP Access Point &amp; Automatic Key Verification</string>
+    <string name="wiz_fqdn_label">AP Protocol Access Point (Gateway FQDN)</string>
+    <string name="wiz_fqdn_hint">Used both for Noise IK connection and automatic X25519 key lookup from DNS TXT _ap.%1$s over DoH.</string>
+    <string name="wiz_adv_closed">▸ Advanced…</string>
+    <string name="wiz_adv_open">▾ Advanced</string>
+    <string name="wiz_adv_help">Gateway X25519 key is extracted automatically from DNS TXT _ap.%1$s. Fill a custom 64-hex pin only for internal/test gateways without public DNS.</string>
+    <string name="wiz_manual_pin_label">Custom Gateway X25519 Pin (64 hex — optional)</string>
+    <string name="wiz_secondary_fqdn_label">Secondary Failover Gateway (FQDN — optional)</string>
+    <string name="wiz_secondary_pin_label">Secondary X25519 Pin (64 hex — optional)</string>
+    <string name="wiz_progress_kicker">Verification &amp; Connection Progress</string>
+    <string name="wiz_status_ok">Status: all verified and connected</string>
+    <string name="wiz_status_running">Status: verifying (%1$d/5)…</string>
+    <string name="wiz_status_mitm">Status: not connected — reason: MITM key mismatch with DNS TXT</string>
+    <string name="wiz_status_idle">Status: enter Gateway FQDN to verify _ap.&lt;FQDN&gt; over DoH</string>
+
+    <string name="wiz_step2_heading">TOTP Vault &amp; Gateway User Account</string>
+    <string name="wiz_totp_box_title">1. Isolated On-Device TOTP Vault</string>
+    <string name="wiz_totp_box_active">✓ Active</string>
+    <string name="wiz_totp_box_required">Required</string>
+    <string name="wiz_totp_box_desc">Every AP gateway account is protected by TOTP. Initialize the isolated :totp vault first so your gateway TOTP key can be stored and auto-filled securely.</string>
+    <string name="wiz_create_totp_btn">🔐 Create / Open TOTP Vault (PIN / Biometrics)</string>
+    <string name="wiz_have_account_q">2. Do you already have an account on %1$s?</string>
+    <string name="wiz_mode_new">New registration</string>
+    <string name="wiz_mode_existing">I have an account</string>
+    <string name="wiz_account_email_label">User Account (email / identifier)</string>
+    <string name="wiz_register_account_btn">Register Account &amp; Save TOTP in Vault</string>
+    <string name="wiz_verify_existing_btn">Verify Account &amp; Prepare TOTP in Vault</string>
+    <string name="wiz_account_ready_banner">✓ Account verified and TOTP for %1$s is ready in :totp vault.</string>
+
+    <string name="wiz_step3_heading">Register This Device</string>
+    <string name="wiz_verified_account_badge">✓ Verified account: %1$s · %2$s</string>
+    <string name="wiz_device_name_label">Device Name</string>
+    <string name="wiz_totp_code_label">One-Time 6-Digit Gateway TOTP Code</string>
+    <string name="wiz_autofill_totp_btn">🔐 Auto-fill from TOTP vault.</string>
+    <string name="wiz_enclave_ready_title">Hardware Enclave Ready</string>
+    <string name="wiz_enclave_ready_desc">Separate ECDSA P-256 + ECDH P-256 keys in Android Keystore (StrongBox / TEE — never leave hardware).</string>
+    <string name="wiz_pair_qr_closed">▸ Pairing Code…</string>
+    <string name="wiz_pair_qr_open">▾ Pairing Code</string>
+    <string name="wiz_register_device_btn">Register Device ✓</string>
+
+    <string name="wiz_step4_device_id_label">Device ID (SHA-256 · 64 hex — scrollable + copy)</string>
+    <string name="wiz_finish_open_btn">Finish &amp; Open APChat ✓</string>
+    <string name="wiz_finish_settings_btn">Finish &amp; Return to Settings</string>
+
+    <string name="common_next">Next →</string>
+    <string name="common_back">← Back</string>
+    <string name="common_cancel">Cancel</string>
+    <string name="common_save">Save</string>
+    <string name="common_copy">Copy</string>
+    <string name="common_copied">Copied (sensitive clipboard · 30s auto-clear)</string>
+    <string name="common_delete">Delete</string>
+
+    <string name="chats_search_placeholder">Search chats and groups…</string>
+    <string name="chats_filter_all">All</string>
+    <string name="chats_filter_unread">Unread</string>
+    <string name="chats_filter_groups">Groups</string>
+    <string name="chats_note_to_self">Note to self</string>
+    <string name="chats_composer_placeholder">Write a message…</string>
+    <string name="chats_btn_read_it">I’ve read it</string>
+    <string name="chats_btn_send_msg">Send message</string>
+    <string name="chats_read_confirmed_line">✓ Read confirmed at %1$s (no text sent)</string>
+    <string name="self_new_alarm">⏰ + New alarm</string>
+    <string name="self_new_note">+ New note</string>
+
+    <string name="contacts_search_placeholder">Search contacts…</string>
+    <string name="contacts_new_group">+ New group</string>
+    <string name="contacts_add_contact">+ Add new contact</string>
+    <string name="contacts_write_msg">Send message</string>
+
+    <string name="settings_cat_devices">Device Registration</string>
+    <string name="settings_cat_devices_sub">ECDSA/ECDH P-256 keys, account devices, registration wizard</string>
+    <string name="settings_cat_relay">Connection &amp; Relay</string>
+    <string name="settings_cat_relay_sub">Gateway FQDN, _ap DNS TXT key, failover, P2P</string>
+    <string name="settings_cat_notifications">Notifications &amp; Sounds</string>
+    <string name="settings_cat_notifications_sub">3 lock-screen privacy options, Sound Gallery (System A–F)</string>
+    <string name="settings_cat_privacy">Privacy &amp; Security</string>
+    <string name="settings_cat_privacy_sub">Visibility, permanent FLAG_SECURE, EXIF strip, TOTP isolation</string>
+    <string name="settings_cat_appearance">Appearance &amp; Language</string>
+    <string name="settings_cat_appearance_sub">Dark/Light theme, 4 calm palettes, wallpaper &amp; CS/EN</string>
+    <string name="settings_cat_backup">Migration &amp; Backup</string>
+    <string name="settings_cat_backup_sub">Encrypted .apbackup (SAF), isolated TOTP vault, wipeDevice</string>
+
+    <string name="lock_priv_header">Lock Screen Privacy (Options Legend)</string>
+    <string name="lock_priv_sender_title">Sender only (default)</string>
+    <string name="lock_priv_sender_legend">Shows the contact’s name while keeping the message text hidden on the lock screen.</string>
+    <string name="lock_priv_full_title">Full preview (sender &amp; text)</string>
+    <string name="lock_priv_full_legend">Shows both the contact’s name and incoming message text on the lock screen.</string>
+    <string name="lock_priv_hidden_title">Hidden (generic alert only)</string>
+    <string name="lock_priv_hidden_legend">Alerts you to a new message while hiding both sender and text ("APChat · You have a new message").</string>
+    <string name="lock_priv_preview_title">🔒 Live lock screen preview</string>
+
+    <string name="sound_gallery_title">Sound Gallery (System A–F)</string>
+    <string name="backup_export_btn">Export .apbackup (SAF)</string>
+    <string name="backup_import_btn">Import .apbackup (SAF)</string>
+</resources>

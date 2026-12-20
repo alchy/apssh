@@ -11,6 +11,8 @@
 #include <ithaca/ap/codec/text.h>
 #include <ithaca/crypto/hash.h>
 #include <ithaca/crypto/p256.h>
+#include <ithaca/crypto/platform_device_keys.h>
+#include <ithaca/crypto/platform_secret_store.h>
 #include <ithaca/crypto/secret_bytes.h>
 #include <ithaca/crypto/software_device_keys.h>
 
@@ -40,8 +42,11 @@ inline constexpr size_t kMaxCAbiJsonDepth  = 32;
 inline constexpr size_t kMaxHistoryLimit   = 1000;
 
 struct LastErrorState {
+    int         rc              = AP_OK;
     std::string message;
     std::string code            = "ok";
+    std::string error_domain    = "none";
+    std::string subcode         = "ok";
     std::string category        = "internal";
     std::string relay_error;
     uint32_t    retry_after_sec = 0;
@@ -314,11 +319,71 @@ std::string classifyErrorCategory(ErrorCode code, std::string_view msg) {
     return "internal";
 }
 
+std::pair<std::string, std::string> classifyErrorDomainAndSubcode(ErrorCode code, std::string_view msg) {
+    if (containsIcase(msg, "deferred_v1_1") || containsIcase(msg, "deferred to v1.1")) {
+        return {"call", "deferred_v1_1"};
+    }
+    if (containsIcase(msg, "pin_mismatch") || containsIcase(msg, "mitm") ||
+        containsIcase(msg, "service_key") || containsIcase(msg, "service public key")) {
+        return {"gateway", "pin_mismatch_mitm"};
+    }
+    if (containsIcase(msg, "dns txt") || containsIcase(msg, "_ap.") ||
+        containsIcase(msg, "dns_pin_missing")) {
+        return {"gateway", "dns_pin_missing"};
+    }
+    if (containsIcase(msg, "throttl") || containsIcase(msg, "rate limit")) {
+        return {"gateway", "throttled"};
+    }
+    if (containsIcase(msg, "totp") && containsIcase(msg, "lock")) {
+        return {"crypto", "totp_lockout"};
+    }
+    if (containsIcase(msg, "invite") || containsIcase(msg, "crockford") ||
+        containsIcase(msg, "box_a") || containsIcase(msg, "box_b") ||
+        containsIcase(msg, "safety code") || containsIcase(msg, "pairing bundle")) {
+        return {"invite", code == ErrorCode::VerificationFailed ? "verification_failed" : "invalid_invite"};
+    }
+    if (containsIcase(msg, "mediaguard") || containsIcase(msg, "iso-bmff") ||
+        containsIcase(msg, "exif") || containsIcase(msg, "xmp") ||
+        containsIcase(msg, "gps") || containsIcase(msg, "svg") ||
+        containsIcase(msg, "mime") || containsIcase(msg, "mp4") ||
+        containsIcase(msg, "jpeg") || containsIcase(msg, "png") ||
+        containsIcase(msg, "webp") || containsIcase(msg, "heic")) {
+        const bool meta = containsIcase(msg, "exif") || containsIcase(msg, "xmp") || containsIcase(msg, "gps");
+        return {"media", meta ? "forbidden_metadata" : "invalid_media"};
+    }
+    if (containsIcase(msg, "sqlite") || containsIcase(msg, "chatstorev2") ||
+        containsIcase(msg, "blobstorev2") || containsIcase(msg, "aeadvfs") ||
+        containsIcase(msg, "migration") || containsIcase(msg, ".apbackup") ||
+        containsIcase(msg, "quota")) {
+        if (containsIcase(msg, "quota")) return {"store", "quota_exceeded"};
+        if (code == ErrorCode::VerificationFailed) return {"store", "integrity_failed"};
+        return {"store", "io_error"};
+    }
+    if (containsIcase(msg, "relay") || containsIcase(msg, "gateway") ||
+        containsIcase(msg, "connect") || code == ErrorCode::Timeout) {
+        return {"gateway", code == ErrorCode::Timeout ? "timeout" : "connection_failed"};
+    }
+    if (containsIcase(msg, "keychain") || containsIcase(msg, "keystore") ||
+        containsIcase(msg, "device_keys") || containsIcase(msg, "hw_keys") ||
+        containsIcase(msg, "master_key") || containsIcase(msg, "secretstore") ||
+        containsIcase(msg, "signature") || containsIcase(msg, "aead") ||
+        code == ErrorCode::VerificationFailed || code == ErrorCode::Device) {
+        return {"crypto", code == ErrorCode::Device ? "keystore_failed" : "verification_failed"};
+    }
+    return {"policy", errorCodeSlug(code)};
+}
+
 LastErrorState buildErrorState(ErrorCode code, std::string_view msg, std::string_view relay_err = {},
-                               uint32_t retry_after = 0) {
+                               uint32_t retry_after = 0,
+                               std::string_view explicit_domain = {},
+                               std::string_view explicit_subcode = {}) {
     LastErrorState st;
+    st.rc              = static_cast<int>(code);
     st.message         = sanitizeErrorMessage(msg);
     st.code            = errorCodeSlug(code);
+    auto [dom, sub]    = classifyErrorDomainAndSubcode(code, st.message);
+    st.error_domain    = explicit_domain.empty() ? std::move(dom) : std::string(explicit_domain);
+    st.subcode         = explicit_subcode.empty() ? std::move(sub) : std::string(explicit_subcode);
     st.category        = classifyErrorCategory(code, st.message);
     st.relay_error     = sanitizeErrorMessage(relay_err);
     st.retry_after_sec = retry_after;
@@ -374,6 +439,18 @@ void resetBuffer(ap_buffer* out) noexcept {
         out->data = nullptr;
         out->size = 0;
     }
+}
+
+int failCallDeferred(apchat_v2_service* svc, ap_buffer* out_json) noexcept {
+    resetBuffer(out_json);
+    recordErrorOnHandle(svc, buildErrorState(
+        ErrorCode::Unsupported,
+        "VoIP calls are deferred to v1.1",
+        {},
+        0,
+        "call",
+        "deferred_v1_1"));
+    return APCHAT_V2_ERR_UNSUPPORTED;
 }
 
 Status giveBytes(ap_buffer* out, ByteView bytes) {
@@ -704,22 +781,34 @@ Json gatewaySnapshotJson(const apchat_v2_service& svc) {
                 {"pairing_code_hex", hexOf(pr.pairing_code)},
             });
         }
+        const auto manual_pin = svc.transport->device().primaryServiceKeyPin();
+        const std::string psk_hex = manual_pin.has_value()
+                                        ? hexOf(*manual_pin)
+                                        : (st.service_pin.has_value()
+                                               ? hexOf(st.service_pin->service_key)
+                                               : (svc.service->primaryServiceKey().has_value()
+                                                      ? hexOf(*svc.service->primaryServiceKey())
+                                                      : std::string{}));
         return Json{
             {"has_transport", true},
             {"gateway_state", ithaca::ap::device::gatewayStateName(st.gateway_state)},
+            {"primary_pin_mismatch", st.primary_pin_mismatch},
+            {"pin_source", st.pin_source},
+            {"primary_service_key_hex", psk_hex},
             {"connected", st.connected},
             {"started", st.started},
             {"registered", st.registration == ithaca::ap::profile::RegistrationState::Registered},
             {"registration_state", registrationStateSlug(st.registration)},
             {"pending_operation", ithaca::ap::device::pendingOperationName(st.pending)},
             {"self_device_id", hexOf(st.device_id)},
-            {"user_id", st.user_id},
-            {"relay", st.settings.relay},
+            {"user_id", !st.user_id.empty() ? st.user_id : svc.service->selfUserId()},
+            {"relay", !st.settings.relay.empty() ? st.settings.relay : svc.service->primaryRelay()},
             {"secondary_relay", sec.has_value() ? sec->host : svc.secondary_relay},
             {"active_relay", st.active_relay == ithaca::ap::transport::RelayRole::Secondary ? "secondary" : "primary"},
             {"invisible", st.invisible},
             {"safety_code_hex", st.safety_code.has_value() ? hexOf(*st.safety_code) : std::string{}},
             {"pairing_code_hex", st.pairing_code.has_value() ? hexOf(*st.pairing_code) : std::string{}},
+            {"active_peer_sessions", svc.transport->activePeerSessionCount()},
             {"pending_requests", std::move(pending_reqs)},
         };
     }
@@ -727,23 +816,31 @@ Json gatewaySnapshotJson(const apchat_v2_service& svc) {
     bool invisible = (svc.service->myPresence().state == PresenceStateV2::Unavailable);
     if (auto app_st = svc.service->loadAppSettings(); app_st.ok()) {
         invisible = app_st.value().is_invisible;
+    } else {
+        invisible = true;
     }
     return Json{
         {"has_transport", false},
         {"gateway_state", "unconfigured"},
+        {"primary_pin_mismatch", false},
+        {"pin_source", svc.service->primaryServiceKey().has_value() ? "manual" : "unset"},
+        {"primary_service_key_hex", svc.service->primaryServiceKey().has_value()
+                                        ? hexOf(*svc.service->primaryServiceKey())
+                                        : std::string{}},
         {"connected", false},
         {"started", false},
-        {"registered", false},
-        {"registration_state", "unregistered"},
+        {"registered", !svc.service->selfUserId().empty()},
+        {"registration_state", !svc.service->selfUserId().empty() ? "registered" : "unregistered"},
         {"pending_operation", "none"},
         {"self_device_id", hexOf(svc.service->deviceId())},
-        {"user_id", ""},
+        {"user_id", svc.service->selfUserId()},
         {"relay", !svc.primary_relay.empty() ? svc.primary_relay : svc.service->primaryRelay()},
         {"secondary_relay", svc.secondary_relay},
         {"active_relay", "primary"},
         {"invisible", invisible},
         {"safety_code_hex", ""},
         {"pairing_code_hex", ""},
+        {"active_peer_sessions", 0},
         {"pending_requests", Json::array()},
     };
 }
@@ -841,8 +938,77 @@ Json serviceEventJson(const ServiceEventV2& ev) {
                     {"peer_name", e.peer_name},
                     {"safety_code_formatted", e.safety_code_formatted},
                 };
+                if (!e.uri.empty()) out["uri"] = e.uri;
+                if (!e.error.empty()) out["error"] = e.error;
+                if (!e.box_a.empty()) out["box_a_hex"] = hexOf(e.box_a);
+                if (!e.box_b.empty()) out["box_b_hex"] = hexOf(e.box_b);
                 if (e.peer_user_fp.has_value()) {
                     out["peer_user_fp"] = hexOf(*e.peer_user_fp);
+                }
+                return out;
+            },
+            [](const GatewayChangedEvent& e) {
+                return Json{
+                    {"connected", e.connected},
+                    {"gateway_state", e.gateway_state},
+                    {"primary_pin_mismatch", e.primary_pin_mismatch},
+                    {"pin_source", e.pin_source},
+                    {"active_relay", e.active_relay},
+                    {"user_id", e.user_id},
+                    {"error", sanitizeErrorMessage(e.error)},
+                    {"retry_after_sec", e.retry_after_sec},
+                };
+            },
+            [](const RegistrationUpdatedEvent& e) {
+                return Json{
+                    {"state", e.state},
+                    {"user_id", e.user_id},
+                    {"totp_secret", e.totp_secret},
+                    {"totp_uri", e.totp_uri},
+                    {"error", sanitizeErrorMessage(e.error)},
+                };
+            },
+            [](const PairRequestEvent& e) {
+                return Json{
+                    {"kind", e.kind},
+                    {"pairing_code", e.pairing_code},
+                    {"new_device_id", hexOf(e.new_device_id)},
+                    {"device_name", e.device_name},
+                };
+            },
+            [](const DeliveryUpdatedEvent& e) {
+                return Json{
+                    {"conversation_id", hexOf(e.conv_id)},
+                    {"peer_device_id", hexOf(e.peer_device_id)},
+                    {"origin_device_id", hexOf(e.origin_device_id)},
+                    {"stream", hexOf(e.stream)},
+                    {"have_seq", e.have_seq},
+                    {"read_seq", e.read_seq},
+                    {"read_at_ms", e.read_at_ms},
+                };
+            },
+            [](const BlobReadyEvent& e) {
+                return Json{
+                    {"conversation_id", hexOf(e.conv_id)},
+                    {"blob_id", hexOf(e.blob_id)},
+                    {"size_bytes", e.size_bytes},
+                    {"mime", e.mime},
+                    {"filename", e.filename},
+                };
+            },
+            [](const ReminderUpdatedEvent& e) {
+                return Json{
+                    {"conversation_id", hexOf(e.conv_id)},
+                    {"reminder", reminderJson(e.reminder)},
+                };
+            },
+            [](const SecurityAlertEvent& e) {
+                Json out{
+                    {"subcode", e.subcode},
+                    {"message", sanitizeErrorMessage(e.message)},
+                };
+                if (e.peer_device_id.has_value()) {
+                    out["peer_device_id"] = hexOf(*e.peer_device_id);
                 }
                 return out;
             },
@@ -896,6 +1062,10 @@ int apchat_v2_last_error_json(ap_buffer* out_json) {
     try {
         Json j{
             {"code", t_last_error_v2.code},
+            {"rc", t_last_error_v2.rc},
+            {"error_domain", t_last_error_v2.error_domain},
+            {"subcode", t_last_error_v2.subcode},
+            {"message", t_last_error_v2.message},
             {"category", t_last_error_v2.category},
             {"relay_error", t_last_error_v2.relay_error},
             {"retry_after_sec", t_last_error_v2.retry_after_sec},
@@ -933,22 +1103,46 @@ int apchat_v2_open_with_keys(const char* config_json, size_t config_size,
         Json& j = cfg_json.value();
         SensitiveJsonWiper secret_wiper{&j};
 
-        if (!j.contains("store_dir") || !j["store_dir"].is_string()) {
-            return invalidArg("config_json: missing string store_dir");
-        }
-        if (!j.contains("master_key_hex") || !j["master_key_hex"].is_string()) {
-            return invalidArg("config_json: missing string master_key_hex");
+        if (!j.contains("store_dir") || !j["store_dir"].is_string() ||
+            j["store_dir"].get<std::string>().empty()) {
+            return invalidArg("config_json: missing non-empty string store_dir");
         }
 
         ChatServiceV2Config cfg;
         cfg.store_dir = j["store_dir"].get<std::string>();
+        const std::string store_dir_saved = cfg.store_dir;
 
-        std::string mk_hex = j["master_key_hex"].get<std::string>();
-        auto mk_arr = parseHexFixed<32>(mk_hex, "master_key_hex");
-        crypto::secureZero(mk_hex.data(), mk_hex.size());
-        if (!mk_arr.ok()) return mk_arr.error();
-        cfg.master_key = crypto::SecretBytes(mk_arr.value());
-        crypto::secureZero(mk_arr.value().data(), mk_arr.value().size());
+        const bool allow_software_keys_for_tests = j.value("allow_software_keys_for_tests", false);
+        const bool require_service_key_pin       = j.value("require_service_key_pin", true);
+        const bool allow_unverified_tofu         = j.value("allow_unverified_tofu", false);
+
+        // C-07: Pokud master_key_hex neni predan, nacteme nebo vytvorime 32B AEAD master_key
+        // v OS ulozisti tajemstvi (macOS Keychain / Windows DPAPI / Linux libsecret) — 0 B plaintextu na disku!
+        bool used_platform_secret_store = false;
+        std::string secret_store_account;
+        if (j.contains("master_key_hex") && !j["master_key_hex"].is_null()) {
+            if (!j["master_key_hex"].is_string()) {
+                return invalidArg("config_json: master_key_hex must be string or null");
+            }
+            std::string mk_hex = j["master_key_hex"].get<std::string>();
+            if (!mk_hex.empty()) {
+                auto mk_arr = parseHexFixed<32>(mk_hex, "master_key_hex");
+                crypto::secureZero(mk_hex.data(), mk_hex.size());
+                if (!mk_arr.ok()) return mk_arr.error();
+                cfg.master_key = crypto::SecretBytes(mk_arr.value());
+                crypto::secureZero(mk_arr.value().data(), mk_arr.value().size());
+            }
+        }
+        if (cfg.master_key.empty()) {
+            auto store_id_res = crypto::PlatformDeviceKeys::profileIdFromDirectory(store_dir_saved);
+            if (!store_id_res.ok()) return store_id_res.error();
+            secret_store_account = "store-master-key:" + store_id_res.value();
+            auto secret_res = crypto::PlatformSecretStore::loadOrCreateSecret(
+                kApchatKeychainServiceName, secret_store_account, store_dir_saved, 32);
+            if (!secret_res.ok()) return secret_res.error();
+            cfg.master_key             = secret_res.take();
+            used_platform_secret_store = true;
+        }
 
         std::string profile_dir_cfg;
         if (j.contains("profile_dir") && j["profile_dir"].is_string()) {
@@ -959,7 +1153,7 @@ int apchat_v2_open_with_keys(const char* config_json, size_t config_size,
         if (hw_keys != nullptr) {
             auto created_cb = CallbackDeviceKeys::create(*hw_keys);
             if (!created_cb.ok()) return created_cb.error();
-            cb_keys               = std::move(created_cb.value());
+            cb_keys                = std::move(created_cb.value());
             cfg.shared_device_keys = cb_keys;
         } else if (j.contains("device_keys_hex") && !j["device_keys_hex"].is_null()) {
             if (!j["device_keys_hex"].is_string()) {
@@ -974,7 +1168,8 @@ int apchat_v2_open_with_keys(const char* config_json, size_t config_size,
             if (!keys.ok()) return keys.error();
             cfg.shared_device_keys = std::shared_ptr<crypto::DeviceKeys>(keys.take());
         } else if (!profile_dir_cfg.empty()) {
-            auto keys = loadOrCreateProfileSoftwareDeviceKeys(profile_dir_cfg);
+            // C-07: V produkci VZDY PlatformDeviceKeys::open(..., allow_software_fallback = false)!
+            auto keys = openProfileDeviceKeys(profile_dir_cfg, allow_software_keys_for_tests);
             if (!keys.ok()) return keys.error();
             cfg.shared_device_keys = std::move(keys.value());
         } else {
@@ -983,6 +1178,9 @@ int apchat_v2_open_with_keys(const char* config_json, size_t config_size,
             cfg.shared_device_keys = std::shared_ptr<crypto::DeviceKeys>(keys.take());
         }
 
+        if (j.contains("self_user_id") && j["self_user_id"].is_string()) {
+            cfg.self_user_id = j["self_user_id"].get<std::string>();
+        }
         if (j.contains("self_user_fp_hex") && !j["self_user_fp_hex"].is_null()) {
             if (!j["self_user_fp_hex"].is_string()) {
                 return invalidArg("config_json: self_user_fp_hex must be string");
@@ -996,6 +1194,20 @@ int apchat_v2_open_with_keys(const char* config_json, size_t config_size,
             cfg.primary_relay = j["primary_relay"].get<std::string>();
         } else if (j.contains("relay") && j["relay"].is_string()) {
             cfg.primary_relay = j["relay"].get<std::string>();
+        }
+
+        // H-01 + Pokrocile: Prazdny primary_service_key_hex = automaticky DNS TXT _ap.<FQDN> pin;
+        // 64-hex = rucne pripnuty X25519 service public key.
+        if (j.contains("primary_service_key_hex") && !j["primary_service_key_hex"].is_null()) {
+            if (!j["primary_service_key_hex"].is_string()) {
+                return invalidArg("config_json: primary_service_key_hex must be string");
+            }
+            const std::string psk_hex = j["primary_service_key_hex"].get<std::string>();
+            if (!psk_hex.empty()) {
+                auto pin = parseHexFixed<32>(psk_hex, "primary_service_key_hex");
+                if (!pin.ok()) return pin.error();
+                cfg.primary_service_key = pin.value();
+            }
         }
 
         std::string secondary_relay_host;
@@ -1015,6 +1227,18 @@ int apchat_v2_open_with_keys(const char* config_json, size_t config_size,
             }
         } else if (j.contains("secondary_relay") && j["secondary_relay"].is_string()) {
             secondary_relay_host = j["secondary_relay"].get<std::string>();
+            if (!secondary_relay_host.empty()) {
+                RelayEndpointConfig ep;
+                ep.host = secondary_relay_host;
+                if (j.contains("secondary_service_key_hex") && j["secondary_service_key_hex"].is_string() &&
+                    !j["secondary_service_key_hex"].get<std::string>().empty()) {
+                    auto sk = parseHexFixed<32>(j["secondary_service_key_hex"].get<std::string>(),
+                                                "secondary_service_key_hex");
+                    if (!sk.ok()) return sk.error();
+                    ep.service_key = sk.value();
+                }
+                cfg.secondary_relay = std::move(ep);
+            }
         }
 
         if (j.contains("big_blob_rate_bytes_per_sec") && j["big_blob_rate_bytes_per_sec"].is_number_unsigned()) {
@@ -1028,52 +1252,74 @@ int apchat_v2_open_with_keys(const char* config_json, size_t config_size,
         }
 
         const std::string primary_relay_saved = cfg.primary_relay;
-        auto keys_keepalive = cfg.shared_device_keys;
-        auto svc = ChatServiceV2::open(std::move(cfg));
+        const auto primary_pin_saved          = cfg.primary_service_key;
+        const auto secondary_cfg_saved        = cfg.secondary_relay;
+        auto keys_keepalive                   = cfg.shared_device_keys;
+        auto svc                              = ChatServiceV2::open(std::move(cfg));
         if (!svc.ok()) return svc.error();
 
         auto handle                   = std::make_unique<apchat_v2_service>();
         handle->device_keys_keepalive = std::move(keys_keepalive);
         handle->service               = std::shared_ptr<ChatServiceV2>(svc.take());
-        handle->primary_relay         = primary_relay_saved;
-        handle->secondary_relay       = secondary_relay_host;
+        handle->primary_relay         = !primary_relay_saved.empty()
+                                            ? primary_relay_saved
+                                            : handle->service->primaryRelay();
+        handle->secondary_relay       = !secondary_relay_host.empty()
+                                            ? secondary_relay_host
+                                            : (handle->service->secondaryRelay().has_value()
+                                                   ? handle->service->secondaryRelay()->host
+                                                   : std::string{});
 
-        if (j.contains("profile_dir") && j["profile_dir"].is_string()) {
-            const std::string profile_dir = j["profile_dir"].get<std::string>();
-            if (!profile_dir.empty()) {
-                IthacaTransportConfig tcfg;
-                tcfg.profile_dir    = profile_dir;
-                tcfg.default_realm  = j.value("default_realm", std::string(kApchatDefaultRealm));
-                tcfg.create_profile = j.value("create_profile", true);
-                tcfg.log_to_profile = j.value("log_to_profile", false);
-                tcfg.primary_relay  = primary_relay_saved;
+        // H-04: Krok 4 wipeDevice() smaze master_key z PlatformSecretStore az PO skartaci DB, blobu a profilu!
+        if (used_platform_secret_store) {
+            handle->service->setSecretStoreDeleteCallback(
+                [store_dir_saved, secret_store_account]() -> Status {
+                    return crypto::PlatformSecretStore::deleteSecret(
+                        kApchatKeychainServiceName, secret_store_account, store_dir_saved);
+                });
+        }
 
-                auto transport_res = IthacaTransportAdapter::open(*handle->service, std::move(tcfg));
-                if (!transport_res.ok()) {
-                    // cb_keys NENI armed -> hw_keys->destroy se pri selhani open_with_keys NEZAVOLA!
+        if (!profile_dir_cfg.empty()) {
+            IthacaTransportConfig tcfg;
+            tcfg.profile_dir                   = profile_dir_cfg;
+            tcfg.default_realm                 = j.value("default_realm", std::string(kApchatDefaultRealm));
+            tcfg.create_profile                = j.value("create_profile", true);
+            tcfg.log_to_profile                = j.value("log_to_profile", false);
+            tcfg.allow_software_keys_for_tests = allow_software_keys_for_tests;
+            tcfg.require_service_key_pin       = require_service_key_pin;
+            tcfg.allow_unverified_tofu         = allow_unverified_tofu;
+            tcfg.primary_relay                 = handle->primary_relay;
+            tcfg.primary_service_key           = primary_pin_saved.has_value()
+                                                     ? primary_pin_saved
+                                                     : handle->service->primaryServiceKey();
+            if (secondary_cfg_saved.has_value()) {
+                ithaca::ap::transport::RelayEndpoint ep;
+                ep.host              = secondary_cfg_saved->host;
+                ep.service_key       = secondary_cfg_saved->service_key;
+                tcfg.secondary_relay = std::move(ep);
+            } else if (auto rehydrated_sec = handle->service->secondaryRelay(); rehydrated_sec.has_value()) {
+                ithaca::ap::transport::RelayEndpoint ep;
+                ep.host              = rehydrated_sec->host;
+                ep.service_key       = rehydrated_sec->service_key;
+                tcfg.secondary_relay = std::move(ep);
+            }
+
+            auto transport_res = IthacaTransportAdapter::open(*handle->service, std::move(tcfg));
+            if (!transport_res.ok()) {
+                // cb_keys NENI armed -> hw_keys->destroy se pri selhani open_with_keys NEZAVOLA!
+                (void)handle->service->close();
+                return transport_res.error();
+            }
+            handle->transport = transport_res.take();
+            if (!handle->primary_relay.empty() && handle->transport->hasDevice()) {
+                (void)handle->transport->device().setSetting("relay", handle->primary_relay);
+            }
+            if (primary_pin_saved.has_value() && handle->transport->hasDevice()) {
+                const Status pin_st = handle->transport->device().setPrimaryServiceKeyPin(*primary_pin_saved);
+                if (!pin_st.ok()) {
+                    handle->transport.reset();
                     (void)handle->service->close();
-                    return transport_res.error();
-                }
-                handle->transport = transport_res.take();
-                if (!primary_relay_saved.empty() && handle->transport->hasDevice()) {
-                    (void)handle->transport->device().setSetting("relay", primary_relay_saved);
-                }
-
-                if (j.contains("primary_service_key_hex") && j["primary_service_key_hex"].is_string() &&
-                    !j["primary_service_key_hex"].get<std::string>().empty()) {
-                    auto pin = parseHexFixed<32>(j["primary_service_key_hex"].get<std::string>(),
-                                                 "primary_service_key_hex");
-                    if (!pin.ok()) {
-                        handle->transport.reset();
-                        (void)handle->service->close();
-                        return pin.error();
-                    }
-                    const Status pin_st = handle->transport->device().setPrimaryServiceKeyPin(pin.value());
-                    if (!pin_st.ok()) {
-                        handle->transport.reset();
-                        (void)handle->service->close();
-                        return pin_st;
-                    }
+                    return pin_st;
                 }
             }
         }
@@ -1401,9 +1647,13 @@ int apchat_v2_snapshot(apchat_v2_service* svc, const char* kind,
 
         if (k == "self") {
             const auto pres = svc->service->myPresence();
+            const auto psk  = svc->service->primaryServiceKey();
             Json out{
                 {"device_id", hexOf(svc->service->deviceId())},
+                {"user_id", svc->service->selfUserId()},
                 {"user_fp", hexOf(svc->service->selfUserFp())},
+                {"primary_relay", !svc->primary_relay.empty() ? svc->primary_relay : svc->service->primaryRelay()},
+                {"primary_service_key_hex", psk.has_value() ? hexOf(*psk) : std::string{}},
                 {"store_open", svc->service->isStoreOpen()},
                 {"dropped_events", svc->service->droppedEvents()},
                 {"presence", Json{
@@ -1430,8 +1680,21 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
         if (action == nullptr) return invalidArg("action is NULL");
 
         const std::string_view act(action);
+        // H-05: VoIP hovory jsou v 1.0 ciste odlozeny do v1.1 (nulove polovicni chovani).
+        if (act == "call_start" || act == "call_accept" || act == "call_mode" || act == "call_hangup") {
+            resetBuffer(out_json);
+            recordErrorOnHandle(svc, buildErrorState(
+                ErrorCode::Unsupported,
+                "VoIP calls are deferred to v1.1",
+                {},
+                0,
+                "call",
+                "deferred_v1_1"));
+            return makeError(ErrorCode::Unsupported, "VoIP calls are deferred to v1.1");
+        }
+
         const bool allow_empty_params =
-            (act == "reminder_tick" || act == "invite_create" || act == "call_hangup" ||
+            (act == "reminder_tick" || act == "invite_create" ||
              act == "wipe_device" || act == "gateway_connect" || act == "gateway_disconnect");
         auto params_res = parseJsonObjectParam(params_json, params_size, allow_empty_params, "params_json");
         if (!params_res.ok()) return params_res.error();
@@ -1533,73 +1796,94 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             return okStatus();
         }
 
-        if (act == "set_relay") {
-            if (p.contains("relay") && p["relay"].is_string()) {
-                svc->primary_relay = p["relay"].get<std::string>();
-                if (svc->transport && svc->transport->hasDevice()) {
-                    if (const Status st = svc->transport->device().setSetting("relay", svc->primary_relay); !st.ok()) {
-                        return st;
-                    }
-                }
+        if (act == "set_relay" || act == "gateway_configure") {
+            std::string new_primary = !svc->primary_relay.empty() ? svc->primary_relay : svc->service->primaryRelay();
+            if (p.contains("primary_relay") && p["primary_relay"].is_string()) {
+                new_primary = p["primary_relay"].get<std::string>();
+            } else if (p.contains("relay") && p["relay"].is_string()) {
+                new_primary = p["relay"].get<std::string>();
             }
-            if (p.contains("primary_service_key_hex") && p["primary_service_key_hex"].is_string()) {
-                const std::string pin_hex = p["primary_service_key_hex"].get<std::string>();
-                if (svc->transport && svc->transport->hasDevice()) {
+
+            std::optional<crypto::X25519PublicKey> new_primary_pin = svc->service->primaryServiceKey();
+            if (p.contains("primary_service_key_hex")) {
+                if (p["primary_service_key_hex"].is_null()) {
+                    new_primary_pin.reset();
+                } else if (p["primary_service_key_hex"].is_string()) {
+                    const std::string pin_hex = p["primary_service_key_hex"].get<std::string>();
                     if (pin_hex.empty()) {
-                        if (const Status st = svc->transport->device().setPrimaryServiceKeyPin(std::nullopt); !st.ok()) {
-                            return st;
-                        }
+                        new_primary_pin.reset();
                     } else {
                         auto pin = parseHexFixed<32>(pin_hex, "primary_service_key_hex");
                         if (!pin.ok()) return pin.error();
-                        if (const Status st = svc->transport->device().setPrimaryServiceKeyPin(pin.value()); !st.ok()) {
-                            return st;
-                        }
+                        new_primary_pin = pin.value();
                     }
+                } else {
+                    return invalidArg("set_relay: primary_service_key_hex must be string or null");
                 }
             }
+
+            std::optional<RelayEndpointConfig> new_sec = svc->service->secondaryRelay();
             if (p.contains("secondary_relay")) {
                 if (p["secondary_relay"].is_null() ||
                     (p["secondary_relay"].is_string() && p["secondary_relay"].get<std::string>().empty())) {
-                    svc->secondary_relay.clear();
-                    if (svc->transport && svc->transport->hasDevice()) {
-                        if (const Status st = svc->transport->device().setSecondaryRelay(std::nullopt); !st.ok()) {
-                            return st;
-                        }
-                    }
+                    new_sec.reset();
                 } else if (p["secondary_relay"].is_string()) {
-                    svc->secondary_relay = p["secondary_relay"].get<std::string>();
-                    if (svc->transport && svc->transport->hasDevice() &&
-                        p.contains("secondary_service_key_hex") && p["secondary_service_key_hex"].is_string()) {
+                    RelayEndpointConfig ep;
+                    ep.host = p["secondary_relay"].get<std::string>();
+                    if (p.contains("secondary_service_key_hex") && p["secondary_service_key_hex"].is_string() &&
+                        !p["secondary_service_key_hex"].get<std::string>().empty()) {
                         auto sk = parseHexFixed<32>(p["secondary_service_key_hex"].get<std::string>(),
                                                     "secondary_service_key_hex");
                         if (!sk.ok()) return sk.error();
-                        ithaca::ap::transport::RelayEndpoint ep;
-                        ep.host        = svc->secondary_relay;
                         ep.service_key = sk.value();
-                        if (const Status st = svc->transport->device().setSecondaryRelay(std::move(ep)); !st.ok()) {
-                            return st;
-                        }
                     }
+                    new_sec = std::move(ep);
                 } else if (p["secondary_relay"].is_object()) {
                     const Json& sr = p["secondary_relay"];
-                    svc->secondary_relay = sr.value("host", std::string{});
-                    if (svc->transport && svc->transport->hasDevice()) {
-                        if (svc->secondary_relay.empty()) {
-                            if (const Status st = svc->transport->device().setSecondaryRelay(std::nullopt); !st.ok()) {
-                                return st;
-                            }
-                        } else if (sr.contains("service_key_hex") && sr["service_key_hex"].is_string()) {
+                    const std::string host = sr.value("host", std::string{});
+                    if (host.empty()) {
+                        new_sec.reset();
+                    } else {
+                        RelayEndpointConfig ep;
+                        ep.host = host;
+                        if (sr.contains("service_key_hex") && sr["service_key_hex"].is_string() &&
+                            !sr["service_key_hex"].get<std::string>().empty()) {
                             auto sk = parseHexFixed<32>(sr["service_key_hex"].get<std::string>(),
                                                         "secondary_relay.service_key_hex");
                             if (!sk.ok()) return sk.error();
-                            ithaca::ap::transport::RelayEndpoint ep;
-                            ep.host        = svc->secondary_relay;
                             ep.service_key = sk.value();
-                            if (const Status st = svc->transport->device().setSecondaryRelay(std::move(ep)); !st.ok()) {
-                                return st;
-                            }
                         }
+                        new_sec = std::move(ep);
+                    }
+                } else {
+                    return invalidArg("set_relay: invalid secondary_relay");
+                }
+            }
+
+            svc->primary_relay   = new_primary;
+            svc->secondary_relay = new_sec.has_value() ? new_sec->host : std::string{};
+            if (const Status st = svc->service->setRelayConfig(new_primary, new_primary_pin, new_sec); !st.ok()) {
+                return st;
+            }
+            if (svc->transport && svc->transport->hasDevice()) {
+                if (!new_primary.empty() && !svc->transport->device().status().started) {
+                    if (const Status st = svc->transport->device().setSetting("relay", new_primary); !st.ok()) {
+                        return st;
+                    }
+                }
+                if (const Status st = svc->transport->device().setPrimaryServiceKeyPin(new_primary_pin); !st.ok()) {
+                    return st;
+                }
+                if (new_sec.has_value()) {
+                    ithaca::ap::transport::RelayEndpoint ep;
+                    ep.host        = new_sec->host;
+                    ep.service_key = new_sec->service_key;
+                    if (const Status st = svc->transport->device().setSecondaryRelay(std::move(ep)); !st.ok()) {
+                        return st;
+                    }
+                } else {
+                    if (const Status st = svc->transport->device().setSecondaryRelay(std::nullopt); !st.ok()) {
+                        return st;
                     }
                 }
             }
@@ -1744,14 +2028,23 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             opts.kdf_parallelism = p.value("kdf_parallelism", kDefaultBackupKdfParallelism);
 
             MigrationAccountData account;
-            account.user_fp       = svc->service->selfUserFp();
-            account.primary_relay = !svc->primary_relay.empty() ? svc->primary_relay : svc->service->primaryRelay();
-            account.secondary_relay = svc->service->secondaryRelay();
+            account.user_id             = svc->service->selfUserId();
+            account.user_fp             = svc->service->selfUserFp();
+            account.signed_device_list  = svc->service->selfSignedDeviceList();
+            account.primary_relay       = !svc->primary_relay.empty() ? svc->primary_relay : svc->service->primaryRelay();
+            account.primary_service_key = svc->service->primaryServiceKey();
+            account.secondary_relay     = svc->service->secondaryRelay();
+            if (auto upk = svc->service->selfUserPublicKey(); upk.has_value()) {
+                account.user_public_key.assign(upk->begin(), upk->end());
+            }
             if (auto app_st = svc->service->loadAppSettings(); app_st.ok()) {
                 account.app_settings = app_st.take();
             }
             if (svc->transport && svc->transport->hasDevice()) {
+                (void)svc->transport->syncSelfIdentityFromDevice();
                 const auto dst = svc->transport->device().status();
+                if (!dst.user_id.empty()) account.user_id = dst.user_id;
+                if (dst.safety_code.has_value()) account.user_fp = *dst.safety_code;
                 if (!dst.settings.relay.empty()) account.primary_relay = dst.settings.relay;
                 if (dst.service_pin.has_value()) account.primary_service_key = dst.service_pin->service_key;
             }
@@ -1797,12 +2090,35 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             if (!imp_res.account.primary_relay.empty()) {
                 svc->primary_relay = imp_res.account.primary_relay;
             }
+            if (imp_res.account.secondary_relay.has_value()) {
+                svc->secondary_relay = imp_res.account.secondary_relay->host;
+            }
+            if (svc->transport && svc->transport->hasDevice()) {
+                if (!imp_res.account.primary_relay.empty() && !svc->transport->device().status().started) {
+                    (void)svc->transport->device().setSetting("relay", imp_res.account.primary_relay);
+                }
+                if (imp_res.account.primary_service_key.has_value()) {
+                    (void)svc->transport->device().setPrimaryServiceKeyPin(imp_res.account.primary_service_key);
+                }
+                if (imp_res.account.secondary_relay.has_value()) {
+                    ithaca::ap::transport::RelayEndpoint ep;
+                    ep.host        = imp_res.account.secondary_relay->host;
+                    ep.service_key = imp_res.account.secondary_relay->service_key;
+                    (void)svc->transport->device().setSecondaryRelay(std::move(ep));
+                }
+                (void)svc->transport->syncContactPeers();
+            }
             if (out_json != nullptr) {
                 Json out{
                     {"imported", true},
                     {"blobs_imported", imp_res.blobs_imported},
                     {"db_bytes_restored", imp_res.db_bytes_restored},
+                    {"user_id", imp_res.account.user_id},
                     {"user_fp", hexOf(imp_res.account.user_fp)},
+                    {"primary_relay", imp_res.account.primary_relay},
+                    {"primary_service_key_hex", imp_res.account.primary_service_key.has_value()
+                                                    ? hexOf(*imp_res.account.primary_service_key)
+                                                    : std::string{}},
                 };
                 imp_res.account.secureWipe();
                 return giveJson(out_json, out);
@@ -1834,7 +2150,8 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             rec.company       = p.value("company", std::string{});
             rec.email         = p.value("email", std::string{});
             rec.phone         = p.value("phone", std::string{});
-            rec.key_verified  = p.value("key_verified", false);
+            // H-12: Caller JSON "key_verified": true NEMUZE obejit kryptograficke parovani + safety code!
+            rec.key_verified  = false;
             rec.notify_online = p.value("notify_online", false);
             rec.blocked       = p.value("blocked", false);
             if (p.contains("visibility") && p["visibility"].is_string()) {
@@ -1842,7 +2159,22 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
                 if (!vis.has_value()) return invalidArg("upsert_contact: invalid visibility");
                 rec.visibility = *vis;
             }
-            return svc->service->upsertContact(rec);
+            return svc->service->upsertContactUntrusted(rec);
+        }
+
+        if (act == "verify_contact_safety_code") {
+            if (!p.contains("user_fp") || !p["user_fp"].is_string()) {
+                return invalidArg("verify_contact_safety_code: missing user_fp");
+            }
+            auto fp = parseHexFixed<32>(p["user_fp"].get<std::string>(), "user_fp");
+            if (!fp.ok()) return fp.error();
+            const std::string sc = p.value("safety_code", std::string{});
+            const Status st = svc->service->verifyContactSafetyCode(fp.value(), sc);
+            if (!st.ok()) return st;
+            if (out_json != nullptr) {
+                return giveJson(out_json, Json{{"user_fp", hexOf(fp.value())}, {"key_verified", true}});
+            }
+            return okStatus();
         }
 
         if (act == "set_contact_visibility") {
@@ -2078,6 +2410,8 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
             if (out_json != nullptr) {
                 Json out{
                     {"code", created.value().code},
+                    {"compact_code", created.value().compact_code},
+                    {"uri", created.value().uri},
                     {"handle_hex", hexOf(created.value().handle)},
                     {"box_a_hex", hexOf(created.value().box_a)},
                 };
@@ -2152,11 +2486,13 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
         }
 
         if (act == "invite_accept") {
-            if (!p.contains("code") || !p["code"].is_string() ||
-                !p.contains("box_a_hex") || !p["box_a_hex"].is_string()) {
-                return invalidArg("invite_accept: missing code or box_a_hex");
+            const std::string raw_code = p.contains("uri") && p["uri"].is_string()
+                                             ? p["uri"].get<std::string>()
+                                             : p.value("code", std::string{});
+            if (raw_code.empty()) {
+                return invalidArg("invite_accept: missing code or uri");
             }
-            std::string code = p["code"].get<std::string>();
+            std::string code = raw_code;
             struct CodeWiper {
                 std::string& s;
                 ~CodeWiper() {
@@ -2164,8 +2500,16 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
                 }
             } cw{code};
 
-            auto box_a = ithaca::ap::codec::fromHex(p["box_a_hex"].get<std::string>());
-            if (!box_a.ok()) return invalidArg("invite_accept: invalid box_a_hex");
+            std::vector<uint8_t> box_a_bytes;
+            if (p.contains("box_a_hex") && !p["box_a_hex"].is_null()) {
+                if (!p["box_a_hex"].is_string()) return invalidArg("invite_accept: box_a_hex must be string");
+                const std::string box_hex = p["box_a_hex"].get<std::string>();
+                if (!box_hex.empty()) {
+                    auto box_a = ithaca::ap::codec::fromHex(box_hex);
+                    if (!box_a.ok()) return invalidArg("invite_accept: invalid box_a_hex");
+                    box_a_bytes = box_a.take();
+                }
+            }
             const std::string name = p.value("name", std::string{});
             std::vector<uint8_t> sdl;
             if (p.contains("signed_device_list_hex") && !p["signed_device_list_hex"].is_null()) {
@@ -2177,8 +2521,8 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
                 sdl = decoded.take();
             }
             auto acc = (svc->transport && svc->transport->hasDevice())
-                           ? svc->transport->acceptInvite(code, box_a.value(), name, sdl)
-                           : svc->service->acceptInvite(code, box_a.value(), name, sdl);
+                           ? svc->transport->acceptInvite(code, box_a_bytes, name, sdl)
+                           : svc->service->acceptInvite(code, box_a_bytes, name, sdl);
             if (!acc.ok()) return acc.error();
             if (out_json != nullptr) {
                 Json out{
@@ -2247,117 +2591,6 @@ int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
                 return svc->transport->rejectInvite(handle.value());
             }
             return svc->service->rejectInvite(handle.value());
-        }
-
-        if (act == "call_start") {
-            if (!p.contains("conversation_id") || !p["conversation_id"].is_string()) {
-                return invalidArg("call_start: missing conversation_id");
-            }
-            auto conv_id = parseHexFixed<16>(p["conversation_id"].get<std::string>(), "conversation_id");
-            if (!conv_id.ok()) return conv_id.error();
-
-            AudioProfile profile = AudioProfile::VoiceOpus;
-            if (p.contains("audio_profile") && p["audio_profile"].is_string()) {
-                auto parsed_prof = parseAudioProfile(p["audio_profile"].get<std::string>());
-                if (!parsed_prof.has_value()) return invalidArg("call_start: invalid audio_profile");
-                profile = *parsed_prof;
-            }
-            const bool    video_enabled          = p.value("video_enabled", false);
-            const bool    relay_fallback_allowed = p.value("relay_fallback_allowed", true);
-            const uint8_t music_channels         = static_cast<uint8_t>(p.value("music_channels", 1));
-            std::optional<CallId> cid;
-            if (p.contains("call_id") && !p["call_id"].is_null()) {
-                if (!p["call_id"].is_string()) return invalidArg("call_start: call_id must be string");
-                auto parsed_cid = parseHexFixed<16>(p["call_id"].get<std::string>(), "call_id");
-                if (!parsed_cid.ok()) return parsed_cid.error();
-                cid = parsed_cid.value();
-            }
-            std::optional<UserFp> expected_peer;
-            if (p.contains("expected_peer_fp") && !p["expected_peer_fp"].is_null()) {
-                if (!p["expected_peer_fp"].is_string()) {
-                    return invalidArg("call_start: expected_peer_fp must be string");
-                }
-                auto parsed_fp = parseHexFixed<32>(p["expected_peer_fp"].get<std::string>(), "expected_peer_fp");
-                if (!parsed_fp.ok()) return parsed_fp.error();
-                expected_peer = parsed_fp.value();
-            }
-            auto sig = svc->service->startCall(conv_id.value(), profile, video_enabled,
-                                               relay_fallback_allowed, music_channels, cid, expected_peer);
-            if (!sig.ok()) return sig.error();
-            if (out_json != nullptr) {
-                return giveJson(out_json, callStateJson(svc->service->callState()));
-            }
-            return okStatus();
-        }
-
-        if (act == "call_accept") {
-            if (!p.contains("call_id") || !p["call_id"].is_string()) {
-                return invalidArg("call_accept: missing call_id");
-            }
-            auto cid = parseHexFixed<16>(p["call_id"].get<std::string>(), "call_id");
-            if (!cid.ok()) return cid.error();
-            AudioProfile profile = AudioProfile::VoiceOpus;
-            if (p.contains("audio_profile") && p["audio_profile"].is_string()) {
-                auto parsed_prof = parseAudioProfile(p["audio_profile"].get<std::string>());
-                if (!parsed_prof.has_value()) return invalidArg("call_accept: invalid audio_profile");
-                profile = *parsed_prof;
-            }
-            const bool    video_enabled  = p.value("video_enabled", false);
-            const uint8_t music_channels = static_cast<uint8_t>(p.value("music_channels", 1));
-            auto sig = svc->service->acceptCall(cid.value(), profile, video_enabled, music_channels);
-            if (!sig.ok()) return sig.error();
-            if (out_json != nullptr) {
-                return giveJson(out_json, callStateJson(svc->service->callState()));
-            }
-            return okStatus();
-        }
-
-        if (act == "call_mode") {
-            CallId cid{};
-            if (p.contains("call_id") && !p["call_id"].is_null()) {
-                if (!p["call_id"].is_string()) return invalidArg("call_mode: call_id must be string");
-                auto parsed_cid = parseHexFixed<16>(p["call_id"].get<std::string>(), "call_id");
-                if (!parsed_cid.ok()) return parsed_cid.error();
-                cid = parsed_cid.value();
-            } else {
-                const auto st = svc->service->callState();
-                if (!st.call_id.has_value()) return invalidArg("call_mode: no active call");
-                cid = *st.call_id;
-            }
-            if (!p.contains("audio_profile") || !p["audio_profile"].is_string()) {
-                return invalidArg("call_mode: missing audio_profile");
-            }
-            auto parsed_prof = parseAudioProfile(p["audio_profile"].get<std::string>());
-            if (!parsed_prof.has_value()) return invalidArg("call_mode: invalid audio_profile");
-            const bool    video_enabled  = p.value("video_enabled", false);
-            const uint8_t music_channels = static_cast<uint8_t>(p.value("music_channels", 1));
-            auto sig = svc->service->changeCallMode(cid, *parsed_prof, video_enabled, music_channels);
-            if (!sig.ok()) return sig.error();
-            if (out_json != nullptr) {
-                return giveJson(out_json, callStateJson(svc->service->callState()));
-            }
-            return okStatus();
-        }
-
-        if (act == "call_hangup") {
-            CallId cid{};
-            if (p.contains("call_id") && !p["call_id"].is_null()) {
-                if (!p["call_id"].is_string()) return invalidArg("call_hangup: call_id must be string");
-                auto parsed_cid = parseHexFixed<16>(p["call_id"].get<std::string>(), "call_id");
-                if (!parsed_cid.ok()) return parsed_cid.error();
-                cid = parsed_cid.value();
-            } else {
-                const auto st = svc->service->callState();
-                if (!st.call_id.has_value()) return invalidArg("call_hangup: no active call");
-                cid = *st.call_id;
-            }
-            const std::string reason = p.value("reason", std::string{});
-            auto sig = svc->service->hangupCall(cid, reason);
-            if (!sig.ok()) return sig.error();
-            if (out_json != nullptr) {
-                return giveJson(out_json, callStateJson(svc->service->callState()));
-            }
-            return okStatus();
         }
 
         return invalidArg("unknown intent action");
@@ -2474,6 +2707,311 @@ void apchat_v2_blob_reader_close(apchat_v2_blob_reader* reader) {
         delete reader;
     } catch (...) {
     }
+}
+
+int apchat_v2_invite_parse(const char* uri_or_code, ap_buffer* out_json) {
+    return guardedCall(nullptr, [&]() -> Status {
+        resetBuffer(out_json);
+        if (uri_or_code == nullptr) return invalidArg("uri_or_code is NULL");
+        if (out_json == nullptr) return invalidArg("out_json is NULL");
+
+        auto parsed = parseInviteCode(uri_or_code);
+        if (!parsed.ok()) return parsed.error();
+        auto formatted = formatInviteCode(parsed.value().handle, parsed.value().secret_k.view());
+        if (!formatted.ok()) return formatted.error();
+        auto compact = formatCompactInviteCode(parsed.value().handle, parsed.value().secret_k.view());
+        if (!compact.ok()) return compact.error();
+        auto uri = formatInviteUri(parsed.value().handle, parsed.value().secret_k.view());
+        if (!uri.ok()) return uri.error();
+
+        crypto::secureZero(parsed.value().secret_k.data(), parsed.value().secret_k.size());
+        Json out{
+            {"valid", true},
+            {"handle_hex", hexOf(parsed.value().handle)},
+            {"code", formatted.value()},
+            {"compact_code", compact.value()},
+            {"uri", uri.value()},
+        };
+        return giveJson(out_json, out);
+    });
+}
+
+int apchat_v2_invite_create(apchat_v2_service* svc, const char* display_name, ap_buffer* out_json) {
+    return guardedCall(svc, [&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (out_json == nullptr) return invalidArg("out_json is NULL");
+        const std::string_view name_sv = display_name != nullptr ? std::string_view(display_name) : std::string_view{};
+        auto created = (svc->transport && svc->transport->hasDevice())
+                           ? svc->transport->createInvite(name_sv)
+                           : svc->service->createInvite(name_sv);
+        if (!created.ok()) return created.error();
+        Json out{
+            {"code", created.value().code},
+            {"compact_code", created.value().compact_code},
+            {"uri", created.value().uri},
+            {"handle_hex", hexOf(created.value().handle)},
+            {"box_a_hex", hexOf(created.value().box_a)},
+        };
+        return giveJson(out_json, out);
+    });
+}
+
+int apchat_v2_invite_accept(apchat_v2_service* svc, const char* uri_or_code,
+                            const char* box_a_hex, const char* display_name, ap_buffer* out_json) {
+    return guardedCall(svc, [&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (uri_or_code == nullptr || uri_or_code[0] == '\0') return invalidArg("uri_or_code is NULL or empty");
+
+        std::vector<uint8_t> box_a;
+        if (box_a_hex != nullptr && box_a_hex[0] != '\0') {
+            auto decoded = ithaca::ap::codec::fromHex(box_a_hex);
+            if (!decoded.ok()) return invalidArg("box_a_hex is not valid hex");
+            box_a = decoded.take();
+        }
+        const std::string_view name_sv = display_name != nullptr ? std::string_view(display_name) : std::string_view{};
+        auto acc = (svc->transport && svc->transport->hasDevice())
+                       ? svc->transport->acceptInvite(uri_or_code, box_a, name_sv)
+                       : svc->service->acceptInvite(uri_or_code, box_a, name_sv);
+        if (!acc.ok()) return acc.error();
+        if (out_json != nullptr) {
+            Json out{
+                {"handle_hex", hexOf(acc.value().handle)},
+                {"box_b_hex", hexOf(acc.value().box_b)},
+                {"user_fp", hexOf(acc.value().peer_user_fp)},
+                {"peer_user_fp", hexOf(acc.value().peer_user_fp)},
+                {"peer_name", acc.value().peer_name},
+                {"safety_code", acc.value().safety_code_formatted},
+                {"safety_code_hex", hexOf(acc.value().safety_code)},
+                {"safety_code_formatted", acc.value().safety_code_formatted},
+            };
+            return giveJson(out_json, out);
+        }
+        return okStatus();
+    });
+}
+
+int apchat_v2_invite_complete(apchat_v2_service* svc, const char* handle_hex,
+                              const char* box_b_hex, ap_buffer* out_json) {
+    return guardedCall(svc, [&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (handle_hex == nullptr) return invalidArg("handle_hex is NULL");
+
+        auto handle = parseHexFixed<8>(handle_hex, "handle_hex");
+        if (!handle.ok()) return handle.error();
+
+        std::vector<uint8_t> box_b;
+        if (box_b_hex != nullptr && box_b_hex[0] != '\0') {
+            auto decoded = ithaca::ap::codec::fromHex(box_b_hex);
+            if (!decoded.ok()) return invalidArg("box_b_hex is not valid hex");
+            box_b = decoded.take();
+        }
+        auto done = (svc->transport && svc->transport->hasDevice())
+                        ? svc->transport->completeInvite(handle.value(), box_b)
+                        : svc->service->completeInvite(handle.value(), box_b);
+        if (!done.ok()) return done.error();
+        if (out_json != nullptr) {
+            Json out{
+                {"handle_hex", hexOf(done.value().handle)},
+                {"user_fp", hexOf(done.value().contact.user_fp)},
+                {"peer_user_fp", hexOf(done.value().contact.user_fp)},
+                {"peer_name", done.value().contact.display_name},
+                {"device_count", done.value().peer_devices.size()},
+                {"safety_code", done.value().safety_code_formatted},
+                {"safety_code_hex", hexOf(done.value().safety_code)},
+                {"safety_code_formatted", done.value().safety_code_formatted},
+            };
+            return giveJson(out_json, out);
+        }
+        return okStatus();
+    });
+}
+
+int apchat_v2_upsert_contact(apchat_v2_service* svc, const char* contact_json, size_t contact_size) {
+    return apchat_v2_dispatch_intent(svc, "upsert_contact", contact_json, contact_size, nullptr);
+}
+
+int apchat_v2_verify_contact_safety_code(apchat_v2_service* svc, const char* user_fp_hex,
+                                         const char* safety_code) {
+    return guardedCall(svc, [&]() -> Status {
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (user_fp_hex == nullptr) return invalidArg("user_fp_hex is NULL");
+        auto fp = parseHexFixed<32>(user_fp_hex, "user_fp_hex");
+        if (!fp.ok()) return fp.error();
+        const std::string_view sc_sv = safety_code != nullptr ? std::string_view(safety_code) : std::string_view{};
+        return svc->service->verifyContactSafetyCode(fp.value(), sc_sv);
+    });
+}
+
+int apchat_v2_gateway_configure(apchat_v2_service* svc, const char* config_json,
+                                size_t config_size, ap_buffer* out_json) {
+    return apchat_v2_dispatch_intent(svc, "gateway_configure", config_json, config_size, out_json);
+}
+
+int apchat_v2_register_account(apchat_v2_service* svc, const char* email, ap_buffer* out_json) {
+    return guardedCall(svc, [&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (email == nullptr || email[0] == '\0') return invalidArg("email is NULL or empty");
+        if (!svc->transport || !svc->transport->hasDevice()) {
+            return makeError(ErrorCode::Unsupported, "register_account: service was opened without profile_dir");
+        }
+        const Status st = svc->transport->device().registerAccount(email);
+        if (!st.ok()) return st;
+        if (out_json != nullptr) {
+            return giveJson(out_json, gatewaySnapshotJson(*svc));
+        }
+        return okStatus();
+    });
+}
+
+int apchat_v2_device_add(apchat_v2_service* svc, const char* email, ap_buffer* out_json) {
+    return guardedCall(svc, [&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (email == nullptr || email[0] == '\0') return invalidArg("email is NULL or empty");
+        if (!svc->transport || !svc->transport->hasDevice()) {
+            return makeError(ErrorCode::Unsupported, "device_add: service was opened without profile_dir");
+        }
+        const Status st = svc->transport->device().requestDeviceAdd(email);
+        if (!st.ok()) return st;
+        if (out_json != nullptr) {
+            return giveJson(out_json, gatewaySnapshotJson(*svc));
+        }
+        return okStatus();
+    });
+}
+
+int apchat_v2_submit_totp_code(apchat_v2_service* svc, const char* totp_code, ap_buffer* out_json) {
+    return guardedCall(svc, [&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (totp_code == nullptr || totp_code[0] == '\0') return invalidArg("totp_code is NULL or empty");
+        if (!svc->transport || !svc->transport->hasDevice()) {
+            return makeError(ErrorCode::Unsupported, "submit_totp_code: service was opened without profile_dir");
+        }
+        const auto pending = svc->transport->device().status().pending;
+        Status st = okStatus();
+        if (pending == ithaca::ap::device::PendingOperation::DeviceAddWaitingCode) {
+            st = svc->transport->device().confirmDeviceAdd(totp_code);
+        } else {
+            st = svc->transport->device().completeRegistration(totp_code);
+        }
+        if (!st.ok()) return st;
+        if (out_json != nullptr) {
+            return giveJson(out_json, gatewaySnapshotJson(*svc));
+        }
+        return okStatus();
+    });
+}
+
+int apchat_v2_approve_device_add(apchat_v2_service* svc, const char* pairing_id_hex,
+                                 int approve, ap_buffer* out_json) {
+    return guardedCall(svc, [&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (pairing_id_hex == nullptr) return invalidArg("pairing_id_hex is NULL");
+        if (!svc->transport || !svc->transport->hasDevice()) {
+            return makeError(ErrorCode::Unsupported, "approve_device_add: service was opened without profile_dir");
+        }
+        auto pid = parseHexFixed<16>(pairing_id_hex, "pairing_id_hex");
+        if (!pid.ok()) return pid.error();
+        const Status st = (approve != 0)
+                              ? svc->transport->device().approveDeviceAdd(pid.value())
+                              : svc->transport->device().rejectDeviceAdd(pid.value());
+        if (!st.ok()) return st;
+        if (out_json != nullptr) {
+            return giveJson(out_json, gatewaySnapshotJson(*svc));
+        }
+        return okStatus();
+    });
+}
+
+int apchat_v2_revoke_device(apchat_v2_service* svc, const char* device_id_hex, ap_buffer* out_json) {
+    return guardedCall(svc, [&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (device_id_hex == nullptr) return invalidArg("device_id_hex is NULL");
+        if (!svc->transport || !svc->transport->hasDevice()) {
+            return makeError(ErrorCode::Unsupported, "revoke_device: service was opened without profile_dir");
+        }
+        auto did = parseHexFixed<32>(device_id_hex, "device_id_hex");
+        if (!did.ok()) return did.error();
+        const Status st = svc->transport->device().revoke(did.value());
+        if (!st.ok()) return st;
+        if (out_json != nullptr) {
+            return giveJson(out_json, devicesSnapshotJson(*svc));
+        }
+        return okStatus();
+    });
+}
+
+int apchat_v2_list_account_devices(apchat_v2_service* svc, ap_buffer* out_json) {
+    return guardedCall(svc, [&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (out_json == nullptr) return invalidArg("out_json is NULL");
+        return giveJson(out_json, devicesSnapshotJson(*svc));
+    });
+}
+
+int apchat_v2_status_json(apchat_v2_service* svc, ap_buffer* out_json) {
+    return guardedCall(svc, [&]() -> Status {
+        resetBuffer(out_json);
+        if (svc == nullptr || !svc->service) return invalidArg("svc is NULL");
+        if (out_json == nullptr) return invalidArg("out_json is NULL");
+        const auto pres = svc->service->myPresence();
+        Json gw = gatewaySnapshotJson(*svc);
+        Json out{
+            {"has_transport", gw["has_transport"]},
+            {"gateway_state", gw["gateway_state"]},
+            {"primary_pin_mismatch", gw["primary_pin_mismatch"]},
+            {"pin_source", gw["pin_source"]},
+            {"primary_service_key_hex", gw["primary_service_key_hex"]},
+            {"relay", gw["relay"]},
+            {"secondary_relay", gw["secondary_relay"]},
+            {"self", Json{
+                {"device_id", hexOf(svc->service->deviceId())},
+                {"user_id", svc->service->selfUserId()},
+                {"user_fp", hexOf(svc->service->selfUserFp())},
+                {"store_open", svc->service->isStoreOpen()},
+                {"presence_state", presenceStateV2Name(pres.state)},
+            }},
+            {"gateway", std::move(gw)},
+            {"devices", devicesSnapshotJson(*svc)},
+        };
+        return giveJson(out_json, out);
+    });
+}
+
+int apchat_v2_call_start(apchat_v2_service* svc, const char* params_json,
+                         size_t params_size, ap_buffer* out_json) {
+    (void)params_json;
+    (void)params_size;
+    return failCallDeferred(svc, out_json);
+}
+
+int apchat_v2_call_accept(apchat_v2_service* svc, const char* params_json,
+                          size_t params_size, ap_buffer* out_json) {
+    (void)params_json;
+    (void)params_size;
+    return failCallDeferred(svc, out_json);
+}
+
+int apchat_v2_call_mode(apchat_v2_service* svc, const char* params_json,
+                        size_t params_size, ap_buffer* out_json) {
+    (void)params_json;
+    (void)params_size;
+    return failCallDeferred(svc, out_json);
+}
+
+int apchat_v2_call_hangup(apchat_v2_service* svc, const char* params_json,
+                          size_t params_size, ap_buffer* out_json) {
+    (void)params_json;
+    (void)params_size;
+    return failCallDeferred(svc, out_json);
 }
 
 }  // extern "C"

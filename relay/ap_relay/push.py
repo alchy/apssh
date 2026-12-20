@@ -1,11 +1,17 @@
-"""Zero-knowledge mobilni push probuzeni (APNs / PushKit / FCM).
+"""Zero-knowledge mobilni push probuzeni (APNs / PushKit / FCM) - odlozeno do v1.1 (H-06).
 
 @component relay
-@purpose Registrace push tokenu a odesilani vyhradne prazdneho wake-up pingu s coalescingem (10 s chat, 30 s hovor).
+@purpose Registrace push tokenu a odesilani vyhradne prazdneho wake-up pingu s coalescingem (10 s chat, 30 s hovor); v produkci vychoze vypnuto (odlozeno do v1.1).
 @depends -
 
 Zakon 2: push nese VYHRADNE prazdny wake-up payload `{"ap_wake": 1, "urgency": urgency}` -
 zadny text zpravy, zadny odesilatel, zadne `conversation_id` ani jina metadata.
+
+Stav v1.0 (H-06): produkcni integrace mobilni push brany (APNs / PushKit / FCM) je ciste
+odlozena do verze v1.1. V produkci je `push.enabled = false` (`push_enabled: bool = False`
+v `config.py`), takze relay nikdy tise neprijima push tokeny do volatilni RAM (`MemoryPushGateway`)
+ani do Redisu a na `push_register` vraci cistou chybu `{"status": "push_disabled"}`.
+Testy si branu zapinaji explicitne (`enabled=True` s `MemoryPushGateway`).
 """
 from __future__ import annotations
 
@@ -35,7 +41,7 @@ class PushGateway(Protocol):
 
 @dataclass
 class MemoryPushGateway:
-    """Pametova implementace `PushGateway` pro testy a lokalni beh bez site."""
+    """Pametova testovaci implementace `PushGateway` (vyhradne pro opt-in testy; v produkci vypnuta, v1.1)."""
 
     sent: list[dict[str, object]] = field(default_factory=list)
     fail: bool = False
@@ -52,15 +58,19 @@ class MemoryPushGateway:
 
 
 class PushService:
-    """Sprava push tokenu a zero-knowledge wake-up pingu s coalescingem."""
+    """Sprava push tokenu a zero-knowledge wake-up pingu s coalescingem (vychoze vypnuta v produkci, H-06)."""
 
-    def __init__(self, store: Store, clock, gateway: PushGateway) -> None:
+    def __init__(self, store: Store, clock, gateway: PushGateway | None = None, *,
+                 enabled: bool = False) -> None:
         self.store = store
         self.clock = clock
         self.gateway = gateway
+        self.enabled = bool(enabled and gateway is not None)
 
     async def register_token(self, realm: str, device_id: bytes, platform: str, token: str) -> dict:
-        """Zaregistruj (nebo obnov) push token zarizeni v danem realmu."""
+        """Zaregistruj (nebo obnov) push token zarizeni; je-li push vypnuty, vrati `push_disabled`."""
+        if not self.enabled or self.gateway is None:
+            return {"status": "push_disabled"}
         if not realm or not isinstance(device_id, bytes) or not device_id:
             return {"status": "invalid"}
         if platform not in PLATFORMS:
@@ -71,7 +81,9 @@ class PushService:
         return {"status": "ok"}
 
     async def unregister_token(self, realm: str, device_id: bytes) -> dict:
-        """Odregistruj push token zarizeni."""
+        """Odregistruj push token zarizeni; je-li push vypnuty, vrati `push_disabled`."""
+        if not self.enabled or self.gateway is None:
+            return {"status": "push_disabled"}
         if not realm or not isinstance(device_id, bytes) or not device_id:
             return {"status": "invalid"}
         await self.store.delete_push_token(realm, device_id)
@@ -84,6 +96,8 @@ class PushService:
         Payload obsahuje vyhradne `{"ap_wake": 1, "urgency": urgency}` bez jakychkoli
         metadat odesilatele, konverzace ci obsahu zpravy.
         """
+        if not self.enabled or self.gateway is None:
+            return {"status": "push_disabled"}
         cooldown = COOLDOWN_SECONDS.get(urgency)
         if cooldown is None or not realm or not isinstance(target_device_id, bytes) or not target_device_id:
             return {"status": "invalid"}

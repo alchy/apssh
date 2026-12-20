@@ -1,10 +1,11 @@
 // @component apchat_service_v2
-// @purpose   Implementace migrace Telefon A -> Telefon B (.apbackup Argon2id + streamovane 64 KiB AEAD chunky + staging import + P2P Noise PSK kanal).
+// @purpose   Implementace migrace Zarizeni A -> Zarizeni B (.apbackup Argon2id + streamovane 64 KiB AEAD chunky + staging import s plnou kontinuitou identity).
 // @depends   core, crypto, ap_codec, apchat_protocol_v2
 // @thread    worker
 #include <apchat/v2/migration.h>
 
 #include <apchat/v2/frames.h>
+#include <apchat/v2/fs_utf8_v2.h>
 #include <ithaca/ap/codec/cbor.h>
 #include <ithaca/crypto/aead.h>
 #include <ithaca/crypto/hash.h>
@@ -34,6 +35,24 @@ constexpr uint8_t kAeadIdAes256Gcm            = 0x01;
 constexpr uint8_t kFlagIncludeBlobs           = 0x01;
 constexpr size_t  kChunkWireOverhead          = 8 + 1 + 4 + crypto::kAeadTagSize + crypto::kSha256Size;  // 61 B
 constexpr uint64_t kMaxAccountCborBytes       = 1024ull * 1024ull;  // 1 MiB
+
+struct DecryptedMigrationChunk {
+    crypto::SecretBytes plaintext;
+    bool                is_final = false;
+};
+
+std::FILE* fopenUtf8(const std::string& utf8_path, const char* mode) noexcept {
+    const fs::path p = v2Utf8Path(utf8_path);
+#if defined(_WIN32)
+    std::wstring wmode;
+    for (const char* m = mode; m != nullptr && *m != '\0'; ++m) {
+        wmode.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*m)));
+    }
+    return _wfopen(p.c_str(), wmode.c_str());
+#else
+    return std::fopen(p.c_str(), mode);
+#endif
+}
 
 struct FileGuard {
     std::FILE* fp = nullptr;
@@ -340,13 +359,14 @@ void nextAddressBlock(Argon2Block& input_block, Argon2Block& address_block) noex
     crypto::secureZero(tmp.data(), sizeof(tmp));
 }
 
-Result<crypto::SecretBytes> computeArgon2id(ByteView password, ByteView salt,
-                                            uint32_t mem_kib, uint32_t iterations,
-                                            uint32_t parallelism, size_t out_len) {
-    if (mem_kib < kMinArgon2idMemKib || mem_kib > kMaxArgon2idMemKib ||
+Result<crypto::SecretBytes> computeArgon2idRaw(ByteView password, ByteView salt,
+                                               uint32_t mem_kib, uint32_t iterations,
+                                               uint32_t parallelism, size_t out_len,
+                                               ByteView secret = {}, ByteView associated_data = {}) {
+    if (mem_kib > kMaxArgon2idMemKib ||
         iterations < kMinArgon2idIterations || iterations > kMaxArgon2idIterations ||
         parallelism < kMinArgon2idParallelism || parallelism > kMaxArgon2idParallelism ||
-        mem_kib < 8u * parallelism || salt.size() < 8 || out_len < 4) {
+        mem_kib < 8u * parallelism || salt.size() < 8 || out_len < 4 || out_len > 1024) {
         return makeError(ErrorCode::InvalidArgument, "migration: Argon2id parameters out of bounds");
     }
 
@@ -370,8 +390,10 @@ Result<crypto::SecretBytes> computeArgon2id(ByteView password, ByteView salt,
         st.update(password);
         st.updateLe32(static_cast<uint32_t>(salt.size()));
         st.update(salt);
-        st.updateLe32(0u);  // secret
-        st.updateLe32(0u);  // associated_data
+        st.updateLe32(static_cast<uint32_t>(secret.size()));
+        if (!secret.empty()) st.update(secret);
+        st.updateLe32(static_cast<uint32_t>(associated_data.size()));
+        if (!associated_data.empty()) st.update(associated_data);
         st.finalize(h0);
     }
 
@@ -489,6 +511,15 @@ Result<crypto::SecretBytes> computeArgon2id(ByteView password, ByteView salt,
     return result;
 }
 
+Result<crypto::SecretBytes> computeArgon2id(ByteView password, ByteView salt,
+                                            uint32_t mem_kib, uint32_t iterations,
+                                            uint32_t parallelism, size_t out_len) {
+    if (mem_kib < kMinArgon2idMemKib || mem_kib > kMaxArgon2idMemKib) {
+        return makeError(ErrorCode::InvalidArgument, "migration: Argon2id mem_kib out of bounds");
+    }
+    return computeArgon2idRaw(password, salt, mem_kib, iterations, parallelism, out_len);
+}
+
 // =================================================================================================
 // KDF a chunked AEAD pomocne funkce pro .apbackup
 // =================================================================================================
@@ -596,10 +627,15 @@ Result<crypto::SecretBytes> encodeAccountDataCbor(const MigrationAccountData& ac
     if (!account.user_private_key.empty() && account.user_private_key.size() != 32) {
         return makeError(ErrorCode::InvalidArgument, "migration: user_private_key must be empty or 32 bytes");
     }
+    if (!account.user_public_key.empty() && account.user_public_key.size() != 65) {
+        return makeError(ErrorCode::InvalidArgument, "migration: user_public_key must be empty or 65 bytes");
+    }
 
     codec::CborValue m = codec::CborValue::map();
     m.set("version", codec::CborValue::unsignedInteger(1));
+    m.set("user_id", codec::CborValue::text(account.user_id));
     m.set("user_fp", codec::CborValue::bytes(account.user_fp));
+    m.set("user_public_key", codec::CborValue::bytes(account.user_public_key));
     if (account.user_private_key.size() == 32) {
         // Vlozime 32 nulovych bajtu, aby CborValue::bytes_ (std::vector) nikdy nedrzelo tajny skalar!
         const std::array<uint8_t, 32> zero_placeholder{};
@@ -702,7 +738,21 @@ Result<MigrationAccountData> decodeAccountDataCbor(crypto::SecretBytes& acc_byte
     }
 
     MigrationAccountData out;
+    if (const auto* uid_v = m.find("user_id"); uid_v != nullptr) {
+        if (!uid_v->isText()) {
+            if (!extracted_priv.empty()) crypto::secureZero(extracted_priv.data(), extracted_priv.size());
+            return makeError(ErrorCode::Format, "migration: user_id must be text");
+        }
+        out.user_id = std::string(uid_v->asText());
+    }
     std::memcpy(out.user_fp.data(), fp_v->asBytes().data(), 32);
+    if (const auto* upk_v = m.find("user_public_key"); upk_v != nullptr) {
+        if (!upk_v->isBytes() || (!upk_v->asBytes().empty() && upk_v->asBytes().size() != 65)) {
+            if (!extracted_priv.empty()) crypto::secureZero(extracted_priv.data(), extracted_priv.size());
+            return makeError(ErrorCode::Format, "migration: user_public_key must be empty or 65 B");
+        }
+        out.user_public_key.assign(upk_v->asBytes().begin(), upk_v->asBytes().end());
+    }
     if (!pk_v->asBytes().empty()) {
         if (pk_v->asBytes().size() != 32 || extracted_priv.size() != 32) {
             if (!extracted_priv.empty()) crypto::secureZero(extracted_priv.data(), extracted_priv.size());
@@ -1093,7 +1143,7 @@ Status exportApBackup(ChatStoreV2& store, BlobStoreV2* blob_store, const Migrati
     }
 
     std::error_code ec;
-    const fs::path out_path(out_file_path);
+    const fs::path out_path = v2Utf8Path(out_file_path);
     if (out_path.has_parent_path() && !out_path.parent_path().empty()) {
         fs::create_directories(out_path.parent_path(), ec);
     }
@@ -1104,15 +1154,16 @@ Status exportApBackup(ChatStoreV2& store, BlobStoreV2* blob_store, const Migrati
     crypto::SecretBytes staging_key = std::move(staging_key_res.value());
 
     const std::string stage_dir = out_file_path + ".exp_stage_" + randomHexSuffix();
-    fs::create_directories(stage_dir, ec);
+    const fs::path stage_dir_fs = v2Utf8Path(stage_dir);
+    fs::create_directories(stage_dir_fs, ec);
     if (ec) {
         return makeError(ErrorCode::Io, "migration: cannot create export staging directory");
     }
 #if !defined(_WIN32)
-    (void)::chmod(stage_dir.c_str(), 0700);
+    (void)::chmod(stage_dir_fs.c_str(), 0700);
 #endif
     StagingDirGuard stage_guard(stage_dir);
-    const std::string stage_db_path = (fs::path(stage_dir) / "stage.db").string();
+    const std::string stage_db_path = v2PathToUtf8(stage_dir_fs / "stage.db");
 
     auto db_info_res = store.exportToEncryptedStagingDb(stage_db_path, staging_key.view());
     if (!db_info_res.ok()) return db_info_res.error();
@@ -1120,8 +1171,31 @@ Status exportApBackup(ChatStoreV2& store, BlobStoreV2* blob_store, const Migrati
         return makeError(ErrorCode::InvalidArgument, "migration: DB exceeds 256 MiB backup limit");
     }
 
+    // H-03: Doplnime pripadna chybejici pole uctu z perzistovane account_identity tabulky v store.
+    MigrationAccountData merged_account = account;
+    if (auto stored_id = store.loadAccountIdentity(); stored_id.ok() && stored_id.value().has_value()) {
+        const auto& sid = *stored_id.value();
+        if (merged_account.user_id.empty()) merged_account.user_id = sid.user_id;
+        const bool fp_zero = std::all_of(merged_account.user_fp.begin(), merged_account.user_fp.end(),
+                                         [](uint8_t b) { return b == 0; });
+        if (fp_zero) merged_account.user_fp = sid.user_fp;
+        if (merged_account.user_public_key.empty()) merged_account.user_public_key = sid.user_public_key;
+        if (merged_account.signed_device_list.empty()) merged_account.signed_device_list = sid.signed_device_list;
+        if (merged_account.primary_relay.empty()) merged_account.primary_relay = sid.primary_relay;
+        if (!merged_account.primary_service_key.has_value()) {
+            merged_account.primary_service_key = sid.primary_service_key;
+        }
+        if (!merged_account.secondary_relay.has_value() && !sid.secondary_relay_host.empty()) {
+            RelayEndpointConfig sec;
+            sec.host        = sid.secondary_relay_host;
+            sec.service_key = sid.secondary_service_key;
+            merged_account.secondary_relay = std::move(sec);
+        }
+    }
+
     // 2. Zakodovani uctu do SecretBytes bez kopie user_private_key v CborValue.
-    auto acc_cbor_res = encodeAccountDataCbor(account);
+    auto acc_cbor_res = encodeAccountDataCbor(merged_account);
+    merged_account.secureWipe();
     if (!acc_cbor_res.ok()) return acc_cbor_res.error();
     crypto::SecretBytes account_cbor = std::move(acc_cbor_res.value());
     auto wipe_acc = [&]() noexcept {
@@ -1222,8 +1296,9 @@ Status exportApBackup(ChatStoreV2& store, BlobStoreV2* blob_store, const Migrati
 
     // 5. Streamovany zapis do docasneho souboru + atomicky rename (bez drzeni db_size v RAM!).
     const std::string tmp_path = out_file_path + ".tmp";
+    const fs::path tmp_path_fs = v2Utf8Path(tmp_path);
     {
-        FileGuard fg(std::fopen(tmp_path.c_str(), "wb"));
+        FileGuard fg(fopenUtf8(tmp_path, "wb"));
         if (fg.fp == nullptr) {
             wipe_acc();
             return makeError(ErrorCode::Io, "migration: cannot open output .apbackup file");
@@ -1275,14 +1350,14 @@ Status exportApBackup(ChatStoreV2& store, BlobStoreV2* blob_store, const Migrati
             wipe_acc();
             crypto::secureZero(key.data(), key.size());
             crypto::secureZero(staging_key.data(), staging_key.size());
-            fs::remove(tmp_path, ec);
+            fs::remove(tmp_path_fs, ec);
             return st;
         }
 
         std::fflush(fg.fp);
 #if !defined(_WIN32)
         (void)::fsync(fileno(fg.fp));
-        (void)::chmod(tmp_path.c_str(), 0600);
+        (void)::chmod(tmp_path_fs.c_str(), 0600);
 #endif
     }
 
@@ -1290,9 +1365,9 @@ Status exportApBackup(ChatStoreV2& store, BlobStoreV2* blob_store, const Migrati
     crypto::secureZero(key.data(), key.size());
     crypto::secureZero(staging_key.data(), staging_key.size());
 
-    fs::rename(tmp_path, out_file_path, ec);
+    fs::rename(tmp_path_fs, out_path, ec);
     if (ec) {
-        fs::remove(tmp_path, ec);
+        fs::remove(tmp_path_fs, ec);
         return makeError(ErrorCode::Io, "migration: atomic rename of .apbackup failed");
     }
     return okStatus();
@@ -1310,7 +1385,7 @@ Result<BackupImportResult> importApBackup(const std::string& in_file_path, std::
         return makeError(ErrorCode::Busy, "migration: destination store is closed");
     }
 
-    FileGuard fg(std::fopen(in_file_path.c_str(), "rb"));
+    FileGuard fg(fopenUtf8(in_file_path, "rb"));
     if (fg.fp == nullptr) {
         return makeError(ErrorCode::NotFound, "migration: .apbackup file not found");
     }
@@ -1407,23 +1482,24 @@ Result<BackupImportResult> importApBackup(const std::string& in_file_path, std::
         if (!staging_key.empty()) crypto::secureZero(staging_key.data(), staging_key.size());
     };
 
-    const fs::path dest_db_fs(dest_store.dbPath());
+    const fs::path dest_db_fs = v2Utf8Path(dest_store.dbPath());
     const fs::path stage_parent = dest_db_fs.has_parent_path() && !dest_db_fs.parent_path().empty()
                                       ? dest_db_fs.parent_path()
                                       : fs::temp_directory_path();
-    const std::string stage_dir = (stage_parent / (".apbackup_stage_" + randomHexSuffix())).string();
+    const fs::path stage_dir_fs = stage_parent / (".apbackup_stage_" + randomHexSuffix());
+    const std::string stage_dir = v2PathToUtf8(stage_dir_fs);
     std::error_code ec;
-    fs::create_directories(stage_dir, ec);
+    fs::create_directories(stage_dir_fs, ec);
     if (ec) {
         wipe_staging_key();
         wipe_key();
         return makeError(ErrorCode::Io, "migration: cannot create import staging directory");
     }
 #if !defined(_WIN32)
-    (void)::chmod(stage_dir.c_str(), 0700);
+    (void)::chmod(stage_dir_fs.c_str(), 0700);
 #endif
     StagingDirGuard stage_guard(stage_dir);
-    const std::string stage_db_path = (fs::path(stage_dir) / "stage.db").string();
+    const std::string stage_db_path = v2PathToUtf8(stage_dir_fs / "stage.db");
 
     // 3. Streamovany zapis a SHA-256 + quick_check overeni SQLite DB do sifrovaneho stagingu.
     if (const Status db_st = ChatStoreV2::writeEncryptedStagingDbFromStream(
@@ -1613,157 +1689,60 @@ Result<BackupImportResult> importApBackup(const std::string& in_file_path, std::
     }
     wipe_staging_key();
 
+    // H-03: Ulozime kompletni identitu uctu (user_id, account_fp, relay FQDN, service key pin,
+    // signed_device_list) a nastaveni aplikace primo do cilove DB pro 100 % kontinuitu po migraci.
+    MigrationAccountData restored_acc = std::move(acc_res.value());
+    if (auto existing_id = dest_store.loadAccountIdentity();
+        existing_id.ok() && existing_id.value().has_value()) {
+        const auto& eid = *existing_id.value();
+        if (restored_acc.user_id.empty()) restored_acc.user_id = eid.user_id;
+        if (restored_acc.user_public_key.empty()) restored_acc.user_public_key = eid.user_public_key;
+        if (restored_acc.signed_device_list.empty()) restored_acc.signed_device_list = eid.signed_device_list;
+        if (restored_acc.primary_relay.empty()) restored_acc.primary_relay = eid.primary_relay;
+        if (!restored_acc.primary_service_key.has_value()) {
+            restored_acc.primary_service_key = eid.primary_service_key;
+        }
+        if (!restored_acc.secondary_relay.has_value() && !eid.secondary_relay_host.empty()) {
+            RelayEndpointConfig sec;
+            sec.host        = eid.secondary_relay_host;
+            sec.service_key = eid.secondary_service_key;
+            restored_acc.secondary_relay = std::move(sec);
+        }
+    }
+
+    PersistedAccountIdentity persisted;
+    persisted.user_id             = restored_acc.user_id;
+    persisted.user_fp             = restored_acc.user_fp;
+    persisted.user_public_key     = restored_acc.user_public_key;
+    persisted.signed_device_list  = restored_acc.signed_device_list;
+    persisted.primary_relay       = restored_acc.primary_relay;
+    persisted.primary_service_key = restored_acc.primary_service_key;
+    if (restored_acc.secondary_relay.has_value()) {
+        persisted.secondary_relay_host  = restored_acc.secondary_relay->host;
+        persisted.secondary_service_key = restored_acc.secondary_relay->service_key;
+    }
+    if (const Status id_st = dest_store.saveAccountIdentity(persisted); !id_st.ok()) {
+        restored_acc.secureWipe();
+        return id_st;
+    }
+    if (const Status app_st = dest_store.saveAppSettings(restored_acc.app_settings); !app_st.ok()) {
+        restored_acc.secureWipe();
+        return app_st;
+    }
+
     BackupImportResult out;
-    out.account           = std::move(acc_res.value());
+    out.account           = std::move(restored_acc);
     out.blobs_imported    = blobs_imported;
     out.db_bytes_restored = mf.db_size;
     return out;
 }
 
-// =================================================================================================
-// P2P Wi-Fi Noise PSK kanal
-// =================================================================================================
-
-Result<crypto::SecretBytes> generateMigrationPsk() {
-    return crypto::randomSecret(kMigrationPskBytes);
-}
-
-Result<MigrationPskChannel> MigrationPskChannel::create(ByteView psk, ByteView local_ephemeral_priv,
-                                                        const crypto::X25519PublicKey& local_ephemeral_pub,
-                                                        const crypto::X25519PublicKey& remote_ephemeral_pub,
-                                                        bool is_initiator) {
-    if (psk.size() != kMigrationPskBytes) {
-        return makeError(ErrorCode::InvalidArgument, "migration_psk: PSK must be 32 bytes");
-    }
-    auto dh_res = crypto::x25519SharedSecret(local_ephemeral_priv, remote_ephemeral_pub);
-    if (!dh_res.ok()) return dh_res.error();
-    crypto::SecretBytes dh = std::move(dh_res.value());
-
-    const auto& pub_init = is_initiator ? local_ephemeral_pub : remote_ephemeral_pub;
-    const auto& pub_resp = is_initiator ? remote_ephemeral_pub : local_ephemeral_pub;
-
-    constexpr std::string_view kDomain = "apchat-migration-psk/1";
-    std::vector<uint8_t> transcript;
-    transcript.reserve(kDomain.size() + 64);
-    transcript.insert(transcript.end(), kDomain.begin(), kDomain.end());
-    transcript.insert(transcript.end(), pub_init.begin(), pub_init.end());
-    transcript.insert(transcript.end(), pub_resp.begin(), pub_resp.end());
-
-    auto t_hash = crypto::sha256(transcript);
-    if (!t_hash.ok()) {
-        crypto::secureZero(dh.data(), dh.size());
-        return t_hash.error();
-    }
-
-    crypto::SecretBytes ikm(dh.size() + psk.size());
-    std::memcpy(ikm.data(), dh.data(), dh.size());
-    std::memcpy(ikm.data() + dh.size(), psk.data(), psk.size());
-    crypto::secureZero(dh.data(), dh.size());
-
-    auto deriveDir = [&](std::string_view label) -> Result<crypto::SecretBytes> {
-        std::vector<uint8_t> info;
-        info.reserve(label.size() + t_hash.value().size());
-        info.insert(info.end(), label.begin(), label.end());
-        info.insert(info.end(), t_hash.value().begin(), t_hash.value().end());
-        return crypto::hkdfSha256(psk, ikm.view(), info, 32 + 12);
-    };
-
-    auto k_i2r = deriveDir("i2r");
-    auto k_r2i = deriveDir("r2i");
-    crypto::secureZero(ikm.data(), ikm.size());
-    if (!k_i2r.ok()) return k_i2r.error();
-    if (!k_r2i.ok()) return k_r2i.error();
-
-    MigrationPskChannel ch;
-    ch.transcript_hash_ = t_hash.value();
-    auto& tx_mat = is_initiator ? k_i2r.value() : k_r2i.value();
-    auto& rx_mat = is_initiator ? k_r2i.value() : k_i2r.value();
-
-    ch.tx_key_ = crypto::SecretBytes(ByteView(tx_mat.data(), 32));
-    ch.rx_key_ = crypto::SecretBytes(ByteView(rx_mat.data(), 32));
-    std::memcpy(ch.tx_base_nonce_.data(), tx_mat.data() + 32, 12);
-    std::memcpy(ch.rx_base_nonce_.data(), rx_mat.data() + 32, 12);
-
-    crypto::secureZero(k_i2r.value().data(), k_i2r.value().size());
-    crypto::secureZero(k_r2i.value().data(), k_r2i.value().size());
-    return ch;
-}
-
-MigrationPskChannel::~MigrationPskChannel() {
-    wipeKeys();
-}
-
-MigrationPskChannel::MigrationPskChannel(MigrationPskChannel&& other) noexcept
-    : tx_key_(std::move(other.tx_key_)),
-      rx_key_(std::move(other.rx_key_)),
-      tx_base_nonce_(other.tx_base_nonce_),
-      rx_base_nonce_(other.rx_base_nonce_),
-      transcript_hash_(other.transcript_hash_),
-      tx_seq_(other.tx_seq_),
-      rx_seq_(other.rx_seq_),
-      tx_finished_(other.tx_finished_),
-      rx_finished_(other.rx_finished_) {
-    crypto::secureZero(other.tx_base_nonce_.data(), other.tx_base_nonce_.size());
-    crypto::secureZero(other.rx_base_nonce_.data(), other.rx_base_nonce_.size());
-}
-
-MigrationPskChannel& MigrationPskChannel::operator=(MigrationPskChannel&& other) noexcept {
-    if (this != &other) {
-        wipeKeys();
-        tx_key_          = std::move(other.tx_key_);
-        rx_key_          = std::move(other.rx_key_);
-        tx_base_nonce_   = other.tx_base_nonce_;
-        rx_base_nonce_   = other.rx_base_nonce_;
-        transcript_hash_ = other.transcript_hash_;
-        tx_seq_          = other.tx_seq_;
-        rx_seq_          = other.rx_seq_;
-        tx_finished_     = other.tx_finished_;
-        rx_finished_     = other.rx_finished_;
-        crypto::secureZero(other.tx_base_nonce_.data(), other.tx_base_nonce_.size());
-        crypto::secureZero(other.rx_base_nonce_.data(), other.rx_base_nonce_.size());
-    }
-    return *this;
-}
-
-void MigrationPskChannel::wipeKeys() noexcept {
-    if (!tx_key_.empty()) {
-        crypto::secureZero(tx_key_.data(), tx_key_.size());
-        tx_key_ = crypto::SecretBytes{};
-    }
-    if (!rx_key_.empty()) {
-        crypto::secureZero(rx_key_.data(), rx_key_.size());
-        rx_key_ = crypto::SecretBytes{};
-    }
-    crypto::secureZero(tx_base_nonce_.data(), tx_base_nonce_.size());
-    crypto::secureZero(rx_base_nonce_.data(), rx_base_nonce_.size());
-}
-
-Result<std::vector<uint8_t>> MigrationPskChannel::sealChunk(ByteView plaintext, bool is_final) {
-    if (tx_finished_) {
-        return makeError(ErrorCode::InvalidArgument, "migration_psk: channel already finished");
-    }
-    if (tx_key_.size() != 32) {
-        return makeError(ErrorCode::Internal, "migration_psk: uninitialized tx_key");
-    }
-    auto res = sealStreamChunk(tx_key_.view(), tx_base_nonce_, transcript_hash_, tx_seq_, plaintext, is_final);
-    if (!res.ok()) return res.error();
-    ++tx_seq_;
-    if (is_final) tx_finished_ = true;
-    return res;
-}
-
-Result<DecryptedMigrationChunk> MigrationPskChannel::openChunk(ByteView wire_chunk) {
-    if (rx_finished_) {
-        return makeError(ErrorCode::InvalidArgument, "migration_psk: channel already received final chunk");
-    }
-    if (rx_key_.size() != 32) {
-        return makeError(ErrorCode::Internal, "migration_psk: uninitialized rx_key");
-    }
-    auto res = openStreamChunk(rx_key_.view(), rx_base_nonce_, transcript_hash_, rx_seq_, wire_chunk);
-    if (!res.ok()) return res.error();
-    ++rx_seq_;
-    if (res.value().is_final) rx_finished_ = true;
-    return res;
+Result<crypto::SecretBytes> computeArgon2idForTesting(ByteView password, ByteView salt,
+                                                      uint32_t mem_kib, uint32_t iterations,
+                                                      uint32_t parallelism, size_t out_len,
+                                                      ByteView secret, ByteView associated_data) {
+    return computeArgon2idRaw(password, salt, mem_kib, iterations, parallelism, out_len,
+                              secret, associated_data);
 }
 
 }  // namespace apchat::v2

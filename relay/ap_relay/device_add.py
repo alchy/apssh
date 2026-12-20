@@ -171,7 +171,7 @@ async def approve_device_add(ctx: RelayContext, session, command) -> dict:
         return ctx.core.result(outcome, email=email)
     all_removed = removed | set(command.get("removed_device_ids") or ())
     if all_removed:
-        await ctx.store.delete_push_tokens(command["realm"], all_removed)
+        await broadcast.revoke_devices(ctx, command["realm"], all_removed)
 
     async def afterwards() -> None:
         await _decided(ctx, record, "approved", session.device_id,

@@ -16,16 +16,30 @@
 #   apssh_shared            sdilena knihovna `apssh`: C API knihovny + vzdaleny pristup
 #   apssh                   program (CLI + `apssh gui`)
 cmake_minimum_required(VERSION 3.22)
-project(apssh LANGUAGES C CXX)
-
-set(APSSH_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-set(APSSH_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib")
 
 # Vzdaleny pristup (prikazy exec, shell, listen --allow-exec; apssh_access_* v C API). Potrebuje libssh
 # (LGPL-2.1), ktera se linkuje dynamicky (SHARED, §6b) k programu i ke sdilene knihovne (docs/third_party.md).
 option(APSSH_WITH_SSH "Vzdaleny pristup: SSH nad relaci (libssh, LGPL-2.1, SHARED)" ON)
-option(APSSH_BUILD_TESTS "Stavet testy apssh" ${PROJECT_IS_TOP_LEVEL})
 option(APSSH_ENABLE_TEST_HOOKS "Povolit testovaci promenne prostredi a testovaci C API (nikdy v produkci)" OFF)
+
+function(apssh_enforce_release_hooks_gate)
+    if(APSSH_ENABLE_TEST_HOOKS AND DEFINED CMAKE_BUILD_TYPE AND NOT "${CMAKE_BUILD_TYPE}" STREQUAL "")
+        string(TOLOWER "${CMAKE_BUILD_TYPE}" _apssh_cfg_lower)
+        if(_apssh_cfg_lower STREQUAL "release" OR _apssh_cfg_lower STREQUAL "minsizerel")
+            message(FATAL_ERROR "Security violation: APSSH_ENABLE_TEST_HOOKS cannot be enabled in Release/MinSizeRel builds")
+        endif()
+    endif()
+endfunction()
+
+apssh_enforce_release_hooks_gate()
+
+project(apssh LANGUAGES C CXX)
+option(APSSH_BUILD_TESTS "Stavet testy apssh" ${PROJECT_IS_TOP_LEVEL})
+
+apssh_enforce_release_hooks_gate()
+
+set(APSSH_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+set(APSSH_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib")
 
 if(ANDROID OR IOS)
     set(_apssh_default_gui OFF)
@@ -34,6 +48,9 @@ else()
 endif()
 option(APSSH_WITH_GUI "Stavet desktopove GUI nad ithaca::gui" ${_apssh_default_gui})
 set(ITHACA_LIB_WITH_GUI ${APSSH_WITH_GUI} CACHE BOOL "" FORCE)
+# H-11 / M-01: Testovaci zachytavaci hooky v ithaca::gui (--screenshot, --frames, --hidden, ITHACA_SCREENSHOT*)
+# kompilovat vyhradne tehdy, kdyz je explicitne zapnuto APSSH_ENABLE_TEST_HOOKS.
+set(ITHACA_GUI_ENABLE_TEST_CAPTURE ${APSSH_ENABLE_TEST_HOOKS} CACHE BOOL "" FORCE)
 
 # Knihovna: protokol + volitelne nativni GUI, bez zvuku, MIDI a 3D.
 set(ITHACA_LIB_WITH_AP ON CACHE BOOL "" FORCE)
@@ -50,6 +67,22 @@ if(APSSH_WITH_SSH)
 else()
     set(ITHACA_LIB_MBEDTLS_USER_CONFIG "" CACHE FILEPATH "" FORCE)
 endif()
+
+# M-21: Hardening priznaky prekladace a linkeru pro Release / MinSizeRel buildy PRED add_subdirectory,
+# aby je ziskaly i vsechny staticke cile z ithaca-lib kompilovane do apssh.
+set(_apssh_hardened_cfg "$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>")
+if(MSVC)
+    add_compile_options($<${_apssh_hardened_cfg}:/GS> $<${_apssh_hardened_cfg}:/guard:cf>)
+    add_link_options($<${_apssh_hardened_cfg}:/DYNAMICBASE> $<${_apssh_hardened_cfg}:/NXCOMPAT>
+                     $<${_apssh_hardened_cfg}:/HIGHENTROPYVA> $<${_apssh_hardened_cfg}:/guard:cf>)
+else()
+    add_compile_options($<${_apssh_hardened_cfg}:-fstack-protector-strong>)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_compile_options($<${_apssh_hardened_cfg}:-U_FORTIFY_SOURCE> $<${_apssh_hardened_cfg}:-D_FORTIFY_SOURCE=2>)
+        add_link_options($<${_apssh_hardened_cfg}:-Wl,-z,relro,-z,now> $<${_apssh_hardened_cfg}:-Wl,-z,noexecstack>)
+    endif()
+endif()
+
 # EXCLUDE_FROM_ALL: stavi se jen cile, ktere apssh pouzije (ne priklady knihovny).
 add_subdirectory("${APSSH_LIB_DIR}" ithaca-lib EXCLUDE_FROM_ALL)
 
@@ -72,19 +105,6 @@ function(apssh_apply_rpath target_name)
             INSTALL_RPATH "${_apssh_rpath}")
     endif()
 endfunction()
-
-# Hardening priznaky prekladace a linkeru pro Release buildy.
-if(MSVC)
-    add_compile_options($<$<CONFIG:Release>:/GS> $<$<CONFIG:Release>:/guard:cf>)
-    add_link_options($<$<CONFIG:Release>:/DYNAMICBASE> $<$<CONFIG:Release>:/NXCOMPAT>
-                     $<$<CONFIG:Release>:/HIGHENTROPYVA> $<$<CONFIG:Release>:/guard:cf>)
-else()
-    add_compile_options($<$<CONFIG:Release>:-fstack-protector-strong>)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_compile_options($<$<CONFIG:Release>:-U_FORTIFY_SOURCE> $<$<CONFIG:Release>:-D_FORTIFY_SOURCE=2>)
-        add_link_options($<$<CONFIG:Release>:-Wl,-z,relro,-z,now> $<$<CONFIG:Release>:-Wl,-z,noexecstack>)
-    endif()
-endif()
 
 set(_apssh_include "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
@@ -142,6 +162,9 @@ if(APSSH_WITH_SSH)
     target_link_libraries(ithaca_apssh_ssh
         PUBLIC  ithaca::core ithaca::crypto ithaca::osauth ithaca::process ithaca::ap_secure
         PRIVATE ithaca::net ithaca::ap_events ithaca::ap_codec ithaca::json ithaca::3p_libssh)
+    if(WIN32)
+        target_link_libraries(ithaca_apssh_ssh PRIVATE shell32 ole32)
+    endif()
 
     # --- apssh_access (L6): vzdaleny pristup nad fasadou zarizeni ------------------------------
     add_library(ithaca_apssh_access STATIC
@@ -153,6 +176,9 @@ if(APSSH_WITH_SSH)
     target_link_libraries(ithaca_apssh_access
         PUBLIC  ithaca::ap_device ithaca::apssh_ssh ithaca::osauth ithaca::core
         PRIVATE ithaca::ap_events ithaca::io)
+    if(APSSH_ENABLE_TEST_HOOKS)
+        target_compile_definitions(ithaca_apssh_access PRIVATE APSSH_ENABLE_TEST_HOOKS=1)
+    endif()
 endif()
 
 # --- apssh_gui (L6): sjednocene nativni C++20 desktopove GUI nad ithaca::gui a ithaca::view ---------
@@ -218,7 +244,7 @@ endif()
 if(NOT (ANDROID OR IOS))
     ithaca_add_executable(apssh
         SOURCES clients/cli/main.cpp clients/cli/console.cpp
-        DEPS ithaca::ap_device ithaca::ap_transport ithaca::net
+        DEPS ithaca::ap_device ithaca::ap_transport ithaca::crypto ithaca::process ithaca::net
         OUTPUT_DIR "${PROJECT_BINARY_DIR}")
     apssh_apply_rpath(apssh)
     if(APSSH_WITH_GUI)
@@ -241,6 +267,13 @@ endif()
 # --- testy ----------------------------------------------------------------------------------------------
 if(APSSH_BUILD_TESTS)
     enable_testing()
+    add_test(NAME test_apssh_cmake_release_hooks_gate
+        COMMAND "${CMAKE_COMMAND}"
+            "-DTEST_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/_test_l29_gate"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestReleaseHooksGate.cmake")
+    set_tests_properties(test_apssh_cmake_release_hooks_gate PROPERTIES TIMEOUT 60)
+
     set(_lib_tests "${ITHACA_LIB_SOURCE_DIR}/tests")
     set(_apssh_fixtures "${_lib_tests}/fixtures/ap")
     set(_apssh_all ithaca::ap_identity ithaca::ap_secure ithaca::ap_events ithaca::ap_codec
@@ -255,6 +288,9 @@ if(APSSH_BUILD_TESTS)
         ithaca_add_tests(apssh_gui "${CMAKE_CURRENT_SOURCE_DIR}/tests/gui"
             ithaca::apssh_gui ithaca::gui ithaca::view ithaca::ap_device ${_apssh_all})
         apssh_apply_rpath(test_apssh_gui_gui_app)
+        if(APSSH_ENABLE_TEST_HOOKS)
+            target_compile_definitions(test_apssh_gui_gui_app PRIVATE APSSH_ENABLE_TEST_HOOKS=1)
+        endif()
     endif()
 
     # SSH nad proudem v pameti a okamzite odvolani relaci (REV-HIGH-11).
@@ -266,6 +302,12 @@ if(APSSH_BUILD_TESTS)
             get_filename_component(_stem "${_source}" NAME_WE)
             string(REGEX REPLACE "^test_" "" _short "${_stem}")
             target_compile_definitions(test_apssh_ssh_${_short} PRIVATE AP_TEST_FIXTURE_DIR="${_apssh_fixtures}")
+            if(TARGET apssh)
+                target_compile_definitions(test_apssh_ssh_${_short} PRIVATE APSSH_PROGRAM_PATH="$<TARGET_FILE:apssh>")
+            endif()
+            if(APSSH_ENABLE_TEST_HOOKS)
+                target_compile_definitions(test_apssh_ssh_${_short} PRIVATE APSSH_ENABLE_TEST_HOOKS=1)
+            endif()
             target_include_directories(test_apssh_ssh_${_short} PRIVATE "${_lib_tests}/ap")
             apssh_apply_rpath(test_apssh_ssh_${_short})
             set_tests_properties(test_apssh_ssh_${_short} PROPERTIES TIMEOUT 120)
@@ -297,7 +339,7 @@ if(APSSH_BUILD_TESTS)
             set_tests_properties(test_apssh_app_python PROPERTIES
                 SKIP_RETURN_CODE 77
                 TIMEOUT 300
-                ENVIRONMENT "ITHACA_PYTHON_REQUIRES=cffi;ITHACA_PYTHON_INSTALL=python3 -m pip install -r deps/ithaca-lib/python/ithaca/ap/requirements.txt;APSSH_LIBRARY=$<TARGET_FILE:apssh_shared>;AP_LIBRARY=$<TARGET_FILE:apssh_shared>;AP_HEADER=${ITHACA_LIB_SOURCE_DIR}/include/ithaca/ap/ap_c.h;APSSH_ACCESS_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apssh/apssh_access_c.h;ITHACA_LIB_ROOT=${ITHACA_LIB_SOURCE_DIR};APSSH_PROGRAM=$<TARGET_FILE:apssh>"
+                ENVIRONMENT "ITHACA_PYTHON_REQUIRES=cffi;ITHACA_PYTHON_INSTALL=python3 -m pip install -r deps/ithaca-lib/python/ithaca/ap/requirements.txt;APSSH_LIBRARY=$<TARGET_FILE:apssh_shared>;AP_LIBRARY=$<TARGET_FILE:apssh_shared>;AP_HEADER=${ITHACA_LIB_SOURCE_DIR}/include/ithaca/ap/ap_c.h;APSSH_ACCESS_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apssh/apssh_access_c.h;ITHACA_LIB_ROOT=${ITHACA_LIB_SOURCE_DIR};APSSH_PROGRAM=$<TARGET_FILE:apssh>;APSSH_TEST_SOFTWARE_KEYS=1"
                 ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/python;PYTHONPATH=path_list_prepend:${ITHACA_LIB_SOURCE_DIR}/python/tests/ap_api")
         endif()
         # Hlavicky souboru a pravidla vrstev aplikace (nastroj codemap.py knihovny, docs/layers.json).

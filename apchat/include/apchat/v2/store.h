@@ -11,6 +11,7 @@
 #include <ithaca/core/result.h>
 #include <ithaca/crypto/hash.h>
 #include <ithaca/crypto/secret_bytes.h>
+#include <ithaca/crypto/x25519.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -30,6 +31,10 @@ inline constexpr size_t kBlobChunkPlainBytes = kMaxBlobChunkBytes;  // 48 KiB (4
 inline constexpr size_t kBlobChunkNonceBytes = 12;
 inline constexpr size_t kBlobChunkTagBytes   = 16;
 inline constexpr size_t kBlobChunkEncBytes   = kBlobChunkNonceBytes + kBlobChunkPlainBytes + kBlobChunkTagBytes;  // 49180 B
+
+inline constexpr size_t kMaxPeerHaveStreamsPerPeer         = 64;
+inline constexpr size_t kMaxPeerHaveEntriesPerConversation = 256;
+inline constexpr size_t kMaxDevicesPerContact              = 64;
 
 struct StoreQuotaConfig {
     uint64_t max_bytes_per_author = 64ull * 1024 * 1024;
@@ -201,6 +206,18 @@ struct BlobMetaRecord {
     bool operator==(const BlobMetaRecord&) const = default;
 };
 
+struct PersistedAccountIdentity {
+    std::string                            user_id;
+    UserFp                                 user_fp{};
+    std::vector<uint8_t>                   user_public_key;     // 65 B SEC1 nebo prazdne
+    std::vector<uint8_t>                   signed_device_list;  // CBOR nebo prazdne
+    std::string                            primary_relay;
+    std::optional<crypto::X25519PublicKey> primary_service_key;
+    std::string                            secondary_relay_host;
+    std::optional<crypto::X25519PublicKey> secondary_service_key;
+    bool operator==(const PersistedAccountIdentity&) const = default;
+};
+
 // Sifrovana SQLite 3 databaze apchat v2 nad 4 KiB AES-256-GCM VFS.
 class ChatStoreV2 {
 public:
@@ -222,15 +239,24 @@ public:
     Status                                      upsertConversation(const ConversationRecord& conv);
     Result<std::optional<ConversationRecord>>   getConversation(const ConversationId& conv_id);
     Result<std::vector<ConversationRecord>>     listConversations(bool include_archived = false);
+    Status                                      markConversationRead(const ConversationId& conv_id);
     Status                                      setConversationMutedUntil(const ConversationId& conv_id,
                                                                           uint64_t muted_until_ms);
     Result<uint64_t>                            getConversationMutedUntil(const ConversationId& conv_id);
 
-    // --- Zpravy (transakcni zapis s kontrolou kvot + O(log N) strankovani) ---
+    // --- Zpravy (transakcni zapis s O(1) prirustkovou kontrolou kvot + O(log N) strankovani) ---
     // Vraci true pokud byla zprava nove vlozena, false pokud uz existovala (idempotentni).
-    Result<bool>              appendMessage(const MessageFrameV2& msg, uint64_t received_at_ms);
-    Result<HistoryPageResult> historyPage(const ConversationId& conv_id, size_t limit,
-                                          std::optional<MessageCursor> before_cursor = std::nullopt);
+    Result<bool>                          hasMessage(const ConversationId& conv_id,
+                                                     const DeviceId& origin_device_id,
+                                                     const StreamId& stream,
+                                                     uint64_t seq);
+    Result<bool>                          appendMessage(const MessageFrameV2& msg, uint64_t received_at_ms,
+                                                        bool increment_unread = false);
+    Result<HistoryPageResult>             historyPage(const ConversationId& conv_id, size_t limit,
+                                                      std::optional<MessageCursor> before_cursor = std::nullopt);
+    Result<std::vector<MessageFrameV2>>   listMessagesMissingForPeer(const ConversationId& conv_id,
+                                                                     const DeviceId& peer_device_id,
+                                                                     size_t max_messages = 256);
 
     // --- Sync a dorucenky ---
     Result<std::vector<StreamHaveRecord>> listStreamsHave(const ConversationId& conv_id);
@@ -269,17 +295,17 @@ public:
     Status                                        deleteReminder(const ReminderId& id,
                                                                  std::optional<ConversationId> conv_id = std::nullopt);
 
-    // --- Nastaveni aplikace (singleton radek id=1) ---
+    // --- Nastaveni aplikace a identita uctu (singleton radek id=1) ---
     Result<AppSettingsRecord>                     loadAppSettings();
     Status                                        saveAppSettings(const AppSettingsRecord& settings);
+    Result<std::optional<PersistedAccountIdentity>> loadAccountIdentity();
+    Status                                        saveAccountIdentity(const PersistedAccountIdentity& identity);
 
     // --- Atomicky WAL/SQLite snapshot pro migraci (bez plaintextu na disku) a crypto-shred ---
     struct StagedDbSnapshotInfo {
         uint64_t             db_size = 0;
         crypto::Sha256Digest db_sha256{};
     };
-    Result<crypto::SecretBytes>                   exportPlaintextBackup();
-    Status                                        importPlaintextBackup(ByteView sqlite_bytes);
     Result<StagedDbSnapshotInfo>                  exportToEncryptedStagingDb(const std::string& staging_db_path,
                                                                              ByteView staging_key);
     static Status                                 streamFromEncryptedStagingDb(
@@ -295,12 +321,18 @@ public:
                                                       const std::function<Status(uint8_t* dst, size_t len)>& read_exact);
     Status                                        replaceFromEncryptedStagingDb(const std::string& staging_db_path,
                                                                                 ByteView staging_key);
+    static Status                                 cryptoShredPathChecked(const std::string& path);
     static void                                   cryptoShredPath(const std::string& path) noexcept;
     Status                                        cryptoShredAndClose();
     const std::string&                            dbPath() const noexcept;
 
     // --- Skupiny a historie rosteru ---
     Status                                      saveGroupRoster(const GroupRosterPayload& roster, uint64_t updated_at_ms);
+    Result<bool>                                applyGroupRosterAtomic(const GroupRosterPayload& roster,
+                                                                       const ConversationRecord& conv,
+                                                                       const std::optional<MessageFrameV2>& msg,
+                                                                       uint64_t now_ms,
+                                                                       bool increment_unread = false);
     Result<std::optional<GroupRecord>>          getGroup(const ConversationId& group_id);
     Result<std::vector<GroupRecord>>            listAllGroups();
     Result<std::optional<GroupRosterPayload>>   getGroupRoster(const ConversationId& group_id, uint64_t version);
@@ -308,6 +340,7 @@ public:
     // --- Metadata priloh (blobs_meta) ---
     Status                                 upsertBlobMeta(const BlobMetaRecord& meta);
     Result<std::optional<BlobMetaRecord>>  getBlobMeta(const BlobId& blob_id);
+    Result<std::vector<BlobMetaRecord>>    listPendingBlobs();
 
 private:
     struct Impl;

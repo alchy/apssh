@@ -1,9 +1,10 @@
 // @component apchat_c_v2
-// @purpose   JNI most pro hlavni proces Android klienta APChat (libapchat_jni.so) s HW klici Android Keystore P-256.
+// @purpose   JNI bridge for main APChat Android process (:app, libapchat_v2_jni.so) with Android Keystore P-256 HW keys.
 // @depends   ap_c
 // @thread    any
 //
-// Linkuje VYHRADNE libapchat_v2.so — nikdy neobsahuje zadny kod z apchat_totp!
+// Links ONLY libapchat_v2.so — NEVER links any code from apchat_totp!
+// L-34: Marshalls ALL UTF-8 JSON/text strings via UTF-8 jbyteArray (ZERO GetStringUTFChars / NewStringUTF).
 
 #define __STDC_WANT_LIB_EXT1__ 1
 
@@ -26,17 +27,8 @@
 #include <unordered_map>
 #include <vector>
 
-extern "C" {
-APCHAT_V2_API int apchat_v2_open_with_keys(const char* config_json, size_t config_size,
-                                           const ap_device_keys_callbacks* hw_keys,
-                                           apchat_v2_service** out);
-APCHAT_V2_API int apchat_v2_p256_der_to_raw64(const uint8_t* der_sig, size_t der_size,
-                                              ap_buffer* out_raw64);
-}
-
 namespace {
 
-// Explicitni bezpecne nulovani citlivych bufferu (memset_s pokud dostupne, jinak volatile bariera).
 void secureZeroMem(void* ptr, size_t len) noexcept {
     if (ptr == nullptr || len == 0) {
         return;
@@ -109,7 +101,6 @@ struct JniThreadEnv {
     JniThreadEnv& operator=(const JniThreadEnv&) = delete;
 };
 
-// RAII obal nad ap_buffer zajistujici 100% uvolneni pres apchat_v2_buffer_free na vsech vetvich.
 struct ScopedV2Buffer {
     ap_buffer buf{nullptr, 0};
 
@@ -127,7 +118,6 @@ struct ScopedV2Buffer {
         }
     }
 
-    // Vraci UTF-8 / binarni bajty jako jbyteArray (bez NewStringUTF) s INT32_MAX guardem.
     jbyteArray toJavaByteArray(JNIEnv* env) const {
         if (buf.data == nullptr && buf.size == 0) {
             jbyteArray empty = env->NewByteArray(0);
@@ -160,22 +150,23 @@ struct ScopedV2Buffer {
     }
 };
 
-// Bezpecna kopie jbyteArray do std::vector<char> s automatickym vynulovanim v destruktoru.
 struct ScopedSensitiveBytes {
     std::vector<char> data;
+    bool present = false;
     bool ok = true;
 
     explicit ScopedSensitiveBytes(JNIEnv* env, jbyteArray array, bool wipeJavaCopy = false) {
         if (array == nullptr) {
             return;
         }
+        present = true;
         const jsize len = env->GetArrayLength(array);
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
+        if (env->ExceptionCheck() || len < 0) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
             ok = false;
             return;
         }
-        if (len <= 0) {
+        if (len == 0) {
             return;
         }
         data.resize(static_cast<size_t>(len));
@@ -198,43 +189,70 @@ struct ScopedSensitiveBytes {
         }
     }
 
-    const char* ptr() const noexcept { return data.empty() ? nullptr : data.data(); }
+    const char* ptr() const noexcept {
+        if (!present) return nullptr;
+        static constexpr char kEmpty = '\0';
+        return data.empty() ? &kEmpty : data.data();
+    }
+
     size_t size() const noexcept { return data.size(); }
 };
 
-// RAII obal nad jstring -> UTF-8 const char*.
-struct ScopedUtfChars {
-    JNIEnv* env = nullptr;
-    jstring jstr = nullptr;
-    const char* chars = nullptr;
+// NUL-terminated true UTF-8 copy from jbyteArray (rejects embedded NULs for C-string arguments).
+struct ScopedUtf8CString {
+    std::vector<char> data;
+    bool present = false;
     bool ok = true;
 
-    ScopedUtfChars(JNIEnv* e, jstring s) : env(e), jstr(s) {
-        if (s != nullptr) {
-            chars = e->GetStringUTFChars(s, nullptr);
-            if (e->ExceptionCheck() || chars == nullptr) {
-                if (e->ExceptionCheck()) {
-                    e->ExceptionClear();
-                }
+    ScopedUtf8CString(JNIEnv* env, jbyteArray array, bool wipeJavaCopy = false) {
+        if (array == nullptr) {
+            return;
+        }
+        present = true;
+        const jsize len = env->GetArrayLength(array);
+        if (env->ExceptionCheck() || len < 0) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            ok = false;
+            return;
+        }
+        data.resize(static_cast<size_t>(len) + 1);
+        if (len > 0) {
+            env->GetByteArrayRegion(array, 0, len, reinterpret_cast<jbyte*>(data.data()));
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                secureZeroMem(data.data(), data.size());
+                data.clear();
                 ok = false;
-                chars = nullptr;
+                return;
+            }
+            if (wipeJavaCopy) {
+                wipeJavaByteArray(env, array);
+            }
+            for (jsize i = 0; i < len; ++i) {
+                if (data[static_cast<size_t>(i)] == '\0') {
+                    secureZeroMem(data.data(), data.size());
+                    data.clear();
+                    ok = false;
+                    return;
+                }
             }
         }
+        data[static_cast<size_t>(len)] = '\0';
     }
 
-    ~ScopedUtfChars() {
-        if (jstr != nullptr && chars != nullptr) {
-            env->ReleaseStringUTFChars(jstr, chars);
+    ~ScopedUtf8CString() {
+        if (!data.empty()) {
+            secureZeroMem(data.data(), data.size());
         }
     }
 
-    ScopedUtfChars(const ScopedUtfChars&) = delete;
-    ScopedUtfChars& operator=(const ScopedUtfChars&) = delete;
-
-    const char* c_str() const noexcept { return chars; }
+    const char* c_str() const noexcept {
+        if (!present || data.empty()) return nullptr;
+        return data.data();
+    }
 };
 
-// ---- Hardwarove klice Android Keystore P-256 (ap_device_keys_callbacks) ----
+// ---- Hardware keys Android Keystore P-256 (ap_device_keys_callbacks) ----
 
 struct JniHwDeviceKeysContext {
     JavaVM* vm = nullptr;
@@ -363,7 +381,6 @@ int32_t jniHwSign(void* userData, const uint8_t* message, size_t messageSize,
         return AP_INTERNAL;
     }
 
-    // Prevod ASN.1 DER podpisu z Android Keystore na kanonicky 64B Low-S r || s pres C ABI v2.
     ScopedV2Buffer raw64;
     const int convRc = apchat_v2_p256_der_to_raw64(derBytes.data(), derBytes.size(), &raw64.buf);
     secureZeroMem(derBytes.data(), derBytes.size());
@@ -428,7 +445,6 @@ int32_t jniHwAgree(void* userData, const uint8_t* peerPublicKey, size_t peerKeyS
     if (copyFailed) {
         env->ExceptionClear();
     }
-    // Okamzite nulovani 32B ECDH sdileneho tajemstvi na JVM heapu!
     wipeJavaByteArray(env, jSecret);
     env->DeleteLocalRef(jSecret);
     if (copyFailed) {
@@ -493,7 +509,7 @@ std::unique_ptr<JniHwDeviceKeysContext> createHwKeysContext(
     const jmethodID signDerMid = env->GetMethodID(ksClass, "signDer", "([B)[B");
     const jmethodID agreeXMid = env->GetMethodID(ksClass, "agreeX", "([B)[B");
     const jmethodID deleteKeysMid = env->GetMethodID(ksClass, "deleteKeys", "()I");
-    const jmethodID keyStoreNameMid = env->GetMethodID(ksClass, "keyStoreName", "()Ljava/lang/String;");
+    const jmethodID keyStoreNameMid = env->GetMethodID(ksClass, "keyStoreNameUtf8", "()[B");
     env->DeleteLocalRef(ksClass);
 
     if (env->ExceptionCheck() || signingPubMid == nullptr || agreementPubMid == nullptr ||
@@ -504,18 +520,18 @@ std::unique_ptr<JniHwDeviceKeysContext> createHwKeysContext(
     }
 
     std::string resolvedStoreName = "android_keystore";
-    auto jName = static_cast<jstring>(env->CallObjectMethod(keystoreAdapter, keyStoreNameMid));
+    auto jNameBytes = static_cast<jbyteArray>(env->CallObjectMethod(keystoreAdapter, keyStoreNameMid));
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
-        if (jName != nullptr) env->DeleteLocalRef(jName);
+        if (jNameBytes != nullptr) env->DeleteLocalRef(jNameBytes);
         return nullptr;
     }
-    if (jName != nullptr) {
-        ScopedUtfChars nameChars(env, jName);
+    if (jNameBytes != nullptr) {
+        ScopedUtf8CString nameChars(env, jNameBytes, /*wipeJavaCopy=*/false);
+        env->DeleteLocalRef(jNameBytes);
         if (nameChars.ok && nameChars.c_str() != nullptr && nameChars.c_str()[0] != '\0') {
             resolvedStoreName = nameChars.c_str();
         }
-        env->DeleteLocalRef(jName);
     }
 
     jobject globalRef = env->NewGlobalRef(keystoreAdapter);
@@ -546,16 +562,13 @@ std::unique_ptr<JniHwDeviceKeysContext> createHwKeysContext(
     return ctx;
 }
 
-// C2: Bezpecny kontext wake callbacku chraneny shared_ptr + inFlight citacem + CV.
-// DeleteGlobalRef se NIKDY nezavola, dokud bezi jakekoli in-flight nativeWakeTrampoline volani.
-// Re-entrantni volani z tehoz vlakna odklada DeleteGlobalRef do destruktoru InFlightGuard (bez self-deadlocku).
+// H-14: Thread-safe wake callback lifecycle (registered AFTER open, cleared BEFORE close/wipe/free).
 struct WakeCallbackContext {
     JavaVM* vm = nullptr;
     jobject globalRunnable = nullptr;
     jmethodID runMethod = nullptr;
     bool active = true;
     int inFlight = 0;
-    std::thread::id inFlightThreadId{};
     std::vector<std::thread::id> inFlightThreads;
     bool deferredRelease = false;
 };
@@ -606,8 +619,6 @@ void nativeWakeTrampoline(void* ctxPtr) {
         return;
     }
 
-    JniThreadEnv attachGuard(nullptr);
-
     std::shared_ptr<WakeCallbackContext> ctx;
     const std::thread::id selfId = std::this_thread::get_id();
     {
@@ -618,7 +629,6 @@ void nativeWakeTrampoline(void* ctxPtr) {
         }
         ctx = it->second;
         ctx->inFlight += 1;
-        ctx->inFlightThreadId = selfId;
         ctx->inFlightThreads.push_back(selfId);
     }
 
@@ -638,18 +648,11 @@ void nativeWakeTrampoline(void* ctxPtr) {
                     ctx->inFlightThreads.erase(it);
                 }
                 ctx->inFlight -= 1;
-                if (ctx->inFlight == 0) {
-                    ctx->inFlightThreadId = std::thread::id{};
-                    if (ctx->deferredRelease && ctx->globalRunnable != nullptr) {
-                        deferredRef = ctx->globalRunnable;
-                        ctx->globalRunnable = nullptr;
-                    }
-                    g_wakeCv.notify_all();
-                } else {
-                    ctx->inFlightThreadId =
-                        ctx->inFlightThreads.empty() ? std::thread::id{} : ctx->inFlightThreads.back();
-                    g_wakeCv.notify_all();
+                if (ctx->inFlight == 0 && ctx->deferredRelease && ctx->globalRunnable != nullptr) {
+                    deferredRef = ctx->globalRunnable;
+                    ctx->globalRunnable = nullptr;
                 }
+                g_wakeCv.notify_all();
             }
             if (deferredRef != nullptr && env != nullptr) {
                 env->DeleteGlobalRef(deferredRef);
@@ -699,9 +702,8 @@ JNIEXPORT jlong JNICALL
 Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeOpenWithKeys(
     JNIEnv* env, jclass, jbyteArray configJsonUtf8, jobject keystoreAdapter) {
     try {
-        // Konfigurace obsahuje master_key_hex — po predani C ABI ji okamzite nulujeme na JVM i C++ strane.
         ScopedSensitiveBytes cfg(env, configJsonUtf8, /*wipeJavaCopy=*/true);
-        if (!cfg.ok) {
+        if (!cfg.ok || !cfg.present) {
             return 0L;
         }
 
@@ -725,19 +727,11 @@ Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeOpenWithKeys(
             }
             return 0L;
         }
-        // Pri AP_OK prebira vlastnictvi hwCtx sluzba apchat_v2_service (uvolni v destroy callbacku).
         (void)hwCtx.release();
         return static_cast<jlong>(reinterpret_cast<uintptr_t>(svc));
     } catch (...) {
         return 0L;
     }
-}
-
-JNIEXPORT jlong JNICALL
-Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeOpen(
-    JNIEnv* env, jclass cls, jbyteArray configJsonUtf8) {
-    return Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeOpenWithKeys(
-        env, cls, configJsonUtf8, nullptr);
 }
 
 JNIEXPORT jint JNICALL
@@ -770,25 +764,19 @@ Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeSetWakeCallbac
         }
         jclass runnableClass = env->GetObjectClass(runnable);
         if (runnableClass == nullptr || env->ExceptionCheck()) {
-            if (env->ExceptionCheck()) {
-                env->ExceptionClear();
-            }
+            if (env->ExceptionCheck()) env->ExceptionClear();
             return static_cast<jint>(AP_INVALID_ARGUMENT);
         }
         jmethodID runMid = env->GetMethodID(runnableClass, "run", "()V");
         env->DeleteLocalRef(runnableClass);
         if (runMid == nullptr || env->ExceptionCheck()) {
-            if (env->ExceptionCheck()) {
-                env->ExceptionClear();
-            }
+            if (env->ExceptionCheck()) env->ExceptionClear();
             return static_cast<jint>(AP_INVALID_ARGUMENT);
         }
 
         jobject globalRef = env->NewGlobalRef(runnable);
         if (globalRef == nullptr || env->ExceptionCheck()) {
-            if (env->ExceptionCheck()) {
-                env->ExceptionClear();
-            }
+            if (env->ExceptionCheck()) env->ExceptionClear();
             return static_cast<jint>(AP_INTERNAL);
         }
 
@@ -833,16 +821,18 @@ Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeDrainEvents(
 
 JNIEXPORT jbyteArray JNICALL
 Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeSnapshot(
-    JNIEnv* env, jclass, jlong handle, jstring kind, jbyteArray paramsJsonUtf8) {
+    JNIEnv* env, jclass, jlong handle, jbyteArray kindUtf8, jbyteArray paramsJsonUtf8) {
     try {
-        ScopedUtfChars kindStr(env, kind);
+        ScopedUtf8CString kindStr(env, kindUtf8);
         ScopedSensitiveBytes params(env, paramsJsonUtf8, /*wipeJavaCopy=*/false);
-        if (!kindStr.ok || !params.ok) {
+        if (!kindStr.ok || kindStr.c_str() == nullptr || !params.ok) {
             return nullptr;
         }
+        const char* pPtr = (params.present && params.size() > 0) ? params.ptr() : nullptr;
+        const size_t pLen = (params.present && params.size() > 0) ? params.size() : 0;
         ScopedV2Buffer out;
         const int rc = apchat_v2_snapshot(
-            toServiceHandle(handle), kindStr.c_str(), params.ptr(), params.size(), &out.buf);
+            toServiceHandle(handle), kindStr.c_str(), pPtr, pLen, &out.buf);
         if (rc != AP_OK) {
             return nullptr;
         }
@@ -854,16 +844,18 @@ Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeSnapshot(
 
 JNIEXPORT jbyteArray JNICALL
 Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeDispatchIntent(
-    JNIEnv* env, jclass, jlong handle, jstring action, jbyteArray paramsJsonUtf8) {
+    JNIEnv* env, jclass, jlong handle, jbyteArray actionUtf8, jbyteArray paramsJsonUtf8) {
     try {
-        ScopedUtfChars actionStr(env, action);
+        ScopedUtf8CString actionStr(env, actionUtf8);
         ScopedSensitiveBytes params(env, paramsJsonUtf8, /*wipeJavaCopy=*/false);
-        if (!actionStr.ok || !params.ok) {
+        if (!actionStr.ok || actionStr.c_str() == nullptr || !params.ok) {
             return nullptr;
         }
+        const char* pPtr = (params.present && params.size() > 0) ? params.ptr() : nullptr;
+        const size_t pLen = (params.present && params.size() > 0) ? params.size() : 0;
         ScopedV2Buffer out;
         const int rc = apchat_v2_dispatch_intent(
-            toServiceHandle(handle), actionStr.c_str(), params.ptr(), params.size(), &out.buf);
+            toServiceHandle(handle), actionStr.c_str(), pPtr, pLen, &out.buf);
         if (rc != AP_OK) {
             return nullptr;
         }
@@ -916,14 +908,16 @@ Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeOnPushWake(
 
 JNIEXPORT jbyteArray JNICALL
 Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeBlobImportFd(
-    JNIEnv* env, jclass, jlong handle, jint fd, jstring convIdHex,
-    jstring mimeHint, jstring filename, jstring caption) {
+    JNIEnv* env, jclass, jlong handle, jint fd, jbyteArray convIdHexUtf8,
+    jbyteArray mimeHintUtf8, jbyteArray filenameUtf8, jbyteArray captionUtf8) {
     try {
-        ScopedUtfChars convStr(env, convIdHex);
-        ScopedUtfChars mimeStr(env, mimeHint);
-        ScopedUtfChars fileStr(env, filename);
-        ScopedUtfChars captionStr(env, caption);
-        if (!convStr.ok || !mimeStr.ok || !fileStr.ok || !captionStr.ok) {
+        ScopedUtf8CString convStr(env, convIdHexUtf8);
+        ScopedUtf8CString mimeStr(env, mimeHintUtf8);
+        ScopedUtf8CString fileStr(env, filenameUtf8);
+        ScopedUtf8CString captionStr(env, captionUtf8);
+        if (!convStr.ok || !mimeStr.ok || !fileStr.ok || !captionStr.ok ||
+            convStr.c_str() == nullptr || mimeStr.c_str() == nullptr ||
+            fileStr.c_str() == nullptr || captionStr.c_str() == nullptr) {
             return nullptr;
         }
         ScopedV2Buffer out;
@@ -946,9 +940,9 @@ Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeBlobImportFd(
 
 JNIEXPORT jlong JNICALL
 Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeBlobReaderOpen(
-    JNIEnv* env, jclass, jlong handle, jstring blobIdHex) {
+    JNIEnv* env, jclass, jlong handle, jbyteArray blobIdHexUtf8) {
     try {
-        ScopedUtfChars blobIdStr(env, blobIdHex);
+        ScopedUtf8CString blobIdStr(env, blobIdHexUtf8);
         if (!blobIdStr.ok || blobIdStr.c_str() == nullptr) {
             return 0L;
         }
@@ -992,9 +986,7 @@ Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeBlobReaderRead
         const jsize len = static_cast<jsize>(outRead);
         jbyteArray out = env->NewByteArray(len);
         if (out == nullptr || env->ExceptionCheck()) {
-            if (env->ExceptionCheck()) {
-                env->ExceptionClear();
-            }
+            if (env->ExceptionCheck()) env->ExceptionClear();
             secureZeroMem(buf.data(), buf.size());
             return nullptr;
         }
@@ -1026,6 +1018,250 @@ Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeBlobReaderClos
     }
 }
 
+// ---- Real Invite & Two-Phase Safety Code JNI bindings (C-03, M-41) ----
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeInviteParse(
+    JNIEnv* env, jclass, jbyteArray uriOrCodeUtf8) {
+    try {
+        ScopedUtf8CString codeStr(env, uriOrCodeUtf8);
+        if (!codeStr.ok || codeStr.c_str() == nullptr) {
+            return nullptr;
+        }
+        ScopedV2Buffer out;
+        if (apchat_v2_invite_parse(codeStr.c_str(), &out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeInviteCreate(
+    JNIEnv* env, jclass, jlong handle, jbyteArray displayNameUtf8) {
+    try {
+        ScopedUtf8CString nameStr(env, displayNameUtf8);
+        if (!nameStr.ok) {
+            return nullptr;
+        }
+        ScopedV2Buffer out;
+        if (apchat_v2_invite_create(
+                toServiceHandle(handle),
+                nameStr.c_str() != nullptr ? nameStr.c_str() : "",
+                &out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeInviteAccept(
+    JNIEnv* env, jclass, jlong handle, jbyteArray uriOrCodeUtf8,
+    jbyteArray boxAHexUtf8, jbyteArray displayNameUtf8) {
+    try {
+        ScopedUtf8CString codeStr(env, uriOrCodeUtf8);
+        ScopedUtf8CString boxStr(env, boxAHexUtf8);
+        ScopedUtf8CString nameStr(env, displayNameUtf8);
+        if (!codeStr.ok || codeStr.c_str() == nullptr || !boxStr.ok || !nameStr.ok) {
+            return nullptr;
+        }
+        ScopedV2Buffer out;
+        const int rc = apchat_v2_invite_accept(
+            toServiceHandle(handle),
+            codeStr.c_str(),
+            boxStr.c_str() != nullptr ? boxStr.c_str() : "",
+            nameStr.c_str() != nullptr ? nameStr.c_str() : "",
+            &out.buf);
+        if (rc != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeInviteComplete(
+    JNIEnv* env, jclass, jlong handle, jbyteArray handleHexUtf8, jbyteArray boxBHexUtf8) {
+    try {
+        ScopedUtf8CString hStr(env, handleHexUtf8);
+        ScopedUtf8CString boxBStr(env, boxBHexUtf8);
+        if (!hStr.ok || hStr.c_str() == nullptr || !boxBStr.ok || boxBStr.c_str() == nullptr) {
+            return nullptr;
+        }
+        ScopedV2Buffer out;
+        if (apchat_v2_invite_complete(
+                toServiceHandle(handle), hStr.c_str(), boxBStr.c_str(), &out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeVerifyContactSafetyCode(
+    JNIEnv* env, jclass, jlong handle, jbyteArray userFpHexUtf8, jbyteArray safetyCodeUtf8) {
+    try {
+        ScopedUtf8CString fpStr(env, userFpHexUtf8);
+        ScopedUtf8CString safetyStr(env, safetyCodeUtf8);
+        if (!fpStr.ok || fpStr.c_str() == nullptr || !safetyStr.ok || safetyStr.c_str() == nullptr) {
+            return static_cast<jint>(AP_INVALID_ARGUMENT);
+        }
+        return static_cast<jint>(apchat_v2_verify_contact_safety_code(
+            toServiceHandle(handle), fpStr.c_str(), safetyStr.c_str()));
+    } catch (...) {
+        return static_cast<jint>(AP_INTERNAL);
+    }
+}
+
+// ---- Gateway, Zero-TOFU DNS TXT, Account Registration & Device Management (C-09, H-16, H-21) ----
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeGatewayConfigure(
+    JNIEnv* env, jclass, jlong handle, jbyteArray configJsonUtf8) {
+    try {
+        ScopedSensitiveBytes cfg(env, configJsonUtf8, /*wipeJavaCopy=*/false);
+        if (!cfg.ok || !cfg.present || cfg.size() == 0) {
+            return nullptr;
+        }
+        ScopedV2Buffer out;
+        if (apchat_v2_gateway_configure(
+                toServiceHandle(handle), cfg.ptr(), cfg.size(), &out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeRegisterAccount(
+    JNIEnv* env, jclass, jlong handle, jbyteArray emailUtf8) {
+    try {
+        ScopedUtf8CString emailStr(env, emailUtf8);
+        if (!emailStr.ok || emailStr.c_str() == nullptr) {
+            return nullptr;
+        }
+        ScopedV2Buffer out;
+        if (apchat_v2_register_account(toServiceHandle(handle), emailStr.c_str(), &out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeDeviceAdd(
+    JNIEnv* env, jclass, jlong handle, jbyteArray emailUtf8) {
+    try {
+        ScopedUtf8CString emailStr(env, emailUtf8);
+        if (!emailStr.ok || emailStr.c_str() == nullptr) {
+            return nullptr;
+        }
+        ScopedV2Buffer out;
+        if (apchat_v2_device_add(toServiceHandle(handle), emailStr.c_str(), &out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeSubmitTotpCode(
+    JNIEnv* env, jclass, jlong handle, jbyteArray totpCodeUtf8) {
+    try {
+        ScopedUtf8CString codeStr(env, totpCodeUtf8, /*wipeJavaCopy=*/true);
+        if (!codeStr.ok || codeStr.c_str() == nullptr) {
+            return nullptr;
+        }
+        ScopedV2Buffer out;
+        if (apchat_v2_submit_totp_code(toServiceHandle(handle), codeStr.c_str(), &out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeApproveDeviceAdd(
+    JNIEnv* env, jclass, jlong handle, jbyteArray pairingIdHexUtf8, jboolean approve) {
+    try {
+        ScopedUtf8CString pidStr(env, pairingIdHexUtf8);
+        if (!pidStr.ok || pidStr.c_str() == nullptr) {
+            return nullptr;
+        }
+        ScopedV2Buffer out;
+        if (apchat_v2_approve_device_add(
+                toServiceHandle(handle), pidStr.c_str(), approve ? 1 : 0, &out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeRevokeDevice(
+    JNIEnv* env, jclass, jlong handle, jbyteArray deviceIdHexUtf8) {
+    try {
+        ScopedUtf8CString devStr(env, deviceIdHexUtf8);
+        if (!devStr.ok || devStr.c_str() == nullptr) {
+            return nullptr;
+        }
+        ScopedV2Buffer out;
+        if (apchat_v2_revoke_device(toServiceHandle(handle), devStr.c_str(), &out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeListAccountDevices(
+    JNIEnv* env, jclass, jlong handle) {
+    try {
+        ScopedV2Buffer out;
+        if (apchat_v2_list_account_devices(toServiceHandle(handle), &out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeStatusJson(
+    JNIEnv* env, jclass, jlong handle) {
+    try {
+        ScopedV2Buffer out;
+        if (apchat_v2_status_json(toServiceHandle(handle), &out.buf) != AP_OK) {
+            return nullptr;
+        }
+        return out.toJavaByteArray(env);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 JNIEXPORT jint JNICALL
 Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeClose(
     JNIEnv* env, jclass, jlong handle) {
@@ -1034,6 +1270,7 @@ Java_com_autumnpartials_apchat_bridge_LiveAPChatCoreAdapter_nativeClose(
         if (svc == nullptr) {
             return static_cast<jint>(AP_INVALID_ARGUMENT);
         }
+        // H-14: Always clear wake callback BEFORE apchat_v2_close!
         unregisterAndReleaseWakeContext(env, svc);
         return static_cast<jint>(apchat_v2_close(svc));
     } catch (...) {

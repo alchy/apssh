@@ -1,5 +1,5 @@
 // @component apssh_ssh
-// @purpose   Adapter portu CommandRunner: prikaz `exec` vykona shell uctu jako podproces (komponenta process), vystup jako surove bajty.
+// @purpose   Adapter portu CommandRunner: prikaz `exec` vykona shell uctu jako podproces (komponenta process), vystup jako surove bajty, bez vyhledavani v CWD/PATH (M-24).
 // @depends   util
 // @thread    worker
 #include <ithaca/apssh/ssh/command_runner.h>
@@ -8,8 +8,11 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <mutex>
 
 #if defined(_WIN32)
+#  include <knownfolders.h>
+#  include <shlobj.h>
 #  include <windows.h>
 #else
 #  include <pwd.h>
@@ -29,22 +32,68 @@ std::string narrow(const wchar_t* wide) {
     return text;
 }
 
-// Plna absolutni cesta k programu v PATH (nebo prazdne, kdyz nenalezeno).
-std::string findInPath(const wchar_t* program) {
-    const DWORD needed = SearchPathW(nullptr, program, nullptr, 0, nullptr, nullptr);
-    if (needed == 0) return {};
-    std::wstring buffer(needed, L'\0');
-    const DWORD  written = SearchPathW(nullptr, program, nullptr, needed, buffer.data(), nullptr);
-    if (written == 0 || written >= needed) return {};
-    buffer.resize(written);
-    return narrow(buffer.c_str());
+void enableSafeSearchPathOnce() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        (void)SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
+    });
 }
 
-// Preferuje plnou absolutni cestu k pwsh.exe / powershell.exe ze SearchPathW.
+bool isTrustedDirectory(const std::wstring& path) {
+    if (path.empty()) return false;
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+    return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+}
+
+bool isTrustedExecutableFile(const std::wstring& path) {
+    if (path.empty()) return false;
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+    return (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+}
+
+std::wstring systemPowerShellPath() {
+    UINT needed = GetSystemDirectoryW(nullptr, 0);
+    if (needed == 0) return L"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    std::wstring sys_dir(needed, L'\0');
+    const UINT written = GetSystemDirectoryW(sys_dir.data(), needed);
+    if (written == 0 || written >= needed) {
+        return L"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    }
+    sys_dir.resize(written);
+    if (!sys_dir.empty() && (sys_dir.back() == L'\\' || sys_dir.back() == L'/')) sys_dir.pop_back();
+    return sys_dir + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+}
+
+// M-24: Nikdy nepouziva SearchPathW (ktere prohledava CWD jako prvni!).
+// Hleda vyhradne v duveryhodnych adresarich operacniho systemu s kontrolou proti reparse-pointum:
+//   1. %ProgramFiles%\PowerShell\7\pwsh.exe (SHGetKnownFolderPath(FOLDERID_ProgramFiles))
+//   2. %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe (GetSystemDirectoryW)
 std::string findPowerShell() {
-    if (std::string pwsh = findInPath(L"pwsh.exe"); !pwsh.empty()) return pwsh;
-    if (std::string ps = findInPath(L"powershell.exe"); !ps.empty()) return ps;
-    return "powershell.exe";
+    enableSafeSearchPathOnce();
+
+    PWSTR prog_files_raw = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, &prog_files_raw)) &&
+        prog_files_raw != nullptr) {
+        std::wstring prog_files(prog_files_raw);
+        CoTaskMemFree(prog_files_raw);
+        if (!prog_files.empty() && (prog_files.back() == L'\\' || prog_files.back() == L'/')) {
+            prog_files.pop_back();
+        }
+        const std::wstring ps_root = prog_files + L"\\PowerShell";
+        const std::wstring ps7_dir = ps_root + L"\\7";
+        const std::wstring pwsh = ps7_dir + L"\\pwsh.exe";
+        if (isTrustedDirectory(prog_files) && isTrustedDirectory(ps_root) &&
+            isTrustedDirectory(ps7_dir) && isTrustedExecutableFile(pwsh)) {
+            return narrow(pwsh.c_str());
+        }
+    } else if (prog_files_raw != nullptr) {
+        CoTaskMemFree(prog_files_raw);
+    }
+
+    const std::wstring sys_ps = systemPowerShellPath();
+    return narrow(sys_ps.c_str());
 }
 
 // Base64 (RFC 4648, s vyplni) - text prikazu do obalu PowerShellu.
@@ -81,6 +130,13 @@ void accountEntry(std::string& shell, std::string& home) {
         if (found->pw_dir != nullptr) home = found->pw_dir;
     }
 }
+
+std::string resolveTrustedPosixShell(std::string shell) {
+    if (shell.empty() || shell.front() != '/' || access(shell.c_str(), X_OK) != 0) {
+        return "/bin/sh";
+    }
+    return shell;
+}
 #endif
 
 class ProcessCommand final : public RunningCommand {
@@ -88,6 +144,7 @@ public:
     Status start(const std::string& command) {
         process::ProcessSpec spec;
         spec.args = shellCommandLine(command);
+        spec.search_path = false;   // M-24: explicitni absolutni cesta args[0], zadne hledani v PATH ani CWD
         spec.open_stdin = true;
         spec.kill_grace_ms = 2000;
         std::string home;
@@ -137,7 +194,7 @@ public:
 #else
         std::string shell;
         accountEntry(shell, home);
-        if (shell.empty() || access(shell.c_str(), X_OK) != 0) shell = "/bin/sh";
+        shell = resolveTrustedPosixShell(std::move(shell));
         spec.args = {shell, "-l"};   // prihlasovaci shell jako u ssh
 #endif
         std::error_code ignored;
@@ -199,7 +256,7 @@ std::vector<std::string> shellCommandLine(const std::string& command) {
     std::string shell;
     std::string home;
     accountEntry(shell, home);
-    if (shell.empty() || access(shell.c_str(), X_OK) != 0) shell = "/bin/sh";
+    shell = resolveTrustedPosixShell(std::move(shell));
     return {shell, "-c", command};
 #endif
 }

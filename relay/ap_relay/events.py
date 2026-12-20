@@ -132,3 +132,17 @@ class EventLog:
         if record["channel"] != AUDIT_CHANNEL:
             raise ValueError(f"udalost {event} nepatri do auditu")
         await self.write(LogRecord(record["channel"], record["level"], record["message"]))
+
+    async def internal_error(self, where: str, error_type: str, *, client_address: str = "") -> None:
+        """Sanitizovany zaznam vnitrni chyby ridiciho kanalu bez Python tracebacku a citlivych dat (L-12)."""
+        clean_where = "".join(ch for ch in str(where)[:64] if " " <= ch <= "~")
+        clean_type = "".join(ch for ch in str(error_type)[:64] if ch.isalnum() or ch in ("_", "."))
+        clean_addr = "".join(ch for ch in str(client_address)[:64] if " " <= ch <= "~")
+        payload = json.dumps({
+            "event": "control_internal_error",
+            "node": self.node,
+            "where": clean_where or "unknown",
+            "error_type": clean_type or "Exception",
+            "client_address": clean_addr,
+        }, separators=(",", ":"))
+        await self.write(LogRecord(RELAY_CHANNEL, "ERROR", payload))

@@ -1,4 +1,4 @@
-# APChat Android R8 / ProGuard rules
+# APChat Android R8 / ProGuard rules (:app)
 
 # Preserve all native (JNI) methods and their enclosing classes
 -keepclasseswithmembernames,includedescriptorclasses class * {
@@ -10,15 +10,6 @@
 -keep class com.autumnpartials.apchat.bridge.LiveAPChatCoreAdapter$** { *; }
 -keep class com.autumnpartials.apchat.bridge.AndroidKeystoreAdapter { *; }
 -keep class com.autumnpartials.apchat.bridge.AndroidKeystoreAdapter$** { *; }
--keep class com.autumnpartials.apchat.bridge.TotpEnclaveService { *; }
--keep class com.autumnpartials.apchat.bridge.TotpEnclaveService$** { *; }
--keep class com.autumnpartials.apchat.bridge.TotpKeystoreKeyPort { *; }
--keep class com.autumnpartials.apchat.bridge.TotpKeystoreKeyPort$** { *; }
-
-# Preserve AIDL interfaces and Binder stubs
--keep interface com.autumnpartials.apchat.totp.ITotpEnclave { *; }
--keep class com.autumnpartials.apchat.totp.ITotpEnclave$** { *; }
--keep class * implements android.os.IInterface { *; }
 
 # Preserve Parcelable implementations
 -keepclassmembers class * implements android.os.Parcelable {

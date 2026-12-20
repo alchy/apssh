@@ -85,7 +85,7 @@ android {
 
     buildFeatures {
         compose = true
-        aidl = true
+        aidl = false
         buildConfig = true
     }
 
@@ -97,6 +97,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            pickFirsts += listOf("**/libc++_shared.so")
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -104,12 +107,15 @@ android {
 }
 
 dependencies {
+    // :app compiles ONLY against :totp-contract (zero compile-time visibility into :totp-enclave!)
+    implementation(project(":totp-contract"))
+    runtimeOnly(project(":totp-enclave"))
+
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
     androidTestImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
@@ -124,7 +130,7 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // QR generator a CameraX skener (osobni QR parovani + offline multi-QR migrace)
+    // Personal QR contact pairing (CameraX + ZXing)
     implementation("com.google.zxing:core:3.5.3")
     val cameraXVersion = "1.4.1"
     implementation("androidx.camera:camera-core:$cameraXVersion")
@@ -134,5 +140,6 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    testImplementation("org.json:json:20240303")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

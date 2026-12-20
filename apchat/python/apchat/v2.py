@@ -84,19 +84,54 @@ int  apchat_v2_blob_reader_open(apchat_v2_service* svc, const char* blob_id_hex,
 int  apchat_v2_blob_reader_read_at(apchat_v2_blob_reader* reader, uint64_t offset,
                                    uint8_t* dst, size_t len, size_t* out_read);
 void apchat_v2_blob_reader_close(apchat_v2_blob_reader* reader);
+
+int apchat_v2_invite_parse(const char* uri_or_code, ap_buffer* out_json);
+int apchat_v2_invite_create(apchat_v2_service* svc, const char* display_name, ap_buffer* out_json);
+int apchat_v2_invite_accept(apchat_v2_service* svc, const char* uri_or_code,
+                            const char* box_a_hex, const char* display_name, ap_buffer* out_json);
+int apchat_v2_invite_complete(apchat_v2_service* svc, const char* handle_hex,
+                              const char* box_b_hex, ap_buffer* out_json);
+int apchat_v2_upsert_contact(apchat_v2_service* svc, const char* contact_json, size_t contact_size);
+int apchat_v2_verify_contact_safety_code(apchat_v2_service* svc, const char* user_fp_hex,
+                                         const char* safety_code);
+
+int apchat_v2_gateway_configure(apchat_v2_service* svc, const char* config_json,
+                                size_t config_size, ap_buffer* out_json);
+int apchat_v2_register_account(apchat_v2_service* svc, const char* email, ap_buffer* out_json);
+int apchat_v2_device_add(apchat_v2_service* svc, const char* email, ap_buffer* out_json);
+int apchat_v2_submit_totp_code(apchat_v2_service* svc, const char* totp_code, ap_buffer* out_json);
+int apchat_v2_approve_device_add(apchat_v2_service* svc, const char* pairing_id_hex,
+                                 int approve, ap_buffer* out_json);
+int apchat_v2_revoke_device(apchat_v2_service* svc, const char* device_id_hex,
+                            ap_buffer* out_json);
+int apchat_v2_list_account_devices(apchat_v2_service* svc, ap_buffer* out_json);
+int apchat_v2_status_json(apchat_v2_service* svc, ap_buffer* out_json);
+
+int apchat_v2_call_start(apchat_v2_service* svc, const char* params_json,
+                         size_t params_size, ap_buffer* out_json);
+int apchat_v2_call_accept(apchat_v2_service* svc, const char* params_json,
+                          size_t params_size, ap_buffer* out_json);
+int apchat_v2_call_mode(apchat_v2_service* svc, const char* params_json,
+                        size_t params_size, ap_buffer* out_json);
+int apchat_v2_call_hangup(apchat_v2_service* svc, const char* params_json,
+                          size_t params_size, ap_buffer* out_json);
 """
 
 APCHAT_V2_EXPECTED_VERSION = 20000
+APCHAT_V2_ERR_UNSUPPORTED = 5
 
 
 class ApchatV2Error(RuntimeError):
     """Strukturovana chyba z jadra apchat v2 (bez surovych cest a internich ukazatelu)."""
 
     def __init__(self, message: str, *, rc: int = -1, code: str = "error",
+                 error_domain: str = "policy", subcode: str = "error",
                  category: str = "internal", relay_error: str = "", retry_after_sec: int = 0):
         super().__init__(message)
         self.rc = rc
         self.code = code
+        self.error_domain = error_domain
+        self.subcode = subcode
         self.category = category
         self.relay_error = relay_error
         self.retry_after_sec = retry_after_sec
@@ -200,6 +235,8 @@ def _raise_last_error(ffi: cffi.FFI, lib: Any, rc: int) -> None:
         msg_text,
         rc=rc,
         code=str(info.get("code", "error")),
+        error_domain=str(info.get("error_domain", "policy")),
+        subcode=str(info.get("subcode", str(info.get("code", "error")))),
         category=str(info.get("category", "internal")),
         relay_error=str(info.get("relay_error", "")),
         retry_after_sec=int(info.get("retry_after_sec", 0)),
@@ -242,12 +279,23 @@ def p256_der_to_raw64(der_signature: bytes | bytearray | memoryview) -> bytes:
     return _take_buffer_bytes(ffi, lib, out)
 
 
+def parse_invite_uri(uri_or_code: str) -> dict[str, Any]:
+    """Kanonicky zparsuje a zvaliduje `apchat://invite/v2/<41-znaku>` nebo 41zn. Crockford Base32 kod."""
+    ffi, lib = _get_binding()
+    raw = uri_or_code.encode("utf-8")
+    out = ffi.new("ap_buffer*")
+    rc = lib.apchat_v2_invite_parse(raw, out)
+    if rc != 0:
+        _raise_last_error(ffi, lib, rc)
+    payload = _take_buffer_bytes(ffi, lib, out)
+    return json.loads(payload.decode("utf-8"))
+
+
 class ChatServiceV2:
     """Vysokourovnova sluzba apchat v2 se sifrovanym SQLite/Blob ulozistem a volitelnym zivym relay transportem.
 
     Priklad pouziti:
-        key = ChatServiceV2.generate_master_key()
-        with ChatServiceV2(store_dir="/cesta/k/ulozisti", master_key=key) as chat:
+        with ChatServiceV2(store_dir="/cesta/k/ulozisti") as chat:
             conv_id = chat.self_conversation_id
             chat.send_text(conv_id, "Ahoj z Pythonu!")
             print(chat.history(conv_id)["messages"])
@@ -261,11 +309,12 @@ class ChatServiceV2:
     def __init__(
         self,
         store_dir: str | os.PathLike[str],
-        master_key: bytes | bytearray | memoryview | str,
+        master_key: bytes | bytearray | memoryview | str | None = None,
         *,
         profile_dir: str | os.PathLike[str] | None = None,
         primary_relay: str | None = None,
-        secondary_relay: dict[str, Any] | None = None,
+        primary_service_key: bytes | str | None = None,
+        secondary_relay: dict[str, Any] | str | None = None,
         device_keys: bytes | str | None = None,
         auto_start: bool = True,
         **extra_config: Any,
@@ -276,14 +325,21 @@ class ChatServiceV2:
         self._ptr = ffi.NULL
         self._closed = False
 
-        mk_hex = _hex_arg(master_key, expected_bytes=32, name="master_key")
         cfg: dict[str, Any] = dict(extra_config)
         cfg["store_dir"] = os.fspath(store_dir)
-        cfg["master_key_hex"] = mk_hex
+        if master_key is not None:
+            cfg["master_key_hex"] = _hex_arg(master_key, expected_bytes=32, name="master_key")
         if profile_dir is not None:
             cfg["profile_dir"] = os.fspath(profile_dir)
         if primary_relay is not None:
             cfg["primary_relay"] = primary_relay
+        if primary_service_key is not None:
+            if isinstance(primary_service_key, str) and not primary_service_key.strip():
+                cfg["primary_service_key_hex"] = ""
+            else:
+                cfg["primary_service_key_hex"] = _hex_arg(
+                    primary_service_key, expected_bytes=32, name="primary_service_key"
+                )
         if secondary_relay is not None:
             cfg["secondary_relay"] = secondary_relay
         if device_keys is not None:
@@ -491,6 +547,15 @@ class ChatServiceV2:
             res["handle"] = res["handle_hex"]
         return res
 
+    def verify_contact_safety_code(self, user_fp: str | bytes, safety_code: str = "") -> None:
+        """Potvrdi bezpecnostni kod kryptograficky sparovaneho kontaktu a povysi `key_verified = True`."""
+        ptr = self._require_open()
+        fp_hex = _hex_arg(user_fp, expected_bytes=32, name="user_fp").encode("utf-8")
+        sc_b = safety_code.encode("utf-8")
+        rc = self._lib.apchat_v2_verify_contact_safety_code(ptr, fp_hex, sc_b)
+        if rc != 0:
+            _raise_last_error(self._ffi, self._lib, rc)
+
     def complete_invite(self, handle: str | bytes, box_b: str | bytes | None = None) -> dict[str, Any]:
         """Dokonci vymenu pozvanky na strane tvurce (s box_b) nebo prijemce."""
         handle_hex = _hex_arg(handle, expected_bytes=8, name="handle")
@@ -685,9 +750,112 @@ class ChatServiceV2:
             return snap
         return list(snap.get("devices", [])) if isinstance(snap, dict) else []
 
+    def status(self) -> dict[str, Any]:
+        """Vrati kombinovany JSON status ('self', 'gateway', 'devices')."""
+        ptr = self._require_open()
+        out = self._ffi.new("ap_buffer*")
+        rc = self._lib.apchat_v2_status_json(ptr, out)
+        if rc != 0:
+            _raise_last_error(self._ffi, self._lib, rc)
+        raw = _take_buffer_bytes(self._ffi, self._lib, out)
+        return json.loads(raw.decode("utf-8"))
+
     def set_invisible(self, invisible: bool) -> dict[str, Any]:
         """Prepne neviditelny rezim v jadru i na zivem transportu a ulozi ho do app_settings."""
         return self.dispatch("set_invisible", {"invisible": bool(invisible)})
 
+    def configure_gateway(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Nakonfiguruje primarni/sekundarni relay a volitelny rucni X25519 service_key pin."""
+        ptr = self._require_open()
+        encoded_pair, p_len = _encode_json_arg(self._ffi, config)
+        out = self._ffi.new("ap_buffer*")
+        rc = self._lib.apchat_v2_gateway_configure(ptr, encoded_pair[0], p_len, out)
+        if rc != 0:
+            _raise_last_error(self._ffi, self._lib, rc)
+        raw = _take_buffer_bytes(self._ffi, self._lib, out)
+        return json.loads(raw.decode("utf-8"))
 
-__all__ = ["APCHAT_V2_EXPECTED_VERSION", "ApchatV2Error", "ChatServiceV2", "p256_der_to_raw64"]
+    def register_account(self, email: str) -> dict[str, Any]:
+        """Zahaji registraci noveho uctu na pripojene brane."""
+        ptr = self._require_open()
+        out = self._ffi.new("ap_buffer*")
+        rc = self._lib.apchat_v2_register_account(ptr, email.encode("utf-8"), out)
+        if rc != 0:
+            _raise_last_error(self._ffi, self._lib, rc)
+        raw = _take_buffer_bytes(self._ffi, self._lib, out)
+        return json.loads(raw.decode("utf-8"))
+
+    def device_add(self, email: str) -> dict[str, Any]:
+        """Zahaji pridani tohoto zarizeni k existujicimu uctu."""
+        ptr = self._require_open()
+        out = self._ffi.new("ap_buffer*")
+        rc = self._lib.apchat_v2_device_add(ptr, email.encode("utf-8"), out)
+        if rc != 0:
+            _raise_last_error(self._ffi, self._lib, rc)
+        raw = _take_buffer_bytes(self._ffi, self._lib, out)
+        return json.loads(raw.decode("utf-8"))
+
+    def submit_totp_code(self, totp_code: str) -> dict[str, Any]:
+        """Potvrdi registraci nebo pridani zarizeni 6mistnym TOTP kodem."""
+        ptr = self._require_open()
+        out = self._ffi.new("ap_buffer*")
+        rc = self._lib.apchat_v2_submit_totp_code(ptr, totp_code.encode("utf-8"), out)
+        if rc != 0:
+            _raise_last_error(self._ffi, self._lib, rc)
+        raw = _take_buffer_bytes(self._ffi, self._lib, out)
+        return json.loads(raw.decode("utf-8"))
+
+    def approve_device_add(self, pairing_id: str | bytes, approve: bool = True) -> dict[str, Any]:
+        """Schvali nebo zamitne cekajici zadost o pridani noveho zarizeni."""
+        ptr = self._require_open()
+        pid = _hex_arg(pairing_id, expected_bytes=16, name="pairing_id").encode("utf-8")
+        out = self._ffi.new("ap_buffer*")
+        rc = self._lib.apchat_v2_approve_device_add(ptr, pid, 1 if approve else 0, out)
+        if rc != 0:
+            _raise_last_error(self._ffi, self._lib, rc)
+        raw = _take_buffer_bytes(self._ffi, self._lib, out)
+        return json.loads(raw.decode("utf-8"))
+
+    def revoke_device(self, device_id: str | bytes) -> list[dict[str, Any]]:
+        """Odvola zarizeni ze seznamu zarizeni uctu."""
+        ptr = self._require_open()
+        did = _hex_arg(device_id, expected_bytes=32, name="device_id").encode("utf-8")
+        out = self._ffi.new("ap_buffer*")
+        rc = self._lib.apchat_v2_revoke_device(ptr, did, out)
+        if rc != 0:
+            _raise_last_error(self._ffi, self._lib, rc)
+        raw = _take_buffer_bytes(self._ffi, self._lib, out)
+        return list(json.loads(raw.decode("utf-8")))
+
+    def list_account_devices(self) -> list[dict[str, Any]]:
+        """Vrati seznam vsech zarizeni uctu pres C ABI apchat_v2_list_account_devices."""
+        ptr = self._require_open()
+        out = self._ffi.new("ap_buffer*")
+        rc = self._lib.apchat_v2_list_account_devices(ptr, out)
+        if rc != 0:
+            _raise_last_error(self._ffi, self._lib, rc)
+        raw = _take_buffer_bytes(self._ffi, self._lib, out)
+        return list(json.loads(raw.decode("utf-8")))
+
+    # ---- Odlozene VoIP hovory (H-05: v1.0 vzdy selze s APCHAT_V2_ERR_UNSUPPORTED) ----------------
+
+    def call_start(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        ptr = self._require_open()
+        encoded_pair, p_len = _encode_json_arg(self._ffi, params)
+        c_params = self._ffi.NULL if params is None else encoded_pair[0]
+        out = self._ffi.new("ap_buffer*")
+        rc = self._lib.apchat_v2_call_start(ptr, c_params, p_len, out)
+        if rc != 0:
+            _raise_last_error(self._ffi, self._lib, rc)
+        raw = _take_buffer_bytes(self._ffi, self._lib, out)
+        return json.loads(raw.decode("utf-8"))
+
+
+__all__ = [
+    "APCHAT_V2_EXPECTED_VERSION",
+    "APCHAT_V2_ERR_UNSUPPORTED",
+    "ApchatV2Error",
+    "ChatServiceV2",
+    "p256_der_to_raw64",
+    "parse_invite_uri",
+]

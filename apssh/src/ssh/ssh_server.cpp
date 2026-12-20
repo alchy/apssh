@@ -85,12 +85,17 @@ struct Connection {
         return true;
     }
 
+    void notifyAuthenticated() {
+        report.authenticated = true;
+        if (config.on_authenticated) config.on_authenticated();
+    }
+
     void handleNone(ssh_message message) {
-        if (config.access->hasGrant(config.peer_device_id)) {
+        if (config.access->useGrant(config.peer_device_id, now())) {
             log(EventId::SshAuthenticationRequested, {sessionField(), peerField(), Field::text("none")});
             log(EventId::SshAuthenticated, {sessionField(), peerField(), Field::text("grant")});
             ssh_message_auth_reply_success(message, 0);
-            report.authenticated = true;
+            notifyAuthenticated();
             return;
         }
         log(EventId::SshAuthenticationRequested, {sessionField(), peerField(), Field::text("keyboard_interactive")});
@@ -100,10 +105,10 @@ struct Connection {
     }
 
     void handleInteractive(ssh_message message) {
-        if (config.access->hasGrant(config.peer_device_id)) {   // povoleni vzniklo jinym spojenim
+        if (config.access->useGrant(config.peer_device_id, now())) {   // povoleni vzniklo jinym spojenim
             log(EventId::SshAuthenticated, {sessionField(), peerField(), Field::text("grant")});
             ssh_message_auth_reply_success(message, 0);
-            report.authenticated = true;
+            notifyAuthenticated();
             return;
         }
         if (refuseIfBlocked(message)) return;
@@ -155,8 +160,8 @@ struct Connection {
             log(EventId::SshAuthenticated, {sessionField(), peerField(), Field::text("password")});
             log(EventId::AccessGranted, {peerField()});
             ssh_message_auth_reply_success(message, 0);
-            report.authenticated = true;
             report.by_password = true;
+            notifyAuthenticated();
             return;
         }
         if (verified.verdict == osauth::Verdict::Unavailable) {
@@ -167,8 +172,9 @@ struct Connection {
             deny(message);
             return;
         }
-        // Odmitnuti se pocita jako pokus (i zamceny nebo omezeny ucet: heslo mohlo byt spatne). Duvod
-        // od overovace jde do logu a volajicimu, aby "ucet je zamceny" nevypadal jako preklep.
+        // L-26: Odmitnuti se pocita jako pokus. Podrobny duvod od overovace (account_locked,
+        // password_expired, account_restricted) se zapise POUZE do mistniho logu cile; vzdalenemu
+        // protejsku se pres SSH banner nikdy neprozradi (dostane jednotne "bad_password").
         const char* const why = rejectionReason(verified.reason);
         const AccessControl::FailureResult failure = config.access->recordFailure(config.peer_device_id, config.account, time);
         log(EventId::SshAuthenticationFailed,
@@ -176,8 +182,6 @@ struct Connection {
         if (failure.blocked_until_ms != 0) {
             log(EventId::AccessBlocked, {peerField(), Field::integer(failure.blocked_until_ms / 1000)});
             banner("apssh:blocked:" + std::to_string((failure.blocked_until_ms - time + 999) / 1000));
-        } else if (std::strcmp(why, "bad_password") != 0) {
-            banner(std::string("apssh:account:") + why);
         }
         pause(config.failure_delay_ms);
         deny(message);
@@ -390,6 +394,7 @@ struct Connection {
                     log(EventId::ChannelOpened, {sessionField(), Field::integer(number), Field::text("session")});
                 }
             } else if (type == SSH_REQUEST_CHANNEL && subtype == SSH_CHANNEL_REQUEST_EXEC && channel != nullptr) {
+                (void)config.access->useGrant(config.peer_device_id, now());
                 const char*       text = ssh_message_channel_request_command(message);
                 const std::string command = text != nullptr ? text : "";
                 ssh_message_channel_request_reply_success(message);
@@ -419,6 +424,7 @@ struct Connection {
                 has_pty = true;
                 ssh_message_channel_request_reply_success(message);
             } else if (type == SSH_REQUEST_CHANNEL && subtype == SSH_CHANNEL_REQUEST_SHELL && channel != nullptr && has_pty) {
+                (void)config.access->useGrant(config.peer_device_id, now());
                 Result<std::unique_ptr<RunningTerminal>> started = config.runner->startTerminal(term, size);
                 if (!started.ok()) {
                     ssh_message_reply_default(message);

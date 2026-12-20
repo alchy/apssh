@@ -37,6 +37,19 @@ namespace {
 
 Error invalid(const char* message) { return makeError(ErrorCode::InvalidArgument, message); }
 
+#if defined(APSSH_WITH_SSH)
+// L-26: Sjednoceni chyby odmitnuti hesla v C API — nikdy nepropustit detailni stavy OS uctu.
+Status sanitizeRemoteAuthError(Status status) {
+    if (status.code == ErrorCode::VerificationFailed) {
+        if (status.message == "account_locked" || status.message == "password_expired" ||
+            status.message == "account_restricted") {
+            status.message = "bad_password";
+        }
+    }
+    return status;
+}
+#endif
+
 }  // namespace
 
 #if defined(APSSH_WITH_SSH)
@@ -130,7 +143,7 @@ int32_t apssh_access_service_open_for_tests(ap_device* device, const uint8_t* op
     (void)test_password_size;
     if (out_service != nullptr) *out_service = nullptr;
     return guardedCall([]() -> Status {
-        return makeError(ErrorCode::Unsupported, "test hooks are disabled in this build (APSSH_ENABLE_TEST_HOOKS is off)");
+        return makeError(ErrorCode::Unsupported, "test hooks are disabled in production builds");
     });
 #endif
 }
@@ -186,7 +199,9 @@ int32_t apssh_access_service_grants(const apssh_access_service* service, ap_buff
     return onService(service, [&](const apssh_access_service& handle) -> Status {
         Json list = Json::array();
         for (const access::AccessService::Grant& grant : handle.service->grants()) {
-            list.push_back(Json{{"device_id", hexOf(grant.device_id)}, {"granted_at_ms", grant.granted_at_ms}});
+            list.push_back(Json{{"device_id", hexOf(grant.device_id)},
+                                {"granted_at_ms", grant.granted_at_ms},
+                                {"last_used_at_ms", grant.last_used_at_ms}});
         }
         return ext::giveJson(out_json, list);
     });
@@ -255,7 +270,7 @@ int32_t apssh_device_exec(ap_device* device, const uint8_t* device_id, size_t si
             };
         }
         Result<access::ExecOutcome> done = access::exec(*ext::deviceOf(device), target.value(), request, options);
-        if (!done.ok()) return done.error();
+        if (!done.ok()) return sanitizeRemoteAuthError(done.error());
         const access::ExecOutcome& outcome = done.value();
         Json result = {{"exit_status", nullptr},
                        {"exit_signal", outcome.result.exit_signal},
@@ -276,7 +291,7 @@ int32_t apssh_device_end_access(ap_device* device, const uint8_t* device_id, siz
         if (timeout_ms <= 0) return invalid("timeout_ms must be positive");
         const Result<ap::secure::DeviceId> target = fixedArray<32>(device_id, size, "device_id");
         if (!target.ok()) return target.error();
-        return access::endAccess(*ext::deviceOf(device), target.value(), timeout_ms);
+        return sanitizeRemoteAuthError(access::endAccess(*ext::deviceOf(device), target.value(), timeout_ms));
     });
 }
 

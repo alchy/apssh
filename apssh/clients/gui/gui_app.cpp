@@ -62,6 +62,11 @@ ithaca::gui::AppSpec defaultGuiAppSpec(std::string_view config_dir) {
     spec.min_width = 920;
     spec.min_height = 600;
     spec.theme = ithaca::gui::ThemeId::NocturnoDark;
+#if defined(APSSH_ENABLE_TEST_HOOKS)
+    spec.allow_test_capture_hooks = true;
+#else
+    spec.allow_test_capture_hooks = false;
+#endif
     if (!config_dir.empty()) {
         spec.config_dir = std::string(config_dir);
     }

@@ -1,12 +1,13 @@
 // @component apssh_cli
-// @purpose   Radkovy program apssh: cely prubeh zarizeni proti skutecnemu relay nad fasadou ap_device - stav, registrace, pridani a schvaleni zarizeni, seznam, prejmenovani, odvolani, spojeni s merenim, naslouchani (echo), prikaz na jinem zarizeni (exec) a nativni desktopove okno (gui).
-// @depends   core, util, crypto, net, gui, view, ap_secure, ap_identity, ap_transport, ap_device, apssh_access, apssh_gui
+// @purpose   Radkovy program apssh: cely prubeh zarizeni proti skutecnemu relay nad fasadou ap_device - pruvodce setup, stav, registrace, pridani a schvaleni zarizeni, seznam, prejmenovani, odvolani, naslouchani vzdalenemu pristupu, prikaz na jinem zarizeni (exec, shell) a nativni desktopove okno (gui).
+// @depends   core, util, crypto, net, process, gui, view, ap_secure, ap_identity, ap_transport, ap_device, apssh_access, apssh_gui
 // @thread    main
 //
 // Pouziti:
 //   apssh [volby] <prikaz> [argumenty]
 //
 // Prikazy:
+//   setup                          interaktivni 4krokovy pruvodce nastavenim brany a uctu
 //   status                         profil, ucet, pripnuty klic sluzby a (je-li zadan relay) stav spojeni
 //   register <e-mail>              zalozi ucet (prvni zarizeni); kod z telefonu se cte z klavesnice
 //   device-add <e-mail>            prida toto zarizeni k uctu; kod z telefonu a potvrzeni parovaciho kodu z klavesnice
@@ -14,59 +15,33 @@
 //   devices                        zarizeni uctu a jejich stav
 //   rename <zarizeni> <jmeno>      nove jmeno zarizeni v uctu
 //   revoke <zarizeni>              odvola zarizeni z uctu (pta se na potvrzeni)
-//   connect <zarizeni> --size N    posle N bajtu, ceka je zpet (protejsek: apssh listen) a zmeri prenos
-//   connect <zarizeni> --send <soubor>   totez s obsahem souboru
-//   connect <zarizeni> --echo      radky z klavesnice posila protejsku a vypisuje, co se vratilo
-//   listen                         prijima relace jinych zarizeni uctu a vraci jim, co poslou (echo)
-//   listen --allow-exec            navic prijima vzdalene prikazy (apssh exec); bez volby je odmita
+//   listen [--allow-exec]          prijima relace vzdaleneho pristupu zarizeni uctu
 //   route [pocitac]                routery na ceste k relay (nebo k pocitaci) s adresou, jmenem a odezvou
 //   shell <zarizeni>               interaktivni terminal na zarizeni uctu jako ssh (protejsek: listen --allow-exec nebo gui)
 //   exec <zarizeni> -- <prikaz>    vykona prikaz na zarizeni uctu (protejsek: apssh listen --allow-exec);
 //                                  vystup prikazu jde na stdout / stderr, navratovy kod je kod prikazu
-//   gui [--no-connect] [--hidden] [--frames N] [--screenshot <soubor>]
-//                                  nativni desktopove okno nad ithaca::gui
+//   gui [--no-connect]             nativni desktopove okno nad ithaca::gui
 //   reset-account                  smaze ucet z profilu (identita zarizeni zustava; pta se na potvrzeni)
 //   forget-service-key             zapomene pripnuty klic sluzby relay (jen profil bez uctu)
 //
 // Volby:
-//   --profile <slozka>   slozka profilu (jinak <ITHACA_CONFIG_DIR>/apssh, jinak <vychozi slozka uzivatele>/apssh)
-//   --direct auto|off    prima cesta mezi zarizenimi (UDP); vychozi auto; ulozi se
-//   --proxy <p>          HTTP proxy k relay: auto (vychozi), none, http://[uzivatel@]host:port; ulozi se
-//   --relay <jmeno>      adresa relay, napr. relay.example.test nebo relay.example.test:8443; ulozi se do profilu
-//   --realm <realm>      realm (vychozi "apssh"); ulozi se do profilu
-//   --name <jmeno>       jmeno tohoto zarizeni (jen dokud nema ucet); ulozi se do profilu
-//   --lang <en|cs>       jazyk textu programu i rozhrani gui; ulozi se do profilu
-//   --timeout <s>        mez jednoho kroku se siti (vychozi 30)
-//   --wait <s>           jak dlouho approve / listen cekaji na zadost (vychozi: approve 600, listen bez meze)
-//   --once               listen: skonci po prvni relaci
-//   --yes                revoke / reset-account: neptat se na potvrzeni
-//   --allow-exec         listen: povoli vzdalene prikazy (vychozi: zakazano)
-//   --end-access         exec: po prikazu zrusi na cili povoleni tohoto zarizeni (priste znovu heslo)
-//   --no-connect         gui: po startu se nepripojovat k relay
-//   --hidden             gui: spustit okno skryte (testy a beh bez obsluhy)
-//   --frames <N>         gui: vykreslit N snimku a skoncit
-//   --screenshot <cesta> gui: ulozit PNG snimek okna a skoncit
-//
-// Jazyk: texty programu jsou anglicky; cestina volbou. Plati prvni, co je zadano: --lang (a ulozi
-// se do profilu), promenna prostredi APSSH_LANGUAGE, nastaveni profilu "language", jinak anglictina.
-// Stroji ctene vystupy (navratove kody, jmena stavu jako "registered") se jazykem nemeni.
-//
-// <zarizeni> = jmeno zarizeni ze seznamu, nebo zacatek jeho device_id (aspon 6 znaku hex).
-// Kody z telefonu a potvrzeni se ctou ze standardniho vstupu - nikdy z argumentu - a nikam se
-// nezapisuji. Log protokolu: <profil>/ap.log.
-// Navratovy kod: 0 = hotovo, 1 = operace selhala nebo byla odmitnuta, 2 = spatne argumenty,
-// 3 = spojeni s relay, 4 = profil, 5 = vyprsel cas.
-//
-// exec: prikaz vykona shell uctu, pod kterym na cili bezi `apssh listen` (Windows PowerShell, jinde
-// shell uctu). Cil chce pri prvnim prikazu pristupove heslo; pak ma toto zarizeni povoleni, dokud na
-// cili bezi `apssh listen` (nebo do --end-access). Heslo se cte z klavesnice bez zobrazeni (neni-li
-// vstup klavesnice, jako prvni radek standardniho vstupu) - nikdy z argumentu ani z promenne
-// prostredi - a nikam se neuklada. Tri spatna hesla = 15 minut blokace. Navratovy kod exec:
-// kod prikazu na cili; 255 = prikaz se nevykonal (spojeni, heslo, zakaz na cili); 2 = spatne argumenty.
-// gui: nativni desktopove okno nad ithaca::gui (pruvodce R1/R2, zarizeni, mapa cest, terminal, sluzba).
-// Jen pro testy: promenna APSSH_TEST_ROOT_FILE = soubor s korenovym certifikatem, kteremu se veri
-// misto uloziste systemu; APSSH_TEST_ACCESS_PASSWORD (jen gui) = hesla prikazu z mych zarizeni
-// overuje testovaci overovac knihovny, ne system. Program na obe upozorni na chybovem vystupu.
+//   --profile <slozka>       slozka profilu (jinak <ITHACA_CONFIG_DIR>/apssh, jinak <vychozi slozka uzivatele>/apssh)
+//   --direct auto|off        prima cesta mezi zarizenimi (UDP); vychozi auto; ulozi se
+//   --proxy <p>              HTTP proxy k relay: auto (vychozi), none, http://[uzivatel@]host:port; ulozi se
+//   --relay <jmeno>          adresa relay, napr. relay.example.test nebo relay.example.test:8443; ulozi se do profilu
+//   --service-key <64-hex>   volitelny 64-hex X25519 pin klice sluzby brany (jinak automaticky DNS TXT _ap.<FQDN>)
+//   --realm <realm>          realm (v produkci uzamceno na "apssh")
+//   --name <jmeno>           jmeno tohoto zarizeni (jen dokud nema ucet); ulozi se do profilu
+//   --lang <en|cs>           jazyk textu programu i rozhrani gui; ulozi se do profilu
+//   --timeout <s>            mez jednoho kroku se siti (vychozi 30)
+//   --wait <s>               jak dlouho approve / listen cekaji na zadost (vychozi: approve 600, listen bez meze)
+//   --once                   listen: skonci po prvni relaci
+//   --yes                    revoke / reset-account: neptat se na potvrzeni
+//   --allow-exec             listen: povoli vzdalene prikazy (vychozi: zakazano)
+//   --end-access             exec: po prikazu zrusi na cili povoleni tohoto zarizeni (priste znovu heslo)
+//   --no-connect             gui: po startu se nepripojovat k relay
+#include "console.h"
+
 #include <ithaca/ap/device/device.h>
 #include <ithaca/ap/device/punch.h>
 #include <ithaca/ap/device/route_share.h>
@@ -74,6 +49,7 @@
 #include <ithaca/ap/secure/fingerprint.h>
 #include <ithaca/ap/transport/relay_address.h>
 #include <ithaca/core/result.h>
+#include <ithaca/crypto/platform_device_keys.h>
 #include <ithaca/crypto/secret_bytes.h>
 #include <ithaca/crypto/tls.h>
 #include <ithaca/net/route.h>
@@ -86,21 +62,21 @@
 #  include <ithaca/gui/app.h>
 #endif
 #if defined(APSSH_WITH_SSH)
-#  include "console.h"
 #  include <ithaca/apssh/access/remote_access.h>
 #endif
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
-#include <filesystem>
 #include <cstdlib>
 #include <ctime>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -138,65 +114,134 @@ constexpr int kExitProfile = 4;
 constexpr int kExitTimeout = 5;
 constexpr int kExitExecFailed = 255;   // exec: prikaz se nevykonal (jako ssh)
 
-constexpr const char* kApplication = "apsshtest";
+constexpr const char* kApsshRealm = "apssh";
+constexpr const char* kKeystoreServiceName = "com.autumnpartials.apssh";
 constexpr const char* kRemoteApplication = "apssh";   // relace vzdaleneho pristupu (access::kApplication)
-constexpr size_t kSendChunk = 64 * 1024;
+#if defined(APSSH_ENABLE_TEST_HOOKS)
+constexpr const char* kApplication = "apsshtest";
+constexpr size_t      kSendChunk = 64 * 1024;
+#endif
 
 using Clock = std::chrono::steady_clock;
+
+int signalExitCode() noexcept {
+    const int sig = apssh_cli::stopSignal();
+    return sig > 0 ? (128 + sig) : kExitFailed;
+}
 
 // ---- Jazyk -------------------------------------------------------------------------------------------
 
 // Text pro uzivatele: anglictina je klic (util::i18n), cestinu vrati tr() po setLang(Cz).
 const char* T(const char* en) { return util::i18n::tr(en); }
 
+#if defined(APSSH_ENABLE_TEST_HOOKS)
+constexpr const char* kUsageEn =
+    "usage: apssh [--profile <folder>] [--relay <name>] [--service-key <64-hex>] [--realm <realm>] [--name <name>]\n"
+    "             [--lang en|cs] [--proxy <p>] [--direct auto|off] [--timeout <s>] [--wait <s>] <command> [arguments]\n"
+    "commands:\n"
+    "  setup                           interactive step-by-step setup wizard (gateway, account, TOTP, summary)\n"
+    "  status                          profile, account and connection state\n"
+    "  register <e-mail>               create an account (first device)\n"
+    "  device-add <e-mail>             add this device to an account\n"
+    "  approve                         approve the request of another device\n"
+    "  devices                         devices of the account\n"
+    "  rename <device> <name>          new name of a device\n"
+    "  revoke <device> [--yes]         revoke a device from the account\n"
+    "  connect <device> --size N | --send <file> | --echo\n"
+    "  listen [--once] [--allow-exec]  accept sessions and send data back (echo); with --allow-exec also commands (asks for an access password)\n"
+    "  exec <device> [--end-access] -- <command>   run a command on a device of the account\n"
+    "  shell <device>                  interactive terminal on a device of the account (end with exit or ~.)\n"
+    "  gui [--no-connect] [--hidden] [--frames N] [--screenshot <file>]   native desktop window\n"
+    "  reset-account [--yes]           delete the account from the profile\n"
+    "  delete-keys [--yes]             permanently delete the profile's device keys from the OS keystore\n"
+    "  route [host]                    routers on the way to the relay (or to the given host)\n"
+    "  route --device <device>         relay route and direct (P2P) path to a device of the account\n"
+    "  punch <device>                  test whether a direct path (UDP through NAT) to the device works\n"
+    "  forget-service-key              forget the pinned service key of the relay\n";
+
+constexpr const char* kUsageCs =
+    "použití: apssh [--profile <složka>] [--relay <jméno>] [--service-key <64-hex>] [--realm <realm>] [--name <jméno>]\n"
+    "               [--lang en|cs] [--proxy <p>] [--direct auto|off] [--timeout <s>] [--wait <s>] <příkaz> [argumenty]\n"
+    "příkazy:\n"
+    "  setup                           interaktivní průvodce nastavením krok za krokem (brána, účet, TOTP, souhrn)\n"
+    "  status                          profil, účet a stav spojení\n"
+    "  register <e-mail>               založí účet (první zařízení)\n"
+    "  device-add <e-mail>             přidá toto zařízení k účtu\n"
+    "  approve                         schválí žádost jiného zařízení\n"
+    "  devices                         zařízení účtu\n"
+    "  rename <zařízení> <jméno>       nové jméno zařízení\n"
+    "  revoke <zařízení> [--yes]       odvolá zařízení z účtu\n"
+    "  connect <zařízení> --size N | --send <soubor> | --echo\n"
+    "  listen [--once] [--allow-exec]  přijímá relace a vrací data (echo); s --allow-exec i příkazy (zeptá se na přístupové heslo)\n"
+    "  exec <zařízení> [--end-access] -- <příkaz>   vykoná příkaz na zařízení účtu\n"
+    "  shell <zařízení>                interaktivní terminál na zařízení účtu (konec: exit nebo ~.)\n"
+    "  gui [--no-connect] [--hidden] [--frames N] [--screenshot <soubor>]   nativní desktopové okno\n"
+    "  reset-account [--yes]           smaže účet z profilu\n"
+    "  delete-keys [--yes]             trvale smaže klíče zařízení profilu z úložiště OS\n"
+    "  route [počítač]                 routery na cestě k relay (nebo k zadanému počítači)\n"
+    "  route --device <zařízení>       cesta přes relay i přímá (P2P) cesta k zařízení účtu\n"
+    "  punch <zařízení>                vyzkouší, jestli funguje přímá cesta (UDP přes NAT) k zařízení\n"
+    "  forget-service-key              zapomene připnutý klíč služby relay\n";
+#else
+constexpr const char* kUsageEn =
+    "usage: apssh [--profile <folder>] [--relay <name>] [--service-key <64-hex>] [--realm apssh] [--name <name>]\n"
+    "             [--lang en|cs] [--proxy <p>] [--direct auto|off] [--timeout <s>] [--wait <s>] <command> [arguments]\n"
+    "commands:\n"
+    "  setup                           interactive step-by-step setup wizard (gateway, account, TOTP, summary)\n"
+    "  status                          profile, account and connection state\n"
+    "  register <e-mail>               create an account (first device)\n"
+    "  device-add <e-mail>             add this device to an account\n"
+    "  approve                         approve the request of another device\n"
+    "  devices                         devices of the account\n"
+    "  rename <device> <name>          new name of a device\n"
+    "  revoke <device> [--yes]         revoke a device from the account\n"
+    "  listen [--allow-exec]           accept authenticated remote access sessions (with --allow-exec allows commands after access password)\n"
+    "  exec <device> [--end-access] -- <command>   run a command on a device of the account\n"
+    "  shell <device>                  interactive terminal on a device of the account (end with exit or ~.)\n"
+    "  gui [--no-connect]              native desktop window\n"
+    "  reset-account [--yes]           delete the account from the profile\n"
+    "  delete-keys [--yes]             permanently delete the profile's device keys from the OS keystore\n"
+    "  route [host]                    routers on the way to the relay (or to the given host)\n"
+    "  route --device <device>         relay route and direct (P2P) path to a device of the account\n"
+    "  punch <device>                  test whether a direct path (UDP through NAT) to the device works\n"
+    "  forget-service-key              forget the pinned service key of the relay\n";
+
+constexpr const char* kUsageCs =
+    "použití: apssh [--profile <složka>] [--relay <jméno>] [--service-key <64-hex>] [--realm apssh] [--name <jméno>]\n"
+    "               [--lang en|cs] [--proxy <p>] [--direct auto|off] [--timeout <s>] [--wait <s>] <příkaz> [argumenty]\n"
+    "příkazy:\n"
+    "  setup                           interaktivní průvodce nastavením krok za krokem (brána, účet, TOTP, souhrn)\n"
+    "  status                          profil, účet a stav spojení\n"
+    "  register <e-mail>               založí účet (první zařízení)\n"
+    "  device-add <e-mail>             přidá toto zařízení k účtu\n"
+    "  approve                         schválí žádost jiného zařízení\n"
+    "  devices                         zařízení účtu\n"
+    "  rename <zařízení> <jméno>       nové jméno zařízení\n"
+    "  revoke <zařízení> [--yes]       odvolá zařízení z účtu\n"
+    "  listen [--allow-exec]           přijímá ověřené relace vzdáleného přístupu (s --allow-exec povolí příkazy po zadání přístupového hesla)\n"
+    "  exec <zařízení> [--end-access] -- <příkaz>   vykoná příkaz na zařízení účtu\n"
+    "  shell <zařízení>                interaktivní terminál na zařízení účtu (konec: exit nebo ~.)\n"
+    "  gui [--no-connect]              nativní desktopové okno\n"
+    "  reset-account [--yes]           smaže účet z profilu\n"
+    "  delete-keys [--yes]             trvale smaže klíče zařízení profilu z úložiště OS\n"
+    "  route [počítač]                 routery na cestě k relay (nebo k zadanému počítači)\n"
+    "  route --device <zařízení>       cesta přes relay i přímá (P2P) cesta k zařízení účtu\n"
+    "  punch <zařízení>                vyzkouší, jestli funguje přímá cesta (UDP přes NAT) k zařízení\n"
+    "  forget-service-key              zapomene připnutý klíč služby relay\n";
+#endif
+
 // Ceske texty programu. Klic musi byt PRESNE anglicky text z kodu (vcetne \n a %s); chybejici
 // preklad zustane anglicky.
 constexpr std::pair<const char*, const char*> kCzech[] = {
     {"error: %s\n", "chyba: %s\n"},
     {"error: %s: %s\n", "chyba: %s: %s\n"},
-    {"usage: apssh [--profile <folder>] [--relay <name>] [--realm <realm>] [--name <name>] [--lang en|cs] [--proxy <p>] [--direct auto|off]\n"
-     "             [--timeout <s>] [--wait <s>] <command> [arguments]\n"
-     "commands:\n"
-     "  status                          profile, account and connection state\n"
-     "  register <e-mail>               create an account (first device)\n"
-     "  device-add <e-mail>             add this device to an account\n"
-     "  approve                         approve the request of another device\n"
-     "  devices                         devices of the account\n"
-     "  rename <device> <name>          new name of a device\n"
-     "  revoke <device> [--yes]         revoke a device from the account\n"
-     "  connect <device> --size N | --send <file> | --echo\n"
-     "  listen [--once] [--allow-exec]  accept sessions and send data back (echo); with --allow-exec also commands (asks for an access password)\n"
-     "  exec <device> [--end-access] -- <command>   run a command on a device of the account\n"
-     "  shell <device>                  interactive terminal on a device of the account (end with exit or ~.)\n"
-     "  gui [--no-connect] [--hidden] [--frames N] [--screenshot <file>]   native desktop window\n"
-     "  reset-account [--yes]           delete the account from the profile\n"
-     "  route [host]                    routers on the way to the relay (or to the given host)\n"
-     "  route --device <device>         relay route and direct (P2P) path to a device of the account\n"
-     "  punch <device>                  test whether a direct path (UDP through NAT) to the device works\n"
-     "  forget-service-key              forget the pinned service key of the relay\n",
-     "použití: apssh [--profile <složka>] [--relay <jméno>] [--realm <realm>] [--name <jméno>] [--lang en|cs] [--proxy <p>] [--direct auto|off]\n"
-     "               [--timeout <s>] [--wait <s>] <příkaz> [argumenty]\n"
-     "příkazy:\n"
-     "  status                          profil, účet a stav spojení\n"
-     "  register <e-mail>               založí účet (první zařízení)\n"
-     "  device-add <e-mail>             přidá toto zařízení k účtu\n"
-     "  approve                         schválí žádost jiného zařízení\n"
-     "  devices                         zařízení účtu\n"
-     "  rename <zařízení> <jméno>       nové jméno zařízení\n"
-     "  revoke <zařízení> [--yes]       odvolá zařízení z účtu\n"
-     "  connect <zařízení> --size N | --send <soubor> | --echo\n"
-     "  listen [--once] [--allow-exec]  přijímá relace a vrací data (echo); s --allow-exec i příkazy (zeptá se na přístupové heslo)\n"
-     "  exec <zařízení> [--end-access] -- <příkaz>   vykoná příkaz na zařízení účtu\n"
-     "  shell <zařízení>                interaktivní terminál na zařízení účtu (konec: exit nebo ~.)\n"
-     "  gui [--no-connect] [--hidden] [--frames N] [--screenshot <soubor>]   nativní desktopové okno\n"
-     "  reset-account [--yes]           smaže účet z profilu\n"
-     "  route [počítač]                 routery na cestě k relay (nebo k zadanému počítači)\n"
-     "  route --device <zařízení>       cesta přes relay i přímá (P2P) cesta k zařízení účtu\n"
-     "  punch <zařízení>                vyzkouší, jestli funguje přímá cesta (UDP přes NAT) k zařízení\n"
-     "  forget-service-key              zapomene připnutý klíč služby relay\n"},
+    {kUsageEn, kUsageCs},
     {"wrong option or its value: %s", "špatná volba nebo její hodnota: %s"},
     {"unknown command: %s", "neznámý příkaz: %s"},
     {"--lang must be en or cs", "--lang musí být en nebo cs"},
+    {"--service-key must be 64 non-zero hex characters (32-byte X25519 public key)",
+     "--service-key musí být 64 nenulových hex znaků (32bajtový veřejný klíč X25519)"},
+    {"--realm is locked to 'apssh'", "--realm je uzamčen na 'apssh'"},
 #if defined(APSSH_ENABLE_TEST_HOOKS)
     {"WARNING: APSSH_TEST_ROOT_FILE - the relay certificate is verified with a test root, not the system store\n",
      "POZOR: APSSH_TEST_ROOT_FILE – certifikát relay se ověřuje testovacím kořenem, ne úložištěm systému\n"},
@@ -291,6 +336,7 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
     {"renaming", "přejmenování"},
     {"Device '%s' has been revoked (list version %u).\n", "Zařízení '%s' bylo odvoláno (seznam verze %u).\n"},
     {"Device '%s' has a new name (list version %u).\n", "Zařízení '%s' má nové jméno (seznam verze %u).\n"},
+#if defined(APSSH_ENABLE_TEST_HOOKS)
     {"connect <device> --size N | --send <file> | --echo", "connect <zařízení> --size N | --send <soubor> | --echo"},
     {"error: file '%s' cannot be read\n", "chyba: soubor '%s' nejde číst\n"},
     {"connection to the device", "spojení se zařízením"},
@@ -304,16 +350,17 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
      "Odesláno a přijato zpět %zu B, data souhlasí. Čas %.2f s, %.2f MiB/s každým směrem.\n"},
     {"The session from '%s' did not open: %s\n", "Relace od '%s' se neotevřela: %s\n"},
     {"The session from '%s' ended: returned %llu B.\n", "Relace od '%s' skončila: vráceno %llu B.\n"},
+#endif
     {"Listening as '%s'. Quit: Ctrl+C.\n", "Naslouchám jako '%s'. Ukončení: Ctrl+C.\n"},
     {"remote access service", "služba vzdáleného přístupu"},
     {"Remote commands are ALLOWED: they run under the account '%s'; a calling device enters your access password the first time.\n",
      "Vzdálené příkazy jsou POVOLENÉ: vykonávají se pod účtem '%s'; volající zařízení zadá poprvé tvé přístupové heslo.\n"},
-    {"Access password other devices must enter to run commands here (not the system password, at least 6 characters): ",
-     "Přístupové heslo, které budou ostatní zařízení zadávat před spuštěním příkazu (ne heslo do systému, aspoň 6 znaků): "},
+    {"Access password other devices must enter to run commands here (not the system password, at least 8 characters): ",
+     "Přístupové heslo, které budou ostatní zařízení zadávat před spuštěním příkazu (ne heslo do systému, aspoň 8 znaků): "},
     {"Repeat the access password: ", "Přístupové heslo znovu: "},
-    {"Access password for this computer (the web page and your other devices will ask for it; not the system password, at least 6 characters): ",
-     "Přístupové heslo k tomuto počítači (bude ho chtít webová stránka i tvá další zařízení; ne heslo do systému, aspoň 6 znaků): "},
-    {"error: the two passwords differ or are shorter than 6 characters\n", "chyba: hesla se liší nebo jsou kratší než 6 znaků\n"},
+    {"Access password for this computer (the web page and your other devices will ask for it; not the system password, at least 8 characters): ",
+     "Přístupové heslo k tomuto počítači (bude ho chtít webová stránka i tvá další zařízení; ne heslo do systému, aspoň 8 znaků): "},
+    {"error: the two passwords differ or are shorter than 8 characters\n", "chyba: hesla se liší nebo jsou kratší než 8 znaků\n"},
     {"SSH host key: %s\n", "Klíč hostitele SSH: %s\n"},
     {"WARNING: the account password cannot be verified on this system (verifier '%s') - remote commands will be refused\n",
      "POZOR: heslo účtu na tomto systému nejde ověřit (ověřovač '%s') – vzdálené příkazy budou odmítnuty\n"},
@@ -324,6 +371,7 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
     {"error: the remote access session cannot be served: %s\n", "chyba: relaci vzdáleného přístupu nejde obsloužit: %s\n"},
     {"Remote command refused (listen runs without --allow-exec).\n", "Vzdálený příkaz odmítnut (listen běží bez --allow-exec).\n"},
     {"Remote access session refused.\n", "Relace vzdáleného přístupu odmítnuta.\n"},
+    {"Incoming session for unsupported application '%s' refused.\n", "Příchozí relace pro nepodporovanou aplikaci '%s' odmítnuta.\n"},
     {"error: the session cannot be accepted: %s\n", "chyba: relaci nejde přijmout: %s\n"},
     {"Connection to the relay: %s (%s)\n", "Spojení s relay: %s (%s)\n"},
     {"exec <device> [--end-access] -- <command>", "exec <zařízení> [--end-access] -- <příkaz>"},
@@ -332,11 +380,6 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
      "chyba: zařízení '%s' vzdálené příkazy nepovoluje (na cíli: apssh listen --allow-exec)\n"},
     {"error: the target wants the account password and none was entered\n", "chyba: cíl chce heslo účtu a žádné nebylo zadáno\n"},
     {"error: the password does not match\n", "chyba: heslo nesouhlasí\n"},
-    {"error: the operating system of the target says its account is locked\n", "chyba: systém cíle hlásí, že jeho účet je zamčený\n"},
-    {"error: the password or the account on the target has expired - change it at the target first\n",
-     "chyba: heslo nebo účet na cíli vypršel – nejdřív ho na cíli změňte\n"},
-    {"error: the account on the target may not sign in this way (system policy of the target)\n",
-     "chyba: účet na cíli se takto přihlásit nesmí (pravidla systému cíle)\n"},
     {"error: too many wrong passwords - this device is blocked on the target for %s more s\n",
      "chyba: příliš mnoho špatných hesel – toto zařízení je na cíli blokováno ještě %s s\n"},
     {"error: the target cannot verify the account password (the password verifier of the operating system is missing)\n",
@@ -409,13 +452,31 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
     {"the destination did not answer; routers behind the last line are unknown\n",
      "cíl neodpověděl; routery za posledním řádkem nejsou známé\n"},
     {"the interface service", "služba rozhraní"},
-    {"the interface cannot start", "rozhraní nejde spustit"},
-    {"apssh: profile %s\n", "apssh: profil %s\n"},
-    {"apssh: interface running at %s\n", "apssh: rozhraní běží na %s\n"},
-    {"apssh: the link carries the session token - do not share it. Quit: Ctrl+C.\n",
-     "apssh: odkaz nese token sezení – nesdílej ho. Konec: Ctrl+C.\n"},
-    {"warning: the browser could not be opened - open the link yourself\n", "varování: prohlížeč nejde otevřít – otevři odkaz sám\n"},
-    {"apssh: end\n", "apssh: konec\n"},
+    {"=== Step 1/4: Gateway & DNS TXT verification ===\n", "=== Krok 1/4: Brána a ověření DNS TXT ===\n"},
+    {"Gateway FQDN (e.g. relay.example.test): ", "Adresa brány FQDN (např. relay.example.test): "},
+    {"error: gateway address is required\n", "chyba: adresa brány je povinná\n"},
+    {"Verifying _ap.%s DNS TXT record over DoH and connecting to %s...\n",
+     "Ověřuji záznam DNS TXT _ap.%s přes DoH a připojuji se k %s…\n"},
+    {"  [%s] %s%s%s\n", "  [%s] %s%s%s\n"},
+    {"Gateway verified (pin source: %s).\n", "Brána ověřena (zdroj pinu: %s).\n"},
+    {"=== Step 2/4: Account selection ===\n", "=== Krok 2/4: Volba účtu ===\n"},
+    {"Account mode - [1] Create new account, [2] Add device to existing account [1/2]: ",
+     "Režim účtu – [1] Založit nový účet, [2] Přidat zařízení k existujícímu účtu [1/2]: "},
+    {"error: enter 1 (new account) or 2 (existing account)\n", "chyba: zadejte 1 (nový účet) nebo 2 (existující účet)\n"},
+    {"Account e-mail: ", "E-mail účtu: "},
+    {"error: e-mail address is required\n", "chyba: e-mailová adresa je povinná\n"},
+    {"=== Step 3/4: Device name & external authenticator TOTP ===\n",
+     "=== Krok 3/4: Jméno zařízení a TOTP z externího autentikátoru ===\n"},
+    {"Device name [%s]: ", "Jméno zařízení [%s]: "},
+    {"Note: Use an external authenticator app on your phone (APSSH has no built-in TOTP vault).\n",
+     "Poznámka: Použijte externí aplikaci autentikátoru v telefonu (APSSH nemá vestavěný TOTP trezor).\n"},
+    {"=== Step 4/4: Setup summary ===\n", "=== Krok 4/4: Souhrn nastavení ===\n"},
+    {"Setup complete.\n", "Nastavení je dokončeno.\n"},
+    {"Really permanently delete the device keys of this profile from the OS keystore? [y/N]: ",
+     "Opravdu trvale smazat klíče zařízení tohoto profilu z úložiště systému? [a/N]: "},
+    {"deleting device keys", "mazání klíčů zařízení"},
+    {"The device keys of the profile have been deleted from the OS keystore.\n",
+     "Klíče zařízení profilu byly smazány z úložiště systému.\n"},
 };
 
 void registerCzech() {
@@ -458,11 +519,58 @@ std::string defaultProfile() {
     return util::u8str(util::u8path(base) / "apssh");
 }
 
+#if !defined(_WIN32)
+#  include <sys/stat.h>
+#endif
+
+// M-23: Vynuti soukromou slozku profilu (0700 / chraneny Windows DACL) a soukroma prava 0600
+// (bez symlinku) na vsech existujicich souborech profilu pres apssh_access (ithaca::io::ensurePrivateDirectory
+// a ithaca::io::enforcePrivateFile).
+Status enforceProfileSecurity(const std::string& directory) {
+#if defined(APSSH_WITH_SSH)
+    return access::secureProfileDirectory(directory);
+#else
+    if (directory.empty()) return makeError(ErrorCode::InvalidArgument, "profile directory is empty");
+    std::error_code ec;
+    if (std::filesystem::symlink_status(util::u8path(directory), ec).type() == std::filesystem::file_type::symlink) {
+        return makeError(ErrorCode::Io, "profile directory must not be a symlink");
+    }
+    std::filesystem::create_directories(util::u8path(directory), ec);
+    if (ec) return makeError(ErrorCode::Io, ec.message());
+#  if !defined(_WIN32)
+    if (::chmod(directory.c_str(), 0700) != 0) return makeError(ErrorCode::Io, "cannot chmod 0700 profile directory");
+#  endif
+    for (const char* name : {"ap.json", "ap.log", "ap.device.json", "ap.device_keys", "ap.user_key.wrapped", "ap.device_list.cbor"}) {
+        const std::filesystem::path fp = util::u8path(directory) / name;
+        const auto st = std::filesystem::symlink_status(fp, ec);
+        if (st.type() == std::filesystem::file_type::symlink) {
+            return makeError(ErrorCode::Io, "profile file must not be a symlink");
+        }
+        if (st.type() != std::filesystem::file_type::not_found) {
+#  if !defined(_WIN32)
+            if (::chmod(fp.c_str(), 0600) != 0) return makeError(ErrorCode::Io, "cannot chmod 0600 profile file");
+#  endif
+        }
+    }
+    return okStatus();
+#endif
+}
+
+Status checkProfileUnlocked(const std::string& directory) {
+#if defined(APSSH_WITH_SSH)
+    return access::probeProfileUnlocked(directory);
+#else
+    (void)directory;
+    return okStatus();
+#endif
+}
+
 // ---- Argumenty ---------------------------------------------------------------------------------------
 
 struct Arguments {
     std::string              profile;
     std::string              relay;
+    std::string              service_key;      // --service-key <64-hex>
     std::string              proxy;
     std::string              direct;
     std::string              realm;
@@ -470,9 +578,9 @@ struct Arguments {
     std::string              language;         // --lang; prazdne = nezadano
     int                      timeout_s = 30;
     int                      wait_s = -1;      // -1 = vychozi podle prikazu
-    int                      frames = 0;       // gui --frames N
-    bool                     hidden = false;   // gui --hidden
-    std::string              screenshot;       // gui --screenshot <soubor>
+    int                      frames = 0;       // gui --frames N (jen s APSSH_ENABLE_TEST_HOOKS)
+    bool                     hidden = false;   // gui --hidden (jen s APSSH_ENABLE_TEST_HOOKS)
+    std::string              screenshot;       // gui --screenshot <soubor> (jen s APSSH_ENABLE_TEST_HOOKS)
     bool                     once = false;
     bool                     yes = false;
     bool                     echo = false;
@@ -489,27 +597,7 @@ struct Arguments {
 
 int usage(const std::string& problem = std::string()) {
     if (!problem.empty()) std::fprintf(stderr, T("error: %s\n"), problem.c_str());
-    std::fprintf(stderr, "%s",
-                 T("usage: apssh [--profile <folder>] [--relay <name>] [--realm <realm>] [--name <name>] [--lang en|cs] [--proxy <p>] [--direct auto|off]\n"
-                   "             [--timeout <s>] [--wait <s>] <command> [arguments]\n"
-                   "commands:\n"
-                   "  status                          profile, account and connection state\n"
-                   "  register <e-mail>               create an account (first device)\n"
-                   "  device-add <e-mail>             add this device to an account\n"
-                   "  approve                         approve the request of another device\n"
-                   "  devices                         devices of the account\n"
-                   "  rename <device> <name>          new name of a device\n"
-                   "  revoke <device> [--yes]         revoke a device from the account\n"
-                   "  connect <device> --size N | --send <file> | --echo\n"
-                   "  listen [--once] [--allow-exec]  accept sessions and send data back (echo); with --allow-exec also commands (asks for an access password)\n"
-                   "  exec <device> [--end-access] -- <command>   run a command on a device of the account\n"
-                   "  shell <device>                  interactive terminal on a device of the account (end with exit or ~.)\n"
-                   "  gui [--no-connect] [--hidden] [--frames N] [--screenshot <file>]   native desktop window\n"
-                   "  reset-account [--yes]           delete the account from the profile\n"
-                   "  route [host]                    routers on the way to the relay (or to the given host)\n"
-                   "  route --device <device>         relay route and direct (P2P) path to a device of the account\n"
-                   "  punch <device>                  test whether a direct path (UDP through NAT) to the device works\n"
-                   "  forget-service-key              forget the pinned service key of the relay\n"));
+    std::fprintf(stderr, "%s", T(kUsageEn));
     return kExitUsage;
 }
 
@@ -532,6 +620,27 @@ bool parseNumber(const std::string& text, long long& out) {
     }
     out = value;
     return true;
+}
+
+std::optional<crypto::X25519PublicKey> parseServiceKeyHex(std::string_view text) {
+    if (text.size() != 64) return std::nullopt;
+    const auto hexNibble = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+        if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+        return -1;
+    };
+    bool non_zero = false;
+    crypto::X25519PublicKey key{};
+    for (size_t i = 0; i < 32; ++i) {
+        const int hi = hexNibble(text[2 * i]);
+        const int lo = hexNibble(text[2 * i + 1]);
+        if (hi < 0 || lo < 0) return std::nullopt;
+        key[i] = static_cast<uint8_t>((hi << 4) | lo);
+        non_zero = non_zero || (key[i] != 0);
+    }
+    if (!non_zero) return std::nullopt;
+    return key;
 }
 
 // false = spatne argumenty (problem je vypsany).
@@ -559,22 +668,37 @@ bool parseArguments(int argc, char** argv, Arguments& out) {
         }
         if (argument == "--profile") ok = value(out.profile);
         else if (argument == "--relay") ok = value(out.relay);
-        else if (argument == "--realm") ok = value(out.realm);
-        else if (argument == "--name") ok = value(out.name);
+        else if (argument == "--service-key") {
+            ok = value(out.service_key) && parseServiceKeyHex(out.service_key).has_value();
+            if (!ok) {
+                usage(T("--service-key must be 64 non-zero hex characters (32-byte X25519 public key)"));
+                return false;
+            }
+        } else if (argument == "--realm") {
+            ok = value(out.realm);
+#if !defined(APSSH_ENABLE_TEST_HOOKS)
+            if (ok && out.realm != kApsshRealm) {
+                usage(T("--realm is locked to 'apssh'"));
+                return false;
+            }
+#endif
+        } else if (argument == "--name") ok = value(out.name);
         else if (argument == "--proxy") ok = value(out.proxy);
         else if (argument == "--direct") ok = value(out.direct);
         else if (argument == "--lang") ok = value(out.language) && (out.language == "en" || out.language == "cs");
+#if defined(APSSH_ENABLE_TEST_HOOKS)
         else if (argument == "--send") ok = value(out.send_file);
-        else if (argument == "--device") ok = value(out.route_device);
-        else if (argument == "--timeout") { ok = number(parsed) && parsed > 0 && parsed <= 86400; out.timeout_s = static_cast<int>(parsed); }
-        else if (argument == "--wait") { ok = number(parsed) && parsed <= 86400 * 30; out.wait_s = static_cast<int>(parsed); }
         else if (argument == "--size") { ok = number(parsed) && parsed > 0; out.size = parsed; }
+        else if (argument == "--echo") out.echo = true;
         else if (argument == "--frames") { ok = number(parsed) && parsed > 0 && parsed <= 1000000; out.frames = static_cast<int>(parsed); }
         else if (argument == "--screenshot") { ok = value(out.screenshot) && !out.screenshot.empty(); }
         else if (argument == "--hidden") out.hidden = true;
+#endif
+        else if (argument == "--device") ok = value(out.route_device);
+        else if (argument == "--timeout") { ok = number(parsed) && parsed > 0 && parsed <= 86400; out.timeout_s = static_cast<int>(parsed); }
+        else if (argument == "--wait") { ok = number(parsed) && parsed <= 86400 * 30; out.wait_s = static_cast<int>(parsed); }
         else if (argument == "--once") out.once = true;
         else if (argument == "--yes") out.yes = true;
-        else if (argument == "--echo") out.echo = true;
         else if (argument == "--allow-exec") out.allow_exec = true;
         else if (argument == "--end-access") out.end_access = true;
         else if (argument == "--no-connect") out.no_connect = true;
@@ -595,12 +719,23 @@ bool parseArguments(int argc, char** argv, Arguments& out) {
 
 // ---- Vstup z klavesnice ------------------------------------------------------------------------------
 
-// Radek ze standardniho vstupu bez koncovych mezer; nullopt = vstup skoncil.
+std::string trimWhitespace(std::string text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\r')) {
+        text.erase(text.begin());
+    }
+    while (!text.empty() && (text.back() == '\r' || text.back() == ' ' || text.back() == '\t')) {
+        text.pop_back();
+    }
+    return text;
+}
+
+// Radek ze standardniho vstupu bez koncovych mezer; nullopt = vstup skoncil nebo prisel signal.
 std::optional<std::string> readLine(const char* prompt) {
+    if (apssh_cli::stopSignal() != 0) return std::nullopt;
     std::printf("%s", prompt);
     std::fflush(stdout);
     std::string line;
-    if (!std::getline(std::cin, line)) return std::nullopt;
+    if (!std::getline(std::cin, line) || apssh_cli::stopSignal() != 0) return std::nullopt;
     while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
     return line;
 }
@@ -612,6 +747,7 @@ bool g_password_byte_by_byte = false;
 bool readLineByByte(std::string& line) {
     line.clear();
     for (;;) {
+        if (apssh_cli::stopSignal() != 0) return false;
         char byte = 0;
 #if defined(_WIN32)
         DWORD count = 0;
@@ -619,28 +755,29 @@ bool readLineByByte(std::string& line) {
 #else
         if (::read(STDIN_FILENO, &byte, 1) != 1) break;
 #endif
+        if (apssh_cli::stopSignal() != 0) return false;
         if (byte == '\n') return true;
         line.push_back(byte);
     }
-    return !line.empty();
+    return apssh_cli::stopSignal() == 0 && !line.empty();
 }
 
-// Heslo bez zobrazeni: z klavesnice (konzole / terminal), jinak radek standardniho vstupu.
-// Vyzva jde na chybovy vystup (standardni vystup patri vystupu prikazu). nullopt = zadne heslo.
+// Heslo bez zobrazeni: z klavesnice (konzole / terminal s RAII obnovou termios i pri SIGINT/SIGTERM),
+// jinak radek standardniho vstupu. Vyzva jde na chybovy vystup. nullopt = zadne heslo nebo signal.
 std::optional<crypto::SecretBytes> readPassword(const std::string& prompt) {
+    if (apssh_cli::stopSignal() != 0) return std::nullopt;
     std::fprintf(stderr, "%s", prompt.c_str());
     std::fflush(stderr);
 #if defined(_WIN32)
     const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     DWORD        mode = 0;
     if (input != INVALID_HANDLE_VALUE && GetConsoleMode(input, &mode) != 0) {
+        apssh_cli::QuietTerminalGuard guard;
         wchar_t wide[512];
         DWORD   count = 0;
-        SetConsoleMode(input, (mode & ~static_cast<DWORD>(ENABLE_ECHO_INPUT)) | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT);
         const BOOL read = ReadConsoleW(input, wide, 511, &count, nullptr);
-        SetConsoleMode(input, mode);
         std::fprintf(stderr, "\n");
-        if (read == 0) {
+        if (read == 0 || apssh_cli::stopSignal() != 0) {
             crypto::secureZero(wide, sizeof(wide));
             return std::nullopt;
         }
@@ -651,23 +788,26 @@ std::optional<crypto::SecretBytes> readPassword(const std::string& prompt) {
         crypto::secureZero(wide, sizeof(wide));
         return password;
     }
-#else
-    termios   saved{};
-    const bool terminal = isatty(STDIN_FILENO) != 0 && tcgetattr(STDIN_FILENO, &saved) == 0;
-    if (terminal) {
-        termios quiet = saved;
-        quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
-        tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet);
-    }
 #endif
     std::string line;
-    const bool  got = g_password_byte_by_byte ? readLineByByte(line) : static_cast<bool>(std::getline(std::cin, line));
+    bool        got = false;
+    bool        was_terminal = false;
+    {
+        apssh_cli::QuietTerminalGuard quiet_guard;
+        was_terminal = quiet_guard.active();
+        got = g_password_byte_by_byte ? readLineByByte(line) : static_cast<bool>(std::getline(std::cin, line));
+    }
 #if !defined(_WIN32)
-    if (terminal) {
-        tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+    if (was_terminal) {
         std::fprintf(stderr, "\n");
     }
+#else
+    (void)was_terminal;
 #endif
+    if (apssh_cli::stopSignal() != 0) {
+        crypto::secureZero(line.data(), line.size());
+        return std::nullopt;
+    }
     while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
     std::optional<crypto::SecretBytes> password;
     if (got) password.emplace(crypto::ByteView(reinterpret_cast<const uint8_t*>(line.data()), line.size()));
@@ -729,17 +869,74 @@ const char* linkText(ap::connection::ControlConnection::LinkPhase phase) {
 // ---- Spolecne kroky ----------------------------------------------------------------------------------
 
 struct Program {
-    Arguments                       arguments;
+    Arguments                           arguments;
     std::unique_ptr<ap::device::Device> device;
 
     int timeoutMs() const { return arguments.timeout_s * 1000; }
 
-    // Otevre profil, ulozi volby z radky a nastavi jazyk. 0 = v poradku.
+    // Otevre profil, vynuti 0700/0600, otevre hardwarove/OS klice (C-07), ulozi volby a nastavi jazyk.
     int open() {
         ap::device::Device::Options options;
         options.directory = arguments.profile.empty() ? defaultProfile() : arguments.profile;
+        if (options.directory.empty()) {
+            return report(T("the profile cannot be opened"), makeError(ErrorCode::InvalidArgument, "profile directory is empty"), kExitProfile);
+        }
+
+        // M-23: Vynutit soukromou slozku profilu (0700 / chraneny Windows DACL, zadny symlink)
+        // a soukroma prava (0600, zadny symlink) na vsech existujicich souborech profilu.
+        const Status pre_secured = enforceProfileSecurity(options.directory);
+        if (!pre_secured.ok()) {
+            return report(T("the profile cannot be opened"), pre_secured, kExitProfile);
+        }
+
+        // Rychla kontrola zamku profilu pred otevrenim OS uloziste klicu, aby druhy proces
+        // nad zamcenym profilem nevytvarel zaznamy v Keychain / keyringu.
+        {
+            const Status probe = checkProfileUnlocked(options.directory);
+            if (!probe.ok() && probe.code == ErrorCode::Busy) {
+                std::fprintf(stderr, T("error: %s\n"), T("the profile is open in another process (is apssh already running on the same folder?)"));
+                return kExitProfile;
+            }
+        }
+
         options.log_to_profile = true;
-        options.default_realm = "apssh";
+        options.default_realm = kApsshRealm;
+        // H-01: Zero-TOFU (automaticky DNS TXT _ap.<FQDN> pres DoH, ulozeny pin nebo --service-key).
+        options.require_service_key_pin = true;
+        options.allow_unverified_tofu = false;
+        if (!arguments.service_key.empty()) {
+            const std::optional<crypto::X25519PublicKey> pin = parseServiceKeyHex(arguments.service_key);
+            if (!pin.has_value()) {
+                return usage(T("--service-key must be 64 non-zero hex characters (32-byte X25519 public key)"));
+            }
+            options.primary_service_key_pin = *pin;
+        }
+
+        // C-07: Hardwarove / OS uloziste klicu zarizeni P-256 (PlatformDeviceKeys, fail-closed).
+        bool use_test_software_keys = false;
+#if defined(APSSH_ENABLE_TEST_HOOKS)
+        const std::string sw_opt = environmentValue("APSSH_TEST_SOFTWARE_KEYS");
+        use_test_software_keys = !sw_opt.empty() && sw_opt != "0";
+#endif
+        if (!use_test_software_keys) {
+            Result<std::string> profile_id = crypto::PlatformDeviceKeys::profileIdFromDirectory(options.directory);
+            if (!profile_id.ok()) {
+                return report(T("the profile cannot be opened"), profile_id.error(), kExitProfile);
+            }
+            crypto::PlatformDeviceKeys::Options key_opts;
+            key_opts.service_name = kKeystoreServiceName;
+            key_opts.account_or_profile_id = profile_id.take();
+            key_opts.metadata_dir = options.directory;
+            key_opts.create_if_missing = true;
+            key_opts.allow_software_fallback = false;
+            Result<std::unique_ptr<crypto::PlatformDeviceKeys>> hw_keys = crypto::PlatformDeviceKeys::open(key_opts);
+            if (!hw_keys.ok()) {
+                return report(T("the profile cannot be opened"), hw_keys.error(), kExitProfile);
+            }
+            options.external_key_store_name = hw_keys.value()->storeKind();
+            options.device_keys = std::shared_ptr<crypto::DeviceKeys>(hw_keys.take());
+        }
+
 #if defined(APSSH_ENABLE_TEST_HOOKS)
         const std::string test_root = environmentValue("APSSH_TEST_ROOT_FILE");
         if (!test_root.empty()) {
@@ -777,14 +974,27 @@ struct Program {
             const std::string name = key;
             const std::string current = name == "proxy"    ? status.settings.proxy
                                         : name == "direct" ? status.settings.direct
-                                        : name == "relay" ? status.settings.relay
-                                        : name == "realm" ? status.settings.realm
-                                        : name == "name"  ? status.settings.name
-                                                          : status.settings.language;
+                                        : name == "relay"  ? status.settings.relay
+                                        : name == "realm"  ? status.settings.realm
+                                        : name == "name"   ? status.settings.name
+                                                           : status.settings.language;
             if (current == *value) continue;
             const Status stored = device->setSetting(key, *value);
             const std::string option = name == "language" ? std::string("lang") : name;
             if (!stored.ok()) return report(formatted(T("option --%s"), option), stored, kExitUsage);
+        }
+#if !defined(APSSH_ENABLE_TEST_HOOKS)
+        // L-32: V produkci musi byt aktivni realm profilu vzdy "apssh" (ochrana i proti AP_REALM / ap.json).
+        if (device->status().settings.realm != kApsshRealm) {
+            device.reset();
+            return usage(T("--realm is locked to 'apssh'"));
+        }
+#endif
+        // M-23: Zprisnit prava 0600 i na novem ap.json / ap.log vytvorenem pri otevreni a ulozeni voleb.
+        const Status post_files_secured = enforceProfileSecurity(device->status().directory);
+        if (!post_files_secured.ok()) {
+            device.reset();
+            return report(T("the profile cannot be opened"), post_files_secured, kExitProfile);
         }
         // --lang > APSSH_LANGUAGE > nastaveni profilu (promenna prostredi uz nastaveni profilu prepisuje).
         useLanguage(arguments.language.empty() ? device->status().settings.language : arguments.language);
@@ -793,8 +1003,6 @@ struct Program {
     }
 
     // Pripoji se k relay a pocka na vyrizene hello. 0 = v poradku.
-    // Heslo k proxy s uzivatelem v nastaveni: jen z terminalu - ze standardniho vstupu by se sebral
-    // prvni radek patrici prikazu a odesel by proxy.
     bool have_proxy_password = false;
     void askProxyPassword() {
         if (have_proxy_password || device->status().settings.proxy.find('@') == std::string::npos || !inputIsTerminal()) return;
@@ -808,7 +1016,9 @@ struct Program {
     }
 
     int connect() {
+        if (apssh_cli::stopSignal() != 0) return signalExitCode();
         askProxyPassword();
+        if (apssh_cli::stopSignal() != 0) return signalExitCode();
         const Status started = device->connect();
         if (!started.ok()) {
             if (started.code == ErrorCode::VerificationFailed) {
@@ -823,22 +1033,24 @@ struct Program {
         return kExitOk;
     }
 
-    // Cte udalosti, dokud `handler` nevrati navratovy kod. Hlida konec spojeni, chybu ulozeni a
-    // casovou mez (`limit_ms` < 0 = bez meze). Udalost OperationFailed, kterou handler nevyridi, je chyba.
+    // Cte udalosti, dokud `handler` nevrati navratovy kod. Hlida SIGINT/SIGTERM, konec spojeni, chybu ulozeni
+    // a casovou mez (`limit_ms` < 0 = bez meze). Udalost OperationFailed, kterou handler nevyridi, je chyba.
     template <typename Handler>
     int pump(int limit_ms, Handler&& handler) {
         const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(limit_ms < 0 ? 0 : limit_ms);
         for (;;) {
-            int wait_ms = 500;
+            if (apssh_cli::stopSignal() != 0) return signalExitCode();
+            int wait_ms = 200;
             if (limit_ms >= 0) {
                 const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
                 if (left <= 0) {
                     std::fprintf(stderr, "%s", T("error: timed out\n"));
                     return kExitTimeout;
                 }
-                wait_ms = static_cast<int>(left < 500 ? left : 500);
+                wait_ms = static_cast<int>(left < 200 ? left : 200);
             }
             for (const ap::device::Event& event : device->waitEvents(wait_ms)) {
+                if (apssh_cli::stopSignal() != 0) return signalExitCode();
                 const std::optional<int> handled = handler(event);
                 if (handled.has_value()) return *handled;
                 if (const auto* failed = std::get_if<ap::device::OperationFailed>(&event)) {
@@ -885,13 +1097,19 @@ struct Program {
         return kExitFailed;
     }
 
+    int runRegistrationFlow(const std::string& email);
+    int runDeviceAddFlow(const std::string& email);
+
+    int setup();
     int status();
     int registerAccount();
     int deviceAdd();
     int approve();
     int devices();
     int changeList(bool revoke);
+#if defined(APSSH_ENABLE_TEST_HOOKS)
     int connectTo();
+#endif
     int listen();
     int exec();
     int shell();
@@ -943,7 +1161,7 @@ int Program::status() {
     const ap::device::DeviceStatus after = device->status();
     std::printf(T("connection:    %s, the relay %s\n"), linkText(after.link),
                 after.registration == ap::profile::RegistrationState::Registered ? T("knows this device as a member of the account")
-                                                                              : T("does not know this device (unregistered)"));
+                                                                                  : T("does not know this device (unregistered)"));
     if (after.pending != ap::device::PendingOperation::None) std::printf(T("in progress:   %s\n"), ap::device::pendingOperationName(after.pending));
     return kExitOk;
 }
@@ -951,19 +1169,12 @@ int Program::status() {
 // Zepta se na kod z telefonu; nullopt = vstup skoncil.
 std::optional<std::string> askCode() { return readLine(T("Code from the phone (6 digits): ")); }
 
-int Program::registerAccount() {
-    if (arguments.positional.size() != 1) return usage("register <e-mail>");
-    if (device->status().registration == ap::profile::RegistrationState::Registered) {
-        std::fprintf(stderr, "%s", T("error: this device already has an account (apssh status)\n"));
-        return kExitFailed;
-    }
-    const int connected = connect();
-    if (connected != kExitOk) return connected;
-
+int Program::runRegistrationFlow(const std::string& email) {
     const auto sendCode = [&]() -> std::optional<int> {
         const std::optional<std::string> code = askCode();
         if (!code.has_value()) {
             (void)device->cancelRegistration();
+            if (apssh_cli::stopSignal() != 0) return signalExitCode();
             std::fprintf(stderr, "%s", T("error: no code was entered, registration cancelled\n"));
             return kExitFailed;
         }
@@ -979,7 +1190,7 @@ int Program::registerAccount() {
         std::printf("%s", T("Registration is already running: the e-mail is confirmed.\n"));
         if (const std::optional<int> failed = sendCode()) return *failed;
     } else {
-        const Status started = device->registerAccount(arguments.positional[0]);
+        const Status started = device->registerAccount(email);
         if (!started.ok()) return report(T("registration"), started, kExitFailed);
     }
     return pump(-1, [&](const ap::device::Event& event) -> std::optional<int> {
@@ -1007,18 +1218,11 @@ int Program::registerAccount() {
     });
 }
 
-int Program::deviceAdd() {
-    if (arguments.positional.size() != 1) return usage("device-add <e-mail>");
-    if (device->status().registration == ap::profile::RegistrationState::Registered) {
-        std::fprintf(stderr, "%s", T("error: this device already has an account (apssh status)\n"));
-        return kExitFailed;
-    }
-    const int connected = connect();
-    if (connected != kExitOk) return connected;
-
+int Program::runDeviceAddFlow(const std::string& email) {
     const auto sendCode = [&]() -> std::optional<int> {
         const std::optional<std::string> code = askCode();
         if (!code.has_value()) {
+            if (apssh_cli::stopSignal() != 0) return signalExitCode();
             std::fprintf(stderr, "%s", T("error: no code was entered\n"));
             return kExitFailed;
         }
@@ -1036,6 +1240,7 @@ int Program::deviceAdd() {
             return std::nullopt;
         }
         (void)device->discardDeviceAdd();
+        if (apssh_cli::stopSignal() != 0) return signalExitCode();
         std::fprintf(stderr, "%s", T("Adding cancelled: the pairing code was not confirmed.\n"));
         return kExitFailed;
     };
@@ -1048,7 +1253,7 @@ int Program::deviceAdd() {
         std::printf("%s", T("Adding is already running.\n"));
         if (const std::optional<int> failed = comparePairingCode(*current.pairing_code)) return *failed;
     } else {
-        const Status started = device->requestDeviceAdd(arguments.positional[0]);
+        const Status started = device->requestDeviceAdd(email);
         if (!started.ok()) return report(T("adding the device"), started, kExitFailed);
     }
     bool completed = false;
@@ -1078,6 +1283,136 @@ int Program::deviceAdd() {
     });
 }
 
+// H-01 / C-07: Zjednoduseny interaktivni 4krokovy pruvodce nastavenim CLI (`apssh setup`).
+int Program::setup() {
+    if (!arguments.positional.empty()) return usage("setup");
+    if (device->status().registration == ap::profile::RegistrationState::Registered) {
+        std::fprintf(stderr, "%s", T("error: this device already has an account (apssh status)\n"));
+        return kExitFailed;
+    }
+
+    // (1) Gateway FQDN + automaticke overeni _ap.<FQDN> DNS TXT pres DoH.
+    std::printf("%s", T("=== Step 1/4: Gateway & DNS TXT verification ===\n"));
+    std::string relay_value = arguments.relay;
+    if (relay_value.empty()) {
+        const std::optional<std::string> entered = readLine(T("Gateway FQDN (e.g. relay.example.test): "));
+        if (!entered.has_value()) return apssh_cli::stopSignal() != 0 ? signalExitCode() : kExitFailed;
+        relay_value = trimWhitespace(*entered);
+        if (relay_value.empty()) relay_value = device->status().settings.relay;
+    }
+    if (relay_value.empty()) {
+        std::fprintf(stderr, "%s", T("error: gateway address is required\n"));
+        return kExitUsage;
+    }
+    if (device->status().settings.relay != relay_value) {
+        const Status stored = device->setSetting("relay", relay_value);
+        if (!stored.ok()) return report(formatted(T("option --%s"), "relay"), stored, kExitUsage);
+    }
+    const Result<ap::transport::RelayAddress> parsed_relay = ap::transport::RelayAddress::parse(relay_value);
+    if (!parsed_relay.ok()) return report(formatted(T("option --%s"), "relay"), parsed_relay.error(), kExitUsage);
+
+    std::printf(T("Verifying _ap.%s DNS TXT record over DoH and connecting to %s...\n"),
+                parsed_relay.value().host.c_str(), relay_value.c_str());
+    const int connected = connect();
+    const ap::device::DeviceStatus post_connect = device->status();
+    for (const ap::device::OnboardingStep& step : post_connect.onboarding_steps) {
+        std::printf(T("  [%s] %s%s%s\n"), ap::device::onboardingStepStateName(step.state), step.id.c_str(),
+                    step.detail.empty() ? "" : ": ", step.detail.c_str());
+    }
+    if (connected != kExitOk) return connected;
+    std::printf(T("Gateway verified (pin source: %s).\n"), post_connect.pin_source.c_str());
+    if (post_connect.service_pin.has_value()) {
+        printCode(post_connect.service_pin->fingerprint);
+    }
+
+    // (2) Novy ucet vs. existujici ucet + e-mail.
+    std::printf("%s", T("=== Step 2/4: Account selection ===\n"));
+    const std::optional<std::string> mode_line =
+        readLine(T("Account mode - [1] Create new account, [2] Add device to existing account [1/2]: "));
+    if (!mode_line.has_value()) return apssh_cli::stopSignal() != 0 ? signalExitCode() : kExitFailed;
+    std::string mode = trimWhitespace(*mode_line);
+    std::transform(mode.begin(), mode.end(), mode.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const bool is_new_account = (mode == "1" || mode == "new" || mode == "register" || mode == "r1");
+    const bool is_existing_account = (mode == "2" || mode == "existing" || mode == "add" || mode == "device-add" || mode == "r2");
+    if (!is_new_account && !is_existing_account) {
+        std::fprintf(stderr, "%s", T("error: enter 1 (new account) or 2 (existing account)\n"));
+        return kExitUsage;
+    }
+    const std::optional<std::string> email_line = readLine(T("Account e-mail: "));
+    if (!email_line.has_value()) return apssh_cli::stopSignal() != 0 ? signalExitCode() : kExitFailed;
+    const std::string email = trimWhitespace(*email_line);
+    if (email.empty()) {
+        std::fprintf(stderr, "%s", T("error: e-mail address is required\n"));
+        return kExitUsage;
+    }
+
+    // (3) Jmeno zarizeni + 6mistny TOTP kod z externiho autentikatoru + potvrzeni parovaciho kodu.
+    std::printf("%s", T("=== Step 3/4: Device name & external authenticator TOTP ===\n"));
+    if (arguments.name.empty()) {
+        const std::string current_name = device->status().settings.name;
+        const std::string prompt = formatted(T("Device name [%s]: "), current_name);
+        const std::optional<std::string> name_line = readLine(prompt.c_str());
+        if (!name_line.has_value()) return apssh_cli::stopSignal() != 0 ? signalExitCode() : kExitFailed;
+        const std::string chosen_name = trimWhitespace(*name_line);
+        if (!chosen_name.empty() && chosen_name != current_name) {
+            device->disconnect();
+            (void)device->waitEvents(0);   // vyprazdnit udalost Stopped(local) po cilene zmene jmena pred reconnectem
+            const Status stored_name = device->setSetting("name", chosen_name);
+            if (!stored_name.ok()) return report(formatted(T("option --%s"), "name"), stored_name, kExitUsage);
+            const Status secured = enforceProfileSecurity(device->status().directory);
+            if (!secured.ok()) return report(T("the profile cannot be opened"), secured, kExitProfile);
+            const int reconnected = connect();
+            if (reconnected != kExitOk) return reconnected;
+            (void)device->waitEvents(0);
+        }
+    }
+    std::printf("%s", T("Note: Use an external authenticator app on your phone (APSSH has no built-in TOTP vault).\n"));
+
+    const int flow_rc = is_new_account ? runRegistrationFlow(email) : runDeviceAddFlow(email);
+    if (flow_rc != kExitOk) return flow_rc;
+
+    // (4) Souhrn s device_id.
+    const ap::device::DeviceStatus summary = device->status();
+    std::printf("%s", T("=== Step 4/4: Setup summary ===\n"));
+    std::printf("%s", T("Setup complete.\n"));
+    std::printf(T("account:       %s"), ap::profile::registrationStateName(summary.registration));
+    if (!summary.user_id.empty()) {
+        std::printf(T(" (%s, list version %u, devices %zu)"),
+                    summary.user_id.c_str(), summary.device_list_version, summary.device_count);
+    }
+    std::printf("\n");
+    std::printf(T("device:        %s (%s, %s)\n"), summary.settings.name.c_str(),
+                ap::identity::deviceClassName(summary.settings.device_class),
+                ap::control::deviceRoleName(summary.settings.role));
+    std::printf(T("device_id:     %s\n"), hexOf(summary.device_id).c_str());
+    std::printf(T("keys:          %s\n"), summary.key_store.c_str());
+    std::printf(T("relay:         %s (realm %s)\n"), summary.settings.relay.c_str(), summary.settings.realm.c_str());
+    return kExitOk;
+}
+
+int Program::registerAccount() {
+    if (arguments.positional.size() != 1) return usage("register <e-mail>");
+    if (device->status().registration == ap::profile::RegistrationState::Registered) {
+        std::fprintf(stderr, "%s", T("error: this device already has an account (apssh status)\n"));
+        return kExitFailed;
+    }
+    const int connected = connect();
+    if (connected != kExitOk) return connected;
+    return runRegistrationFlow(arguments.positional[0]);
+}
+
+int Program::deviceAdd() {
+    if (arguments.positional.size() != 1) return usage("device-add <e-mail>");
+    if (device->status().registration == ap::profile::RegistrationState::Registered) {
+        std::fprintf(stderr, "%s", T("error: this device already has an account (apssh status)\n"));
+        return kExitFailed;
+    }
+    const int connected = connect();
+    if (connected != kExitOk) return connected;
+    return runDeviceAddFlow(arguments.positional[0]);
+}
+
 int Program::approve() {
     const int account = requireAccount();
     if (account != kExitOk) return account;
@@ -1098,6 +1433,7 @@ int Program::approve() {
             std::printf("%s", T("Pairing code - must be the same on the new device:\n"));
             printCode(request->pairing_code);
             approved = confirm(T("Does the code match and do you want to add the device? [y/N]: "));
+            if (apssh_cli::stopSignal() != 0) return signalExitCode();
             const Status sent = approved ? device->approveDeviceAdd(request->pairing_id) : device->rejectDeviceAdd(request->pairing_id);
             if (!sent.ok()) return report(T("decision on the request"), sent, kExitFailed);
             decided = request->pairing_id;
@@ -1124,6 +1460,7 @@ int Program::devices() {
     // Stav zarizeni posila relay po hello: chvili pockat, az ho bude mit kazde zarizeni seznamu.
     const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(3000);
     for (;;) {
+        if (apssh_cli::stopSignal() != 0) return signalExitCode();
         const std::vector<ap::device::DeviceRecord> list = device->devices();
         bool complete = true;
         for (const ap::device::DeviceRecord& record : list) complete = complete && (record.status_known || record.this_device);
@@ -1147,6 +1484,7 @@ int Program::changeList(bool revoke) {
     if (revoke && !arguments.yes) {
         std::printf(T("Device '%s' (%s) will lose access to the account.\n"), target->name.c_str(), hexOf(target->device_id).substr(0, 12).c_str());
         if (!confirm(T("Really revoke? [y/N]: "))) {
+            if (apssh_cli::stopSignal() != 0) return signalExitCode();
             std::fprintf(stderr, "%s", T("Revocation cancelled.\n"));
             return kExitFailed;
         }
@@ -1164,6 +1502,7 @@ int Program::changeList(bool revoke) {
     });
 }
 
+#if defined(APSSH_ENABLE_TEST_HOOKS)
 // Vzor dat pro mereni: bajt i = (i * 31 + 7) % 251.
 std::vector<uint8_t> patternBytes(size_t size) {
     std::vector<uint8_t> data(size);
@@ -1227,13 +1566,14 @@ int Program::connectTo() {
 
     if (arguments.echo) {
         for (;;) {
+            if (apssh_cli::stopSignal() != 0) break;
             const std::optional<std::string> line = readLine("> ");
             if (!line.has_value()) break;
             const std::string text = *line + "\n";
             const Status sent = session.send(ap::control::ByteView(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
             if (!sent.ok()) return report(T("sending"), sent, kExitFailed);
             std::string answer;
-            while (answer.size() < text.size()) {
+            while (answer.size() < text.size() && apssh_cli::stopSignal() == 0) {
                 const ap::device::Session::Received received = session.receive(timeoutMs());
                 answer.append(received.data.begin(), received.data.end());
                 if (received.closed || received.data.empty()) break;
@@ -1245,14 +1585,14 @@ int Program::connectTo() {
             }
         }
         session.close();
-        return kExitOk;
+        return apssh_cli::stopSignal() != 0 ? signalExitCode() : kExitOk;
     }
 
     // Odesilani bezi ve vlastnim vlakne: protejsek vraci data hned a obe strany maji zpetny tlak.
     const Clock::time_point transfer_started = Clock::now();
     Status sender_status = okStatus();
     std::thread sender([&] {
-        for (size_t offset = 0; offset < payload.size() && sender_status.ok(); offset += kSendChunk) {
+        for (size_t offset = 0; offset < payload.size() && sender_status.ok() && apssh_cli::stopSignal() == 0; offset += kSendChunk) {
             const size_t size = payload.size() - offset < kSendChunk ? payload.size() - offset : kSendChunk;
             sender_status = session.send(ap::control::ByteView(payload.data() + offset, size));
         }
@@ -1261,6 +1601,10 @@ int Program::connectTo() {
     returned.reserve(payload.size());
     bool lost = false;
     while (returned.size() < payload.size()) {
+        if (apssh_cli::stopSignal() != 0) {
+            lost = true;
+            break;
+        }
         const ap::device::Session::Received received = session.receive(timeoutMs());
         returned.insert(returned.end(), received.data.begin(), received.data.end());
         if (received.closed || received.data.empty()) {
@@ -1272,6 +1616,7 @@ int Program::connectTo() {
     sender.join();
     const double seconds = std::chrono::duration<double>(Clock::now() - transfer_started).count();
     session.close();
+    if (apssh_cli::stopSignal() != 0) return signalExitCode();
     if (!sender_status.ok()) return report(T("sending"), sender_status, kExitFailed);
     if (lost || returned != payload) {
         std::fprintf(stderr, T("error: %zu of %zu B came back%s\n"), returned.size(), payload.size(),
@@ -1284,8 +1629,8 @@ int Program::connectTo() {
     return kExitOk;
 }
 
-// Obslouzi jednu prichozi relaci: vraci vse, co prijde.
-void echoSession(std::unique_ptr<ap::device::Session> session, std::atomic<int>& finished) {
+// Obslouzi jednu prichozi testovaci echo relaci (jen s APSSH_ENABLE_TEST_HOOKS): vraci vse, co prijde.
+void echoSession(std::shared_ptr<ap::device::Session> session, std::atomic<int>& finished) {
     const Status open = session->waitOpen(30000);
     if (!open.ok()) {
         std::printf(T("The session from '%s' did not open: %s\n"), session->peerName().c_str(), errorText(open).c_str());
@@ -1295,8 +1640,8 @@ void echoSession(std::unique_ptr<ap::device::Session> session, std::atomic<int>&
     std::printf(T("Path of the data: %s.\n"), session->path().c_str());
     printPathReason(*session);
     uint64_t total = 0;
-    for (;;) {
-        const ap::device::Session::Received received = session->receive(1000);
+    while (apssh_cli::stopSignal() == 0) {
+        const ap::device::Session::Received received = session->receive(200);
         if (!received.data.empty()) {
             total += received.data.size();
             if (!session->send(received.data).ok()) break;
@@ -1307,6 +1652,7 @@ void echoSession(std::unique_ptr<ap::device::Session> session, std::atomic<int>&
     std::printf(T("The session from '%s' ended: returned %llu B.\n"), session->peerName().c_str(), static_cast<unsigned long long>(total));
     finished.fetch_add(1);
 }
+#endif
 
 int Program::listen() {
     const int account = requireAccount();
@@ -1321,14 +1667,16 @@ int Program::listen() {
         access::AccessService::Options options;
         options.allow_exec = arguments.allow_exec;
         if (arguments.allow_exec) {
-            // Vlastni pristupove heslo: zadava se po kazdem startu, drzi se jen v pameti.
+            // Vlastni pristupove heslo: zadava se po kazdem startu, drzi se jen v pameti (L-30: aspon 8 znaku).
             std::optional<crypto::SecretBytes> first =
-                readPassword(T("Access password other devices must enter to run commands here (not the system password, at least 6 characters): "));
+                readPassword(T("Access password other devices must enter to run commands here (not the system password, at least 8 characters): "));
+            if (apssh_cli::stopSignal() != 0) return signalExitCode();
             const std::optional<crypto::SecretBytes> second = readPassword(T("Repeat the access password: "));
+            if (apssh_cli::stopSignal() != 0) return signalExitCode();
             auto password = std::make_shared<access::AccessPassword>();
             if (!first.has_value() || !second.has_value() || !crypto::constantTimeEqual(first->view(), second->view()) ||
                 !password->set(std::move(*first))) {
-                std::fprintf(stderr, "%s", T("error: the two passwords differ or are shorter than 6 characters\n"));
+                std::fprintf(stderr, "%s", T("error: the two passwords differ or are shorter than 8 characters\n"));
                 return kExitUsage;
             }
             options.verifier = std::move(password);
@@ -1356,15 +1704,22 @@ int Program::listen() {
         return kExitUsage;
     }
 #endif
-    std::vector<std::thread> workers;
-    std::atomic<int>         finished{0};
-    const int                wait_ms = arguments.wait_s <= 0 ? -1 : arguments.wait_s * 1000;
-    const Clock::time_point  deadline = Clock::now() + std::chrono::milliseconds(wait_ms < 0 ? 0 : wait_ms);
-    int                      result = kExitOk;
+#if defined(APSSH_ENABLE_TEST_HOOKS)
+    std::vector<std::thread>                       workers;
+    std::vector<std::shared_ptr<ap::device::Session>> echo_sessions;
+#endif
+    std::atomic<int>        finished{0};
+    const int               wait_ms = arguments.wait_s <= 0 ? -1 : arguments.wait_s * 1000;
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(wait_ms < 0 ? 0 : wait_ms);
+    int                     result = kExitOk;
     // Cesta k relay pro mapu ostatnich pocitacu (mereni a vymena po peti minutach).
     ap::device::RouteShare routes(*device, {});
     routes.start();
     for (;;) {
+        if (apssh_cli::stopSignal() != 0) {
+            result = signalExitCode();
+            break;
+        }
         if (arguments.once && finished.load() > 0) break;
         if (wait_ms >= 0 && Clock::now() >= deadline) {
             if (arguments.once) {
@@ -1375,6 +1730,11 @@ int Program::listen() {
         }
         bool stopped = false;
         for (const ap::device::Event& event : device->waitEvents(200)) {
+            if (apssh_cli::stopSignal() != 0) {
+                result = signalExitCode();
+                stopped = true;
+                break;
+            }
             if (const auto* incoming = std::get_if<ap::device::IncomingSession>(&event)) {
                 if (incoming->application != ap::device::kRouteApplication)
                     std::printf(T("Incoming session from '%s' (%s).\n"), incoming->from_device_name.c_str(), incoming->application.c_str());
@@ -1394,6 +1754,7 @@ int Program::listen() {
                         const Status served = remote.ok() ? service->serve(remote.take()) : Status(remote.error());
                         if (!served.ok()) std::fprintf(stderr, T("error: the remote access session cannot be served: %s\n"), errorText(served).c_str());
                         if (served.ok() && !arguments.allow_exec) std::printf("%s", T("Remote command refused (listen runs without --allow-exec).\n"));
+                        finished.fetch_add(1);
                         continue;
                     }
 #endif
@@ -1401,12 +1762,22 @@ int Program::listen() {
                     std::printf("%s", T("Remote access session refused.\n"));
                     continue;
                 }
-                Result<std::unique_ptr<ap::device::Session>> accepted = device->acceptIncoming(incoming->session_id);
-                if (!accepted.ok()) {
-                    std::fprintf(stderr, T("error: the session cannot be accepted: %s\n"), errorText(accepted.error()).c_str());
+#if defined(APSSH_ENABLE_TEST_HOOKS)
+                if (incoming->application == kApplication) {
+                    Result<std::unique_ptr<ap::device::Session>> accepted = device->acceptIncoming(incoming->session_id);
+                    if (!accepted.ok()) {
+                        std::fprintf(stderr, T("error: the session cannot be accepted: %s\n"), errorText(accepted.error()).c_str());
+                        continue;
+                    }
+                    std::shared_ptr<ap::device::Session> shared_session(accepted.take());
+                    echo_sessions.push_back(shared_session);
+                    workers.emplace_back(echoSession, std::move(shared_session), std::ref(finished));
                     continue;
                 }
-                workers.emplace_back(echoSession, accepted.take(), std::ref(finished));
+#endif
+                // L-33: V produkcnim sestaveni jsou neautentizovane "apsshtest" i nezname aplikace vzdy odmitnuty.
+                (void)device->rejectIncoming(incoming->session_id);
+                std::printf(T("Incoming session for unsupported application '%s' refused.\n"), incoming->application.c_str());
             } else if (const auto* changed = std::get_if<ap::device::ConnectionChanged>(&event)) {
                 if (changed->link == ap::connection::ControlConnection::LinkPhase::Stopped) {
                     std::fprintf(stderr, T("error: the connection to the relay ended (%s)\n"), ap::control::closeReasonName(changed->close_reason));
@@ -1419,11 +1790,20 @@ int Program::listen() {
             }
         }
         if (stopped) {
-            result = kExitConnection;
+            if (apssh_cli::stopSignal() == 0) result = kExitConnection;
             break;
         }
     }
-    for (std::thread& worker : workers) worker.join();
+#if defined(APSSH_ENABLE_TEST_HOOKS)
+    if (apssh_cli::stopSignal() != 0) {
+        for (const auto& s : echo_sessions) {
+            if (s != nullptr) s->close();
+        }
+    }
+    for (std::thread& worker : workers) {
+        if (worker.joinable()) worker.join();
+    }
+#endif
 #if defined(APSSH_WITH_SSH)
     if (service != nullptr) service->shutdown();
 #endif
@@ -1437,12 +1817,14 @@ std::unique_ptr<access::RemoteConnection> Program::openRemote(const ap::device::
     options.timeout_ms = timeoutMs();
     const std::string target_name = target->name;
     options.password = [&target_name](const ssh::PasswordRequest& request) -> std::optional<crypto::SecretBytes> {
+        if (apssh_cli::stopSignal() != 0) return std::nullopt;
         if (request.attempt > 1) std::fprintf(stderr, "%s", T("The password does not match.\n"));
         // Vyzvu sestavuje cil (jmeno uctu); zarizeni doplnujeme my.
         return readPassword("[" + target_name + "] " + request.prompt);
     };
     Result<std::unique_ptr<access::RemoteConnection>> connection = access::RemoteConnection::open(*device, target->device_id, options);
     if (!connection.ok()) {
+        if (apssh_cli::stopSignal() != 0) return nullptr;
         const Error& error = connection.error();
         if (error.message == "policy_denied") {
             std::fprintf(stderr, T("error: device '%s' does not allow remote commands (on the target: apssh listen --allow-exec)\n"), target_name.c_str());
@@ -1450,12 +1832,6 @@ std::unique_ptr<access::RemoteConnection> Program::openRemote(const ap::device::
             std::fprintf(stderr, "%s", T("error: the target wants the account password and none was entered\n"));
         } else if (error.message == "bad_password") {
             std::fprintf(stderr, "%s", T("error: the password does not match\n"));
-        } else if (error.message == "account_locked") {
-            std::fprintf(stderr, "%s", T("error: the operating system of the target says its account is locked\n"));
-        } else if (error.message == "password_expired") {
-            std::fprintf(stderr, "%s", T("error: the password or the account on the target has expired - change it at the target first\n"));
-        } else if (error.message == "account_restricted") {
-            std::fprintf(stderr, "%s", T("error: the account on the target may not sign in this way (system policy of the target)\n"));
         } else if (error.message.rfind("blocked:", 0) == 0) {
             std::fprintf(stderr, T("error: too many wrong passwords - this device is blocked on the target for %s more s\n"), error.message.substr(8).c_str());
         } else if (error.message == "verifier_unavailable") {
@@ -1479,7 +1855,9 @@ int Program::exec() {
     std::fprintf(stderr, "%s", T("error: this program is built without SSH (APSSH_WITH_SSH) - it cannot run remote commands\n"));
     return kExitExecFailed;
 #else
-    if (requireAccount() != kExitOk || connect() != kExitOk) return kExitExecFailed;
+    if (requireAccount() != kExitOk || connect() != kExitOk) {
+        return apssh_cli::stopSignal() != 0 ? signalExitCode() : kExitExecFailed;
+    }
     const std::optional<ap::device::DeviceRecord> target = findDevice(arguments.positional[0]);
     if (!target.has_value()) return kExitExecFailed;
 
@@ -1491,19 +1869,21 @@ int Program::exec() {
 #  endif
     ssh::ExecRequest request;
     request.command = arguments.remote_command;
+    request.cancel = [] { return apssh_cli::stopSignal() != 0; };
     request.on_output = [](std::span<const uint8_t> data, bool is_stderr) {
         std::FILE* out = is_stderr ? stderr : stdout;
         std::fwrite(data.data(), 1, data.size(), out);
         std::fflush(out);
     };
     const std::unique_ptr<access::RemoteConnection> connection = openRemote(*target);
-    if (connection == nullptr) return kExitExecFailed;
+    if (connection == nullptr) return apssh_cli::stopSignal() != 0 ? signalExitCode() : kExitExecFailed;
     Result<ssh::ExecResult> result = connection->ssh().exec(request);
-    if (result.ok() && arguments.end_access) {
+    if (result.ok() && arguments.end_access && apssh_cli::stopSignal() == 0) {
         const Status ended = connection->ssh().endAccess();
         if (!ended.ok()) std::fprintf(stderr, T("error: the access grant on the target could not be ended: %s\n"), errorText(ended).c_str());
     }
     connection->close();
+    if (apssh_cli::stopSignal() != 0) return signalExitCode();
     if (!result.ok()) {
         std::fprintf(stderr, T("error: command on device '%s': %s\n"), target_name.c_str(), errorText(result.error()).c_str());
         return kExitExecFailed;
@@ -1526,11 +1906,13 @@ int Program::shell() {
 #else
     // Vstup z roury: heslo se cte po radcich a zbytek patri terminalu, proto bez vyrovnavaci pameti.
     g_password_byte_by_byte = true;
-    if (requireAccount() != kExitOk || connect() != kExitOk) return kExitExecFailed;
+    if (requireAccount() != kExitOk || connect() != kExitOk) {
+        return apssh_cli::stopSignal() != 0 ? signalExitCode() : kExitExecFailed;
+    }
     const std::optional<ap::device::DeviceRecord> target = findDevice(arguments.positional[0]);
     if (!target.has_value()) return kExitExecFailed;
     const std::unique_ptr<access::RemoteConnection> connection = openRemote(*target);
-    if (connection == nullptr) return kExitExecFailed;
+    if (connection == nullptr) return apssh_cli::stopSignal() != 0 ? signalExitCode() : kExitExecFailed;
 
     Result<ssh::ShellResult> result = makeError(ErrorCode::Internal, "the terminal did not start");
     {
@@ -1543,6 +1925,7 @@ int Program::shell() {
         request.size = console.size();
         request.current_size = [&console] { return console.size(); };
         request.read_input = [&](std::vector<uint8_t>& input) {
+            if (apssh_cli::stopSignal() != 0) return false;
             typed.clear();
             console.read(typed);
             if (!console.interactive()) {
@@ -1553,8 +1936,9 @@ int Program::shell() {
         };
         request.on_output = [&console](std::span<const uint8_t> data) { console.write(data); };
         result = connection->ssh().shell(request);
-    }   // tady se terminal vraci do puvodniho nastaveni
+    }   // tady se terminal vraci do puvodniho nastaveni (termios / ConsoleMode)
     connection->close();
+    if (apssh_cli::stopSignal() != 0) return signalExitCode();
     if (!result.ok()) {
         std::fprintf(stderr, T("error: terminal on device '%s': %s\n"), target->name.c_str(), errorText(result.error()).c_str());
         return kExitExecFailed;
@@ -1658,7 +2042,11 @@ int Program::route() {
 // Nativni desktopove rozhrani apssh gui nad ithaca::gui.
 int Program::gui(int argc, char** argv) {
     if (!arguments.positional.empty()) {
+#if defined(APSSH_ENABLE_TEST_HOOKS)
         return usage("gui [--no-connect] [--hidden] [--frames N] [--screenshot <file>]");
+#else
+        return usage("gui [--no-connect]");
+#endif
     }
 #if !defined(APSSH_WITH_GUI)
     (void)argc;
@@ -1683,10 +2071,12 @@ int Program::gui(int argc, char** argv) {
         std::fprintf(stderr, "%s",
                      T("WARNING: APSSH_TEST_ACCESS_PASSWORD - passwords of commands from my devices are verified by a TEST verifier, not the system (tests only)\n"));
     }
-#  endif
     if (!arguments.hidden && arguments.frames == 0 && arguments.screenshot.empty()) {
         askProxyPassword();
     }
+#  else
+    askProxyPassword();
+#  endif
     Result<std::unique_ptr<gui_app::GuiController>> controller =
         gui_app::GuiController::open(*device, std::move(ctrl_opts));
     if (!controller.ok()) {
@@ -1694,7 +2084,9 @@ int Program::gui(int argc, char** argv) {
     }
 
     ithaca::gui::AppSpec spec = gui_app::defaultGuiAppSpec(device->status().directory);
+#  if defined(APSSH_ENABLE_TEST_HOOKS)
     spec.hidden = arguments.hidden;
+#  endif
     gui_app::GuiController* raw_ctrl = controller.value().get();
     const int exit_code = ithaca::gui::runApp(
         spec,
@@ -1714,7 +2106,9 @@ int Program::resetAccount() {
     }
     if (!arguments.yes) {
         std::printf("%s", T("The profile will lose the account (user key and device list); the other devices of the account will keep it in their list.\n"));
-        if (!confirm(T("Really delete the account from the profile? [y/N]: "))) return kExitFailed;
+        if (!confirm(T("Really delete the account from the profile? [y/N]: "))) {
+            return apssh_cli::stopSignal() != 0 ? signalExitCode() : kExitFailed;
+        }
     }
     const Status cleared = device->resetAccount();
     if (!cleared.ok()) return report(T("deleting the account"), cleared, kExitProfile);
@@ -1729,9 +2123,38 @@ int Program::forgetServiceKey() {
     return kExitOk;
 }
 
+int deleteProfileKeysCommand(const Arguments& arguments) {
+    if (!arguments.positional.empty()) return usage("delete-keys [--yes]");
+    const std::string directory = arguments.profile.empty() ? defaultProfile() : arguments.profile;
+    if (directory.empty()) {
+        return report(T("deleting device keys"), makeError(ErrorCode::InvalidArgument, "profile directory is empty"), kExitProfile);
+    }
+    const Status probe = checkProfileUnlocked(directory);
+    if (!probe.ok() && probe.code == ErrorCode::Busy) {
+        std::fprintf(stderr, T("error: %s\n"), T("the profile is open in another process (is apssh already running on the same folder?)"));
+        return kExitProfile;
+    }
+    if (!arguments.yes) {
+        if (!confirm(T("Really permanently delete the device keys of this profile from the OS keystore? [y/N]: "))) {
+            return apssh_cli::stopSignal() != 0 ? signalExitCode() : kExitFailed;
+        }
+    }
+    Result<std::string> profile_id = crypto::PlatformDeviceKeys::profileIdFromDirectory(directory);
+    if (!profile_id.ok()) return report(T("deleting device keys"), profile_id.error(), kExitProfile);
+    crypto::PlatformDeviceKeys::Options key_opts;
+    key_opts.service_name = kKeystoreServiceName;
+    key_opts.account_or_profile_id = profile_id.take();
+    key_opts.metadata_dir = directory;
+    const Status deleted = crypto::PlatformDeviceKeys::deleteKeys(key_opts);
+    if (!deleted.ok()) return report(T("deleting device keys"), deleted, kExitProfile);
+    std::printf("%s", T("The device keys of the profile have been deleted from the OS keystore.\n"));
+    return kExitOk;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    apssh_cli::installSignalHandlers();
     // Vystup jde i do roury (testy, skripty): kazdy radek hned.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 #if defined(_WIN32)
@@ -1759,26 +2182,35 @@ int main(int argc, char** argv) {
     Program program;
     if (!parseArguments(argc, argv, program.arguments)) return kExitUsage;
     const std::string& command = program.arguments.command;
-    const bool known = command == "status" || command == "register" || command == "device-add" || command == "approve" ||
-                       command == "devices" || command == "rename" || command == "revoke" || command == "connect" ||
-                       command == "listen" || command == "exec" || command == "shell" || command == "gui" || command == "reset-account" ||
-                       command == "forget-service-key" || command == "route" || command == "punch";
+    const bool known = command == "setup" || command == "status" || command == "register" || command == "device-add" ||
+                       command == "approve" || command == "devices" || command == "rename" || command == "revoke" ||
+#if defined(APSSH_ENABLE_TEST_HOOKS)
+                       command == "connect" ||
+#endif
+                       command == "listen" || command == "exec" || command == "shell" || command == "gui" ||
+                       command == "reset-account" || command == "delete-keys" || command == "forget-service-key" ||
+                       command == "route" || command == "punch";
     if (!known) return usage(formatted(T("unknown command: %s"), command));
     // `route <pocitac>` nepotrebuje profil, takze jde pustit i vedle bezici `apssh gui`.
     if (command == "route" && program.arguments.route_device.empty() && program.arguments.positional.size() == 1)
         return printRoute(program.arguments.positional[0]);
+    if (command == "delete-keys")
+        return deleteProfileKeysCommand(program.arguments);
     const int opened = program.open();
     if (opened != kExitOk) return opened;
 
     int result = kExitUsage;
-    if (command == "status") result = program.status();
+    if (command == "setup") result = program.setup();
+    else if (command == "status") result = program.status();
     else if (command == "register") result = program.registerAccount();
     else if (command == "device-add") result = program.deviceAdd();
     else if (command == "approve") result = program.approve();
     else if (command == "devices") result = program.devices();
     else if (command == "rename") result = program.changeList(false);
     else if (command == "revoke") result = program.changeList(true);
+#if defined(APSSH_ENABLE_TEST_HOOKS)
     else if (command == "connect") result = program.connectTo();
+#endif
     else if (command == "listen") result = program.listen();
     else if (command == "exec") result = program.exec();
     else if (command == "shell") result = program.shell();

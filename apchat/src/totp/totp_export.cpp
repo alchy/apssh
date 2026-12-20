@@ -1,5 +1,5 @@
 // @component apchat_totp
-// @purpose   Implementace RFC 9106 Argon2id (s Blake2b), .aptotp exportu/importu a offline multi-QR (Base45 + AQ1).
+// @purpose   Implementace RFC 9106 Argon2id (s Blake2b), .aptotp exportu/importu, Unicode NFC a offline multi-QR (Base45 + AQ1 Argon2id).
 // @depends   core, crypto
 // @thread    any
 #include <apchat/totp/totp_export.h>
@@ -14,18 +14,20 @@
 #include <array>
 #include <cassert>
 #include <cstring>
-#include <set>
 
 namespace apchat::totp {
 namespace {
 
-constexpr uint8_t kAptotpMagic[8]   = {'A', 'P', 'T', 'O', 'T', 'P', 0x00, 0x01};
-constexpr uint8_t kKdfIdArgon2id    = 0x01;
-constexpr uint8_t kAeadIdAes256Gcm  = 0x01;
-constexpr uint8_t kAptotpFlagPadded = 0x01;
-constexpr uint8_t kMultiQrMagic[3]  = {'A', 'Q', '1'};
-constexpr char    kBase45Alphabet[46] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
-constexpr char    kCrockfordAlpha[33] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+constexpr uint8_t kAptotpMagic[8]           = {'A', 'P', 'T', 'O', 'T', 'P', 0x00, 0x01};
+constexpr uint8_t kKdfIdArgon2id            = 0x01;
+constexpr uint8_t kAeadIdAes256Gcm          = 0x01;
+constexpr uint8_t kAptotpFlagPadded         = 0x01;
+constexpr uint8_t kMultiQrMagic[3]          = {'A', 'Q', '1'};
+constexpr uint8_t kMultiQrFlagArgon2id      = 0x01;
+constexpr uint8_t kMultiQrKdfFlagFastTest   = 0x01;
+constexpr size_t  kMultiQrBlobKdfPrefixSize = 4 + 4 + 1 + 1 + 16;   // 26 B
+constexpr char    kBase45Alphabet[46]       = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+constexpr char    kCrockfordAlpha[33]       = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 // --- Pomocne funkce pro endianitu ---
 
@@ -197,7 +199,6 @@ private:
 
 using Argon2Block = std::array<uint64_t, 128>;   // 1024 B
 
-// Promenljiva delka hashe H'(X, tau) dle RFC 9106 sekce 3.3.
 void blake2bLong(ByteView input, std::span<uint8_t> out) noexcept {
     const uint32_t tau = static_cast<uint32_t>(out.size());
     if (tau <= 64) {
@@ -265,19 +266,16 @@ void blake2bPermute(uint64_t& v0, uint64_t& v1, uint64_t& v2, uint64_t& v3,
     gbMix(v3, v4, v9,  v14);
 }
 
-// Kompresni funkce G(X, Y) dle RFC 9106 sekce 3.5.
 void argon2Compress(const Argon2Block& x, const Argon2Block& y, Argon2Block& out, bool xor_with_out) noexcept {
     Argon2Block r{};
     for (size_t i = 0; i < 128; ++i) r[i] = x[i] ^ y[i];
     Argon2Block z = r;
 
-    // 8 radku po 16 uint64 slovech.
     for (size_t row = 0; row < 8; ++row) {
         const size_t b = row * 16;
         blake2bPermute(z[b + 0], z[b + 1], z[b + 2],  z[b + 3],  z[b + 4],  z[b + 5],  z[b + 6],  z[b + 7],
                        z[b + 8], z[b + 9], z[b + 10], z[b + 11], z[b + 12], z[b + 13], z[b + 14], z[b + 15]);
     }
-    // 8 sloupcu (dvojice 16B registru napric 8 radky).
     for (size_t col = 0; col < 8; ++col) {
         const size_t c = col * 2;
         blake2bPermute(z[c + 0],  z[c + 1],  z[c + 16], z[c + 17], z[c + 32], z[c + 33], z[c + 48], z[c + 49],
@@ -375,7 +373,7 @@ bool cborReadHead(ByteView data, size_t& pos, uint8_t& major, uint64_t& val) noe
     if (ai == 24) {
         if (pos + 1 > data.size()) return false;
         val = data[pos++];
-        return val >= 24;   // kanonicka delka
+        return val >= 24;
     }
     if (ai == 25) {
         if (pos + 2 > data.size()) return false;
@@ -444,9 +442,13 @@ Status validateExportEntry(const TotpEntry& e) {
     return okStatus();
 }
 
-// Deterministicke CBOR pro TOTP export (dvoupruduchove do SecretBytes presne velikosti - 0 realokaci):
-// Top-level mapa: {"v": 1, "entries": [...]}  (delka 1 < delka 7)
-// Entry mapa (7 klicu): "id"(2), "alg"(3), "digits"(6), "issuer"(6), "period"(6), "secret"(6), "account"(7).
+bool isSameExportCredential(const TotpEntry& a, const TotpEntry& b) noexcept {
+    if (a.id == b.id) return true;
+    if (a.algorithm != b.algorithm || a.digits != b.digits || a.period != b.period) return false;
+    if (a.issuer != b.issuer || a.account != b.account) return false;
+    return crypto::constantTimeEqual(a.secret.view(), b.secret.view());
+}
+
 Result<crypto::SecretBytes> encodeEntriesCbor(const std::vector<TotpEntry>& entries) {
     if (entries.size() > kMaxVaultEntries) {
         return makeError(ErrorCode::InvalidArgument, "totp_export: too many entries");
@@ -473,14 +475,14 @@ Result<crypto::SecretBytes> encodeEntriesCbor(const std::vector<TotpEntry>& entr
     std::span<uint8_t> dst = out.mutableView();
     size_t pos = 0;
 
-    cborWriteHead(dst, pos, 5, 2);   // mapa 2 klice
+    cborWriteHead(dst, pos, 5, 2);
     cborWriteText(dst, pos, "v");
     cborWriteHead(dst, pos, 0, 1);
     cborWriteText(dst, pos, "entries");
     cborWriteHead(dst, pos, 4, entries.size());
 
     for (const auto& e : entries) {
-        cborWriteHead(dst, pos, 5, 7);   // mapa 7 klicu v kanonickem poradi
+        cborWriteHead(dst, pos, 5, 7);
         cborWriteText(dst, pos, "id");
         cborWriteBytes(dst, pos, e.id);
         cborWriteText(dst, pos, "alg");
@@ -522,7 +524,6 @@ Result<std::vector<TotpEntry>> decodeEntriesCbor(ByteView cbor) {
 
     std::vector<TotpEntry> entries;
     entries.reserve(static_cast<size_t>(arr_len));
-    std::set<TotpEntryId> seen_ids;
 
     for (uint64_t i = 0; i < arr_len; ++i) {
         uint64_t map_len = 0;
@@ -530,12 +531,12 @@ Result<std::vector<TotpEntry>> decodeEntriesCbor(ByteView cbor) {
             return makeError(ErrorCode::Format, "totp_export: invalid entry map");
         }
 
-        TotpEntry e;
-        ByteView  id_view;
+        TotpEntry   e;
+        ByteView    id_view;
         std::string alg_str;
-        uint64_t  digits_v = 0;
-        uint64_t  period_v = 0;
-        ByteView  sec_view;
+        uint64_t    digits_v = 0;
+        uint64_t    period_v = 0;
+        ByteView    sec_view;
 
         if (!cborReadText(cbor, pos, key) || key != "id" || !cborReadBytes(cbor, pos, id_view) || id_view.size() != 16) {
             return makeError(ErrorCode::Format, "totp_export: invalid entry id");
@@ -584,8 +585,15 @@ Result<std::vector<TotpEntry>> decodeEntriesCbor(ByteView cbor) {
             return makeError(ErrorCode::Format, st.message);
         }
 
-        // Deduplikace podle stabilniho id (prvni vyskyt vyhrava).
-        if (seen_ids.insert(e.id).second) {
+        // L-25: Deduplikace podle id i podle (issuer, account, algorithm, digits, period, secret).
+        bool duplicate = false;
+        for (const auto& existing : entries) {
+            if (isSameExportCredential(existing, e)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) {
             entries.push_back(std::move(e));
         }
     }
@@ -596,7 +604,7 @@ Result<std::vector<TotpEntry>> decodeEntriesCbor(ByteView cbor) {
     return entries;
 }
 
-// --- CRC-16/CCITT-FALSE pro multi-QR ramce ---
+// --- CRC-16/CCITT-FALSE a Argon2id pro Multi-QR (M-13) ---
 
 uint16_t computeCrc16Ccitt(ByteView header_prefix, ByteView payload) noexcept {
     uint16_t crc = 0xFFFFu;
@@ -625,26 +633,36 @@ bool isValidPin6(std::string_view pin6) noexcept {
     return true;
 }
 
-Result<crypto::SecretBytes> deriveMultiQrKey(ByteView qr_key, const TransferId& transfer_id, std::string_view pin6) {
+Result<crypto::SecretBytes> deriveMultiQrArgon2Key(ByteView qr_key, const TransferId& transfer_id,
+                                                   std::string_view pin6, ByteView salt,
+                                                   const Argon2idParams& params) {
     if (qr_key.size() != crypto::kAeadKeySize) {
         return makeError(ErrorCode::InvalidArgument, "totp_qr: qr_key must be 32 bytes");
     }
     if (!isValidPin6(pin6)) {
         return makeError(ErrorCode::InvalidArgument, "totp_qr: pin must be exactly 6 digits");
     }
-    constexpr std::string_view kInfoPrefix = "totp-qr-v1";
-    std::array<uint8_t, 16> info{};
-    std::memcpy(info.data(), kInfoPrefix.data(), kInfoPrefix.size());
-    std::memcpy(info.data() + kInfoPrefix.size(), pin6.data(), pin6.size());
-    auto key = crypto::hkdfSha256(transfer_id, qr_key, info, crypto::kAeadKeySize);
-    crypto::secureZero(info.data(), info.size());
+    if (salt.size() != 16) {
+        return makeError(ErrorCode::InvalidArgument, "totp_qr: salt must be 16 bytes");
+    }
+    constexpr std::string_view kAdPrefix = "totp-qr-v2";
+    std::array<uint8_t, 18> assoc{};
+    std::memcpy(assoc.data(), kAdPrefix.data(), kAdPrefix.size());
+    std::memcpy(assoc.data() + kAdPrefix.size(), transfer_id.data(), transfer_id.size());
+
+    const ByteView pin_view(reinterpret_cast<const uint8_t*>(pin6.data()), pin6.size());
+    auto key = argon2idDerive(pin_view, salt, params, crypto::kAeadKeySize, qr_key, assoc);
+    crypto::secureZero(assoc.data(), assoc.size());
     return key;
 }
 
-std::array<uint8_t, 11> buildMultiQrAad(const TransferId& transfer_id) noexcept {
-    std::array<uint8_t, 11> aad{};
+std::array<uint8_t, 11 + kMultiQrBlobKdfPrefixSize> buildMultiQrAad(const TransferId& transfer_id,
+                                                                    ByteView kdf_prefix) noexcept {
+    assert(kdf_prefix.size() == kMultiQrBlobKdfPrefixSize);
+    std::array<uint8_t, 11 + kMultiQrBlobKdfPrefixSize> aad{};
     std::memcpy(aad.data(), kMultiQrMagic, 3);
     std::memcpy(aad.data() + 3, transfer_id.data(), 8);
+    std::memcpy(aad.data() + 11, kdf_prefix.data(), kMultiQrBlobKdfPrefixSize);
     return aad;
 }
 
@@ -666,7 +684,7 @@ int base45CharVal(char ch) noexcept {
 }
 
 // =================================================================================================
-// UTF-8 NFC normalizace pro prenosove fraze (cisty C++20 bez ICU, secureZero docasnych bufferu)
+// UTF-8 NFC normalizace pro prenosove fraze (cisty C++20 bez ICU, L-24)
 // =================================================================================================
 
 template <typename T>
@@ -693,10 +711,22 @@ uint8_t combiningClass(char32_t cp) noexcept {
     if (cp >= 0x0300 && cp <= 0x036F) {
         return detail::kCombiningClass0300[static_cast<size_t>(cp - 0x0300)];
     }
+    if (cp >= 0x0610 && cp <= 0x06ED) {
+        return detail::kCombiningClass0610[static_cast<size_t>(cp - 0x0610)];
+    }
     if (cp == 0x3099 || cp == 0x309A) {
         return 8;
     }
     return 0;
+}
+
+bool isUncoveredCombiningOrAmbiguous(char32_t cp) noexcept {
+    const auto& ranges = detail::kUncoveredCombiningRanges;
+    const uint32_t key = static_cast<uint32_t>(cp);
+    const auto it = std::lower_bound(
+        ranges.begin(), ranges.end(), key,
+        [](const detail::CodepointRange& r, uint32_t k) { return r.last < k; });
+    return it != ranges.end() && it->first <= key && key <= it->last;
 }
 
 bool decodeUtf8(std::string_view input, std::vector<char32_t>& out) {
@@ -720,8 +750,8 @@ bool decodeUtf8(std::string_view input, std::vector<char32_t>& out) {
             const uint8_t b1 = static_cast<uint8_t>(input[i + 1]);
             const uint8_t b2 = static_cast<uint8_t>(input[i + 2]);
             if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) return false;
-            if (b0 == 0xE0u && b1 < 0xA0u) return false;   // overlong
-            if (b0 == 0xEDu && b1 >= 0xA0u) return false;  // UTF-16 surrogate
+            if (b0 == 0xE0u && b1 < 0xA0u) return false;
+            if (b0 == 0xEDu && b1 >= 0xA0u) return false;
             out.push_back((static_cast<char32_t>(b0 & 0x0Fu) << 12) |
                           (static_cast<char32_t>(b1 & 0x3Fu) << 6) |
                           static_cast<char32_t>(b2 & 0x3Fu));
@@ -732,8 +762,8 @@ bool decodeUtf8(std::string_view input, std::vector<char32_t>& out) {
             const uint8_t b2 = static_cast<uint8_t>(input[i + 2]);
             const uint8_t b3 = static_cast<uint8_t>(input[i + 3]);
             if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) return false;
-            if (b0 == 0xF0u && b1 < 0x90u) return false;   // overlong
-            if (b0 == 0xF4u && b1 > 0x8Fu) return false;   // > U+10FFFF
+            if (b0 == 0xF0u && b1 < 0x90u) return false;
+            if (b0 == 0xF4u && b1 > 0x8Fu) return false;
             out.push_back((static_cast<char32_t>(b0 & 0x07u) << 18) |
                           (static_cast<char32_t>(b1 & 0x3Fu) << 12) |
                           (static_cast<char32_t>(b2 & 0x3Fu) << 6) |
@@ -788,18 +818,16 @@ void decomposeCanonical(char32_t cp, std::vector<char32_t>& out) {
         if (t != kHangulTBase) out.push_back(t);
         return;
     }
-    if (cp <= 0xFFFFu) {
-        const uint16_t key = static_cast<uint16_t>(cp);
-        const auto& tbl = detail::kCanonicalDecomp;
-        const auto it = std::lower_bound(tbl.begin(), tbl.end(), key,
-                                         [](const detail::CanonicalPair& p, uint16_t k) { return p.composite < k; });
-        if (it != tbl.end() && it->composite == key) {
-            decomposeCanonical(it->first, out);
-            if (it->second != 0) {
-                decomposeCanonical(it->second, out);
-            }
-            return;
+    const uint32_t key = static_cast<uint32_t>(cp);
+    const auto& tbl = detail::kCanonicalDecomp;
+    const auto it = std::lower_bound(tbl.begin(), tbl.end(), key,
+                                     [](const detail::CanonicalPair& p, uint32_t k) { return p.composite < k; });
+    if (it != tbl.end() && it->composite == key) {
+        decomposeCanonical(static_cast<char32_t>(it->first), out);
+        if (it->second != 0) {
+            decomposeCanonical(static_cast<char32_t>(it->second), out);
         }
+        return;
     }
     out.push_back(cp);
 }
@@ -816,18 +844,16 @@ char32_t composeCanonicalPair(char32_t first, char32_t second) noexcept {
         second > kHangulTBase && second < kHangulTBase + kHangulTCount) {
         return first + (second - kHangulTBase);
     }
-    if (first <= 0xFFFFu && second <= 0xFFFFu) {
-        const uint16_t f = static_cast<uint16_t>(first);
-        const uint16_t s = static_cast<uint16_t>(second);
-        const auto& tbl = detail::kCanonicalComp;
-        const auto it = std::lower_bound(
-            tbl.begin(), tbl.end(), std::pair<uint16_t, uint16_t>{f, s},
-            [](const detail::CanonicalPair& p, const std::pair<uint16_t, uint16_t>& k) {
-                return (p.first < k.first) || (p.first == k.first && p.second < k.second);
-            });
-        if (it != tbl.end() && it->first == f && it->second == s) {
-            return it->composite;
-        }
+    const uint32_t f = static_cast<uint32_t>(first);
+    const uint32_t s = static_cast<uint32_t>(second);
+    const auto& tbl = detail::kCanonicalComp;
+    const auto it = std::lower_bound(
+        tbl.begin(), tbl.end(), std::pair<uint32_t, uint32_t>{f, s},
+        [](const detail::CanonicalPair& p, const std::pair<uint32_t, uint32_t>& k) {
+            return (p.first < k.first) || (p.first == k.first && p.second < k.second);
+        });
+    if (it != tbl.end() && it->first == f && it->second == s) {
+        return static_cast<char32_t>(it->composite);
     }
     return 0;
 }
@@ -857,7 +883,6 @@ Result<crypto::SecretBytes> argon2idDerive(ByteView password, ByteView salt, con
     constexpr uint32_t kVersion   = 0x13u;
     constexpr uint32_t kTypeId    = 2u;   // Argon2id
 
-    // H_0 = BLAKE2b-64(p || T || m || t || v || y || |P| || P || |S| || S || |K| || K || |X| || X).
     std::array<uint8_t, 64> h0{};
     {
         Blake2bState st(64);
@@ -883,7 +908,6 @@ Result<crypto::SecretBytes> argon2idDerive(ByteView password, ByteView salt, con
         return memory[static_cast<size_t>(lane) * q + col];
     };
 
-    // Inicializace B[i][0] a B[i][1] pro kazdou linku i.
     std::array<uint8_t, 72>   init_in{};
     std::array<uint8_t, 1024> init_out{};
     std::memcpy(init_in.data(), h0.data(), 64);
@@ -900,7 +924,6 @@ Result<crypto::SecretBytes> argon2idDerive(ByteView password, ByteView salt, con
     crypto::secureZero(init_out.data(), init_out.size());
     crypto::secureZero(h0.data(), h0.size());
 
-    // Hlavni smycka Argon2id (t pruchodu x 4 segmenty x p linek).
     Argon2Block input_block{};
     Argon2Block address_block{};
     for (uint32_t pass = 0; pass < params.iterations; ++pass) {
@@ -977,7 +1000,6 @@ Result<crypto::SecretBytes> argon2idDerive(ByteView password, ByteView salt, con
     crypto::secureZero(input_block.data(), sizeof(input_block));
     crypto::secureZero(address_block.data(), sizeof(address_block));
 
-    // Finalizace: C = XOR poslednich bloku vsech linek, vystup = H'(C, out_len).
     Argon2Block final_blk = blockAt(0, q - 1u);
     for (uint32_t lane = 1; lane < p; ++lane) {
         const Argon2Block& b = blockAt(lane, q - 1u);
@@ -997,11 +1019,11 @@ Result<crypto::SecretBytes> argon2idDerive(ByteView password, ByteView salt, con
 }
 
 // =================================================================================================
-// Verejne API: .aptotp export / import
+// Verejne API: .aptotp export / import a NFC normalizace (L-24, L-25)
 // =================================================================================================
 
 Result<std::string> generateExportPassphrase() {
-    std::array<uint8_t, 15> rnd{};   // 120 bitu = 24 znaku Base32
+    std::array<uint8_t, 15> rnd{};
     if (const Status st = crypto::randomBytes(rnd); !st.ok()) return st;
 
     std::string out;
@@ -1031,12 +1053,25 @@ Result<crypto::SecretBytes> normalizePassphraseNfc(std::string_view utf8_passphr
         return makeError(ErrorCode::InvalidArgument, "aptotp: passphrase is not valid UTF-8");
     }
 
+    // L-24: Striktne odmitnout nepokryte kombinujici znacky nebo nepokryte kanonicky rozlozitelne znaky.
+    for (const char32_t cp : codepoints) {
+        if (isUncoveredCombiningOrAmbiguous(cp)) {
+            return makeError(ErrorCode::InvalidArgument,
+                             "aptotp: passphrase contains uncovered Unicode combining mark sequence");
+        }
+    }
+
     // 1. Kanonicky rozklad (NFD).
     std::vector<char32_t> decomposed;
     VectorWiper<char32_t> dec_wiper{decomposed};
     decomposed.reserve(codepoints.size() * 2);
     for (const char32_t cp : codepoints) {
         decomposeCanonical(cp, decomposed);
+    }
+
+    if (!decomposed.empty() && combiningClass(decomposed[0]) != 0) {
+        return makeError(ErrorCode::InvalidArgument,
+                         "aptotp: passphrase begins with defective combining mark without base starter");
     }
 
     // 2. Kanonicke razeni kombinujicich znaku podle CCC (UAX #15).
@@ -1121,22 +1156,20 @@ Result<std::vector<uint8_t>> exportAptotp(const std::vector<TotpEntry>& entries,
     auto key_res = argon2idDerive(norm_pass.value().view(), salt, options.kdf, crypto::kAeadKeySize);
     if (!key_res.ok()) return key_res.error();
 
-    // 50 B hlavicka (cela slouzi jako AAD pro AES-256-GCM).
     std::vector<uint8_t> header;
     header.reserve(kAptotpHeaderSize);
-    header.insert(header.end(), std::begin(kAptotpMagic), std::end(kAptotpMagic));   // 8 B
-    header.push_back(kKdfIdArgon2id);                                                // 1 B
-    header.push_back(kAeadIdAes256Gcm);                                              // 1 B
-    appendBe32(header, options.kdf.mem_kib);                                         // 4 B
-    appendBe32(header, options.kdf.iterations);                                      // 4 B
-    header.push_back(options.kdf.parallelism);                                       // 1 B
-    header.push_back(options.pad_to_4k ? kAptotpFlagPadded : 0x00u);                 // 1 B
-    header.push_back(0x00u);                                                         // 2 B reserved
+    header.insert(header.end(), std::begin(kAptotpMagic), std::end(kAptotpMagic));
+    header.push_back(kKdfIdArgon2id);
+    header.push_back(kAeadIdAes256Gcm);
+    appendBe32(header, options.kdf.mem_kib);
+    appendBe32(header, options.kdf.iterations);
+    header.push_back(options.kdf.parallelism);
+    header.push_back(options.pad_to_4k ? kAptotpFlagPadded : 0x00u);
     header.push_back(0x00u);
-    header.insert(header.end(), salt.begin(), salt.end());                           // 16 B
-    header.insert(header.end(), nonce.begin(), nonce.end());                         // 12 B
+    header.push_back(0x00u);
+    header.insert(header.end(), salt.begin(), salt.end());
+    header.insert(header.end(), nonce.begin(), nonce.end());
 
-    // Plaintext = uint32_be(cbor_len) || cbor || nahodny padding na nasobek 4 KiB (primo v SecretBytes).
     const size_t raw_len = 4 + cbor.size();
     size_t padded_len = raw_len;
     if (options.pad_to_4k) {
@@ -1229,37 +1262,11 @@ Result<std::vector<TotpEntry>> importAptotp(ByteView aptotp_bytes, std::string_v
 }
 
 Result<TotpImportStats> mergeTotpEntries(TotpVault& vault, const std::vector<TotpEntry>& imported) {
-    auto existing_res = vault.listEntries();
-    if (!existing_res.ok()) return existing_res.error();
-
-    std::set<TotpEntryId> existing_ids;
-    for (const auto& info : existing_res.value()) {
-        existing_ids.insert(info.id);
-    }
-
-    TotpImportStats stats;
-    for (const auto& entry : imported) {
-        if (existing_ids.count(entry.id) != 0) {
-            ++stats.skipped_duplicates;
-            continue;
-        }
-        TotpEntry copy;
-        copy.id        = entry.id;
-        copy.issuer    = entry.issuer;
-        copy.account   = entry.account;
-        copy.algorithm = entry.algorithm;
-        copy.digits    = entry.digits;
-        copy.period    = entry.period;
-        copy.secret    = entry.secret.clone();
-        if (const Status st = vault.addEntry(std::move(copy)); !st.ok()) return st;
-        existing_ids.insert(entry.id);
-        ++stats.added;
-    }
-    return stats;
+    return vault.importEntries(imported);
 }
 
 // =================================================================================================
-// Verejne API: Base45 (RFC 9285) a offline multi-QR export / import
+// Verejne API: Base45 (RFC 9285) a offline multi-QR export / import s Argon2id (M-13)
 // =================================================================================================
 
 std::string encodeBase45(ByteView data) {
@@ -1327,14 +1334,40 @@ Result<std::vector<uint8_t>> decodeBase45(std::string_view encoded) {
 
 Result<MultiQrExport> exportMultiQr(const std::vector<TotpEntry>& entries, std::string_view pin6,
                                     size_t max_chunk_bytes) {
+    MultiQrExportOptions opts;
+    opts.max_chunk_bytes = max_chunk_bytes;
+    return exportMultiQr(entries, pin6, opts);
+}
+
+Result<MultiQrExport> exportMultiQr(const std::vector<TotpEntry>& entries, std::string_view pin6,
+                                    const MultiQrExportOptions& options) {
     if (entries.empty() || entries.size() > kMaxMultiQrAccounts) {
         return makeError(ErrorCode::InvalidArgument, "totp_qr: entries count must be 1..50");
     }
     if (!isValidPin6(pin6)) {
         return makeError(ErrorCode::InvalidArgument, "totp_qr: pin must be exactly 6 digits");
     }
-    if (max_chunk_bytes < 16 || max_chunk_bytes > 2048) {
+    if (options.max_chunk_bytes < 16 || options.max_chunk_bytes > 2048) {
         return makeError(ErrorCode::InvalidArgument, "totp_qr: invalid max_chunk_bytes");
+    }
+
+    Argon2idParams kdf = options.kdf;
+    if (options.allow_fast_kdf_for_tests &&
+        kdf.mem_kib == kDefaultMultiQrArgon2MemKib &&
+        kdf.iterations == kDefaultArgon2Iterations &&
+        kdf.parallelism == kDefaultArgon2Parallelism) {
+        kdf.mem_kib     = 64;
+        kdf.iterations  = 2;
+        kdf.parallelism = 1;
+    }
+
+    if (kdf.parallelism == 0 || kdf.parallelism > 4 ||
+        kdf.iterations == 0 || kdf.iterations > 16 ||
+        kdf.mem_kib < 8u * static_cast<uint32_t>(kdf.parallelism) || kdf.mem_kib > 262144u) {
+        return makeError(ErrorCode::InvalidArgument, "totp_qr: Argon2id parameters out of allowed bounds");
+    }
+    if (!options.allow_fast_kdf_for_tests && (kdf.mem_kib < kMinExportArgon2MemKib || kdf.iterations < 2)) {
+        return makeError(ErrorCode::InvalidArgument, "totp_qr: Argon2id mem_kib must be >= 16384 and iterations >= 2");
     }
 
     auto cbor_res = encodeEntriesCbor(entries);
@@ -1351,40 +1384,51 @@ Result<MultiQrExport> exportMultiQr(const std::vector<TotpEntry>& entries, std::
     if (!qr_key_res.ok()) return qr_key_res.error();
     out.qr_key = std::move(qr_key_res.value());
 
-    auto k_final = deriveMultiQrKey(out.qr_key.view(), out.transfer_id, pin6);
-    if (!k_final.ok()) return k_final.error();
-
+    std::array<uint8_t, 16> salt{};
     std::array<uint8_t, crypto::kAeadNonceSize> nonce{};
+    if (const Status st = crypto::randomBytes(salt); !st.ok()) return st;
     if (const Status st = crypto::randomBytes(nonce); !st.ok()) return st;
 
-    const auto aad = buildMultiQrAad(out.transfer_id);
+    std::vector<uint8_t> kdf_prefix;
+    kdf_prefix.reserve(kMultiQrBlobKdfPrefixSize);
+    appendBe32(kdf_prefix, kdf.mem_kib);
+    appendBe32(kdf_prefix, kdf.iterations);
+    kdf_prefix.push_back(kdf.parallelism);
+    kdf_prefix.push_back(options.allow_fast_kdf_for_tests ? kMultiQrKdfFlagFastTest : 0x00u);
+    kdf_prefix.insert(kdf_prefix.end(), salt.begin(), salt.end());
+    assert(kdf_prefix.size() == kMultiQrBlobKdfPrefixSize);
+
+    auto k_final = deriveMultiQrArgon2Key(out.qr_key.view(), out.transfer_id, pin6, salt, kdf);
+    if (!k_final.ok()) return k_final.error();
+
+    const auto aad = buildMultiQrAad(out.transfer_id, kdf_prefix);
     auto ct_res = crypto::aeadSeal(crypto::AeadAlgorithm::Aes256Gcm, k_final.value().view(), nonce, aad, cbor.view());
     if (!ct_res.ok()) return ct_res.error();
 
     std::vector<uint8_t> encrypted_blob;
-    encrypted_blob.reserve(nonce.size() + ct_res.value().size());
+    encrypted_blob.reserve(kdf_prefix.size() + nonce.size() + ct_res.value().size());
+    encrypted_blob.insert(encrypted_blob.end(), kdf_prefix.begin(), kdf_prefix.end());
     encrypted_blob.insert(encrypted_blob.end(), nonce.begin(), nonce.end());
     encrypted_blob.insert(encrypted_blob.end(), ct_res.value().begin(), ct_res.value().end());
 
-    const size_t frame_count = (encrypted_blob.size() + max_chunk_bytes - 1) / max_chunk_bytes;
+    const size_t frame_count = (encrypted_blob.size() + options.max_chunk_bytes - 1) / options.max_chunk_bytes;
     if (frame_count == 0 || frame_count > kMaxMultiQrFrames) {
         return makeError(ErrorCode::InvalidArgument, "totp_qr: too many QR frames");
     }
 
     out.qr_frames.reserve(frame_count);
     for (size_t idx = 0; idx < frame_count; ++idx) {
-        const size_t   off = idx * max_chunk_bytes;
-        const size_t   len = std::min(max_chunk_bytes, encrypted_blob.size() - off);
+        const size_t   off = idx * options.max_chunk_bytes;
+        const size_t   len = std::min(options.max_chunk_bytes, encrypted_blob.size() - off);
         const ByteView chunk(encrypted_blob.data() + off, len);
 
-        // 18 B hlavicka: AQ1 (3) || transfer_id (8) || frame_idx (2) || frame_count (2) || flags (1) || crc16 (2).
         std::vector<uint8_t> frame;
         frame.reserve(kMultiQrHeaderSize + len);
         frame.insert(frame.end(), std::begin(kMultiQrMagic), std::end(kMultiQrMagic));
         frame.insert(frame.end(), out.transfer_id.begin(), out.transfer_id.end());
         appendBe16(frame, static_cast<uint16_t>(idx));
         appendBe16(frame, static_cast<uint16_t>(frame_count));
-        frame.push_back(0x00u);   // flags
+        frame.push_back(kMultiQrFlagArgon2id);
         const uint16_t crc = computeCrc16Ccitt(ByteView(frame.data(), 16), chunk);
         appendBe16(frame, crc);
         frame.insert(frame.end(), chunk.begin(), chunk.end());
@@ -1417,8 +1461,9 @@ Status MultiQrAssembler::addFrame(std::string_view base45_frame) {
     const uint16_t parsed_crc  = readBe16(ByteView(raw.data() + 16, 2));
     const ByteView payload(raw.data() + kMultiQrHeaderSize, raw.size() - kMultiQrHeaderSize);
 
-    if (frame_count == 0 || frame_count > kMaxMultiQrFrames || frame_idx >= frame_count || flags != 0) {
-        return makeError(ErrorCode::Format, "totp_qr: invalid frame header fields");
+    if (frame_count == 0 || frame_count > kMaxMultiQrFrames || frame_idx >= frame_count ||
+        flags != kMultiQrFlagArgon2id) {
+        return makeError(ErrorCode::Format, "totp_qr: invalid frame header fields or unsupported KDF version");
     }
 
     const uint16_t expected_crc = computeCrc16Ccitt(ByteView(raw.data(), 16), payload);
@@ -1443,10 +1488,11 @@ Status MultiQrAssembler::addFrame(std::string_view base45_frame) {
             std::memcmp(it->second.data(), payload.data(), payload.size()) != 0) {
             return makeError(ErrorCode::Format, "totp_qr: conflicting duplicate frame");
         }
-        return okStatus();   // idempotentni duplikat
+        return okStatus();
     }
 
-    const size_t kMaxTotalEncBytes = kMaxMultiQrPayloadBytes + crypto::kAeadNonceSize + crypto::kAeadTagSize;
+    const size_t kMaxTotalEncBytes =
+        kMultiQrBlobKdfPrefixSize + kMaxMultiQrPayloadBytes + crypto::kAeadNonceSize + crypto::kAeadTagSize;
     if (payload.size() > kMaxTotalEncBytes) {
         return makeError(ErrorCode::Format, "totp_qr: single frame payload exceeds limit");
     }
@@ -1467,32 +1513,68 @@ bool MultiQrAssembler::isComplete() const noexcept {
 }
 
 Result<std::vector<TotpEntry>> MultiQrAssembler::finalize(ByteView qr_key, std::string_view pin6) const {
+    return finalize(qr_key, pin6, MultiQrImportOptions{});
+}
+
+Result<std::vector<TotpEntry>> MultiQrAssembler::finalize(ByteView qr_key, std::string_view pin6,
+                                                          const MultiQrImportOptions& options) const {
     if (!isComplete()) {
         return makeError(ErrorCode::InvalidArgument, "totp_qr: incomplete frame set");
     }
+    if (qr_key.size() != crypto::kAeadKeySize) {
+        return makeError(ErrorCode::InvalidArgument, "totp_qr: qr_key must be 32 bytes");
+    }
+    if (!isValidPin6(pin6)) {
+        return makeError(ErrorCode::InvalidArgument, "totp_qr: pin must be exactly 6 digits");
+    }
 
+    const size_t kMaxTotalEncBytes =
+        kMultiQrBlobKdfPrefixSize + kMaxMultiQrPayloadBytes + crypto::kAeadNonceSize + crypto::kAeadTagSize;
     std::vector<uint8_t> encrypted_blob;
     for (uint16_t idx = 0; idx < frame_count_; ++idx) {
         const auto it = chunks_.find(idx);
         if (it == chunks_.end()) {
             return makeError(ErrorCode::Format, "totp_qr: missing frame index");
         }
-        if (encrypted_blob.size() + it->second.size() > kMaxMultiQrPayloadBytes + crypto::kAeadNonceSize + crypto::kAeadTagSize) {
+        if (encrypted_blob.size() + it->second.size() > kMaxTotalEncBytes) {
             return makeError(ErrorCode::Format, "totp_qr: assembled payload exceeds limit");
         }
         encrypted_blob.insert(encrypted_blob.end(), it->second.begin(), it->second.end());
     }
 
-    if (encrypted_blob.size() < crypto::kAeadNonceSize + crypto::kAeadTagSize) {
+    constexpr size_t kMinBlobSize = kMultiQrBlobKdfPrefixSize + crypto::kAeadNonceSize + crypto::kAeadTagSize;
+    if (encrypted_blob.size() < kMinBlobSize) {
         return makeError(ErrorCode::Format, "totp_qr: encrypted payload too short");
     }
 
-    auto k_final = deriveMultiQrKey(qr_key, transfer_id_, pin6);
+    const ByteView kdf_prefix(encrypted_blob.data(), kMultiQrBlobKdfPrefixSize);
+    Argon2idParams params;
+    params.mem_kib           = readBe32(kdf_prefix.subspan(0, 4));
+    params.iterations        = readBe32(kdf_prefix.subspan(4, 4));
+    params.parallelism       = kdf_prefix[8];
+    const uint8_t kdf_flags  = kdf_prefix[9];
+    const ByteView salt      = kdf_prefix.subspan(10, 16);
+
+    if ((kdf_flags & ~kMultiQrKdfFlagFastTest) != 0) {
+        return makeError(ErrorCode::Format, "totp_qr: unknown KDF flags");
+    }
+    if (params.parallelism == 0 || params.parallelism > options.max_parallelism ||
+        params.mem_kib < 8u * static_cast<uint32_t>(params.parallelism) || params.mem_kib > options.max_mem_kib ||
+        params.iterations == 0 || params.iterations > options.max_iterations) {
+        return makeError(ErrorCode::Format, "totp_qr: KDF parameters out of allowed bounds");
+    }
+    if (!options.allow_fast_kdf_for_tests &&
+        ((kdf_flags & kMultiQrKdfFlagFastTest) != 0 || params.mem_kib < kMinExportArgon2MemKib || params.iterations < 2)) {
+        return makeError(ErrorCode::Format, "totp_qr: weak test KDF parameters rejected in production");
+    }
+
+    auto k_final = deriveMultiQrArgon2Key(qr_key, transfer_id_, pin6, salt, params);
     if (!k_final.ok()) return k_final.error();
 
-    const ByteView nonce(encrypted_blob.data(), crypto::kAeadNonceSize);
-    const ByteView ct(encrypted_blob.data() + crypto::kAeadNonceSize, encrypted_blob.size() - crypto::kAeadNonceSize);
-    const auto aad = buildMultiQrAad(transfer_id_);
+    const ByteView nonce(encrypted_blob.data() + kMultiQrBlobKdfPrefixSize, crypto::kAeadNonceSize);
+    const ByteView ct(encrypted_blob.data() + kMultiQrBlobKdfPrefixSize + crypto::kAeadNonceSize,
+                      encrypted_blob.size() - kMultiQrBlobKdfPrefixSize - crypto::kAeadNonceSize);
+    const auto aad = buildMultiQrAad(transfer_id_, kdf_prefix);
 
     auto pt_res = crypto::aeadOpen(crypto::AeadAlgorithm::Aes256Gcm, k_final.value().view(), nonce, aad, ct);
     if (!pt_res.ok()) return pt_res.error();

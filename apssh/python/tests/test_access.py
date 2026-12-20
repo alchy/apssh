@@ -25,6 +25,7 @@ from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
 from test_device import Watch, wait_until
 
 RELAY, ADDRESS = device_relay.start()
+SERVICE_KEY_BYTES = bytes.fromhex(device_relay.WORLD["service_key"])
 TRANSPORT = {"test_root": TEST_ROOT_FILE.read_bytes(), "connect_timeout_ms": 5000, "open_timeout_ms": 8000}
 RECONNECT = {"first_delay_ms": 100, "max_delay_ms": 400}
 EMAIL = "uzivatel@relay.example.test"
@@ -77,7 +78,8 @@ class AccessFlow(unittest.TestCase):
         return os.path.join(self.folder.name, name)
 
     def open(self, name: str) -> apssh_app.Device:
-        device = apssh_app.Device(self.profile(name), transport=TRANSPORT, reconnect=RECONNECT)
+        device = apssh_app.Device(self.profile(name), transport=TRANSPORT, reconnect=RECONNECT,
+                                  primary_service_key_pin=SERVICE_KEY_BYTES)
         self.cleanups.append(device.free)
         return device
 
@@ -265,9 +267,9 @@ class AccessFlow(unittest.TestCase):
     def program(self, profile: str, *arguments, keyboard: str = ""):
         if not PROGRAM or not os.path.isfile(PROGRAM):
             self.fail("APSSH_PROGRAM does not point to the built apssh program: %r" % PROGRAM)
-        environment = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE))
+        environment = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE), APSSH_TEST_SOFTWARE_KEYS="1")
         environment.pop("ITHACA_CONFIG_DIR", None)
-        process = subprocess.Popen([PROGRAM, "--profile", self.profile(profile), "--realm", device_relay.WORLD["realm"], "--timeout", "30", *arguments],
+        process = subprocess.Popen([PROGRAM, "--profile", self.profile(profile), "--service-key", device_relay.WORLD["service_key"], "--realm", device_relay.WORLD["realm"], "--timeout", "30", *arguments],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment)
         process.stdin.write(keyboard.encode("utf-8"))
         process.stdin.close()
@@ -365,7 +367,7 @@ class AccessFlow(unittest.TestCase):
         pc_dir, mac_dir = self.profile("ctx-pc"), self.profile("ctx-mac")
         with apssh_app.Device(
             pc_dir, relay=ADDRESS, realm=device_relay.WORLD["realm"], name="Server-Alfa",
-            transport=TRANSPORT, reconnect=RECONNECT, auto_connect=True,
+            transport=TRANSPORT, reconnect=RECONNECT, primary_service_key_pin=SERVICE_KEY_BYTES, auto_connect=True,
         ) as pc:
             pc_watch = Watch(pc)
             pc.register_account(EMAIL)
@@ -375,7 +377,7 @@ class AccessFlow(unittest.TestCase):
 
             with apssh_app.Device(
                 mac_dir, relay=ADDRESS, realm=device_relay.WORLD["realm"], name="Klient-Beta",
-                transport=TRANSPORT, reconnect=RECONNECT, auto_connect=True,
+                transport=TRANSPORT, reconnect=RECONNECT, primary_service_key_pin=SERVICE_KEY_BYTES, auto_connect=True,
             ) as mac:
                 mac_watch = Watch(mac)
                 mac.request_device_add(EMAIL)
@@ -452,6 +454,75 @@ class AccessFlow(unittest.TestCase):
         with open(os.path.join(pc_dir, "ap.log"), encoding="utf-8", errors="replace") as log_file:
             pc_log = log_file.read()
         self.assertIn('"reason":"account_revoked"', pc_log)
+
+    def test_cross_account_contact_sessions_are_immediately_rejected_l32(self):
+        """L-32: AccessService.accept() / serve() okamzite odmitne cross-account kontaktni relaci."""
+        from ithaca.ap import _native as ap_native
+
+        prev_cross = list(RELAY.realm_policy["cross_account_applications"])
+        RELAY.realm_policy["cross_account_applications"] = prev_cross + ["apssh"]
+        self.addCleanup(lambda: RELAY.realm_policy.__setitem__("cross_account_applications", prev_cross))
+
+        with apssh_app.Device(
+            self.profile("l32-pc"),
+            relay=ADDRESS,
+            realm=device_relay.WORLD["realm"],
+            name="Target-Account-A",
+            transport=TRANSPORT,
+            reconnect=RECONNECT,
+            primary_service_key_pin=SERVICE_KEY_BYTES,
+            contact_applications=["apssh"],
+            auto_connect=True,
+        ) as pc, apssh_app.Device(
+            self.profile("l32-stranger"),
+            relay=ADDRESS,
+            realm=device_relay.WORLD["realm"],
+            name="Caller-Account-B",
+            transport=TRANSPORT,
+            reconnect=RECONNECT,
+            primary_service_key_pin=SERVICE_KEY_BYTES,
+            contact_applications=["apssh"],
+            auto_connect=True,
+        ) as stranger:
+            pc_watch, stranger_watch = Watch(pc), Watch(stranger)
+            pc.register_account("l32-account-a@relay.example.test")
+            pc_watch.wait("registration_email_confirmed")
+            pc.complete_registration(REGISTRATION_TOTP)
+            pc_watch.wait("registration_completed")
+
+            stranger.register_account("l32-account-b@relay.example.test")
+            stranger_watch.wait("registration_email_confirmed")
+            stranger.complete_registration(REGISTRATION_TOTP)
+            stranger_watch.wait("registration_completed")
+
+            def peer_record(dev) -> dict:
+                st = dev.status()
+                signed_list = RELAY.accounts[st.user_id]["signed_list"]
+                entry = ap.core.describe_device_list(signed_list).devices[0]
+                return {
+                    "device_id": entry.device_id.hex(),
+                    "signing_key": entry.signing_key.hex(),
+                    "key_agreement_key": entry.key_agreement_key.hex(),
+                    "user_fp": st.safety_code.hex(),
+                }
+
+            ap_native.check(ap_native.lib.ap_device_set_contact_peers(
+                pc.pointer, *ap_native.json_argument([peer_record(stranger)])))
+            ap_native.check(ap_native.lib.ap_device_set_contact_peers(
+                stranger.pointer, *ap_native.json_argument([peer_record(pc)])))
+
+            with apssh_app.AccessService.for_tests(pc, TEST_PASSWORD, allow_exec=True, failure_delay_ms=0) as svc:
+                # 1. Cizi ucet otevira relaci "apssh" jako overeny kontakt -> AccessService.accept() ji okamzite odmitne!
+                caller_session = stranger.connect_to(pc.device_id, "apssh", 10000)
+                self.addCleanup(caller_session.free)
+                incoming = pc_watch.wait("incoming_session")
+                self.assertEqual(incoming.application, "apssh")
+                err_name, err_detail = self.reason(lambda: svc.accept(incoming.session_id))
+                self.assertEqual(err_name, "VerificationFailed")
+                self.assertIn("cross-account", err_detail)
+                self.assertEqual(svc.grants(), [])
+                self.assertEqual(svc.info().connections, 0)
+                caller_session.close()
 
 
 if __name__ == "__main__":

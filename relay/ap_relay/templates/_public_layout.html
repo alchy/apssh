@@ -297,7 +297,8 @@ ul.src-list li { margin-bottom: .4rem; }
     <dt>{{ t("home.field_file") }}</dt><dd class="mono">{{ f.file }}</dd>
     <dt>{{ t("home.contains") }}</dt><dd>{% for p in f.programs %}<code>{{ p }}{% if f.windows %}.exe{% endif %}</code>{% if not loop.last %}, {% endif %}{% endfor %}</dd>
     <dt>{{ t("home.field_size") }}</dt><dd>{{ f.size }} ({{ f.size_bytes }} B)</dd>
-    <dt>SHA-256</dt><dd class="mono">{{ f.sha256_groups }}</dd>
+    <dt>SHA-256</dt><dd class="mono">{{ f.sha256_groups }} · <a href="/download/{{ f.file }}.sha256" download>.sha256</a>{% if f.signed %} · <a href="/download/{{ f.file }}.sig" download>.sig</a>{% endif %}</dd>
+    {% if f.signed %}<dt>Ed25519</dt><dd>{{ t("home.sig_verified") }}</dd>{% endif %}
     <dt>{{ t("home.field_build") }}</dt>
     <dd>{{ t("home.version_word") }} {{ f.version }}, {{ t("home.library_commit") }}
       <a href="{{ library_url }}/tree/{{ f.commit }}" rel="noopener noreferrer"><code>{{ f.commit_short }}</code></a>,

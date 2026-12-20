@@ -32,7 +32,8 @@
 extern "C" {
 #endif
 
-#define APCHAT_V2_API_VERSION 20000
+#define APCHAT_V2_API_VERSION     20000
+#define APCHAT_V2_ERR_UNSUPPORTED AP_UNSUPPORTED
 
 /* APCHAT-V2-CDEF-BEGIN */
 
@@ -140,6 +141,43 @@ APCHAT_V2_API int  apchat_v2_blob_reader_open(apchat_v2_service* svc, const char
 APCHAT_V2_API int  apchat_v2_blob_reader_read_at(apchat_v2_blob_reader* reader, uint64_t offset,
                                                  uint8_t* dst, size_t len, size_t* out_read);
 APCHAT_V2_API void apchat_v2_blob_reader_close(apchat_v2_blob_reader* reader);
+
+// ---- Kanonicke URI pozvanek (apchat://invite/v2/<41-znaku>) a overeni bezpecnostniho kodu (C-03, H-12) ----
+
+APCHAT_V2_API int apchat_v2_invite_parse(const char* uri_or_code, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_invite_create(apchat_v2_service* svc, const char* display_name, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_invite_accept(apchat_v2_service* svc, const char* uri_or_code,
+                                          const char* box_a_hex, const char* display_name, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_invite_complete(apchat_v2_service* svc, const char* handle_hex,
+                                            const char* box_b_hex, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_upsert_contact(apchat_v2_service* svc, const char* contact_json, size_t contact_size);
+APCHAT_V2_API int apchat_v2_verify_contact_safety_code(apchat_v2_service* svc, const char* user_fp_hex,
+                                                       const char* safety_code);
+
+// ---- Konfigurace brany, registrace uctu a sprava zarizeni (H-16, M-31, M-49) ----
+
+APCHAT_V2_API int apchat_v2_gateway_configure(apchat_v2_service* svc, const char* config_json,
+                                              size_t config_size, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_register_account(apchat_v2_service* svc, const char* email, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_device_add(apchat_v2_service* svc, const char* email, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_submit_totp_code(apchat_v2_service* svc, const char* totp_code, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_approve_device_add(apchat_v2_service* svc, const char* pairing_id_hex,
+                                               int approve, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_revoke_device(apchat_v2_service* svc, const char* device_id_hex,
+                                          ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_list_account_devices(apchat_v2_service* svc, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_status_json(apchat_v2_service* svc, ap_buffer* out_json);
+
+// ---- VoIP hovory odlozeny do v1.1 — vzdy ciste selzou s APCHAT_V2_ERR_UNSUPPORTED (H-05) ----
+
+APCHAT_V2_API int apchat_v2_call_start(apchat_v2_service* svc, const char* params_json,
+                                       size_t params_size, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_call_accept(apchat_v2_service* svc, const char* params_json,
+                                        size_t params_size, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_call_mode(apchat_v2_service* svc, const char* params_json,
+                                      size_t params_size, ap_buffer* out_json);
+APCHAT_V2_API int apchat_v2_call_hangup(apchat_v2_service* svc, const char* params_json,
+                                        size_t params_size, ap_buffer* out_json);
 
 /* APCHAT-V2-CDEF-END */
 

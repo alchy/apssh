@@ -563,3 +563,199 @@ TEST_CASE("v2 store: REV-CRIT-10 reminders PK (conversation_id, id), 3 LWW scrat
     CHECK_FALSE(bad_open.ok());
     CHECK(bad_open.error().message.find(tmp.path.filename().string()) == std::string::npos);
 }
+
+TEST_CASE("v2 store: M-07 AeadVfs zotaveni z nezarovnaneho crash-tail fragmentu vs fail-closed pri zkraceni potvrdzene stranky") {
+    TempDir tmp;
+    const std::string db_path = (tmp.path / "crash_tail.db").string();
+    const auto key            = makeMasterKey(0x91);
+    const ConversationId conv = filled<16>(0x41);
+    const DeviceId dev        = filled<32>(0x42);
+
+    uint64_t clean_phys_size = 0;
+    {
+        auto store_res = ChatStoreV2::open(db_path, key.clone());
+        REQUIRE(store_res.ok());
+        auto& store = *store_res.value();
+        ConversationRecord conv_rec;
+        conv_rec.conv_id = conv;
+        conv_rec.kind    = ConversationKindV2::Contact;
+        conv_rec.title   = "CrashTailConv";
+        REQUIRE(store.upsertConversation(conv_rec).ok());
+        for (uint64_t seq = 1; seq <= 12; ++seq) {
+            auto ins = store.appendMessage(makeMessage(conv, dev, seq, 1700000000000ull + seq,
+                                                       "committed msg #" + std::to_string(seq)),
+                                           1700000005000ull + seq, true);
+            REQUIRE(ins.ok());
+            CHECK(ins.value() == true);
+        }
+    }
+    clean_phys_size = fs::file_size(db_path);
+    REQUIRE(clean_phys_size >= kDbEncryptedPageBytes);
+    REQUIRE((clean_phys_size % kDbEncryptedPageBytes) == 0);
+
+    // 1. Simulace padu pred xSync: pripojime 137 bajtu nekompletni AEAD stranky na konec DB.
+    {
+        std::ofstream ofs(db_path, std::ios::binary | std::ios::app);
+        REQUIRE(ofs.good());
+        std::vector<uint8_t> torn_tail(137, 0xE5);
+        ofs.write(reinterpret_cast<const char*>(torn_tail.data()), static_cast<std::streamsize>(torn_tail.size()));
+        ofs.flush();
+    }
+    REQUIRE(fs::file_size(db_path) == clean_phys_size + 137);
+
+    // Znovuotevreni MUSI uspet, ostrihnout roztrzeny 137B ocas a zachovat vsech 12 potvrzenych zprav!
+    {
+        auto reopened = ChatStoreV2::open(db_path, key.clone());
+        REQUIRE(reopened.ok());
+        CHECK(fs::file_size(db_path) == clean_phys_size);
+        auto page = reopened.value()->historyPage(conv, 50);
+        REQUIRE(page.ok());
+        CHECK(page.value().messages.size() == 12);
+        auto c = reopened.value()->getConversation(conv);
+        REQUIRE(c.ok());
+        REQUIRE(c.value().has_value());
+        CHECK(c.value()->unread_count == 12);
+    }
+
+    // 2. Zkraceni DO posledni potvrdzene stranky (clean_phys_size - 100) MUSI selhat fail-closed!
+    fs::resize_file(db_path, clean_phys_size - 100);
+    {
+        auto damaged = ChatStoreV2::open(db_path, key.clone());
+        CHECK_FALSE(damaged.ok());
+        CHECK(damaged.error().code == ErrorCode::VerificationFailed);
+    }
+}
+
+TEST_CASE("v2 store: M-09 prirustkove citace, L-16 atomicky rollback applyGroupRosterAtomic a L-17 kvoty peer_have/contact_devices") {
+    TempDir tmp;
+    const std::string db_path = (tmp.path / "counters_quotas.db").string();
+    const auto key            = makeMasterKey(0xA7);
+
+    StoreQuotaConfig quota;
+    quota.max_bytes_per_author = 600;
+    quota.max_bytes_per_conv   = 600;
+    quota.max_bytes_total      = 600;
+
+    const ConversationId conv = filled<16>(0x51);
+    const DeviceId dev        = filled<32>(0x52);
+
+    // 1. M-09: unread_count a prirustkova kvota se zachova i po zavreni a znovuotevreni DB.
+    {
+        auto store_res = ChatStoreV2::open(db_path, key.clone(), quota);
+        REQUIRE(store_res.ok());
+        auto& store = *store_res.value();
+        ConversationRecord conv_rec;
+        conv_rec.conv_id = conv;
+        conv_rec.kind    = ConversationKindV2::Contact;
+        conv_rec.title   = "QuotaConv";
+        REQUIRE(store.upsertConversation(conv_rec).ok());
+
+        REQUIRE(store.appendMessage(makeMessage(conv, dev, 1, 1000, std::string(120, 'x')), 1001, true).value() == true);
+        REQUIRE(store.appendMessage(makeMessage(conv, dev, 2, 1002, std::string(120, 'y')), 1003, true).value() == true);
+        // Duplicitni zprava nesmi zvysit unread_count.
+        REQUIRE(store.appendMessage(makeMessage(conv, dev, 2, 1002, std::string(120, 'y')), 1004, true).value() == false);
+
+        auto c = store.getConversation(conv);
+        REQUIRE(c.ok());
+        REQUIRE(c.value().has_value());
+        CHECK(c.value()->unread_count == 2);
+
+        REQUIRE(store.markConversationRead(conv).ok());
+        CHECK(store.getConversation(conv).value()->unread_count == 0);
+    }
+
+    // Po znovuotevreni musi prirustkova tabulka store_totals/conv_usage stale vynucovat limit 600 B!
+    {
+        auto store_res = ChatStoreV2::open(db_path, key.clone(), quota);
+        REQUIRE(store_res.ok());
+        auto& store = *store_res.value();
+
+        auto over = store.appendMessage(makeMessage(conv, dev, 3, 2000, std::string(350, 'z')), 2001, true);
+        CHECK_FALSE(over.ok());
+        CHECK(over.error().code == ErrorCode::Busy);
+
+        // 2. L-16: applyGroupRosterAtomic — kdyz vlozeni doprovodne zpravy selze na kvote,
+        // NESMI zustat zapsany novy radek v tabulkach groups / group_roster_history!
+        auto admin_keys_res = ithaca::crypto::SoftwareDeviceKeys::generate();
+        REQUIRE(admin_keys_res.ok());
+        auto& admin_keys = *admin_keys_res.value();
+        const UserFp admin_fp = ithaca::ap::secure::userKeyFingerprint(admin_keys.signingPublicKey()).take();
+
+        const ConversationId gid = filled<16>(0x88);
+        GroupRosterPayload roster;
+        roster.group_id      = gid;
+        roster.version       = 1;
+        roster.name          = "AtomicRollbackGroup";
+        roster.admin_user_fp = admin_fp;
+        roster.members.push_back(GroupMember{admin_fp, admin_keys.signingPublicKey(), GroupRole::Admin});
+        REQUIRE(signGroupRoster(roster, admin_keys).ok());
+
+        ConversationRecord gconv;
+        gconv.conv_id = gid;
+        gconv.kind    = ConversationKindV2::Group;
+        gconv.title   = roster.name;
+
+        MessageFrameV2 huge_roster_msg = makeMessage(gid, dev, 1, 3000, std::string(500, 'R'));
+        huge_roster_msg.kind = "group_roster.1";
+
+        auto atomic_fail = store.applyGroupRosterAtomic(roster, gconv, huge_roster_msg, 3000, false);
+        CHECK_FALSE(atomic_fail.ok());
+        CHECK(atomic_fail.error().code == ErrorCode::Busy);
+
+        auto grp_after = store.getGroup(gid);
+        REQUIRE(grp_after.ok());
+        CHECK_FALSE(grp_after.value().has_value());
+
+        // 3. L-17: Kvota peer_have (max 64 streamu na jednoho peera v konverzaci) a contact_devices (max 64).
+        const DeviceId peer_dev = filled<32>(0x61);
+        for (size_t i = 0; i < kMaxPeerHaveStreamsPerPeer; ++i) {
+            PeerHaveRecord ph;
+            ph.peer_device_id   = peer_dev;
+            ph.origin_device_id = dev;
+            ph.stream.fill(0);
+            ph.stream[0] = static_cast<uint8_t>(i);
+            ph.have_seq  = i + 1;
+            REQUIRE(store.upsertPeerHave(conv, ph).ok());
+        }
+        // Aktualizace existujiciho streamu #0 projde.
+        {
+            PeerHaveRecord ph_upd;
+            ph_upd.peer_device_id   = peer_dev;
+            ph_upd.origin_device_id = dev;
+            ph_upd.stream.fill(0);
+            ph_upd.have_seq = 99;
+            CHECK(store.upsertPeerHave(conv, ph_upd).ok());
+        }
+        // 65. novy stream pro tehoz peera musi selhat s Busy!
+        {
+            PeerHaveRecord ph_over;
+            ph_over.peer_device_id   = peer_dev;
+            ph_over.origin_device_id = dev;
+            ph_over.stream.fill(0xFE);
+            ph_over.have_seq = 1;
+            auto st = store.upsertPeerHave(conv, ph_over);
+            CHECK_FALSE(st.ok());
+            CHECK(st.code == ErrorCode::Busy);
+        }
+
+        // L-17: setContactDevices max 64 zarizeni na kontakt.
+        const UserFp cfp = filled<32>(0x71);
+        ContactRecord crec;
+        crec.user_fp      = cfp;
+        crec.display_name = "Contact71";
+        REQUIRE(store.upsertContact(crec).ok());
+        std::vector<ContactDeviceRecord> devs65;
+        devs65.reserve(kMaxDevicesPerContact + 1);
+        for (size_t i = 0; i < kMaxDevicesPerContact + 1; ++i) {
+            ContactDeviceRecord cdr;
+            cdr.user_fp = cfp;
+            cdr.device_id.fill(0);
+            cdr.device_id[0] = static_cast<uint8_t>(i);
+            cdr.signing_public_key = admin_keys.signingPublicKey();
+            devs65.push_back(cdr);
+        }
+        CHECK_FALSE(store.setContactDevices(cfp, devs65).ok());
+        devs65.pop_back();
+        CHECK(store.setContactDevices(cfp, devs65).ok());
+    }
+}

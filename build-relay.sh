@@ -39,8 +39,9 @@ Volby:
   --tag <tag>            Tag vysledneho kontejneru (vychozi: localhost/ap-relay:latest)
 
 Promenne prostredi:
-  AP_BUILD_VERBOSE=1     Plny verbose vypis pytest -v a inspekce obrazu (vychozi: 1; nastav 0 pro zkraceny)
-  AP_LIBRARY=<cesta>     Volitelna cesta ke zkompilovane libap (.dylib/.so) pro zive C++ E2E testy
+  AP_BUILD_VERBOSE=1            Plny verbose vypis pytest -v a inspekce obrazu (vychozi: 1; nastav 0 pro zkraceny)
+  AP_LIBRARY=<cesta>            Volitelna cesta ke zkompilovane libap (.dylib/.so) pro zive C++ E2E testy
+  AP_ALLOW_DIRTY_PROD_BUILD=1   Povolit `build-all prod` i s necommitnutymi zmenami v pracovnim strome
 EOF
 }
 
@@ -149,48 +150,109 @@ setup_venv_and_test() {
     fi
     (cd "$SRC_DIR" && "$VENV_DIR/bin/pytest" "${pytest_args[@]}")
     run_codemap_lint "$SRC_DIR" "$LAYERS_JSON"
+    if [[ -d "$SRC_DIR/docs/code-map" ]]; then
+        python3 "$REPO_ROOT/deps/ithaca-lib/tools/codemap.py" --root "$SRC_DIR" --out "$SRC_DIR/docs/code-map" --check
+    fi
+}
+
+check_clean_prod_tree() {
+    local dirty_apps dirty_lib
+    dirty_apps="$(git -C "$REPO_ROOT" status --porcelain -- relay apssh apchat)"
+    dirty_lib="$(git -C "$REPO_ROOT/deps/ithaca-lib" status --porcelain)"
+    if [[ -n "$dirty_apps" || -n "$dirty_lib" ]]; then
+        if [[ "${AP_ALLOW_DIRTY_PROD_BUILD:-0}" == "1" ]]; then
+            info "VAROVANI: Pracovni strom obsahuje necommitnute zmeny, ale AP_ALLOW_DIRTY_PROD_BUILD=1 je nastaveno - pokracuji."
+            return 0
+        fi
+        {
+            printf '[build] CHYBA: Produkcni sestaveni (build-all prod) vyzaduje cisty git pracovni strom!\n'
+            if [[ -n "$dirty_apps" ]]; then
+                printf '[build] Necommitnute zmeny v relay / apssh / apchat:\n%s\n' "$dirty_apps"
+            fi
+            if [[ -n "$dirty_lib" ]]; then
+                printf '[build] Necommitnute zmeny v deps/ithaca-lib:\n%s\n' "$dirty_lib"
+            fi
+            printf '[build] Commitnete nebo odlozte zmeny (git status), pripadne pro testovaci sestaveni nastavte AP_ALLOW_DIRTY_PROD_BUILD=1.\n'
+        } >&2
+        exit 1
+    fi
 }
 
 archive_git_tree_or_worktree() {
     local repo_dir="$1"
     local commit="$2"
     local out_tar="$3"
-    shift 3
+    local epoch="$4"
+    shift 4
     if [[ -z "$(git -C "$repo_dir" status --porcelain -- "$@")" ]]; then
-        info "  git archive ($commit) z $repo_dir -> $out_tar"
-        git -C "$repo_dir" archive --format=tar.gz "$commit" "$@" > "$out_tar"
+        info "  deterministicky git archiv ($commit, mtime=$epoch) z $repo_dir -> $out_tar"
     else
-        info "  pracovni strom obsahuje necommitnute zmeny -> balim sledovane + nove soubory z $repo_dir -> $out_tar"
-        python3 - "$repo_dir" "$out_tar" "$@" <<'PY'
-import os, subprocess, sys, tarfile
-repo, out_tar, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
-cmd = ["git", "-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
-if paths:
-    cmd += ["--"] + paths
-raw = subprocess.check_output(cmd)
-files = sorted({p.decode("utf-8") for p in raw.split(b"\0") if p})
-with tarfile.open(out_tar, "w:gz", format=tarfile.PAX_FORMAT) as tf:
-    for rel in files:
-        full = os.path.join(repo, rel)
-        if not os.path.lexists(full) or os.path.isdir(full):
-            continue
-        st = os.lstat(full)
-        ti = tarfile.TarInfo(rel)
-        ti.mtime = int(st.st_mtime)
-        ti.uid = ti.gid = 0
-        ti.uname = ti.gname = "root"
-        if os.path.islink(full):
-            ti.type = tarfile.SYMTYPE
-            ti.linkname = os.readlink(full)
-            ti.mode = 0o777
-            tf.addfile(ti)
-        elif os.path.isfile(full):
-            ti.size = st.st_size
-            ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
-            with open(full, "rb") as fh:
-                tf.addfile(ti, fh)
-PY
+        info "  pracovni strom obsahuje necommitnute zmeny -> deterministicky archiv (mtime=$epoch) z $repo_dir -> $out_tar"
     fi
+    LC_ALL=C python3 - "$repo_dir" "$commit" "$out_tar" "$epoch" "$@" <<'PY'
+import gzip, io, os, subprocess, sys, tarfile
+
+repo, commit, out_tar, epoch_str, paths = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
+epoch = int(epoch_str)
+dirty_cmd = ["git", "-C", repo, "status", "--porcelain"]
+if paths:
+    dirty_cmd += ["--"] + paths
+is_clean = not subprocess.check_output(dirty_cmd).strip()
+
+with open(out_tar, "wb") as raw_fh:
+    with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=0) as gz_fh:
+        with tarfile.open(mode="w", fileobj=gz_fh, format=tarfile.PAX_FORMAT) as tf:
+            if is_clean:
+                arch_cmd = ["git", "-C", repo, "archive", "--format=tar", commit]
+                if paths:
+                    arch_cmd += ["--"] + paths
+                raw_tar = subprocess.check_output(arch_cmd)
+                with tarfile.open(mode="r:", fileobj=io.BytesIO(raw_tar)) as src_tf:
+                    members = sorted(src_tf.getmembers(), key=lambda m: m.name.encode("utf-8"))
+                    for member in members:
+                        if member.isdir() or member.name == "pax_global_header":
+                            continue
+                        ti = tarfile.TarInfo(member.name)
+                        ti.mtime = epoch
+                        ti.uid = ti.gid = 0
+                        ti.uname = ti.gname = "root"
+                        if member.issym():
+                            ti.type = tarfile.SYMTYPE
+                            ti.linkname = member.linkname
+                            ti.mode = 0o777
+                            tf.addfile(ti)
+                        elif member.isfile():
+                            extracted = src_tf.extractfile(member)
+                            data = extracted.read() if extracted is not None else b""
+                            ti.size = len(data)
+                            ti.mode = 0o755 if (member.mode & 0o111) else 0o644
+                            tf.addfile(ti, io.BytesIO(data))
+            else:
+                ls_cmd = ["git", "-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+                if paths:
+                    ls_cmd += ["--"] + paths
+                raw = subprocess.check_output(ls_cmd)
+                files = sorted({p.decode("utf-8") for p in raw.split(b"\0") if p}, key=lambda s: s.encode("utf-8"))
+                for rel in files:
+                    full = os.path.join(repo, rel)
+                    if not os.path.lexists(full) or os.path.isdir(full):
+                        continue
+                    st = os.lstat(full)
+                    ti = tarfile.TarInfo(rel)
+                    ti.mtime = epoch
+                    ti.uid = ti.gid = 0
+                    ti.uname = ti.gname = "root"
+                    if os.path.islink(full):
+                        ti.type = tarfile.SYMTYPE
+                        ti.linkname = os.readlink(full)
+                        ti.mode = 0o777
+                        tf.addfile(ti)
+                    elif os.path.isfile(full):
+                        ti.size = st.st_size
+                        ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
+                        with open(full, "rb") as fh:
+                            tf.addfile(ti, fh)
+PY
     info "  Hotovo: $(basename "$out_tar") ($(human_size "$out_tar"), SHA-256 $(sha256_file "$out_tar"))"
 }
 
@@ -201,6 +263,15 @@ prepare_build_sources() {
     mkdir -p "$build_src"
     APPS_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
     ITHACA_LIB_COMMIT="$(git -C "$REPO_ROOT/deps/ithaca-lib" rev-parse HEAD)"
+    SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$REPO_ROOT" log -1 --format=%ct 2>/dev/null || echo 1735689600)}"
+    if [[ ! "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]; then
+        SOURCE_DATE_EPOCH=1735689600
+    fi
+    local lib_epoch
+    lib_epoch="$(git -C "$REPO_ROOT/deps/ithaca-lib" log -1 --format=%ct "$ITHACA_LIB_COMMIT" 2>/dev/null || echo "$SOURCE_DATE_EPOCH")"
+    if [[ ! "$lib_epoch" =~ ^[0-9]+$ ]]; then
+        lib_epoch="$SOURCE_DATE_EPOCH"
+    fi
     if [[ ! "$APPS_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
         die "Neplatny APPS_COMMIT: $APPS_COMMIT"
     fi
@@ -209,8 +280,9 @@ prepare_build_sources() {
     fi
     info "APPS_COMMIT:       $APPS_COMMIT"
     info "ITHACA_LIB_COMMIT: $ITHACA_LIB_COMMIT"
-    archive_git_tree_or_worktree "$REPO_ROOT" "$APPS_COMMIT" "$build_src/apps-src.tar.gz" apssh apchat
-    archive_git_tree_or_worktree "$REPO_ROOT/deps/ithaca-lib" "$ITHACA_LIB_COMMIT" "$build_src/ithaca-lib-src.tar.gz"
+    info "SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH"
+    archive_git_tree_or_worktree "$REPO_ROOT" "$APPS_COMMIT" "$build_src/apps-src.tar.gz" "$SOURCE_DATE_EPOCH" apssh apchat
+    archive_git_tree_or_worktree "$REPO_ROOT/deps/ithaca-lib" "$ITHACA_LIB_COMMIT" "$build_src/ithaca-lib-src.tar.gz" "$lib_epoch"
 }
 
 cleanup_build_sources() {
@@ -243,10 +315,14 @@ print_manifest_and_dns_summary() {
 import json, sys
 m = json.load(open(sys.argv[1], encoding="utf-8"))
 print(f"  Vestaveny /opt/ap/download/manifest.json (built_at={m.get('built_at')}, version={m.get('version')}):")
+if m.get("ed25519_pubkey"):
+    print(f"  Ed25519 pubkey:    {m['ed25519_pubkey']}")
 for idx, f in enumerate(m.get("files", []), 1):
     print(f"    [{idx}] {f['file']} ({f['system']}, glibc>={f.get('glibc') or '-'})")
     print(f"        Velikost: {f['size']:,} B ({f['size'] / (1024*1024):.2f} MiB)")
     print(f"        SHA-256:  {f['sha256']}")
+    if f.get("ed25519_sig"):
+        print(f"        Ed25519:  {f['ed25519_sig'][:32]}...")
     print(f"        Programy: {', '.join(f.get('programs', []))}")
 PY
     fi
@@ -274,7 +350,7 @@ build_container_local() {
     prepare_build_sources
     trap cleanup_build_sources EXIT
     section "LOKALNI STAVBA KONTEJNERU ($IMAGE_TAG)"
-    APPS_COMMIT="$APPS_COMMIT" ITHACA_LIB_COMMIT="$ITHACA_LIB_COMMIT" \
+    APPS_COMMIT="$APPS_COMMIT" ITHACA_LIB_COMMIT="$ITHACA_LIB_COMMIT" SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
         "$SRC_DIR/deploy/container-build-ap-relay.sh" "$IMAGE_TAG"
     cleanup_build_sources
     trap - EXIT
@@ -306,19 +382,7 @@ build_container_remote() {
 
     section "VZDALENA STAVBA KONTEJNERU ($IMAGE_TAG na $REMOTE_HOST)"
     info "Prenasim cisty kontext relay/ + zdrojove archivy (bez tajemstvi) pres SSH na $REMOTE_HOST..."
-    tar -C "$SRC_DIR" -czf - \
-        --exclude='.venv' \
-        --exclude='__pycache__' \
-        --exclude='*.pyc' \
-        --exclude='.env*' \
-        --exclude='*.env' \
-        --exclude='secrets' \
-        --exclude='*secret*.conf' \
-        --exclude='*.key' \
-        --exclude='*.pem' \
-        --exclude='.git' \
-        --exclude='tests' \
-        . \
+    LC_ALL=C python3 - "$SRC_DIR" "$SOURCE_DATE_EPOCH" <<'PY' \
     | ssh "${ssh_opts[@]}" -- "$REMOTE_HOST" \
         "set -euo pipefail; \
          WORK=\$(mktemp -d /tmp/ap-relay-build.XXXXXX); \
@@ -326,9 +390,56 @@ build_container_remote() {
          tar -xzf - -C \"\$WORK\"; \
          mkdir -p \"\$WORK/dist\" \"\$WORK/.build-src\"; \
          podman build --format docker \
+             --build-arg SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH \
              --build-arg ITHACA_LIB_COMMIT=$ITHACA_LIB_COMMIT \
              --build-arg APPS_COMMIT=$APPS_COMMIT \
              -t $quoted_tag -f \"\$WORK/deploy/Containerfile.ap-relay\" \"\$WORK\""
+import fnmatch, gzip, os, sys, tarfile
+
+src_dir, epoch = sys.argv[1], int(sys.argv[2])
+EXCLUDES = (".venv", "__pycache__", "*.pyc", ".env*", "*.env", "secrets", "*secret*.conf", "*.key", "*.pem", ".git", "tests")
+
+def excluded(rel_path: str) -> bool:
+    for part in rel_path.split("/"):
+        if any(fnmatch.fnmatch(part, pat) for pat in EXCLUDES):
+            return True
+    return False
+
+entries: list[str] = []
+for root, dirs, files in os.walk(src_dir):
+    rel_root = os.path.relpath(root, src_dir).replace(os.sep, "/")
+    if rel_root != "." and excluded(rel_root):
+        dirs[:] = []
+        continue
+    dirs[:] = sorted(d for d in dirs if not excluded(d if rel_root == "." else f"{rel_root}/{d}"))
+    for name in files:
+        rel = name if rel_root == "." else f"{rel_root}/{name}"
+        if not excluded(rel):
+            entries.append(rel)
+entries.sort(key=lambda s: s.encode("utf-8"))
+
+with gzip.GzipFile(filename="", mode="wb", fileobj=sys.stdout.buffer, mtime=0) as gz_fh:
+    with tarfile.open(mode="w", fileobj=gz_fh, format=tarfile.PAX_FORMAT) as tf:
+        for rel in entries:
+            full = os.path.join(src_dir, rel)
+            if not os.path.lexists(full) or os.path.isdir(full):
+                continue
+            st = os.lstat(full)
+            ti = tarfile.TarInfo(rel)
+            ti.mtime = epoch
+            ti.uid = ti.gid = 0
+            ti.uname = ti.gname = "root"
+            if os.path.islink(full):
+                ti.type = tarfile.SYMTYPE
+                ti.linkname = os.readlink(full)
+                ti.mode = 0o777
+                tf.addfile(ti)
+            elif os.path.isfile(full):
+                ti.size = st.st_size
+                ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
+                with open(full, "rb") as fh:
+                    tf.addfile(ti, fh)
+PY
 
     cleanup_build_sources
     trap - EXIT
@@ -364,6 +475,7 @@ case "$cmd" in
     build-all-prod)
         ensure_submodules
         print_build_banner "ap-relay" "build-all prod (testy + lint + kontejner $IMAGE_TAG)"
+        check_clean_prod_tree
         check_relay_env
         setup_venv_and_test
         if [[ -n "$REMOTE_HOST" ]]; then

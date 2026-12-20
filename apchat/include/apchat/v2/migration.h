@@ -1,5 +1,5 @@
 // @component apchat_service_v2
-// @purpose   Migrace Telefon A -> Telefon B (.apbackup Argon2id + 64 KiB streamovane AES-256-GCM chunky + P2P Wi-Fi Noise PSK ramcovani) s re-sifrovanim pod novym master_key a staging overenim.
+// @purpose   Migrace Zarizeni A -> Zarizeni B (.apbackup Argon2id + 64 KiB streamovane AES-256-GCM chunky) s plnou kontinuitou identity, re-sifrovanim pod novym master_key a staging overenim.
 // @depends   core, crypto, apchat_store_v2
 // @thread    worker
 #pragma once
@@ -23,7 +23,6 @@ namespace apchat::v2 {
 
 inline constexpr size_t   kMigrationChunkPlainBytes      = 65536;   // 64 KiB
 inline constexpr size_t   kMigrationHeaderBytes          = 51;
-inline constexpr size_t   kMigrationPskBytes             = 32;
 inline constexpr uint32_t kDefaultBackupKdfMemKib        = 65536;   // 64 MiB Argon2id
 inline constexpr uint32_t kDefaultBackupKdfIterations    = 3;       // t = 3 Argon2id
 inline constexpr uint32_t kDefaultBackupKdfParallelism   = 1;       // p = 1 Argon2id
@@ -41,7 +40,9 @@ inline constexpr size_t   kMinBackupPassphraseBytes      = 12;
 // Prenasena data uctu, relay pinu a nastaveni (nikdy HW DeviceKeys ani TOTP!).
 struct MigrationAccountData {
     crypto::SecretBytes                    user_private_key;     // 32 B P-256 skalar nebo prazdne
+    std::string                            user_id;
     UserFp                                 user_fp{};
+    std::vector<uint8_t>                   user_public_key;      // 65 B SEC1 P-256 verejny klic nebo prazdne
     std::string                            primary_relay;
     std::optional<crypto::X25519PublicKey> primary_service_key;
     std::optional<RelayEndpointConfig>     secondary_relay;
@@ -57,7 +58,9 @@ struct MigrationAccountData {
     MigrationAccountData& operator=(MigrationAccountData&&) noexcept = default;
     MigrationAccountData(const MigrationAccountData& other)
         : user_private_key(other.user_private_key.clone()),
+          user_id(other.user_id),
           user_fp(other.user_fp),
+          user_public_key(other.user_public_key),
           primary_relay(other.primary_relay),
           primary_service_key(other.primary_service_key),
           secondary_relay(other.secondary_relay),
@@ -67,7 +70,9 @@ struct MigrationAccountData {
         if (this != &other) {
             secureWipe();
             user_private_key    = other.user_private_key.clone();
+            user_id             = other.user_id;
             user_fp             = other.user_fp;
+            user_public_key     = other.user_public_key;
             primary_relay       = other.primary_relay;
             primary_service_key = other.primary_service_key;
             secondary_relay     = other.secondary_relay;
@@ -110,48 +115,10 @@ Status exportApBackup(ChatStoreV2& store, BlobStoreV2* blob_store, const Migrati
 Result<BackupImportResult> importApBackup(const std::string& in_file_path, std::string_view passphrase,
                                           ChatStoreV2& dest_store, BlobStoreV2* dest_blob_store);
 
-// ---- P2P Wi-Fi Noise PSK kanal (jednorazovy 256b PSK z QR + X25519 efemerni klice) ----
-
-Result<crypto::SecretBytes> generateMigrationPsk();
-
-struct DecryptedMigrationChunk {
-    crypto::SecretBytes plaintext;
-    bool                is_final = false;
-};
-
-class MigrationPskChannel {
-public:
-    static Result<MigrationPskChannel> create(ByteView psk, ByteView local_ephemeral_priv,
-                                              const crypto::X25519PublicKey& local_ephemeral_pub,
-                                              const crypto::X25519PublicKey& remote_ephemeral_pub,
-                                              bool is_initiator);
-    ~MigrationPskChannel();
-
-    MigrationPskChannel(MigrationPskChannel&& other) noexcept;
-    MigrationPskChannel& operator=(MigrationPskChannel&& other) noexcept;
-    MigrationPskChannel(const MigrationPskChannel&) = delete;
-    MigrationPskChannel& operator=(const MigrationPskChannel&) = delete;
-
-    // Zasifruje 0..64 KiB chunk (AES-256-GCM + AAD s transcript_hash/seq/is_final + SHA-256).
-    Result<std::vector<uint8_t>>    sealChunk(ByteView plaintext, bool is_final);
-    // Overi SHA-256, poradi sekvence a AES-256-GCM tag a vrati desifrovany plaintext.
-    Result<DecryptedMigrationChunk> openChunk(ByteView wire_chunk);
-
-    const crypto::Sha256Digest& transcriptHash() const noexcept { return transcript_hash_; }
-
-private:
-    MigrationPskChannel() = default;
-    void wipeKeys() noexcept;
-
-    crypto::SecretBytes     tx_key_;
-    crypto::SecretBytes     rx_key_;
-    std::array<uint8_t, 12> tx_base_nonce_{};
-    std::array<uint8_t, 12> rx_base_nonce_{};
-    crypto::Sha256Digest    transcript_hash_{};
-    uint64_t                tx_seq_      = 0;
-    uint64_t                rx_seq_      = 0;
-    bool                    tx_finished_ = false;
-    bool                    rx_finished_ = false;
-};
+// Primy RFC 9106 Argon2id (v=0x13) vypocet pro Known-Answer Testy (L-22).
+Result<crypto::SecretBytes> computeArgon2idForTesting(ByteView password, ByteView salt,
+                                                      uint32_t mem_kib, uint32_t iterations,
+                                                      uint32_t parallelism, size_t out_len,
+                                                      ByteView secret = {}, ByteView associated_data = {});
 
 }  // namespace apchat::v2

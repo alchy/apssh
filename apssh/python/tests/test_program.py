@@ -21,6 +21,7 @@ from test_device import wait_until
 
 RELAY, ADDRESS = device_relay.start()
 REALM = device_relay.WORLD["realm"]   # zkusebni relay a podepsane seznamy fixtur jsou v tomto realmu, ne ve vychozim realmu apssh
+SERVICE_KEY = device_relay.WORLD["service_key"]
 EMAIL = "uzivatel@relay.example.test"
 
 
@@ -44,11 +45,15 @@ class ProgramFlow(unittest.TestCase):
             process.communicate()
         self.assertEqual(RELAY.failures, [])
 
-    def start(self, profile: str, *arguments, keyboard: str = ""):
-        environment = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE))
+    def start(self, profile: str, *arguments, keyboard: str = "", with_service_key: bool = True):
+        environment = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE), APSSH_TEST_SOFTWARE_KEYS="1")
         environment.pop("ITHACA_CONFIG_DIR", None)
+        cmd = [PROGRAM, "--profile", os.path.join(self.folder.name, profile), "--relay", ADDRESS]
+        if with_service_key:
+            cmd += ["--service-key", SERVICE_KEY]
+        cmd += ["--realm", REALM, "--timeout", "30", *arguments]
         process = subprocess.Popen(
-            [PROGRAM, "--profile", os.path.join(self.folder.name, profile), "--relay", ADDRESS, "--realm", REALM, "--timeout", "30", *arguments],
+            cmd,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment)
         process.stdin.write(keyboard.encode("ascii"))
         process.stdin.flush()
@@ -67,8 +72,40 @@ class ProgramFlow(unittest.TestCase):
         self.assertEqual(process.returncode, expected, "output:\n%s\nerrors:\n%s" % (text, errors.decode("utf-8", "replace")))
         return text
 
-    def run_program(self, profile: str, *arguments, keyboard: str = "", expected: int = 0) -> str:
-        return self.finish(self.start(profile, *arguments, keyboard=keyboard), expected)
+    def run_program(self, profile: str, *arguments, keyboard: str = "", expected: int = 0, with_service_key: bool = True) -> str:
+        return self.finish(self.start(profile, *arguments, keyboard=keyboard, with_service_key=with_service_key), expected)
+
+    def test_zero_tofu_rejects_unpinned_non_dns_relay_and_interactive_setup_wizard_works(self):
+        # H-01: Pripojeni k 127.0.0.1 bez --service-key a bez DNS TXT zaznamu selze fail-closed (kod 3).
+        self.run_program("unpinned", "status", expected=3, with_service_key=False)
+
+        # H-01 / C-07: Interaktivni `apssh setup` (1: novy ucet R1, 2: pridani druheho zarizeni R2).
+        setup_email = "setup-wizard@relay.example.test"
+        r1_out = self.run_program(
+            "setup-a",
+            "setup",
+            keyboard=f"1\n{setup_email}\nSetup-Primary\n{REGISTRATION_TOTP}\n",
+        )
+        self.assertIn("Step 1/4", r1_out)
+        self.assertIn("Step 2/4", r1_out)
+        self.assertIn("Step 3/4", r1_out)
+        self.assertIn("no built-in TOTP vault", r1_out)
+        self.assertIn("Step 4/4", r1_out)
+        self.assertIn("Setup-Primary", r1_out)
+        self.assertIn("device_id:", r1_out)
+
+        online_before = set(RELAY.online)
+        approver = self.start("setup-a", "approve", keyboard="y\n")
+        wait_until(lambda: len(RELAY.online - online_before) >= 1, "setup-a approver online")
+        r2_out = self.run_program(
+            "setup-b",
+            "setup",
+            keyboard=f"2\n{setup_email}\nSetup-Secondary\n{DEVICE_ADD_TOTP}\ny\n",
+        )
+        self.finish(approver)
+        self.assertIn("Setup complete.", r2_out)
+        self.assertIn("Setup-Secondary", r2_out)
+        self.assertIn("device_id:", r2_out)
 
     def test_whole_flow_with_the_program(self):
         online_before = set(RELAY.online)

@@ -40,14 +40,8 @@ Status bannerError(const std::string& banner) {
         return makeError(ErrorCode::Busy, "blocked:" + seconds);
     }
     if (banner.rfind("apssh:unavailable", 0) == 0) return makeError(ErrorCode::Unsupported, "verifier_unavailable");
-    // Ucet cile se prihlasit nesmi (zamceny, heslo vyprselo, omezeni prihlaseni): neni to preklep.
-    static const std::string kAccount = "apssh:account:";
-    if (banner.rfind(kAccount, 0) == 0) {
-        const std::string reason = banner.substr(kAccount.size());
-        for (const char* known : {"account_locked", "password_expired", "account_restricted"}) {
-            if (reason == known) return makeError(ErrorCode::VerificationFailed, reason);
-        }
-    }
+    // L-26: Nikdy nepropagovat podrobny stav uctu OS ("account_locked", "password_expired",
+    // "account_restricted") ze vzdaleneho banneru; kazde odmitnuti hesla je jednotne "bad_password".
     return okStatus();
 }
 
@@ -325,6 +319,10 @@ struct ClientConnection::Impl {
                     status = sshError(ErrorCode::Io, "the SSH connection failed");
                     break;
                 }
+                if (request.cancel && request.cancel()) {
+                    status = makeError(ErrorCode::Cancelled, "the command was interrupted");
+                    break;
+                }
                 if (limited && Clock::now() >= deadline) {
                     status = makeError(ErrorCode::Timeout, "the command did not finish in time");
                     break;
@@ -349,7 +347,9 @@ struct ClientConnection::Impl {
         (void)ssh_remove_channel_callbacks(channel, &callbacks);
         closeChannel(channel, number);
         if (!status.ok()) {
-            if (status.code == ErrorCode::Timeout || status.code == ErrorCode::Io) shutdown();   // prikaz na cili konci se spojenim
+            if (status.code == ErrorCode::Timeout || status.code == ErrorCode::Io || status.code == ErrorCode::Cancelled) {
+                shutdown();   // prikaz na cili konci se spojenim
+            }
             return status;
         }
         return result;

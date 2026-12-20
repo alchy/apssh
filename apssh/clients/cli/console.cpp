@@ -1,10 +1,12 @@
 // @component apssh_cli
-// @purpose   Mistni terminal programu apssh: Windows konzole (VT vstup i vystup) a POSIX termios; u roury a souboru jen cteni a zapis.
+// @purpose   Mistni terminal programu apssh a cista obsluha signalu SIGINT/SIGTERM (M-26): Windows konzole (VT vstup i vystup) a POSIX termios s async-signal-safe nouzovou obnovou.
 // @depends   process
 // @thread    main
 #include "console.h"
 #include <ithaca/process/pty_process.h>
 
+#include <atomic>
+#include <csignal>
 #include <cstdio>
 
 #if defined(_WIN32)
@@ -20,7 +22,131 @@
 
 namespace apssh_cli {
 
+namespace {
+
+volatile std::sig_atomic_t g_stop_signal = 0;
+
 #if defined(_WIN32)
+
+std::atomic<bool>  g_win_input_saved{false};
+std::atomic<DWORD> g_win_input_mode{0};
+std::atomic<bool>  g_win_output_saved{false};
+std::atomic<DWORD> g_win_output_mode{0};
+std::atomic<UINT>  g_win_output_cp{0};
+
+void emergencyRestoreConsole() noexcept {
+    if (g_win_input_saved.load(std::memory_order_acquire)) {
+        SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), g_win_input_mode.load(std::memory_order_relaxed));
+    }
+    if (g_win_output_saved.load(std::memory_order_acquire)) {
+        SetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), g_win_output_mode.load(std::memory_order_relaxed));
+        const UINT cp = g_win_output_cp.load(std::memory_order_relaxed);
+        if (cp != 0) SetConsoleOutputCP(cp);
+    }
+}
+
+BOOL WINAPI onConsoleCtrl(DWORD ctrl_type) noexcept {
+    switch (ctrl_type) {
+        case CTRL_C_EVENT:
+        case CTRL_BREAK_EVENT:
+            g_stop_signal = SIGINT;
+            emergencyRestoreConsole();
+            return TRUE;
+        case CTRL_CLOSE_EVENT:
+        case CTRL_LOGOFF_EVENT:
+        case CTRL_SHUTDOWN_EVENT:
+            g_stop_signal = SIGTERM;
+            emergencyRestoreConsole();
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+void onCrtSignal(int sig) noexcept {
+    if (g_stop_signal == 0) g_stop_signal = sig;
+    emergencyRestoreConsole();
+}
+
+#else
+
+termios                    g_emergency_termios{};
+volatile std::sig_atomic_t g_emergency_termios_valid = 0;
+
+void registerEmergencyTermios(const termios& saved) noexcept {
+    g_emergency_termios = saved;
+    std::atomic_signal_fence(std::memory_order_release);
+    g_emergency_termios_valid = 1;
+}
+
+void unregisterEmergencyTermios() noexcept {
+    g_emergency_termios_valid = 0;
+    std::atomic_signal_fence(std::memory_order_release);
+}
+
+void onPosixSignal(int sig) noexcept {
+    if (g_stop_signal == 0) {
+        g_stop_signal = sig;
+    }
+    if (g_emergency_termios_valid != 0) {
+        // tcsetattr je async-signal-safe dle POSIX.1-2008.
+        (void)tcsetattr(STDIN_FILENO, TCSADRAIN, &g_emergency_termios);
+    }
+}
+
+#endif
+
+}  // namespace
+
+void installSignalHandlers() noexcept {
+    g_stop_signal = 0;
+#if defined(_WIN32)
+    (void)SetConsoleCtrlHandler(&onConsoleCtrl, TRUE);
+    (void)std::signal(SIGINT, &onCrtSignal);
+    (void)std::signal(SIGTERM, &onCrtSignal);
+#else
+    struct sigaction sa{};
+    sa.sa_handler = &onPosixSignal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;   // bez SA_RESTART: blokujici read/poll se okamzite probudi s EINTR
+    (void)sigaction(SIGINT, &sa, nullptr);
+    (void)sigaction(SIGTERM, &sa, nullptr);
+    (void)sigaction(SIGHUP, &sa, nullptr);
+
+    struct sigaction ignore_pipe{};
+    ignore_pipe.sa_handler = SIG_IGN;
+    sigemptyset(&ignore_pipe.sa_mask);
+    ignore_pipe.sa_flags = 0;
+    (void)sigaction(SIGPIPE, &ignore_pipe, nullptr);
+#endif
+}
+
+int stopSignal() noexcept {
+    return static_cast<int>(g_stop_signal);
+}
+
+#if defined(_WIN32)
+
+QuietTerminalGuard::QuietTerminalGuard() noexcept {
+    const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD        mode = 0;
+    if (input != INVALID_HANDLE_VALUE && GetConsoleMode(input, &mode) != 0) {
+        g_win_input_mode.store(mode, std::memory_order_relaxed);
+        g_win_input_saved.store(true, std::memory_order_release);
+        if (SetConsoleMode(input, (mode & ~static_cast<DWORD>(ENABLE_ECHO_INPUT)) | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT) != 0) {
+            active_ = true;
+        } else {
+            g_win_input_saved.store(false, std::memory_order_release);
+        }
+    }
+}
+
+QuietTerminalGuard::~QuietTerminalGuard() {
+    if (active_) {
+        SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), g_win_input_mode.load(std::memory_order_relaxed));
+        g_win_input_saved.store(false, std::memory_order_release);
+    }
+}
 
 struct Console::Impl {
     HANDLE  input = GetStdHandle(STD_INPUT_HANDLE);
@@ -56,10 +182,17 @@ Console::Console() : impl_(std::make_unique<Impl>()) {
     Impl& impl = *impl_;
     impl.input_console = GetConsoleMode(impl.input, &impl.input_mode) != 0;
     impl.output_console = GetConsoleMode(impl.output, &impl.output_mode) != 0;
-    if (impl.input_console) SetConsoleMode(impl.input, ENABLE_VIRTUAL_TERMINAL_INPUT);
+    if (impl.input_console) {
+        g_win_input_mode.store(impl.input_mode, std::memory_order_relaxed);
+        g_win_input_saved.store(true, std::memory_order_release);
+        SetConsoleMode(impl.input, ENABLE_VIRTUAL_TERMINAL_INPUT);
+    }
     if (impl.output_console) {
-        SetConsoleMode(impl.output, impl.output_mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN);
         impl.output_page = GetConsoleOutputCP();
+        g_win_output_mode.store(impl.output_mode, std::memory_order_relaxed);
+        g_win_output_cp.store(impl.output_page, std::memory_order_relaxed);
+        g_win_output_saved.store(true, std::memory_order_release);
+        SetConsoleMode(impl.output, impl.output_mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN);
         SetConsoleOutputCP(CP_UTF8);
     } else {
         (void)_setmode(_fileno(stdout), _O_BINARY);
@@ -69,10 +202,14 @@ Console::Console() : impl_(std::make_unique<Impl>()) {
 Console::~Console() {
     Impl& impl = *impl_;
     std::fflush(stdout);
-    if (impl.input_console) SetConsoleMode(impl.input, impl.input_mode);
+    if (impl.input_console) {
+        SetConsoleMode(impl.input, impl.input_mode);
+        g_win_input_saved.store(false, std::memory_order_release);
+    }
     if (impl.output_console) {
         SetConsoleMode(impl.output, impl.output_mode);
         SetConsoleOutputCP(impl.output_page);
+        g_win_output_saved.store(false, std::memory_order_release);
     }
 }
 
@@ -86,6 +223,7 @@ ithaca::process::PtySize Console::size() const {
 }
 
 void Console::read(std::vector<uint8_t>& out) {
+    if (stopSignal() != 0) return;
     Impl& impl = *impl_;
     if (!impl.input_console) {
         DWORD available = 0;
@@ -128,6 +266,28 @@ void Console::read(std::vector<uint8_t>& out) {
 
 #else
 
+QuietTerminalGuard::QuietTerminalGuard() noexcept {
+    termios saved{};
+    if (isatty(STDIN_FILENO) != 0 && tcgetattr(STDIN_FILENO, &saved) == 0) {
+        registerEmergencyTermios(saved);
+        termios quiet = saved;
+        quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+        if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet) == 0) {
+            active_ = true;
+        } else {
+            unregisterEmergencyTermios();
+        }
+    }
+}
+
+QuietTerminalGuard::~QuietTerminalGuard() {
+    if (active_) {
+        const termios restore = g_emergency_termios;
+        unregisterEmergencyTermios();
+        (void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &restore);
+    }
+}
+
 struct Console::Impl {
     termios saved{};
     bool    terminal = false;
@@ -138,6 +298,7 @@ Console::Console() : impl_(std::make_unique<Impl>()) {
     Impl& impl = *impl_;
     impl.terminal = isatty(STDIN_FILENO) != 0 && tcgetattr(STDIN_FILENO, &impl.saved) == 0;
     if (impl.terminal) {
+        registerEmergencyTermios(impl.saved);
         termios raw = impl.saved;
         cfmakeraw(&raw);
         (void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
@@ -146,7 +307,10 @@ Console::Console() : impl_(std::make_unique<Impl>()) {
 
 Console::~Console() {
     std::fflush(stdout);
-    if (impl_->terminal) (void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &impl_->saved);
+    if (impl_->terminal) {
+        unregisterEmergencyTermios();
+        (void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &impl_->saved);
+    }
 }
 
 bool Console::interactive() const noexcept { return impl_->terminal; }
@@ -158,7 +322,7 @@ ithaca::process::PtySize Console::size() const {
 }
 
 void Console::read(std::vector<uint8_t>& out) {
-    if (impl_->ended) return;
+    if (impl_->ended || stopSignal() != 0) return;
     pollfd fd{STDIN_FILENO, POLLIN, 0};
     if (poll(&fd, 1, 0) <= 0) return;
     uint8_t       buffer[4096];

@@ -153,31 +153,6 @@ bool isKnownSafeFileMime(std::string_view lower_mime) noexcept {
     return false;
 }
 
-bool isIsoBmffForbiddenMetadataBox(std::span<const uint8_t> type, std::span<const uint8_t> payload) noexcept {
-    // Exif, XMP , XMP_, QuickTime GPS (0xA9 'x' 'y' 'z'), 3GPP GPS ('loci'), Apple GPS ('gps ').
-    if (equalsFourCC(type, "Exif") || equalsFourCC(type, "exif") ||
-        equalsFourCC(type, "XMP ") || equalsFourCC(type, "XMP_") ||
-        equalsFourCC(type, "loci") || equalsFourCC(type, "gps ")) {
-        return true;
-    }
-    if (type.size() >= 4 && type[0] == 0xA9u && type[1] == 'x' && type[2] == 'y' && type[3] == 'z') {
-        return true;
-    }
-    // Adobe XMP UUID box.
-    if (equalsFourCC(type, "uuid") && payload.size() >= 16 &&
-        std::memcmp(payload.data(), kAdobeXmpUuid, 16) == 0) {
-        return true;
-    }
-    return false;
-}
-
-bool isIsoBmffPureContainerBox(std::span<const uint8_t> type) noexcept {
-    return equalsFourCC(type, "moov") || equalsFourCC(type, "trak") ||
-           equalsFourCC(type, "mdia") || equalsFourCC(type, "minf") ||
-           equalsFourCC(type, "edts") || equalsFourCC(type, "dinf") ||
-           equalsFourCC(type, "udta") || equalsFourCC(type, "ilst");
-}
-
 bool containsAsciiCaseInsensitive(std::span<const uint8_t> buf, std::string_view needle_lower) noexcept {
     if (needle_lower.empty() || buf.size() < needle_lower.size()) return false;
     for (size_t i = 0; i + needle_lower.size() <= buf.size(); ++i) {
@@ -193,6 +168,43 @@ bool containsAsciiCaseInsensitive(std::span<const uint8_t> buf, std::string_view
         if (match) return true;
     }
     return false;
+}
+
+bool hasQuickTimeLocationKey(std::span<const uint8_t> keys_payload) noexcept {
+    // QuickTime `meta/keys` FullBox obsahuje nazvy klicu jako `com.apple.quicktime.location.ISO6709`.
+    return containsAsciiCaseInsensitive(keys_payload, "location.iso6709") ||
+           containsAsciiCaseInsensitive(keys_payload, "quicktime.location") ||
+           containsAsciiCaseInsensitive(keys_payload, "com.apple.quicktime.gps");
+}
+
+bool isIsoBmffForbiddenMetadataBox(std::span<const uint8_t> type, std::span<const uint8_t> payload) noexcept {
+    // Exif, XMP , XMP_, QuickTime GPS (0xA9 'x' 'y' 'z'), 3GPP GPS ('loci'), Apple/camera GPS ('gps ', 'GPS ').
+    if (equalsFourCC(type, "Exif") || equalsFourCC(type, "exif") ||
+        equalsFourCC(type, "XMP ") || equalsFourCC(type, "XMP_") ||
+        equalsFourCC(type, "loci") || equalsFourCC(type, "gps ") ||
+        equalsFourCC(type, "GPS ")) {
+        return true;
+    }
+    if (type.size() >= 4 && type[0] == 0xA9u && type[1] == 'x' && type[2] == 'y' && type[3] == 'z') {
+        return true;
+    }
+    // Adobe XMP UUID box.
+    if (equalsFourCC(type, "uuid") && payload.size() >= 16 &&
+        std::memcmp(payload.data(), kAdobeXmpUuid, 16) == 0) {
+        return true;
+    }
+    // QuickTime `meta/keys` s GPS/lokacnimi klici.
+    if (equalsFourCC(type, "keys") && hasQuickTimeLocationKey(payload)) {
+        return true;
+    }
+    return false;
+}
+
+bool isIsoBmffPureContainerBox(std::span<const uint8_t> type) noexcept {
+    return equalsFourCC(type, "moov") || equalsFourCC(type, "trak") ||
+           equalsFourCC(type, "mdia") || equalsFourCC(type, "minf") ||
+           equalsFourCC(type, "edts") || equalsFourCC(type, "dinf") ||
+           equalsFourCC(type, "udta") || equalsFourCC(type, "ilst");
 }
 
 Status checkHeicIinfBox(std::span<const uint8_t> payload, int depth) {
@@ -701,6 +713,339 @@ Result<std::vector<uint8_t>> stripIsoBmffMetadata(std::span<const uint8_t> bmff)
     }
 
     return filterIsoBmffBoxes(bmff, false, mdat_after_moov_or_meta, 0);
+}
+
+Status IsoBmffStreamScanner::consumeParentBytes(uint64_t n) {
+    if (stack_.empty() || stack_.back().unbounded) {
+        return okStatus();
+    }
+    if (n > stack_.back().remaining) {
+        failed_ = true;
+        return makeError(ErrorCode::Format, "IsoBmffStreamScanner: child box exceeds parent container size");
+    }
+    stack_.back().remaining -= n;
+    return okStatus();
+}
+
+Status IsoBmffStreamScanner::enterBox(const std::array<uint8_t, 4>& type, uint64_t payload_len, bool size_to_eof) {
+    const std::span<const uint8_t> tspan(type);
+    if (!saw_first_box_) {
+        if (size_to_eof || payload_len < 4 || !equalsFourCC(tspan, "ftyp")) {
+            failed_ = true;
+            return makeError(ErrorCode::Format, "IsoBmffStreamScanner: missing or invalid leading ftyp box");
+        }
+        saw_first_box_ = true;
+    }
+
+    if (equalsFourCC(tspan, "Exif") || equalsFourCC(tspan, "exif") ||
+        equalsFourCC(tspan, "XMP ") || equalsFourCC(tspan, "XMP_") ||
+        equalsFourCC(tspan, "loci") || equalsFourCC(tspan, "gps ") ||
+        equalsFourCC(tspan, "GPS ") ||
+        (type[0] == 0xA9u && type[1] == 'x' && type[2] == 'y' && type[3] == 'z')) {
+        failed_ = true;
+        return makeError(ErrorCode::InvalidArgument,
+                         "IsoBmffStreamScanner: container includes forbidden EXIF/XMP/GPS box");
+    }
+
+    if (equalsFourCC(tspan, "uuid")) {
+        if (size_to_eof) {
+            failed_ = true;
+            return makeError(ErrorCode::Format, "IsoBmffStreamScanner: unbounded uuid box is invalid");
+        }
+        if (payload_len >= 16) {
+            buffered_type_ = type;
+            buffered_payload_.clear();
+            buffered_payload_.reserve(16);
+            buffer_remaining_ = 16;
+            skip_remaining_   = payload_len - 16;
+            state_            = State::BufferSmallBox;
+            return okStatus();
+        }
+        skip_remaining_ = payload_len;
+        state_          = (skip_remaining_ > 0) ? State::SkipPayload : State::ReadHeader;
+        return okStatus();
+    }
+
+    if (equalsFourCC(tspan, "iinf") || equalsFourCC(tspan, "keys")) {
+        if (size_to_eof || payload_len > 1024ull * 1024ull) {
+            failed_ = true;
+            return makeError(ErrorCode::Format, "IsoBmffStreamScanner: metadata index box exceeds limit");
+        }
+        if (payload_len == 0) {
+            if (equalsFourCC(tspan, "iinf")) {
+                failed_ = true;
+                return makeError(ErrorCode::Format, "IsoBmffStreamScanner: empty iinf box");
+            }
+            state_ = State::ReadHeader;
+            return okStatus();
+        }
+        buffered_type_ = type;
+        buffered_payload_.clear();
+        buffered_payload_.reserve(static_cast<size_t>(payload_len));
+        buffer_remaining_ = payload_len;
+        skip_remaining_   = 0;
+        state_            = State::BufferSmallBox;
+        return okStatus();
+    }
+
+    if (isIsoBmffPureContainerBox(tspan)) {
+        if (stack_.size() >= 16) {
+            failed_ = true;
+            return makeError(ErrorCode::Format, "IsoBmffStreamScanner: box nesting exceeds maximum depth");
+        }
+        stack_.push_back(OpenContainer{type, payload_len, equalsFourCC(tspan, "udta"), size_to_eof});
+        state_ = State::ReadHeader;
+        return okStatus();
+    }
+
+    if (equalsFourCC(tspan, "meta")) {
+        if (stack_.size() >= 16) {
+            failed_ = true;
+            return makeError(ErrorCode::Format, "IsoBmffStreamScanner: box nesting exceeds maximum depth");
+        }
+        if (!size_to_eof && payload_len < 4) {
+            failed_ = true;
+            return makeError(ErrorCode::Format, "IsoBmffStreamScanner: truncated meta box");
+        }
+        meta_peek_len_    = 0;
+        meta_payload_rem_ = payload_len;
+        meta_unbounded_   = size_to_eof;
+        state_            = State::MetaPrefix;
+        return okStatus();
+    }
+
+    // `mdat` a ostatni ne-kontejnerove boxy: preskocime mediovy payload v O(1) bez kontroly podretezcu.
+    if (size_to_eof) {
+        skip_remaining_ = UINT64_MAX;
+        state_          = State::SkipPayload;
+    } else if (payload_len > 0) {
+        skip_remaining_ = payload_len;
+        state_          = State::SkipPayload;
+    } else {
+        state_ = State::ReadHeader;
+    }
+    return okStatus();
+}
+
+Status IsoBmffStreamScanner::feed(std::span<const uint8_t> chunk) {
+    if (failed_) {
+        return makeError(ErrorCode::Format, "IsoBmffStreamScanner: scanner previously failed");
+    }
+
+    size_t pos = 0;
+    for (;;) {
+        if (state_ == State::ReadHeader && hdr_len_ == 0) {
+            while (!stack_.empty() && !stack_.back().unbounded && stack_.back().remaining == 0) {
+                stack_.pop_back();
+            }
+            if (saw_unbounded_box_ && stack_.empty()) {
+                if (pos < chunk.size()) {
+                    failed_ = true;
+                    return makeError(ErrorCode::Format,
+                                     "IsoBmffStreamScanner: trailing data after unbounded top-level box");
+                }
+                break;
+            }
+        }
+
+        if (state_ == State::SkipPayload) {
+            if (pos >= chunk.size()) break;
+            if (skip_remaining_ == UINT64_MAX) {
+                pos = chunk.size();
+                break;
+            }
+            const uint64_t avail = chunk.size() - pos;
+            const uint64_t take  = std::min<uint64_t>(skip_remaining_, avail);
+            pos += static_cast<size_t>(take);
+            skip_remaining_ -= take;
+            if (skip_remaining_ == 0) {
+                state_ = State::ReadHeader;
+            }
+            continue;
+        }
+
+        if (state_ == State::BufferSmallBox) {
+            if (pos >= chunk.size() && buffer_remaining_ > 0) break;
+            if (buffer_remaining_ > 0) {
+                const uint64_t avail = chunk.size() - pos;
+                const size_t   take  = static_cast<size_t>(std::min<uint64_t>(buffer_remaining_, avail));
+                buffered_payload_.insert(buffered_payload_.end(),
+                                         chunk.begin() + static_cast<std::ptrdiff_t>(pos),
+                                         chunk.begin() + static_cast<std::ptrdiff_t>(pos + take));
+                pos += take;
+                buffer_remaining_ -= take;
+                if (buffer_remaining_ > 0) break;
+            }
+
+            const std::span<const uint8_t> btype(buffered_type_);
+            if (isIsoBmffForbiddenMetadataBox(btype, buffered_payload_)) {
+                buffered_payload_.clear();
+                failed_ = true;
+                return makeError(ErrorCode::InvalidArgument,
+                                 "IsoBmffStreamScanner: container includes forbidden XMP/GPS metadata");
+            }
+            if (equalsFourCC(btype, "iinf")) {
+                const Status st = checkHeicIinfBox(buffered_payload_, static_cast<int>(stack_.size()) + 1);
+                buffered_payload_.clear();
+                if (!st.ok()) {
+                    failed_ = true;
+                    return st;
+                }
+            } else {
+                buffered_payload_.clear();
+            }
+            state_ = (skip_remaining_ > 0) ? State::SkipPayload : State::ReadHeader;
+            continue;
+        }
+
+        if (state_ == State::MetaPrefix) {
+            const size_t want_peek = meta_unbounded_
+                                         ? 8u
+                                         : static_cast<size_t>(std::min<uint64_t>(8u, meta_payload_rem_));
+            if (meta_peek_len_ < want_peek) {
+                if (pos >= chunk.size()) break;
+                const size_t take = std::min(want_peek - meta_peek_len_, chunk.size() - pos);
+                std::memcpy(meta_peek_.data() + meta_peek_len_, chunk.data() + pos, take);
+                meta_peek_len_ += take;
+                pos += take;
+                if (meta_peek_len_ < want_peek) break;
+            }
+
+            const std::array<uint8_t, 4> meta_cc{'m', 'e', 't', 'a'};
+            if (want_peek >= 8 && equalsFourCC(std::span<const uint8_t>(meta_peek_.data() + 4, 4), "hdlr")) {
+                stack_.push_back(OpenContainer{meta_cc, meta_payload_rem_, false, meta_unbounded_});
+                std::memcpy(hdr_buf_.data(), meta_peek_.data(), 8);
+                hdr_len_    = 8;
+                hdr_target_ = 8;
+                state_      = State::ReadHeader;
+            } else {
+                stack_.push_back(OpenContainer{
+                    meta_cc,
+                    meta_unbounded_ ? 0ull : (meta_payload_rem_ - 4ull),
+                    false,
+                    meta_unbounded_});
+                const size_t extra = meta_peek_len_ - 4u;
+                if (extra > 0) {
+                    std::memcpy(hdr_buf_.data(), meta_peek_.data() + 4, extra);
+                }
+                hdr_len_    = extra;
+                hdr_target_ = 8;
+                state_      = State::ReadHeader;
+            }
+            continue;
+        }
+
+        // State::ReadHeader
+        if (!stack_.empty() && stack_.back().is_udta && !stack_.back().unbounded &&
+            stack_.back().remaining == 4) {
+            if (hdr_len_ < 4) {
+                if (pos >= chunk.size()) break;
+                const size_t take = std::min<size_t>(4 - hdr_len_, chunk.size() - pos);
+                std::memcpy(hdr_buf_.data() + hdr_len_, chunk.data() + pos, take);
+                hdr_len_ += take;
+                pos += take;
+                if (hdr_len_ < 4) break;
+            }
+            if (hdr_len_ == 4 && readBe32(std::span<const uint8_t>(hdr_buf_.data(), 4)) == 0) {
+                stack_.back().remaining = 0;
+                hdr_len_                = 0;
+                hdr_target_             = 8;
+                continue;
+            }
+            failed_ = true;
+            return makeError(ErrorCode::Format, "IsoBmffStreamScanner: truncated child box in udta");
+        }
+
+        if (hdr_len_ < hdr_target_) {
+            if (pos >= chunk.size()) break;
+            const size_t take = std::min(hdr_target_ - hdr_len_, chunk.size() - pos);
+            std::memcpy(hdr_buf_.data() + hdr_len_, chunk.data() + pos, take);
+            hdr_len_ += take;
+            pos += take;
+            if (hdr_len_ < hdr_target_) break;
+        }
+
+        const uint32_t size32 = readBe32(std::span<const uint8_t>(hdr_buf_.data(), 4));
+        if (hdr_target_ == 8 && size32 == 1) {
+            hdr_target_ = 16;
+            continue;
+        }
+
+        const std::array<uint8_t, 4> type{hdr_buf_[4], hdr_buf_[5], hdr_buf_[6], hdr_buf_[7]};
+        if (hdr_target_ == 8 && size32 == 0) {
+            if (!stack_.empty()) {
+                failed_ = true;
+                return makeError(ErrorCode::Format,
+                                 "IsoBmffStreamScanner: size==0 box nested inside bounded container");
+            }
+            saw_unbounded_box_ = true;
+            hdr_len_           = 0;
+            hdr_target_        = 8;
+            if (const Status st = enterBox(type, 0, true); !st.ok()) return st;
+            continue;
+        }
+
+        uint64_t box_size = 0;
+        uint64_t hdr_size = 0;
+        if (hdr_target_ == 8) {
+            if (size32 < 8) {
+                failed_ = true;
+                return makeError(ErrorCode::Format, "IsoBmffStreamScanner: box size < 8");
+            }
+            box_size = size32;
+            hdr_size = 8;
+        } else {
+            box_size = readBe64(std::span<const uint8_t>(hdr_buf_.data() + 8, 8));
+            if (box_size < 16) {
+                failed_ = true;
+                return makeError(ErrorCode::Format, "IsoBmffStreamScanner: 64-bit box largesize < 16");
+            }
+            hdr_size = 16;
+        }
+
+        if (const Status st = consumeParentBytes(box_size); !st.ok()) return st;
+        hdr_len_    = 0;
+        hdr_target_ = 8;
+        if (const Status st = enterBox(type, box_size - hdr_size, false); !st.ok()) return st;
+    }
+
+    return okStatus();
+}
+
+Status IsoBmffStreamScanner::finish() {
+    if (failed_) {
+        return makeError(ErrorCode::Format, "IsoBmffStreamScanner: scanner previously failed");
+    }
+    if (!saw_first_box_) {
+        failed_ = true;
+        return makeError(ErrorCode::Format, "IsoBmffStreamScanner: empty or truncated ISO-BMFF container");
+    }
+    if (state_ == State::ReadHeader && hdr_len_ == 0) {
+        while (!stack_.empty() && !stack_.back().unbounded && stack_.back().remaining == 0) {
+            stack_.pop_back();
+        }
+    }
+    if (!saw_unbounded_box_) {
+        if (state_ == State::ReadHeader && hdr_len_ == 0 && stack_.empty()) {
+            return okStatus();
+        }
+    } else {
+        if (state_ == State::SkipPayload && skip_remaining_ == UINT64_MAX && stack_.empty()) {
+            return okStatus();
+        }
+        if (state_ == State::ReadHeader && hdr_len_ == 0 &&
+            stack_.size() == 1 && stack_.front().unbounded) {
+            return okStatus();
+        }
+    }
+    failed_ = true;
+    return makeError(ErrorCode::Format, "IsoBmffStreamScanner: truncated ISO-BMFF box tree");
+}
+
+Status validateIsoBmffContainer(std::span<const uint8_t> bmff) {
+    IsoBmffStreamScanner scanner;
+    if (const Status st = scanner.feed(bmff); !st.ok()) return st;
+    return scanner.finish();
 }
 
 std::string sanitizeSingleName(std::string_view raw_name) {

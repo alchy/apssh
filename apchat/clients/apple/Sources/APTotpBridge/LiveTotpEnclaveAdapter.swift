@@ -8,73 +8,46 @@ import CAPChatTotp
 import LocalAuthentication
 #endif
 
-// MARK: - Biometric Test Hook (Zero DispatchSemaphore, 100% isolated inside APTotpBridge)
+// MARK: - Hardware Key Port Protocol & Fail-Closed Keychain Implementation (M-14, M-34, M-36)
+// Security invariant:
+// - ZERO plaintext `.apple_kek` / `.apple_epoch` file fallbacks anywhere in production code!
+// - `TotpKeychainKeyPort` fails closed if Apple Keychain is unavailable.
+// - Headless unit tests without Keychain entitlements inject an in-memory `TotpVaultKeyPort` defined strictly in `Tests/`.
 
-/// Neblokujici autorizacni hook urceny pro deterministicke unit testy s `allowMemoryFallbackForTests: true`.
-/// V produkci vynucuje Face ID / Touch ID primo hardwarovy Keychain / SEP pres `SecAccessControl` (`.biometryCurrentSet`) + `LAContext`.
-public protocol TotpBiometricAuthorizer: Sendable {
-    func authenticate(reason: String) -> Bool
+public protocol TotpVaultKeyPort: AnyObject, Sendable {
+    var onDestroyForTests: (@Sendable () -> Void)? { get set }
+    func wrapKey(_ plain: Data) throws -> Data
+    func unwrapKey(_ wrapped: Data) throws -> [UInt8]
+    func readEpoch() throws -> UInt64
+    func writeEpoch(_ epoch: UInt64) throws
+    func destroyKeyMaterial() throws
 }
 
-public struct LocalAuthenticationBiometricAuthorizer: TotpBiometricAuthorizer, Sendable {
-    public init() {}
+private final class TotpKeyPortCallbackBox: @unchecked Sendable {
+    let port: any TotpVaultKeyPort
 
-    public func authenticate(reason: String) -> Bool {
-        #if canImport(LocalAuthentication)
-        let context = LAContext()
-        var authError: NSError?
-        let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError)
-        context.invalidate()
-        return available
-        #else
-        return false
-        #endif
+    init(port: any TotpVaultKeyPort) {
+        self.port = port
     }
 }
 
-// MARK: - Keychain / CryptoKit AES-256-GCM Hardware Key Port (apchat_totp_key_port_callbacks)
-
-/// Hardwarove chraneny key port pro `apchat_totp_open_with_key_port`:
-/// - AES-256-GCM wrap / unwrap klice trezoru i backoff klice pres `CryptoKit.AES.GCM` s KEK ulozenym v Apple Keychain.
-/// - Monotonni 64bitova `read_epoch` / `write_epoch` v Apple Keychain (ochrana proti rollbacku souboru trezoru).
-/// - Automaticky souborovy/pametovy fallback VYHRADNE pokud v nepodepsanem CLI unit testu Keychain vrati `-34018` (`errSecMissingEntitlement`).
-public final class TotpKeychainKeyPort: @unchecked Sendable {
+/// Fail-closed Apple Keychain key port for `apchat_totp_open_with_key_port`:
+/// - AES-256-GCM wrap / unwrap of the vault key and backoff key via `CryptoKit.AES.GCM` with a 32B KEK in Apple Keychain
+///   (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).
+/// - Monotonic 64-bit `read_epoch` / `write_epoch` in Apple Keychain (anti-rollback protection).
+public final class TotpKeychainKeyPort: TotpVaultKeyPort, @unchecked Sendable {
     private let lockObj = NSLock()
     private let kekService = "com.ithaca.apchat.totp.keyport.kek"
     private let epochService = "com.ithaca.apchat.totp.keyport.epoch"
     private let accountId: String
-    private let fallbackKekURL: URL
-    private let fallbackEpochURL: URL
-
-    private var usingMissingEntitlementFallback: Bool = false
-    private var cachedFallbackKek: [UInt8]?
-    private var cachedFallbackEpoch: UInt64?
     public var onDestroyForTests: (@Sendable () -> Void)?
 
     public init(vaultPath: String) {
         let canonicalPath = URL(fileURLWithPath: vaultPath).standardizedFileURL.path
         let digest = SHA256.hash(data: Data(canonicalPath.utf8))
         self.accountId = digest.map { String(format: "%02x", $0) }.joined()
-        self.fallbackKekURL = URL(fileURLWithPath: canonicalPath + ".apple_kek")
-        self.fallbackEpochURL = URL(fileURLWithPath: canonicalPath + ".apple_epoch")
     }
 
-    deinit {
-        lockObj.lock()
-        if var kek = cachedFallbackKek {
-            Self.secureZeroBytes(&kek)
-            cachedFallbackKek = nil
-        }
-        lockObj.unlock()
-    }
-
-    public var isUsingEntitlementFallback: Bool {
-        lockObj.lock()
-        defer { lockObj.unlock() }
-        return usingMissingEntitlementFallback
-    }
-
-    /// Zabali `plain` klic pomoci 256-bit AES-GCM (`nonce (12 B) || ciphertext || tag (16 B)`).
     public func wrapKey(_ plain: Data) throws -> Data {
         guard !plain.isEmpty else {
             throw LiveTotpError(code: AP_INVALID_ARGUMENT, message: "plain key must be non-empty")
@@ -83,7 +56,7 @@ public final class TotpKeychainKeyPort: @unchecked Sendable {
         defer { lockObj.unlock() }
 
         var kekBytes = try loadOrCreateKekLocked()
-        defer { Self.secureZeroBytes(&kekBytes) }
+        defer { apTotpSecureZeroBytes(&kekBytes) }
 
         let symmetricKey = SymmetricKey(data: kekBytes)
         let sealed = try AES.GCM.seal(plain, using: symmetricKey)
@@ -93,9 +66,7 @@ public final class TotpKeychainKeyPort: @unchecked Sendable {
         return combined
     }
 
-    /// Rozbali `wrapped` klic pomoci 256-bit AES-GCM a overi autentizacni tag.
     public func unwrapKey(_ wrapped: Data) throws -> [UInt8] {
-        // 12 B nonce + >=1 B ciphertext + 16 B tag
         guard wrapped.count > 28 else {
             throw LiveTotpError(code: AP_VERIFICATION_FAILED, message: "wrapped key too short for AES-GCM")
         }
@@ -103,23 +74,21 @@ public final class TotpKeychainKeyPort: @unchecked Sendable {
         defer { lockObj.unlock() }
 
         var kekBytes = try loadExistingKekLocked()
-        defer { Self.secureZeroBytes(&kekBytes) }
+        defer { apTotpSecureZeroBytes(&kekBytes) }
 
         let symmetricKey = SymmetricKey(data: kekBytes)
         let sealedBox = try AES.GCM.SealedBox(combined: wrapped)
         var opened = try AES.GCM.open(sealedBox, using: symmetricKey)
-        defer { Self.secureZeroData(&opened) }
+        defer { apTotpSecureZeroData(&opened) }
         return Array(opened)
     }
 
-    /// Precte aktualni monotonni epochu trezoru (0 pokud jeste nebyla zapsana).
     public func readEpoch() throws -> UInt64 {
         lockObj.lock()
         defer { lockObj.unlock() }
         return try readEpochLocked()
     }
 
-    /// Zapise novou monotonni epochu trezoru; odmitne jakykoli pokus o rollback (`epoch < current`).
     public func writeEpoch(_ epoch: UInt64) throws {
         lockObj.lock()
         defer { lockObj.unlock() }
@@ -134,197 +103,147 @@ public final class TotpKeychainKeyPort: @unchecked Sendable {
         try storeEpochLocked(epoch)
     }
 
-    internal func makeCallbacks(userData: UnsafeMutableRawPointer) -> apchat_totp_key_port_callbacks {
-        apchat_totp_key_port_callbacks(
-            wrap_key: totpKeyPortWrapTrampoline,
-            unwrap_key: totpKeyPortUnwrapTrampoline,
-            read_epoch: totpKeyPortReadEpochTrampoline,
-            write_epoch: totpKeyPortWriteEpochTrampoline,
-            user_data: userData,
-            destroy: totpKeyPortDestroyTrampoline
-        )
+    /// Cryptographically destroys the Keychain KEK during `resetVault()` while preserving the monotonic epoch counter.
+    public func destroyKeyMaterial() throws {
+        lockObj.lock()
+        defer { lockObj.unlock() }
+
+        let deleteQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: kekService,
+            kSecAttrAccount as String: accountId
+        ]
+        let status = SecItemDelete(deleteQuery as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw LiveTotpError(code: AP_DEVICE, message: "Keychain KEK delete failed (\(status))")
+        }
     }
 
-    // MARK: - Keychain & -34018 CLI Fallback Storage
+    /// Removes both KEK and monotonic epoch Keychain records (used on full device wipe / test cleanup).
+    public func purgeAllKeychainRecords() throws {
+        lockObj.lock()
+        defer { lockObj.unlock() }
 
-    private func loadOrCreateKekLocked() throws -> [UInt8] {
-        if !usingMissingEntitlementFallback {
+        for service in [kekService, epochService] {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: kekService,
-                kSecAttrAccount as String: accountId,
-                kSecReturnData as String: true,
-                kSecMatchLimit as String: kSecMatchLimitOne
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: accountId
             ]
-            var item: CFTypeRef?
-            let copyStatus = SecItemCopyMatching(query as CFDictionary, &item)
-            if copyStatus == errSecSuccess, var data = item as? Data, data.count == 32 {
-                defer { Self.secureZeroData(&data) }
-                return Array(data)
-            }
-            if copyStatus == errSecMissingEntitlement {
-                usingMissingEntitlementFallback = true
-            } else if copyStatus != errSecItemNotFound {
-                throw LiveTotpError(code: AP_DEVICE, message: "Keychain KEK read failed (\(copyStatus))")
-            } else {
-                var newKey = try Self.generateRandomKey32()
-                var keyData = Data(newKey)
-                defer { Self.secureZeroData(&keyData) }
-
-                let addQuery: [String: Any] = [
-                    kSecClass as String: kSecClassGenericPassword,
-                    kSecAttrService as String: kekService,
-                    kSecAttrAccount as String: accountId,
-                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-                    kSecValueData as String: keyData
-                ]
-                let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-                if addStatus == errSecSuccess {
-                    return newKey
-                }
-                if addStatus == errSecMissingEntitlement {
-                    usingMissingEntitlementFallback = true
-                    Self.secureZeroBytes(&newKey)
-                } else {
-                    Self.secureZeroBytes(&newKey)
-                    throw LiveTotpError(code: AP_DEVICE, message: "Keychain KEK store failed (\(addStatus))")
-                }
+            let status = SecItemDelete(query as CFDictionary)
+            if status != errSecSuccess && status != errSecItemNotFound {
+                throw LiveTotpError(code: AP_DEVICE, message: "Keychain purge failed for \(service) (\(status))")
             }
         }
+    }
 
-        // Fallback VYHRADNE pro nepodepsane CLI unit testy s -34018 (errSecMissingEntitlement)
-        if let cached = cachedFallbackKek, cached.count == 32 {
-            return cached
+    // MARK: - Fail-Closed Keychain Storage (Zero Disk Fallback)
+
+    private func loadOrCreateKekLocked() throws -> [UInt8] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: kekService,
+            kSecAttrAccount as String: accountId,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let copyStatus = SecItemCopyMatching(query as CFDictionary, &item)
+        if copyStatus == errSecSuccess, var data = item as? Data, data.count == 32 {
+            defer { apTotpSecureZeroData(&data) }
+            return Array(data)
         }
-        if var diskData = try? Data(contentsOf: fallbackKekURL), diskData.count == 32 {
-            defer { Self.secureZeroData(&diskData) }
-            let bytes = Array(diskData)
-            cachedFallbackKek = bytes
-            return bytes
+        guard copyStatus == errSecItemNotFound else {
+            throw LiveTotpError(code: AP_DEVICE, message: "Keychain KEK read failed (OSStatus \(copyStatus))")
         }
-        let generated = try Self.generateRandomKey32()
-        try Self.writeProtectedFile(Data(generated), to: fallbackKekURL)
-        cachedFallbackKek = generated
-        return generated
+
+        var newKey = try Self.generateRandomKey32()
+        var keyData = Data(newKey)
+        defer { apTotpSecureZeroData(&keyData) }
+
+        let addQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: kekService,
+            kSecAttrAccount as String: accountId,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: keyData
+        ]
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        guard addStatus == errSecSuccess else {
+            apTotpSecureZeroBytes(&newKey)
+            throw LiveTotpError(code: AP_DEVICE, message: "Keychain KEK store failed (OSStatus \(addStatus))")
+        }
+        return newKey
     }
 
     private func loadExistingKekLocked() throws -> [UInt8] {
-        if !usingMissingEntitlementFallback {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: kekService,
-                kSecAttrAccount as String: accountId,
-                kSecReturnData as String: true,
-                kSecMatchLimit as String: kSecMatchLimitOne
-            ]
-            var item: CFTypeRef?
-            let status = SecItemCopyMatching(query as CFDictionary, &item)
-            if status == errSecSuccess, var data = item as? Data, data.count == 32 {
-                defer { Self.secureZeroData(&data) }
-                return Array(data)
-            }
-            if status == errSecMissingEntitlement {
-                usingMissingEntitlementFallback = true
-            } else {
-                throw LiveTotpError(code: AP_VERIFICATION_FAILED, message: "Keychain KEK missing or unreadable (\(status))")
-            }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: kekService,
+            kSecAttrAccount as String: accountId,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess, var data = item as? Data, data.count == 32 {
+            defer { apTotpSecureZeroData(&data) }
+            return Array(data)
         }
-
-        if let cached = cachedFallbackKek, cached.count == 32 {
-            return cached
-        }
-        if var diskData = try? Data(contentsOf: fallbackKekURL), diskData.count == 32 {
-            defer { Self.secureZeroData(&diskData) }
-            let bytes = Array(diskData)
-            cachedFallbackKek = bytes
-            return bytes
-        }
-        throw LiveTotpError(code: AP_VERIFICATION_FAILED, message: "Fallback KEK not found")
+        throw LiveTotpError(code: AP_VERIFICATION_FAILED, message: "Keychain KEK missing or unreadable (OSStatus \(status))")
     }
 
     private func readEpochLocked() throws -> UInt64 {
-        if !usingMissingEntitlementFallback {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: epochService,
-                kSecAttrAccount as String: accountId,
-                kSecReturnData as String: true,
-                kSecMatchLimit as String: kSecMatchLimitOne
-            ]
-            var item: CFTypeRef?
-            let status = SecItemCopyMatching(query as CFDictionary, &item)
-            if status == errSecSuccess {
-                guard let data = item as? Data, data.count == 8 else {
-                    throw LiveTotpError(code: AP_FORMAT, message: "Corrupt Keychain epoch size")
-                }
-                return Self.decodeBigEndianUInt64(data)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: epochService,
+            kSecAttrAccount as String: accountId,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess {
+            guard let data = item as? Data, data.count == 8 else {
+                throw LiveTotpError(code: AP_FORMAT, message: "Corrupt Keychain epoch size")
             }
-            if status == errSecItemNotFound {
-                return 0
-            }
-            if status == errSecMissingEntitlement {
-                usingMissingEntitlementFallback = true
-            } else {
-                throw LiveTotpError(code: AP_DEVICE, message: "Keychain epoch read failed (\(status))")
-            }
+            return Self.decodeBigEndianUInt64(data)
         }
-
-        if let cached = cachedFallbackEpoch {
-            return cached
+        if status == errSecItemNotFound {
+            return 0
         }
-        if FileManager.default.fileExists(atPath: fallbackEpochURL.path) {
-            let data = try Data(contentsOf: fallbackEpochURL)
-            guard data.count == 8 else {
-                throw LiveTotpError(code: AP_FORMAT, message: "Corrupt fallback epoch file")
-            }
-            let decoded = Self.decodeBigEndianUInt64(data)
-            cachedFallbackEpoch = decoded
-            return decoded
-        }
-        return 0
+        throw LiveTotpError(code: AP_DEVICE, message: "Keychain epoch read failed (OSStatus \(status))")
     }
 
     private func storeEpochLocked(_ epoch: UInt64) throws {
         let encoded = Self.encodeBigEndianUInt64(epoch)
-        if !usingMissingEntitlementFallback {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: epochService,
-                kSecAttrAccount as String: accountId
-            ]
-            let updateAttrs: [String: Any] = [
-                kSecValueData as String: encoded
-            ]
-            let updateStatus = SecItemUpdate(query as CFDictionary, updateAttrs as CFDictionary)
-            if updateStatus == errSecSuccess {
-                return
-            }
-            if updateStatus == errSecItemNotFound {
-                let addQuery: [String: Any] = [
-                    kSecClass as String: kSecClassGenericPassword,
-                    kSecAttrService as String: epochService,
-                    kSecAttrAccount as String: accountId,
-                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-                    kSecValueData as String: encoded
-                ]
-                let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-                if addStatus == errSecSuccess {
-                    return
-                }
-                if addStatus == errSecMissingEntitlement {
-                    usingMissingEntitlementFallback = true
-                } else {
-                    throw LiveTotpError(code: AP_DEVICE, message: "Keychain epoch add failed (\(addStatus))")
-                }
-            } else if updateStatus == errSecMissingEntitlement {
-                usingMissingEntitlementFallback = true
-            } else {
-                throw LiveTotpError(code: AP_DEVICE, message: "Keychain epoch update failed (\(updateStatus))")
-            }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: epochService,
+            kSecAttrAccount as String: accountId
+        ]
+        let updateAttrs: [String: Any] = [
+            kSecValueData as String: encoded
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, updateAttrs as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return
+        }
+        guard updateStatus == errSecItemNotFound else {
+            throw LiveTotpError(code: AP_DEVICE, message: "Keychain epoch update failed (OSStatus \(updateStatus))")
         }
 
-        try Self.writeProtectedFile(encoded, to: fallbackEpochURL)
-        cachedFallbackEpoch = epoch
+        let addQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: epochService,
+            kSecAttrAccount as String: accountId,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: encoded
+        ]
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        guard addStatus == errSecSuccess else {
+            throw LiveTotpError(code: AP_DEVICE, message: "Keychain epoch add failed (OSStatus \(addStatus))")
+        }
     }
 
     private static func generateRandomKey32() throws -> [UInt8] {
@@ -334,13 +253,6 @@ public final class TotpKeychainKeyPort: @unchecked Sendable {
             throw LiveTotpError(code: AP_INTERNAL, message: "SecRandomCopyBytes failed (\(rc))")
         }
         return bytes
-    }
-
-    private static func writeProtectedFile(_ data: Data, to url: URL) throws {
-        let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
-        _ = chmod(url.path, S_IRUSR | S_IWUSR)
     }
 
     private static func encodeBigEndianUInt64(_ value: UInt64) -> Data {
@@ -355,26 +267,17 @@ public final class TotpKeychainKeyPort: @unchecked Sendable {
         }
         return result
     }
+}
 
-    fileprivate static func secureZeroBytes(_ bytes: inout [UInt8]) {
-        guard !bytes.isEmpty else { return }
-        let count = bytes.count
-        bytes.withUnsafeMutableBytes { raw in
-            if let base = raw.baseAddress {
-                _ = memset_s(base, count, 0, count)
-            }
-        }
-    }
-
-    fileprivate static func secureZeroData(_ data: inout Data) {
-        let count = data.count
-        guard count > 0 else { return }
-        data.withUnsafeMutableBytes { raw in
-            if let base = raw.baseAddress {
-                _ = memset_s(base, count, 0, count)
-            }
-        }
-    }
+private func makeTotpKeyPortCallbacks(userData: UnsafeMutableRawPointer) -> apchat_totp_key_port_callbacks {
+    apchat_totp_key_port_callbacks(
+        wrap_key: totpKeyPortWrapTrampoline,
+        unwrap_key: totpKeyPortUnwrapTrampoline,
+        read_epoch: totpKeyPortReadEpochTrampoline,
+        write_epoch: totpKeyPortWriteEpochTrampoline,
+        user_data: userData,
+        destroy: totpKeyPortDestroyTrampoline
+    )
 }
 
 private func totpKeyPortWrapTrampoline(
@@ -388,12 +291,12 @@ private func totpKeyPortWrapTrampoline(
     guard let userData, let plainKey, plainLen > 0, let outWrapped, let outWrappedLen else {
         return AP_INVALID_ARGUMENT
     }
-    let port = Unmanaged<TotpKeychainKeyPort>.fromOpaque(userData).takeUnretainedValue()
+    let box = Unmanaged<TotpKeyPortCallbackBox>.fromOpaque(userData).takeUnretainedValue()
     var plainData = Data(bytes: plainKey, count: plainLen)
-    defer { TotpKeychainKeyPort.secureZeroData(&plainData) }
+    defer { apTotpSecureZeroData(&plainData) }
 
     do {
-        let wrapped = try port.wrapKey(plainData)
+        let wrapped = try box.port.wrapKey(plainData)
         guard wrapped.count <= outCapacity else {
             return AP_INVALID_ARGUMENT
         }
@@ -417,11 +320,11 @@ private func totpKeyPortUnwrapTrampoline(
     guard let userData, let wrappedKey, wrappedLen > 0, let outPlain, outCapacity > 0 else {
         return AP_INVALID_ARGUMENT
     }
-    let port = Unmanaged<TotpKeychainKeyPort>.fromOpaque(userData).takeUnretainedValue()
+    let box = Unmanaged<TotpKeyPortCallbackBox>.fromOpaque(userData).takeUnretainedValue()
     let wrappedData = Data(bytes: wrappedKey, count: wrappedLen)
     do {
-        var plainBytes = try port.unwrapKey(wrappedData)
-        defer { TotpKeychainKeyPort.secureZeroBytes(&plainBytes) }
+        var plainBytes = try box.port.unwrapKey(wrappedData)
+        defer { apTotpSecureZeroBytes(&plainBytes) }
         guard plainBytes.count == outCapacity else {
             return AP_VERIFICATION_FAILED
         }
@@ -445,9 +348,9 @@ private func totpKeyPortReadEpochTrampoline(
     guard let userData, let outEpoch else {
         return AP_INVALID_ARGUMENT
     }
-    let port = Unmanaged<TotpKeychainKeyPort>.fromOpaque(userData).takeUnretainedValue()
+    let box = Unmanaged<TotpKeyPortCallbackBox>.fromOpaque(userData).takeUnretainedValue()
     do {
-        outEpoch.pointee = try port.readEpoch()
+        outEpoch.pointee = try box.port.readEpoch()
         return AP_OK
     } catch let err as LiveTotpError {
         return err.code
@@ -463,9 +366,9 @@ private func totpKeyPortWriteEpochTrampoline(
     guard let userData else {
         return AP_INVALID_ARGUMENT
     }
-    let port = Unmanaged<TotpKeychainKeyPort>.fromOpaque(userData).takeUnretainedValue()
+    let box = Unmanaged<TotpKeyPortCallbackBox>.fromOpaque(userData).takeUnretainedValue()
     do {
-        try port.writeEpoch(epoch)
+        try box.port.writeEpoch(epoch)
         return AP_OK
     } catch let err as LiveTotpError {
         return err.code
@@ -474,25 +377,110 @@ private func totpKeyPortWriteEpochTrampoline(
     }
 }
 
+private func totpKeyPortDestroyKeyMaterialTrampoline(_ userData: UnsafeMutableRawPointer?) -> Int32 {
+    guard let userData else { return AP_INVALID_ARGUMENT }
+    let box = Unmanaged<TotpKeyPortCallbackBox>.fromOpaque(userData).takeUnretainedValue()
+    do {
+        try box.port.destroyKeyMaterial()
+        return AP_OK
+    } catch let err as LiveTotpError {
+        return err.code
+    } catch {
+        return AP_DEVICE
+    }
+}
+
 private func totpKeyPortDestroyTrampoline(_ userData: UnsafeMutableRawPointer?) {
     guard let userData else { return }
-    let port = Unmanaged<TotpKeychainKeyPort>.fromOpaque(userData).takeRetainedValue()
-    port.onDestroyForTests?()
+    let box = Unmanaged<TotpKeyPortCallbackBox>.fromOpaque(userData).takeRetainedValue()
+    box.port.onDestroyForTests?()
+}
+
+// MARK: - Hardware Biometric Secret Store Protocol & Fail-Closed SEP Keychain Implementation
+
+public protocol TotpBiometricSecretStore: Sendable {
+    func storeBiometricPin(_ pinData: Data, account: String) -> Bool
+    func loadBiometricPin(account: String, prompt: String) -> [UInt8]?
+    func deleteBiometricPin(account: String)
+}
+
+public struct KeychainTotpBiometricSecretStore: TotpBiometricSecretStore, Sendable {
+    private let service = "com.ithaca.apchat.totp.biometric.sep"
+
+    public init() {}
+
+    public func storeBiometricPin(_ pinData: Data, account: String) -> Bool {
+        guard !pinData.isEmpty else { return false }
+        deleteBiometricPin(account: account)
+
+        var accessError: Unmanaged<CFError>?
+        guard let accessControl = SecAccessControlCreateWithFlags(
+            kCFAllocatorDefault,
+            kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+            .biometryCurrentSet,
+            &accessError
+        ) else {
+            if let accessError {
+                _ = accessError.takeRetainedValue()
+            }
+            return false
+        }
+        if let accessError {
+            _ = accessError.takeRetainedValue()
+        }
+
+        var addQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessControl as String: accessControl,
+            kSecValueData as String: pinData
+        ]
+        #if canImport(LocalAuthentication)
+        let enrollContext = LAContext()
+        enrollContext.interactionNotAllowed = true
+        addQuery[kSecUseAuthenticationContext as String] = enrollContext
+        defer { enrollContext.invalidate() }
+        #endif
+
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+    }
+
+    public func loadBiometricPin(account: String, prompt: String) -> [UInt8]? {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        #if canImport(LocalAuthentication)
+        let laContext = LAContext()
+        laContext.localizedReason = prompt
+        query[kSecUseAuthenticationContext as String] = laContext
+        defer { laContext.invalidate() }
+        #endif
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess, var data = item as? Data, !data.isEmpty {
+            defer { apTotpSecureZeroData(&data) }
+            return Array(data)
+        }
+        return nil
+    }
+
+    public func deleteBiometricPin(account: String) {
+        let deleteQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        _ = SecItemDelete(deleteQuery as CFDictionary)
+    }
 }
 
 // MARK: - Incremental Multi-QR Assembler (libapchat_totp.dylib)
-
-public struct APTotpMultiQrProgress: Sendable, Equatable {
-    public let received: Int
-    public let total: Int
-    public let complete: Bool
-
-    public init(received: Int, total: Int, complete: Bool) {
-        self.received = received
-        self.total = total
-        self.complete = complete
-    }
-}
 
 public final class LiveTotpMultiQrAssembler: @unchecked Sendable {
     private let lockObj = NSLock()
@@ -577,24 +565,17 @@ public struct LiveTotpError: Error, Sendable, Equatable, CustomStringConvertible
 
 // MARK: - Live TotpEnclavePort Adapter (libapchat_totp.dylib, 100% Isolated from CAPChatV2 & APCoreBridge)
 
-/// Nativni Swift adapter napojeny primo na fyzicky oddelenou `libapchat_totp.dylib` (`totp_c.h`)
-/// pres `apchat_totp_open_with_key_port` a hardwarove chranenou klicenku (`SecAccessControl` `.biometryCurrentSet`).
-/// IZOLACE: Importuje VYHRADNE `CAPChatTotp` a cisty Swift `APTotpContract` — NIKDY `APCoreBridge` ani `CAPChatV2`.
 public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable {
     private let lockObj = NSLock()
     private var vault: OpaquePointer?
+    private var activeAssembler: LiveTotpMultiQrAssembler?
+    private let vaultPath: String
     private var attempts: Int = 0
     private let maxAttemptsHint: Int
-    private let biometricAuthorizer: any TotpBiometricAuthorizer
-    private let biometricKeychainService = "com.ithaca.apchat.totp.biometric.sep"
+    private let biometricStore: any TotpBiometricSecretStore
     private let biometricAccount: String
-    public let keyPort: TotpKeychainKeyPort
+    public let keyPort: any TotpVaultKeyPort
 
-    // Pametovy fallback PINu povoleny VYHRADNE pri `allowMemoryFallbackForTests: true` v nepodepsanych CLI testech.
-    private var ephemeralBiometricPin: [UInt8]?
-    private var hasMemoryBiometricFallback: Bool = false
-
-    /// Prisny znakovy set pro `otpauth://totp/<issuer>:<label>`, bez oddelovacu `/:?&=#%+`.
     private static let strictOtpLabelAllowed: CharacterSet = {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/:?&=#%+")
@@ -605,39 +586,39 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
         apchat_totp_api_version()
     }
 
-    /// Otevre handle sifrovaneho TOTP trezoru pres `apchat_totp_open_with_key_port`.
-    /// `kdfIterations == 0` pouzije vychozi OWASP hodnotu (600 000 PBKDF2-HMAC-SHA256);
-    /// nenulove hodnoty musi lezet v intervalu `[600_000, 2_000_000]`, jinak C++ jadro vrati `AP_INVALID_ARGUMENT`.
     public init(
         vaultPath: String,
         kdfIterations: UInt32 = 0,
         maxAttemptsHint: Int = 5,
-        keyPort: TotpKeychainKeyPort? = nil,
-        biometricAuthorizer: any TotpBiometricAuthorizer = LocalAuthenticationBiometricAuthorizer()
+        keyPort: (any TotpVaultKeyPort)? = nil,
+        biometricStore: any TotpBiometricSecretStore = KeychainTotpBiometricSecretStore()
     ) throws {
+        let canonicalURL = URL(fileURLWithPath: vaultPath).standardizedFileURL
+        self.vaultPath = canonicalURL.path
         self.maxAttemptsHint = maxAttemptsHint
-        self.biometricAuthorizer = biometricAuthorizer
-        let canonicalPath = URL(fileURLWithPath: vaultPath).standardizedFileURL.path
-        let pathDigest = SHA256.hash(data: Data(canonicalPath.utf8))
+        self.biometricStore = biometricStore
+
+        try apTotpProtectVaultDirectory(canonicalURL.deletingLastPathComponent())
+
+        let pathDigest = SHA256.hash(data: Data(canonicalURL.path.utf8))
         self.biometricAccount = "vault:" + pathDigest.map { String(format: "%02x", $0) }.joined()
 
-        let resolvedPort = keyPort ?? TotpKeychainKeyPort(vaultPath: vaultPath)
+        let resolvedPort: any TotpVaultKeyPort = keyPort ?? TotpKeychainKeyPort(vaultPath: canonicalURL.path)
         self.keyPort = resolvedPort
 
-        // Unmanaged ownership: pri selhani `apchat_totp_open_with_key_port` C++ NIKDY nevola `destroy`,
-        // proto v chybove vetvi okamzite uvolnime referenci pres `retainedPort.release()`.
-        // Pri uspechu zavola `destroy` prave jednou `apchat_totp_free(v)`.
-        let retainedPort = Unmanaged.passRetained(resolvedPort)
-        var callbacks = resolvedPort.makeCallbacks(userData: retainedPort.toOpaque())
+        let box = TotpKeyPortCallbackBox(port: resolvedPort)
+        let retainedBox = Unmanaged.passRetained(box)
+        var callbacks = makeTotpKeyPortCallbacks(userData: retainedBox.toOpaque())
 
         var outVault: OpaquePointer?
-        let rc = vaultPath.withCString { pathPtr in
+        let rc = canonicalURL.path.withCString { pathPtr in
             apchat_totp_open_with_key_port(pathPtr, kdfIterations, &callbacks, &outVault)
         }
         guard rc == AP_OK, let opened = outVault else {
-            retainedPort.release()
+            retainedBox.release()
             throw Self.makeLastError(code: rc)
         }
+        _ = apchat_totp_set_destroy_key_callback(opened, totpKeyPortDestroyKeyMaterialTrampoline)
         self.vault = opened
     }
 
@@ -645,11 +626,7 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
         lockObj.lock()
         let v = vault
         vault = nil
-        if var pin = ephemeralBiometricPin {
-            Self.secureZero(&pin)
-            ephemeralBiometricPin = nil
-        }
-        hasMemoryBiometricFallback = false
+        activeAssembler = nil
         if let v {
             _ = apchat_totp_lock(v)
             apchat_totp_free(v)
@@ -657,112 +634,16 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
         lockObj.unlock()
     }
 
-    /// Ulozi PIN pro biometricke odemknuti do Apple Keychain s hardwarovym rizenim pristupu
-    /// `SecAccessControlCreateWithFlags(..., kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryCurrentSet, &err)`
-    /// pod atributem `kSecAttrAccessControl` (nikoli prostym `kSecAttrAccessible`!).
-    /// Pametovy fallback je povolen VYHRADNE pro nepodepsane CLI unit testy s `allowMemoryFallbackForTests: true`.
-    @discardableResult
-    public func enrollBiometricUnlock(pin: String, allowMemoryFallbackForTests: Bool = false) -> Bool {
-        var pinData = Data(pin.utf8)
-        defer { TotpKeychainKeyPort.secureZeroData(&pinData) }
-        guard !pinData.isEmpty else { return false }
-
-        let deleteQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: biometricKeychainService,
-            kSecAttrAccount as String: biometricAccount
-        ]
-        _ = SecItemDelete(deleteQuery as CFDictionary)
-
-        var accessError: Unmanaged<CFError>?
-        let accessControl = SecAccessControlCreateWithFlags(
-            kCFAllocatorDefault,
-            kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
-            .biometryCurrentSet,
-            &accessError
-        )
-        if let accessError {
-            _ = accessError.takeRetainedValue()
-        }
-
-        if let accessControl {
-            var addQuery: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: biometricKeychainService,
-                kSecAttrAccount as String: biometricAccount,
-                kSecAttrAccessControl as String: accessControl,
-                kSecValueData as String: pinData
-            ]
-            #if canImport(LocalAuthentication)
-            let enrollContext = LAContext()
-            enrollContext.interactionNotAllowed = true
-            addQuery[kSecUseAuthenticationContext as String] = enrollContext
-            #endif
-
-            let status = SecItemAdd(addQuery as CFDictionary, nil)
-            if status == errSecSuccess {
-                lockObj.lock()
-                if var old = ephemeralBiometricPin {
-                    Self.secureZero(&old)
-                }
-                ephemeralBiometricPin = nil
-                hasMemoryBiometricFallback = false
-                lockObj.unlock()
-                return true
-            }
-        }
-
-        if allowMemoryFallbackForTests {
-            lockObj.lock()
-            if var old = ephemeralBiometricPin {
-                Self.secureZero(&old)
-            }
-            ephemeralBiometricPin = Array(pin.utf8)
-            hasMemoryBiometricFallback = true
-            lockObj.unlock()
-            return true
-        }
-        return false
+    public var vaultExists: Bool {
+        FileManager.default.fileExists(atPath: vaultPath)
     }
 
-    /// Nacte biometricky chranene bajty PINu. Samotny Keychain / SEP vynuti Face ID / Touch ID
-    /// pres `LAContext` (`kSecUseAuthenticationContext`) pred vydanim tajemstvi z hardwarove chranene polozky.
-    private func loadBiometricPinBytes(prompt: String) -> [UInt8]? {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: biometricKeychainService,
-            kSecAttrAccount as String: biometricAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-
-        #if canImport(LocalAuthentication)
-        let laContext = LAContext()
-        laContext.localizedReason = prompt
-        query[kSecUseAuthenticationContext as String] = laContext
-        defer { laContext.invalidate() }
-        #endif
-
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess, var data = item as? Data, !data.isEmpty {
-            defer { TotpKeychainKeyPort.secureZeroData(&data) }
-            return Array(data)
-        }
-
-        // Testovaci pametovy fallback VYHRADNE pokud byl explicitne povolen v nepodepsanem CLI testu
-        lockObj.lock()
-        let allowTestFallback = hasMemoryBiometricFallback
-        let fallbackCopy = ephemeralBiometricPin
-        lockObj.unlock()
-
-        guard allowTestFallback, let fallbackCopy, !fallbackCopy.isEmpty else {
-            return nil
-        }
-        guard biometricAuthorizer.authenticate(reason: prompt) else {
-            return nil
-        }
-        return fallbackCopy
+    /// Enrolls PIN for hardware biometric unlock in Apple Keychain (`SecAccessControl` `.biometryCurrentSet`).
+    @discardableResult
+    public func enrollBiometricUnlock(pin: String) -> Bool {
+        var pinData = Data(pin.utf8)
+        defer { apTotpSecureZeroData(&pinData) }
+        return biometricStore.storeBiometricPin(pinData, account: biometricAccount)
     }
 
     // MARK: - Synchronized Vault Access
@@ -776,6 +657,15 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
         return try body(v)
     }
 
+    private func markVaultFileExcludedFromBackup() {
+        var url = URL(fileURLWithPath: vaultPath)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        _ = Darwin.chmod(url.path, S_IRUSR | S_IWUSR)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+
     // MARK: - Vault Creation, Reset & Direct URI API
 
     public func createPin(_ pin: String) throws {
@@ -784,7 +674,7 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
 
     public func createWithPin(_ pin: String) throws {
         var pinBytes = Array(pin.utf8)
-        defer { Self.secureZero(&pinBytes) }
+        defer { apTotpSecureZeroBytes(&pinBytes) }
 
         try withVault { v in
             let rc: Int32 = pinBytes.withUnsafeBufferPointer { buf in
@@ -796,11 +686,14 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
             }
             attempts = 0
         }
+        markVaultFileExcludedFromBackup()
     }
 
-    /// Zamkne trezor v RAM, vynuluje tajemstvi a bezpecne smaze soubor trezoru (`apchat_totp_reset_vault`).
+    /// Locks the vault in RAM, zeroizes secrets, shreds the Keychain KEK (`destroy_key` callback) + biometric item, and securely deletes the vault file.
     public func resetVault() throws {
+        biometricStore.deleteBiometricPin(account: biometricAccount)
         try withVault { v in
+            activeAssembler = nil
             let rc = apchat_totp_reset_vault(v)
             guard rc == AP_OK else {
                 throw Self.makeLastError(code: rc)
@@ -812,9 +705,9 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
     @discardableResult
     public func addUri(_ otpauthUri: String) throws -> String {
         var uriBytes = Array(otpauthUri.utf8)
-        defer { Self.secureZero(&uriBytes) }
+        defer { apTotpSecureZeroBytes(&uriBytes) }
 
-        return try withVault { v in
+        let id = try withVault { v in
             var outBuf = ap_buffer(data: nil, size: 0)
             defer { apchat_totp_buffer_free(&outBuf) }
 
@@ -827,11 +720,13 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
             }
             let data = Self.copyBuffer(outBuf)
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let id = obj["id"] as? String {
-                return id
+               let entryId = obj["id"] as? String {
+                return entryId
             }
             return ""
         }
+        markVaultFileExcludedFromBackup()
+        return id
     }
 
     public func listCodesOrThrow(at date: Date = Date()) throws -> [APTotpAccount] {
@@ -848,7 +743,6 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
         }
     }
 
-    /// Vraci aktualni TOTP kody s casem ctenym primo ze `system_clock` uvnitr C++ enklavy (`apchat_totp_list_codes_now`).
     public func listCodesNow() throws -> [APTotpAccount] {
         try withVault { v in
             var outBuf = ap_buffer(data: nil, size: 0)
@@ -862,14 +756,10 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
         }
     }
 
-    /// Overi 6 ASCII cislic `code6` v konstantnim case primo uvnitr C++ enklavy (`apchat_totp_verify_current_code`).
     public func verifyCurrentCode(entryIdHex: String? = nil, code6: String) throws -> Bool {
-        var codeBytes = Array(code6.utf8)
-        defer { Self.secureZero(&codeBytes) }
-        // Null-terminated C string pro `code6`
-        var cCode = codeBytes
+        var cCode = Array(code6.utf8)
         cCode.append(0)
-        defer { Self.secureZero(&cCode) }
+        defer { apTotpSecureZeroBytes(&cCode) }
 
         return try withVault { v in
             var matched: Int32 = 0
@@ -907,11 +797,13 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
     }
 
     public func unlockWithBiometrics() throws {
-        guard var pinBytes = loadBiometricPinBytes(prompt: "Odemknout izolovaný TOTP trezor"),
-              !pinBytes.isEmpty else {
+        guard var pinBytes = biometricStore.loadBiometricPin(
+            account: biometricAccount,
+            prompt: "Odemknout izolovaný TOTP trezor"
+        ), !pinBytes.isEmpty else {
             throw APTotpUnlockError.biometryUnavailable
         }
-        defer { Self.secureZero(&pinBytes) }
+        defer { apTotpSecureZeroBytes(&pinBytes) }
 
         try withVault { v in
             let rc: Int32 = pinBytes.withUnsafeBufferPointer { buf in
@@ -932,17 +824,15 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
         }
     }
 
-    /// Neblokujici asynchronni biometricke odemknuti mimo `@MainActor` (zadny `DispatchSemaphore.wait()`).
     public func unlockWithBiometricsAsync() async throws {
         try await Task.detached(priority: .userInitiated) { [self] in
             try self.unlockWithBiometrics()
         }.value
     }
 
-    /// Odemkne trezor PINem s casem ctenym primo ze `system_clock` uvnitr enklavy (`apchat_totp_unlock_pin_now`).
     public func unlockWithPinNow(_ pin: String) throws {
         var pinBytes = Array(pin.utf8)
-        defer { Self.secureZero(&pinBytes) }
+        defer { apTotpSecureZeroBytes(&pinBytes) }
 
         try withVault { v in
             let rc: Int32 = pinBytes.withUnsafeBufferPointer { buf in
@@ -959,7 +849,7 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
 
     public func unlockWithPin(_ pin: String, at date: Date) throws {
         var pinBytes = Array(pin.utf8)
-        defer { Self.secureZero(&pinBytes) }
+        defer { apTotpSecureZeroBytes(&pinBytes) }
 
         try withVault { v in
             let nowMs = UInt64(max(0, Int64(date.timeIntervalSince1970 * 1000.0)))
@@ -994,6 +884,7 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
 
     public func lock() {
         _ = try? withVault { v in
+            activeAssembler = nil
             _ = apchat_totp_lock(v)
         }
     }
@@ -1062,13 +953,14 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
                 throw Self.makeLastError(code: rc)
             }
         }
+        markVaultFileExcludedFromBackup()
     }
 
-    // MARK: - .aptotp Export/Import, Multi-QR, Passphrase & Entry URI (totp_c.h)
+    // MARK: - .aptotp Export/Import, Multi-QR (Batch & Incremental 1..N), Passphrase & Entry URI
 
     public func exportAptotp(passphrase: String) throws -> Data {
         var passBytes = Array(passphrase.utf8)
-        defer { Self.secureZero(&passBytes) }
+        defer { apTotpSecureZeroBytes(&passBytes) }
 
         return try withVault { v in
             var outBuf = ap_buffer(data: nil, size: 0)
@@ -1087,9 +979,9 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
 
     public func importAptotp(data: Data, passphrase: String) throws -> APTotpImportSummary {
         var passBytes = Array(passphrase.utf8)
-        defer { Self.secureZero(&passBytes) }
+        defer { apTotpSecureZeroBytes(&passBytes) }
 
-        return try withVault { v in
+        let summary = try withVault { v in
             var outBuf = ap_buffer(data: nil, size: 0)
             defer { apchat_totp_buffer_free(&outBuf) }
 
@@ -1105,11 +997,32 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
             }
             return Self.parseImportSummary(Self.copyBuffer(outBuf))
         }
+        markVaultFileExcludedFromBackup()
+        return summary
+    }
+
+    @discardableResult
+    public func exportAptotpFile(path: String, passphrase: String) throws -> Int {
+        let encrypted = try exportAptotp(passphrase: passphrase)
+        let targetURL = URL(fileURLWithPath: path).standardizedFileURL
+        try FileManager.default.createDirectory(
+            at: targetURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try encrypted.write(to: targetURL, options: .atomic)
+        _ = Darwin.chmod(targetURL.path, S_IRUSR | S_IWUSR)
+        return encrypted.count
+    }
+
+    public func importAptotpFile(path: String, passphrase: String) throws -> APTotpImportSummary {
+        let targetURL = URL(fileURLWithPath: path).standardizedFileURL
+        let encrypted = try Data(contentsOf: targetURL)
+        return try importAptotp(data: encrypted, passphrase: passphrase)
     }
 
     public func exportMultiQr(pin6: String) throws -> APTotpMultiQrExport {
         var pinBytes = Array(pin6.utf8)
-        defer { Self.secureZero(&pinBytes) }
+        defer { apTotpSecureZeroBytes(&pinBytes) }
 
         return try withVault { v in
             var outBuf = ap_buffer(data: nil, size: 0)
@@ -1135,9 +1048,9 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
 
     public func importMultiQr(frames: [String], qrKeyHex: String, pin6: String) throws -> APTotpImportSummary {
         var pinBytes = Array(pin6.utf8)
-        defer { Self.secureZero(&pinBytes) }
+        defer { apTotpSecureZeroBytes(&pinBytes) }
 
-        return try withVault { v in
+        let summary = try withVault { v in
             var outBuf = ap_buffer(data: nil, size: 0)
             defer { apchat_totp_buffer_free(&outBuf) }
 
@@ -1170,6 +1083,48 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
             }
             return Self.parseImportSummary(Self.copyBuffer(outBuf))
         }
+        markVaultFileExcludedFromBackup()
+        return summary
+    }
+
+    public func resetMultiQrAssembler() throws {
+        let fresh = try LiveTotpMultiQrAssembler()
+        lockObj.lock()
+        activeAssembler = fresh
+        lockObj.unlock()
+    }
+
+    public func feedMultiQrFrame(_ frame: String) throws -> APTotpMultiQrProgress {
+        lockObj.lock()
+        let assembler: LiveTotpMultiQrAssembler
+        if let existing = activeAssembler {
+            assembler = existing
+        } else {
+            lockObj.unlock()
+            let created = try LiveTotpMultiQrAssembler()
+            lockObj.lock()
+            if let raced = activeAssembler {
+                assembler = raced
+            } else {
+                activeAssembler = created
+                assembler = created
+            }
+        }
+        lockObj.unlock()
+        return try assembler.feed(frame: frame)
+    }
+
+    public func finalizeMultiQrImport(qrKeyHex: String, pin6: String) throws -> APTotpImportSummary {
+        lockObj.lock()
+        let assembler = activeAssembler
+        activeAssembler = nil
+        lockObj.unlock()
+        guard let assembler else {
+            throw LiveTotpError(code: AP_INVALID_ARGUMENT, message: "no active multi-QR scan assembler")
+        }
+        let summary = try assembler.finalizeImport(into: self, qrKeyHex: qrKeyHex, pin6: pin6)
+        markVaultFileExcludedFromBackup()
+        return summary
     }
 
     internal func finalizeMultiQrAssembler(
@@ -1178,7 +1133,7 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
         pin6: String
     ) throws -> APTotpImportSummary {
         var pinBytes = Array(pin6.utf8)
-        defer { Self.secureZero(&pinBytes) }
+        defer { apTotpSecureZeroBytes(&pinBytes) }
 
         return try withVault { v in
             var outBuf = ap_buffer(data: nil, size: 0)
@@ -1296,9 +1251,5 @@ public final class LiveTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendable 
     internal static func copyBuffer(_ buf: ap_buffer) -> Data {
         guard let ptr = buf.data, buf.size > 0 else { return Data() }
         return Data(bytes: ptr, count: buf.size)
-    }
-
-    private static func secureZero(_ bytes: inout [UInt8]) {
-        TotpKeychainKeyPort.secureZeroBytes(&bytes)
     }
 }

@@ -15,11 +15,33 @@ public enum APColorPalette: String, CaseIterable, Identifiable, Sendable, Equata
     public var id: String { rawValue }
 
     public var title: String {
+        localizedTitle(in: .cs)
+    }
+
+    public func localizedTitle(in lang: APLanguage) -> String {
         switch self {
-        case .terracotta: return "Grafit & Terakota"
+        case .terracotta: return lang.tr("Grafit & Terakota", "Graphite & Terracotta")
         case .nocturno: return "Nocturno"
         case .niceday: return "Nice Day"
-        case .slate: return "Břidlice"
+        case .slate: return lang.tr("Břidlice", "Slate")
+        }
+    }
+
+    public func localizedSubtitle(in lang: APLanguage) -> String {
+        switch self {
+        case .terracotta: return lang.tr("Výchozí · klidná měď", "Default · calm clay")
+        case .nocturno: return lang.tr("Noční modro-černá", "Night blue-black")
+        case .niceday: return lang.tr("Tlumená šalvěj & okr", "Muted sage & ochre")
+        case .slate: return lang.tr("Klidný tmavý petrol", "Calm dark petrol")
+        }
+    }
+
+    public var swatchHexes: [UInt32] {
+        switch self {
+        case .terracotta: return [0x121316, 0xB8643B, 0x5BB982]
+        case .nocturno: return [0x0B1019, 0x5E84B5, 0x25334C]
+        case .niceday: return [0x121714, 0x5A8F70, 0xC2A152]
+        case .slate: return [0x131518, 0x5C8A8E, 0x2E363E]
         }
     }
 }
