@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="cs" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>APSSH Desktop — Varianta 1: Warm Editorial</title>
+  <link rel="stylesheet" href="design-tokens.css">
+  <style>
+    .stage {
+      padding: 24px 16px 48px;
+      display: flex;
+      justify-content: center;
+      min-height: calc(100vh - 58px);
+    }
+
+    .desktop-window {
+      width: 1220px;
+      max-width: 100%;
+      min-height: 760px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-md);
+      display: grid;
+      grid-template-columns: 248px 1fr;
+      overflow: hidden;
+    }
+
+    @media (max-width: 860px) {
+      .desktop-window {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Sidebar */
+    .sidebar {
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 20px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .win-dots {
+      display: flex;
+      gap: 7px;
+      margin-bottom: 14px;
+      padding-left: 4px;
+    }
+
+    .win-dots span {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--border-strong);
+    }
+
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 6px 14px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 12px;
+    }
+
+    .brand-lockup img {
+      height: 36px;
+      width: auto;
+    }
+
+    .brand-lockup-title {
+      font-family: var(--font-serif);
+      font-size: 21px;
+      font-weight: 700;
+      line-height: 1.05;
+    }
+
+    .brand-lockup-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .nav-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 14px;
+      font-weight: 500;
+      text-align: left;
+      transition: all var(--dur-fast) var(--ease);
+    }
+
+    .nav-item:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .nav-item.active {
+      background: var(--surface-elevated);
+      border-color: var(--border);
+      color: var(--accent);
+      font-weight: 600;
+      box-shadow: var(--shadow-xs);
+    }
+
+    .sidebar-foot {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    /* Main Content */
+    .main-pane {
+      padding: 26px 30px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .pane-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+    }
+
+    .pane-head h1 {
+      font-family: var(--font-serif);
+      font-size: 30px;
+      font-weight: 700;
+      margin: 0 0 3px;
+      line-height: 1.1;
+    }
+
+    .pane-head p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+
+    /* Device Cards */
+    .device-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 14px;
+    }
+
+    .device-card {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+    }
+
+    .device-card:hover {
+      border-color: var(--accent-border);
+      transform: translateY(-1px);
+    }
+
+    .device-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .device-name {
+      font-family: var(--font-serif);
+      font-size: 18px;
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .device-meta {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .device-fp {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-muted);
+      background: var(--surface);
+      padding: 4px 8px;
+      border-radius: var(--radius-xs);
+    }
+
+    .device-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    /* Terminal View */
+    .term-shell {
+      background: var(--term-bg);
+      color: var(--term-text);
+      border: 1px solid var(--term-border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      min-height: 470px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .term-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      background: var(--term-surface);
+      border-bottom: 1px solid var(--term-border);
+      font-size: 12.5px;
+    }
+
+    .term-select {
+      background: var(--term-bg);
+      color: var(--term-text);
+      border: 1px solid var(--term-border);
+      border-radius: var(--radius-xs);
+      padding: 5px 10px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+    }
+
+    .term-output {
+      flex: 1;
+      padding: 16px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 1.55;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      max-height: 360px;
+    }
+
+    .term-line-cmd { color: var(--term-accent); font-weight: 600; }
+    .term-line-ok { color: var(--term-green); }
+    .term-line-muted { color: var(--term-muted); }
+
+    .term-input-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-top: 1px solid var(--term-border);
+      background: var(--term-surface);
+      font-family: var(--font-mono);
+      font-size: 13px;
+    }
+
+    .term-input-row input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--term-text);
+      outline: none;
+      font-family: var(--font-mono);
+    }
+
+    .quick-cmds {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    /* Route Map */
+    .map-card {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+    }
+
+    .map-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-top: 16px;
+    }
+
+    @media (max-width: 720px) {
+      .map-metrics { grid-template-columns: repeat(2, 1fr); }
+    }
+
+    .metric-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 11px 13px;
+    }
+
+    .metric-label {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      display: block;
+    }
+
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    /* Wizard */
+    .wizard-steps {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .wiz-step {
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 13px;
+    }
+
+    .wiz-step.active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .wiz-body {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .form-input {
+      width: 100%;
+      padding: 10px 13px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      outline: none;
+    }
+
+    .form-input:focus {
+      border-color: var(--accent-border);
+    }
+
+    /* Security settings */
+    .sec-card {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+    }
+
+    .sec-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .sec-row:last-child { border-bottom: none; }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="demo-bar">
+    <a class="demo-bar-brand" href="index.html">
+      <img class="logo-outline-adaptive" src="../../assets/brand/ap-logo-final-outline.svg" alt="APSSH Logo">
+      <span class="font-serif" style="font-size: 18px;">APSSH Desktop</span>
+      <span class="demo-bar-tag">Varianta 1 · Warm Editorial</span>
+    </a>
+    <div class="demo-bar-controls">
+      <a class="btn btn-sm" href="index.html">← Rozcestník</a>
+      <a class="btn btn-sm" href="apchat.html">APChat (Mobil + Desktop)</a>
+      <div class="seg-control" role="group" aria-label="Barevný režim">
+        <button class="seg-btn active" data-set-theme="light">Světlý</button>
+        <button class="seg-btn" data-set-theme="dark">Tmavý</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div class="desktop-window">
+      <!-- Left Desktop Sidebar -->
+      <aside class="sidebar">
+        <div>
+          <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div class="brand-lockup">
+            <img src="../../assets/brand/ap-logo-final-color.svg" alt="AP Logo">
+            <div>
+              <div class="brand-lockup-title">APSSH</div>
+              <div class="brand-lockup-sub">Realm: apssh · izolováno</div>
+            </div>
+          </div>
+
+          <nav class="nav-list" aria-label="APSSH sekce">
+            <button class="nav-item active" data-view="devices">Přehled zařízení</button>
+            <button class="nav-item" data-view="terminal">Terminál / exec</button>
+            <button class="nav-item" data-view="routemap">Mapa cest (P2P / Relay)</button>
+            <button class="nav-item" data-view="wizard">Průvodce připojením k GW</button>
+            <button class="nav-item" data-view="security">Nastavení zabezpečení</button>
+          </nav>
+        </div>
+
+        <div class="sidebar-foot">
+          <div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;">
+            <span class="status-dot online"></span>
+            <strong>gw-eu-01.ithaca.cz</strong>
+          </div>
+          <div>Direct P2P aktivní (3/5 uzlů)</div>
+          <div class="font-mono" style="font-size:11px; margin-top:4px; color:var(--text-muted);">Secure Enclave · Noise_IK</div>
+        </div>
+      </aside>
+
+      <!-- Main Workspace Pane -->
+      <section class="main-pane">
+        <!-- VIEW 1: DEVICES OVERVIEW -->
+        <div id="view-devices">
+          <div class="pane-head">
+            <div>
+              <h1>Přehled zařízení</h1>
+              <p>Spárované servery a pracovní stanice se zobrazením přímé P2P cesty nebo záložního Relay.</p>
+            </div>
+            <div class="seg-control" id="devFilters">
+              <button class="seg-btn active" data-df="all">Vše (5)</button>
+              <button class="seg-btn" data-df="p2p">Direct P2P (3)</button>
+              <button class="seg-btn" data-df="relay">Relay (2)</button>
+            </div>
+          </div>
+          <div class="device-grid" id="deviceGrid" style="margin-top: 16px;"></div>
+        </div>
+
+        <!-- VIEW 2: TERMINAL / EXEC -->
+        <div id="view-terminal" class="hidden">
+          <div class="pane-head">
+            <div>
+              <h1>Terminál &amp; <span class="font-mono" style="font-size:24px;">exec</span></h1>
+              <p>Interaktivní šifrovaný shell nad <code>ithaca::ap</code> bez otevřených SSH portů do internetu.</p>
+            </div>
+            <span class="pill pill-online" id="termPathPill">Direct P2P · 11 ms · Noise_IK</span>
+          </div>
+
+          <div class="quick-cmds" style="margin: 14px 0 10px;">
+            <span style="font-size:12px; color:var(--text-muted);">Rychlé příkazy:</span>
+            <button class="btn btn-sm" data-cmd="apssh status">apssh status</button>
+            <button class="btn btn-sm" data-cmd="uname -a">uname -a</button>
+            <button class="btn btn-sm" data-cmd="uptime">uptime</button>
+            <button class="btn btn-sm" data-cmd="df -h">df -h</button>
+            <button class="btn btn-sm" data-cmd="ls -la">ls -la</button>
+            <button class="btn btn-sm" data-cmd="clear">clear</button>
+          </div>
+
+          <div class="term-shell">
+            <div class="term-bar">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span class="status-dot online"></span>
+                <select class="term-select" id="termHostSelect"></select>
+              </div>
+              <span class="font-mono" style="color:var(--term-muted);" id="termCipher">ChaCha20-Poly1305 · UDP Hole-Punch</span>
+            </div>
+            <div class="term-output" id="termOutput"></div>
+            <form class="term-input-row" id="termForm">
+              <span class="term-line-cmd" id="termPrompt">j@prod-eu-01:~$</span>
+              <input type="text" id="termInput" placeholder="Zadejte příkaz (např. help, uptime, apssh status)..." autocomplete="off">
+            </form>
+          </div>
+        </div>
+
+        <!-- VIEW 3: ROUTE MAP -->
+        <div id="view-routemap" class="hidden">
+          <div class="pane-head">
+            <div>
+              <h1>Mapa cest</h1>
+              <p>Vizualizace přímé P2P cesty (zvýrazněná) a šifrované záložní cesty přes Relay bránu.</p>
+            </div>
+            <div class="seg-control" id="mapHostSwitch">
+              <button class="seg-btn active" data-map-mode="p2p">prod-eu-01 (Direct P2P)</button>
+              <button class="seg-btn" data-map-mode="relay">backup-offsite-02 (Relay)</button>
+            </div>
+          </div>
+
+          <div class="map-card" style="margin-top: 16px;">
+            <svg id="routeSvg" viewBox="0 0 820 270" width="100%" style="display:block; max-height:290px;">
+              <!-- Relay path (top arch) -->
+              <path id="svgRelayPath" d="M 135 155 Q 410 25 685 155" fill="none" stroke="var(--border-strong)" stroke-width="3" stroke-dasharray="7 6"/>
+              <text x="410" y="34" text-anchor="middle" fill="var(--text-muted)" font-size="12" font-family="var(--font-sans)">
+                Relay brána · gw-eu-01.ithaca.cz (E2E šifrováno, nulová viditelnost obsahu)
+              </text>
+
+              <!-- Direct P2P path (bottom direct highlighted arc) -->
+              <path id="svgP2pPath" d="M 135 168 Q 410 255 685 168" fill="none" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"/>
+              <text id="svgP2pLabel" x="410" y="242" text-anchor="middle" fill="var(--accent)" font-size="13" font-weight="700" font-family="var(--font-sans)">
+                Přímá P2P cesta · UDP Hole-Punch · 11 ms · 940 Mbps
+              </text>
+
+              <!-- Relay Node -->
+              <rect x="335" y="54" width="150" height="48" rx="12" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
+              <text x="410" y="75" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700" font-family="var(--font-serif)">ap-relay (GW)</text>
+              <text x="410" y="92" text-anchor="middle" fill="var(--text-muted)" font-size="11" font-family="var(--font-mono)">TLS 1.3 · 38 ms</text>
+
+              <!-- Local Client Node -->
+              <rect x="20" y="122" width="145" height="72" rx="14" fill="var(--surface-elevated)" stroke="var(--accent)" stroke-width="2"/>
+              <text x="92" y="150" text-anchor="middle" fill="var(--text)" font-size="14" font-weight="700" font-family="var(--font-serif)">Tento Mac</text>
+              <text x="92" y="170" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5" font-family="var(--font-mono)">APSSH · Enclave</text>
+
+              <!-- Target Host Node -->
+              <rect x="655" y="122" width="145" height="72" rx="14" fill="var(--surface-elevated)" stroke="var(--online)" stroke-width="2"/>
+              <text id="svgTargetName" x="727" y="150" text-anchor="middle" fill="var(--text)" font-size="14" font-weight="700" font-family="var(--font-serif)">prod-eu-01</text>
+              <text id="svgTargetMeta" x="727" y="170" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5" font-family="var(--font-mono)">Linux · STUN OK</text>
+            </svg>
+
+            <div class="map-metrics">
+              <div class="metric-box">
+                <span class="metric-label">Aktivní cesta</span>
+                <span class="metric-val" id="mPath">Direct P2P</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Latence (RTT)</span>
+                <span class="metric-val" id="mRtt">11 ms</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">NAT průchod</span>
+                <span class="metric-val" id="mNat">Full Cone OK</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Šifrování</span>
+                <span class="metric-val">Noise_IK</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 4: GW WIZARD -->
+        <div id="view-wizard" class="hidden">
+          <div class="pane-head">
+            <div>
+              <h1>Průvodce připojením k GW</h1>
+              <p>Bezpečné napojení na firemní nebo osobní relay bránu s ověřením TLS otisku.</p>
+            </div>
+          </div>
+
+          <div class="wizard-steps" style="margin-top: 16px;" id="wizSteps">
+            <div class="wiz-step active" data-step="1">1. Adresa GW &amp; TLS</div>
+            <div class="wiz-step" data-step="2">2. Identita &amp; TOTP</div>
+            <div class="wiz-step" data-step="3">3. Ověření &amp; P2P test</div>
+          </div>
+
+          <div class="wiz-body" id="wizBody">
+            <!-- Step 1 -->
+            <div id="wizStep1">
+              <label style="display:block; font-size:13px; font-weight:600; margin-bottom:6px;">Adresa brány (Gateway URL)</label>
+              <input class="form-input font-mono" id="wizUrl" value="wss://gw-eu-01.ithaca.cz:8443/ap">
+              <label style="display:block; font-size:13px; font-weight:600; margin:12px 0 6px;">Očekávaný TLS SPKI otisk (volitelný pinning)</label>
+              <input class="form-input font-mono" value="sha256:9f4b21c8e7a03d14b882a109c7e41d90">
+            </div>
+
+            <!-- Step 2 -->
+            <div id="wizStep2" class="hidden">
+              <label style="display:block; font-size:13px; font-weight:600; margin-bottom:6px;">Klíč zařízení (hardwarová enkláva)</label>
+              <div class="device-fp" style="padding:10px 12px;">ECDSA P-256 (Secure Enclave) · dev_fp: 4a91:e82c:10b7:5d33</div>
+              <label style="display:block; font-size:13px; font-weight:600; margin:12px 0 6px;">Jednorázový TOTP kód z APChat Trezoru</label>
+              <input class="form-input font-mono" placeholder="např. 482 913" value="482 913">
+            </div>
+
+            <!-- Step 3 -->
+            <div id="wizStep3" class="hidden">
+              <div style="display:flex; flex-direction:column; gap:8px; font-size:13.5px;">
+                <div><span class="status-dot online"></span> TLS 1.3 handshake &amp; SPKI pinning ověřen (18 ms)</div>
+                <div><span class="status-dot online"></span> Registrace zařízení v realmu <code>apssh</code> úspěšná</div>
+                <div><span class="status-dot online"></span> STUN / UDP hole-punching dostupný (Direct P2P povoleno)</div>
+              </div>
+            </div>
+
+            <div style="display:flex; justify-content:space-between; margin-top:8px;">
+              <button class="btn" id="wizPrevBtn" disabled style="opacity:0.5;">← Zpět</button>
+              <button class="btn btn-primary" id="wizNextBtn">Další krok →</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 5: SECURITY SETTINGS -->
+        <div id="view-security" class="hidden">
+          <div class="pane-head">
+            <div>
+              <h1>Nastavení zabezpečení</h1>
+              <p>Izolovaný realm <code>apssh</code> — žádná sdílená paměť, profily ani klíče s <code>apchat</code>.</p>
+            </div>
+          </div>
+
+          <div class="sec-card" style="margin-top: 16px;">
+            <div class="sec-row">
+              <div>
+                <strong>Hardwarové uložení klíčů (Secure Enclave / TPM)</strong>
+                <div style="font-size:12.5px; color:var(--text-secondary);">Privátní klíč zařízení nikdy neopouští bezpečnostní čip.</div>
+              </div>
+              <span class="pill pill-online">Aktivní</span>
+            </div>
+            <div class="sec-row">
+              <div>
+                <strong>Povolit přímou P2P cestu (STUN / UDP hole-punch)</strong>
+                <div style="font-size:12.5px; color:var(--text-secondary);">Snižuje latenci terminálu; při neúspěchu se automaticky použije Relay.</div>
+              </div>
+              <button class="switch" id="secP2pSwitch" role="switch" aria-checked="true"></button>
+            </div>
+            <div class="sec-row">
+              <div>
+                <strong>Vyžadovat biometriku před novou relací</strong>
+                <div style="font-size:12.5px; color:var(--text-secondary);">Touch ID / Windows Hello při otevření terminálu na produkční servery.</div>
+              </div>
+              <button class="switch" id="secBioSwitch" role="switch" aria-checked="true"></button>
+            </div>
+            <div class="sec-row">
+              <div>
+                <strong>Izolace binárky a profilu</strong>
+                <div style="font-size:12.5px; color:var(--text-secondary);"><code>~/.config/apssh/</code> odděleno od <code>apchat.store</code> i <code>apchat.totp.vault</code>.</div>
+              </div>
+              <span class="pill pill-accent">100 % odděleno</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const savedTheme = localStorage.getItem('ap-v1-theme');
+      if (savedTheme === 'dark' || savedTheme === 'light') {
+        root.setAttribute('data-theme', savedTheme);
+      }
+      function syncThemeBtns() {
+        const t = root.getAttribute('data-theme') || 'light';
+        document.querySelectorAll('[data-set-theme]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-set-theme') === t);
+        });
+      }
+      document.querySelectorAll('[data-set-theme]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const t = b.getAttribute('data-set-theme');
+          root.setAttribute('data-theme', t);
+          localStorage.setItem('ap-v1-theme', t);
+          syncThemeBtns();
+        });
+      });
+      syncThemeBtns();
+
+      const toastEl = document.getElementById('toast');
+      let toastTimer = null;
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+      }
+
+      const devices = [
+        { id: 'prod-eu-01', name: 'prod-eu-01.ithaca.cz', role: 'Produkční Linux · Praha', path: 'p2p', rtt: '11 ms', fp: 'fp:8b21:44c9:a10e:7f32', os: 'Linux 6.8 x86_64' },
+        { id: 'mac-studio', name: 'mac-studio-kancelar', role: 'Build server · Apple Silicon', path: 'p2p', rtt: '4 ms', fp: 'fp:1d04:99a2:c34f:11ab', os: 'macOS 15.2 arm64' },
+        { id: 'nas-doma', name: 'nas-doma.local', role: 'Šifrované zálohy · ZFS', path: 'p2p', rtt: '8 ms', fp: 'fp:7c55:01e8:4920:bb12', os: 'FreeBSD 14.1' },
+        { id: 'dev-arm', name: 'dev-arm-builder', role: 'CI runner · Frankfurt', path: 'relay', rtt: '36 ms', fp: 'fp:3e90:b712:88a1:04de', os: 'Linux 6.6 aarch64' },
+        { id: 'backup-02', name: 'backup-offsite-02', role: 'Offsite archiv · symetrický NAT', path: 'relay', rtt: '42 ms', fp: 'fp:6a12:f300:71bc:99e0', os: 'Debian 12 x86_64' }
+      ];
+
+      // Navigation
+      const viewIds = ['devices', 'terminal', 'routemap', 'wizard', 'security'];
+      function switchView(v) {
+        viewIds.forEach((id) => {
+          document.getElementById('view-' + id).classList.toggle('hidden', id !== v);
+        });
+        document.querySelectorAll('.nav-item').forEach((btn) => {
+          btn.classList.toggle('active', btn.getAttribute('data-view') === v);
+        });
+      }
+      document.querySelectorAll('.nav-item').forEach((btn) => {
+        btn.addEventListener('click', () => switchView(btn.getAttribute('data-view')));
+      });
+
+      // Devices Grid
+      let devFilter = 'all';
+      const deviceGrid = document.getElementById('deviceGrid');
+
+      function renderDevices() {
+        deviceGrid.textContent = '';
+        devices.filter((d) => devFilter === 'all' || d.path === devFilter).forEach((d) => {
+          const card = document.createElement('article');
+          card.className = 'device-card';
+
+          const top = document.createElement('div');
+          top.className = 'device-top';
+          const titleWrap = document.createElement('div');
+          const h3 = document.createElement('h3');
+          h3.className = 'device-name';
+          h3.textContent = d.name;
+          const meta = document.createElement('div');
+          meta.className = 'device-meta';
+          meta.textContent = d.role;
+          titleWrap.appendChild(h3);
+          titleWrap.appendChild(meta);
+
+          const pill = document.createElement('span');
+          pill.className = d.path === 'p2p' ? 'pill pill-online' : 'pill pill-warning';
+          pill.textContent = d.path === 'p2p' ? 'Direct P2P · ' + d.rtt : 'Relay · ' + d.rtt;
+
+          top.appendChild(titleWrap);
+          top.appendChild(pill);
+
+          const fp = document.createElement('div');
+          fp.className = 'device-fp';
+          fp.textContent = d.fp + ' · ' + d.os;
+
+          const acts = document.createElement('div');
+          acts.className = 'device-actions';
+          const btnTerm = document.createElement('button');
+          btnTerm.className = 'btn btn-primary btn-sm';
+          btnTerm.textContent = 'Otevřít terminál';
+          btnTerm.addEventListener('click', () => {
+            selectTermHost(d.id);
+            switchView('terminal');
+          });
+          const btnMap = document.createElement('button');
+          btnMap.className = 'btn btn-sm';
+          btnMap.textContent = 'Mapa cest';
+          btnMap.addEventListener('click', () => {
+            setRouteMapMode(d.path, d.name, d.rtt);
+            switchView('routemap');
+          });
+          acts.appendChild(btnTerm);
+          acts.appendChild(btnMap);
+
+          card.appendChild(top);
+          card.appendChild(fp);
+          card.appendChild(acts);
+          deviceGrid.appendChild(card);
+        });
+      }
+
+      document.querySelectorAll('#devFilters .seg-btn').forEach((b) => {
+        b.addEventListener('click', () => {
+          devFilter = b.getAttribute('data-df');
+          document.querySelectorAll('#devFilters .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+          renderDevices();
+        });
+      });
+
+      // Terminal
+      const termHostSelect = document.getElementById('termHostSelect');
+      const termOutput = document.getElementById('termOutput');
+      const termInput = document.getElementById('termInput');
+      const termPrompt = document.getElementById('termPrompt');
+      const termPathPill = document.getElementById('termPathPill');
+      const termCipher = document.getElementById('termCipher');
+
+      let currentHost = devices[0];
+
+      devices.forEach((d) => {
+        const opt = document.createElement('option');
+        opt.value = d.id;
+        opt.textContent = d.name + ' (' + (d.path === 'p2p' ? 'Direct P2P' : 'Relay') + ')';
+        termHostSelect.appendChild(opt);
+      });
+
+      function appendTermLine(text, cls) {
+        const div = document.createElement('div');
+        if (cls) div.className = cls;
+        div.textContent = text;
+        termOutput.appendChild(div);
+        termOutput.scrollTop = termOutput.scrollHeight;
+      }
+
+      function selectTermHost(id) {
+        currentHost = devices.find((d) => d.id === id) || devices[0];
+        termHostSelect.value = currentHost.id;
+        termPrompt.textContent = 'j@' + currentHost.id + ':~$';
+        termPathPill.textContent = (currentHost.path === 'p2p' ? 'Direct P2P · ' : 'Relay · ') + currentHost.rtt + ' · Noise_IK';
+        termPathPill.className = currentHost.path === 'p2p' ? 'pill pill-online' : 'pill pill-warning';
+        termCipher.textContent = currentHost.path === 'p2p' ? 'ChaCha20-Poly1305 · UDP Hole-Punch' : 'ChaCha20-Poly1305 · přes gw-eu-01';
+        termOutput.textContent = '';
+        appendTermLine('APSSH v2 · E2E relace navázána s ' + currentHost.name, 'term-line-ok');
+        appendTermLine('Cesta: ' + (currentHost.path === 'p2p' ? 'Direct P2P (UDP)' : 'Relay (gw-eu-01.ithaca.cz)') + ' · RTT ' + currentHost.rtt + ' · ' + currentHost.fp, 'term-line-muted');
+        appendTermLine('');
+      }
+
+      function runCommand(cmd) {
+        const c = cmd.trim();
+        if (!c) return;
+        if (c === 'clear') {
+          termOutput.textContent = '';
+          return;
+        }
+        appendTermLine(termPrompt.textContent + ' ' + c, 'term-line-cmd');
+        if (c === 'uname -a') {
+          appendTermLine(currentHost.os + ' ' + currentHost.name + ' SMP PREEMPT_DYNAMIC');
+        } else if (c === 'uptime') {
+          appendTermLine(' 14:35:12 up 48 days, 6:19, 1 user, load average: 0.14, 0.18, 0.12');
+        } else if (c === 'df -h') {
+          appendTermLine('Filesystem      Size  Used Avail Use% Mounted on\n/dev/nvme0n1p2  468G  142G  302G  32% /\n/dev/nvme0n1p3  1.8T  610G  1.2T  34% /srv/ap-data');
+        } else if (c === 'ls -la') {
+          appendTermLine('drwxr-xr-x  5 j staff  160 Dec 19 14:10 .\n-rw-r--r--  1 j staff 4.2K Dec 19 12:04 layers.json\ndrwxr-xr-x 12 j staff  384 Dec 19 13:55 apchat_core\ndrwxr-xr-x  8 j staff  256 Dec 19 13:20 apssh');
+        } else if (c === 'apssh status') {
+          appendTermLine('Realm: apssh | Path: ' + (currentHost.path === 'p2p' ? 'DIRECT_P2P' : 'RELAY') + ' | RTT: ' + currentHost.rtt + ' | Noise: IK_25519_ChaChaPoly_BLAKE2s', 'term-line-ok');
+        } else if (c === 'help') {
+          appendTermLine('Dostupné demo příkazy: apssh status, uname -a, uptime, df -h, ls -la, clear');
+        } else {
+          appendTermLine('exec("' + c + '") -> exit status 0 (demo shell)');
+        }
+      }
+
+      termHostSelect.addEventListener('change', () => selectTermHost(termHostSelect.value));
+      document.getElementById('termForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        runCommand(termInput.value);
+        termInput.value = '';
+      });
+      document.querySelectorAll('[data-cmd]').forEach((b) => {
+        b.addEventListener('click', () => runCommand(b.getAttribute('data-cmd')));
+      });
+
+      // Route Map
+      function setRouteMapMode(mode, hostName, rtt) {
+        const isP2p = mode === 'p2p';
+        const svgP2p = document.getElementById('svgP2pPath');
+        const svgRelay = document.getElementById('svgRelayPath');
+        const svgLabel = document.getElementById('svgP2pLabel');
+
+        svgP2p.setAttribute('stroke', isP2p ? 'var(--accent)' : 'var(--border)');
+        svgP2p.setAttribute('stroke-width', isP2p ? '5' : '2');
+        svgP2p.setAttribute('stroke-dasharray', isP2p ? '' : '6 6');
+
+        svgRelay.setAttribute('stroke', isP2p ? 'var(--border-strong)' : 'var(--accent)');
+        svgRelay.setAttribute('stroke-width', isP2p ? '3' : '5');
+        svgRelay.setAttribute('stroke-dasharray', isP2p ? '7 6' : '');
+
+        svgLabel.textContent = isP2p
+          ? 'Přímá P2P cesta aktivní · UDP Hole-Punch · ' + (rtt || '11 ms') + ' · 940 Mbps'
+          : 'Přímá P2P cesta nedostupná (symetrický NAT) — provoz teče šifrovaně přes Relay';
+
+        document.getElementById('svgTargetName').textContent = hostName || (isP2p ? 'prod-eu-01' : 'backup-offsite-02');
+        document.getElementById('svgTargetMeta').textContent = isP2p ? 'Linux · STUN OK' : 'Debian · Sym. NAT';
+        document.getElementById('mPath').textContent = isP2p ? 'Direct P2P' : 'Relay (gw-eu-01)';
+        document.getElementById('mRtt').textContent = rtt || (isP2p ? '11 ms' : '42 ms');
+        document.getElementById('mNat').textContent = isP2p ? 'Full Cone OK' : 'Symetrický NAT';
+
+        document.querySelectorAll('#mapHostSwitch .seg-btn').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-map-mode') === mode);
+        });
+      }
+
+      document.querySelectorAll('#mapHostSwitch .seg-btn').forEach((b) => {
+        b.addEventListener('click', () => setRouteMapMode(b.getAttribute('data-map-mode')));
+      });
+
+      // GW Wizard
+      let wizStep = 1;
+      const wizPrevBtn = document.getElementById('wizPrevBtn');
+      const wizNextBtn = document.getElementById('wizNextBtn');
+
+      function updateWizard() {
+        [1, 2, 3].forEach((n) => {
+          document.getElementById('wizStep' + n).classList.toggle('hidden', n !== wizStep);
+          document.querySelector('#wizSteps [data-step="' + n + '"]').classList.toggle('active', n === wizStep);
+        });
+        wizPrevBtn.disabled = wizStep === 1;
+        wizPrevBtn.style.opacity = wizStep === 1 ? '0.5' : '1';
+        wizNextBtn.textContent = wizStep === 3 ? 'Dokončit připojení ✓' : 'Další krok →';
+      }
+
+      wizPrevBtn.addEventListener('click', () => {
+        if (wizStep > 1) { wizStep -= 1; updateWizard(); }
+      });
+      wizNextBtn.addEventListener('click', () => {
+        if (wizStep < 3) {
+          wizStep += 1;
+          updateWizard();
+        } else {
+          showToast('Brána gw-eu-01.ithaca.cz úspěšně připojena ✓');
+          wizStep = 1;
+          updateWizard();
+          switchView('devices');
+        }
+      });
+
+      // Security switches
+      ['secP2pSwitch', 'secBioSwitch'].forEach((id) => {
+        const el = document.getElementById(id);
+        el.addEventListener('click', () => {
+          const next = el.getAttribute('aria-checked') !== 'true';
+          el.setAttribute('aria-checked', String(next));
+          showToast('Nastavení zabezpečení aktualizováno');
+        });
+      });
+
+      // Initial render
+      renderDevices();
+      selectTermHost('prod-eu-01');
+      setRouteMapMode('p2p');
+      updateWizard();
+    })();
+  </script>
+</body>
+</html>

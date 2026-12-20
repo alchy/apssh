@@ -1,0 +1,1499 @@
+<!DOCTYPE html>
+<html lang="cs" data-theme="dark" data-palette="nocturno">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>APSSH · Varianta 2 — Věrný náhled GUI (CS / EN)</title>
+  <link rel="stylesheet" href="design-tokens.css" />
+  <style>
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .workspace {
+      flex: 1;
+      max-width: 1360px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 16px 20px 22px;
+      display: flex;
+      justify-content: center;
+      align-items: stretch;
+    }
+    .apssh-shell {
+      width: 100%;
+      min-height: 670px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--nm-radius-lg);
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: all var(--nm-dur-mid) var(--nm-ease);
+    }
+    .workspace.mode-mobile { align-items: center; }
+    .workspace.mode-mobile .apssh-shell {
+      width: 396px;
+      max-width: 100%;
+      height: 812px;
+      min-height: 760px;
+      border-radius: 42px;
+      border: 8px solid #2A2D36;
+      box-shadow: var(--shadow-device);
+    }
+    [data-theme="light"] .workspace.mode-mobile .apssh-shell { border-color: #18181B; }
+    .mob-statusbar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 22px 2px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--bg-surface);
+      position: relative;
+      flex-shrink: 0;
+    }
+    .workspace.mode-mobile .mob-statusbar { display: flex; }
+    .mob-island {
+      position: absolute;
+      left: 50%;
+      top: 7px;
+      transform: translateX(-50%);
+      width: 96px;
+      height: 20px;
+      border-radius: 999px;
+      background: #0C0D10;
+    }
+    .app-top-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-canvas);
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    .app-brand-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .app-brand-row img { height: 22px; width: auto; }
+    .app-brand-title {
+      font-family: var(--nm-font-display);
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .app-brand-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .workspace.mode-mobile .app-brand-sub { display: none; }
+
+    .gw-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 16px;
+      font-size: 12px;
+      line-height: 1.4;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      flex-shrink: 0;
+    }
+    .gw-banner.kind-info { background: var(--bg-subtle); border-bottom-color: var(--border-strong); color: var(--text-primary); }
+    .gw-banner.kind-success { background: var(--status-online-bg); border-bottom-color: var(--status-online-border); color: var(--status-online); }
+    .gw-banner.kind-warning { background: var(--status-sleep-bg); border-bottom-color: var(--status-sleep-border); color: var(--status-sleep); }
+    .gw-banner.kind-danger-locked { background: var(--status-danger-bg); border-bottom: 2px solid var(--status-danger); color: var(--status-danger); }
+
+    /* 5 Main Operational Tabs (No redundant Wizard tab once configured — Wizard runs automatically on First Run, then Settings) */
+    .apssh-tabbar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 7px 14px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      overflow-x: auto;
+      flex-shrink: 0;
+    }
+    .apssh-shell.is-first-run .apssh-tabbar { display: none; }
+    .apssh-tab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      border-radius: var(--nm-radius-sm);
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      transition: all var(--nm-dur-fast);
+    }
+    .apssh-tab:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .apssh-tab.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
+    .main-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px;
+      background: var(--bg-canvas);
+    }
+    .workspace.mode-mobile .main-body { padding: 12px; }
+
+    .apssh-statusbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 16px;
+      font-size: 11.5px;
+      font-family: var(--nm-font-mono);
+      background: var(--bg-surface);
+      border-top: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+
+    .wizard-step-header {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 7px;
+      margin-bottom: 14px;
+    }
+    .workspace.mode-mobile .wizard-step-header {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .wiz-head-item {
+      padding: 8px 10px;
+      border-radius: var(--nm-radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+    .wiz-head-item.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+    .wiz-head-item.done { border-color: var(--status-online-border); background: var(--status-online-bg); color: var(--status-online); }
+
+    .wizard-two-col {
+      display: grid;
+      grid-template-columns: 1fr 270px;
+      gap: 16px;
+      align-items: start;
+    }
+    .workspace.mode-mobile .wizard-two-col { grid-template-columns: 1fr; }
+
+    .onb-progress-list { display: flex; flex-direction: column; gap: 6px; margin-top: 9px; }
+    .onb-step-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      font-size: 12px;
+    }
+    .onb-step-row.st-ok { border-color: var(--status-online-border); background: var(--status-online-bg); }
+    .onb-step-row.st-run { border-color: var(--accent-border); background: var(--accent-soft); }
+    .onb-step-row.st-err { border-color: var(--status-danger-border); background: var(--status-danger-bg); }
+    .onb-step-icon { width: 18px; font-family: var(--nm-font-mono); font-weight: 700; text-align: center; flex-shrink: 0; }
+    .onb-step-row.st-ok .onb-step-icon { color: var(--status-online); }
+    .onb-step-row.st-run .onb-step-icon { color: var(--accent); }
+    .onb-step-row.st-err .onb-step-icon { color: var(--status-danger); }
+    .onb-step-row.st-wait .onb-step-icon { color: var(--text-muted); }
+
+    .table-wrap { overflow-x: auto; }
+    .dev-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .dev-table th {
+      text-align: left;
+      padding: 9px 12px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      white-space: nowrap;
+    }
+    .dev-table td { padding: 10px 12px; border-bottom: 1px solid var(--border-subtle); vertical-align: middle; }
+    .dev-table tr:last-child td { border-bottom: none; }
+    .dev-table tr.selected td { background: var(--accent-soft); }
+    .dev-table tr:hover td { background: var(--bg-hover); }
+
+    .map-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px; align-items: start; }
+    .workspace.mode-mobile .map-grid { grid-template-columns: 1fr; }
+    .map-canvas { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--nm-radius-md); padding: 14px; }
+    .map-node { cursor: pointer; }
+    @keyframes dashFlow { to { stroke-dashoffset: -28; } }
+    .p2p-flow { stroke-dasharray: 8 6; animation: dashFlow 1.2s linear infinite; }
+
+    .term-window {
+      background: var(--bg-terminal);
+      color: var(--text-terminal);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--nm-radius-md);
+      padding: 12px 14px;
+      font-family: var(--nm-font-mono);
+      font-size: 12px;
+      line-height: 1.6;
+      min-height: 220px;
+      max-height: 320px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+    .sec-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 0;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .sec-row:last-child { border-bottom: none; }
+    .field-label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .palette-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .workspace.mode-mobile .palette-row { grid-template-columns: repeat(2, 1fr); }
+
+    /* Horizontally Scrollable Long ID / Hex Strip + Copy Gadget (DRY with APChat) */
+    .id-scroll-gadget {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 6px 7px 6px 10px;
+      min-width: 0;
+    }
+    .id-scroll-track {
+      flex: 1;
+      min-width: 0;
+      overflow-x: auto;
+      white-space: nowrap;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+      font-family: var(--nm-font-mono);
+      font-size: 11.5px;
+      color: var(--text-primary);
+      padding: 2px 0;
+      cursor: grab;
+      user-select: all;
+    }
+    .id-scroll-track::-webkit-scrollbar { height: 4px; }
+    .id-scroll-track::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+    .id-copy-btn {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 30px;
+      padding: 0 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .id-copy-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--bg-hover); }
+  </style>
+</head>
+<body>
+  <header class="nm-studio-bar">
+    <div class="nm-studio-brand">
+      <a href="index.html" style="display:flex;align-items:center;gap:10px;">
+        <img src="../../assets/brand/ap-logo-final-color.svg" class="nm-logo-dark-only" alt="AP Logo" />
+        <img src="../../assets/brand/ap-logo-final-outline.svg" class="nm-logo-light-only" alt="AP Logo" />
+        <span class="nm-studio-title">APSSH</span>
+      </a>
+      <span class="nm-studio-sub" id="studioSubLbl">Varianta 2 · Náhled nativního GUI</span>
+    </div>
+    <div class="nm-studio-actions">
+      <div class="nm-segment" role="group" aria-label="Simulace stavu">
+        <button id="simConfiguredBtn" class="active" onclick="setDeviceConfigured(true)">Nastaveno</button>
+        <button id="simFirstRunBtn" onclick="setDeviceConfigured(false)">První spuštění</button>
+      </div>
+      <div id="studioDnsSimGroup" class="nm-segment" role="group" aria-label="Simulace DNS stavu mimo aplikaci" style="display:none;">
+        <button id="simDnsOkBtn" class="active" onclick="setDnsPreview('ok')">DNS: Ověřeno</button>
+        <button id="simDnsRunBtn" onclick="playDnsDemo()">DNS: Probíhá</button>
+        <button id="simDnsMitmBtn" onclick="setDnsPreview('mitm')">DNS: MITM</button>
+      </div>
+      <div class="nm-segment" role="group" aria-label="Režim zařízení">
+        <button id="modeDesktopBtn" class="active" onclick="setViewport('desktop')">Desktop</button>
+        <button id="modeMobileBtn" onclick="setViewport('mobile')">Mobil</button>
+      </div>
+      <div class="nm-segment" role="group" aria-label="Motiv">
+        <button id="themeDarkBtn" class="active" onclick="setTheme('dark')">Tmavý</button>
+        <button id="themeLightBtn" onclick="setTheme('light')">Světlý</button>
+      </div>
+      <div class="nm-segment" role="group" aria-label="Jazyk">
+        <button id="langCsBtn" class="active" onclick="setLanguage('cs')">CS</button>
+        <button id="langEnBtn" onclick="setLanguage('en')">EN</button>
+      </div>
+      <a class="nm-btn nm-btn-sm" href="apchat.html">← APChat</a>
+      <a id="studioHubBtn" class="nm-btn nm-btn-ghost nm-btn-sm" href="index.html">Rozcestník</a>
+    </div>
+  </header>
+
+  <div class="nm-feedback-bar" aria-label="Zpětná vazba GUI agentovi">
+    <span id="fbCtx" class="nm-fb-ctx">apssh.html · Zařízení · Desktop · Tmavý</span>
+    <input id="fbInput" class="nm-fb-input" type="text" placeholder="Napiš poznámku k této obrazovce APSSH..." onkeydown="if(event.key==='Enter') sendFeedback()" />
+    <button id="fbSendBtn" class="nm-btn nm-btn-primary nm-btn-sm" onclick="sendFeedback()">Odeslat</button>
+    <span id="fbStatus" class="nm-fb-status"></span>
+  </div>
+
+  <div id="workspace" class="workspace">
+    <div id="apsshShell" class="apssh-shell">
+      <div class="mob-statusbar">
+        <span class="nm-mono">14:35</span>
+        <div class="mob-island"></div>
+        <span class="nm-mono" style="font-size:11px;">5G · FLAG_SECURE</span>
+      </div>
+
+      <div class="app-top-header">
+        <div class="app-brand-row">
+          <img src="../../assets/brand/ap-logo-final-outline.svg" class="nm-logo-outline" alt="AP" />
+          <span class="app-brand-title">APSSH</span>
+          <span class="app-brand-sub" id="headerAccountSub"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button class="nm-btn nm-btn-sm" id="quickThemeBtn" onclick="toggleQuickTheme()"></button>
+          <button class="nm-btn nm-btn-sm" id="quickShieldBtn" onclick="toggleScreenShield()"></button>
+        </div>
+      </div>
+
+      <div id="gwBannerWrap"></div>
+
+      <!-- 5 OPERATIONAL TABS (no redundant Wizard tab once configured; gateway & pairing live in Settings) -->
+      <nav class="apssh-tabbar" id="apsshTabBar" aria-label="APSSH Tabs"></nav>
+
+      <main class="main-body" id="mainArea"></main>
+
+      <footer class="apssh-statusbar" id="statusBar"></footer>
+    </div>
+  </div>
+
+  <div id="toast" class="nm-toast"></div>
+
+  <script>
+    const state = {
+      deviceConfigured: true,
+      firstRunStep: 1, // 1..4
+      firstRunInProgress: false,
+      wizVaultReady: false,
+      wizAccountMode: 'existing', // 'new' | 'existing'
+      wizUserVerified: false,
+      wizExistingSecret: 'JBSW Y3DP EHPK 3PXP',
+      viewport: 'desktop',
+      tab: 'devices', // devices | map | terminal | access | settings
+      palette: 'nocturno', // nocturno | terracotta | niceday | slate
+      lang: 'cs',
+      screenProtected: true,
+      gwBannerState: 'connected_primary',
+      gwBannerDismissed: false,
+
+      wizardMode: 'r2',
+      relayFqdn: 'relay.example.test',
+      secondaryFqdn: '',
+      manualPinHex: '',
+      advOpen: false,
+      dnsState: 'ok',
+      dnsAnimStep: 5,
+      dnsTimer: null,
+      deviceName: 'Pracovní stanice',
+      deviceIdHex: '9f4a8b12e701c21e44b08d193f72a605d8c1104ef9203a77b5140c8829e3a10f',
+      accountEmail: 'admin@example.test',
+      emailRegCode: 'R7Q4-29XM',
+      totpCode: '',
+      showRegBoxInSettings: false,
+
+      selectedDeviceIdx: 1,
+      renameInput: 'prod-eu-west-01',
+      devices: [
+        { name: 'Pracovní stanice', clsRole: 'computer / client+host', online: true, route: 'this', rtt: 0, relayRtt: 18, idHex: '9f4a8b12e701c21e44b08d193f72a605d8c1104ef9203a77b5140c8829e3a10f', thisDevice: true, endpoint: 'local' },
+        { name: 'prod-eu-west-01', clsRole: 'server / host', online: true, route: 'direct', rtt: 11, relayRtt: 46, idHex: 'e48a19c20f7731b460a2c9d183f5091247cb66039da2e1085f4b72c1a039d8e4', thisDevice: false, endpoint: '198.51.100.42:51820' },
+        { name: 'mac-studio-lab', clsRole: 'computer / client+host', online: true, route: 'direct', rtt: 4, relayRtt: 22, idHex: '9104bb713a5e820f1c49d82077bc10493e582a10f4c69b28d1307e55429a6c11', thisDevice: false, endpoint: '192.168.1.40:54311' },
+        { name: 'rpi5-home-gw', clsRole: 'server / host', online: true, route: 'relay', rtt: 48, relayRtt: 48, idHex: '4c129e5580ab3319f0247e6bd51830c294a71f068e32b5d9710c4a82e6391f70', thisDevice: false, endpoint: 'relay (CGNAT)' },
+        { name: 'nas-backup-02', clsRole: 'server / host', online: false, route: 'relay', rtt: 61, relayRtt: 61, idHex: '11f0883b9cd4207ae561c80439b27d1560e84c92a7f31058d6c42b19e0837a52', thisDevice: false, endpoint: 'offline' }
+      ],
+
+      selectedMapPeerIdx: 1,
+      execTargetIdHex: 'e48a19c20f7731b460a2c9d183f5091247cb66039da2e1085f4b72c1a039d8e4',
+      execCommand: 'uname -a && uptime',
+      execPassword: '',
+      lastExitCode: 0,
+      lastHostKeyFp: 'SHA256:670519445b7e8335477bb60747cb92f5',
+      termLines: [
+        '[info] E2EE Noise IK + KCP session active (Direct P2P · 11 ms)',
+        '[info] SSH host key verified (Zero-TOFU): SHA256:670519445b7e8335477bb60747cb92f5',
+        '$ uname -a && uptime',
+        'Linux prod-eu-west-01 6.8.0-49-generic #49-Ubuntu SMP x86_64 GNU/Linux',
+        '08:52:14 up 42 days, 11:08, 1 user, load average: 0.12, 0.16, 0.14'
+      ],
+
+      accessAccount: 'j (uid=501)',
+      accessVerifier: 'AccessPassword (RAM)',
+      accessHostFp: 'SHA256:9f4a8b12e701c21e44b08d193f72a605',
+      accessPasswordSet: true,
+      localPwDraft: '',
+      allowExec: true,
+      grants: [
+        { deviceName: 'iPhone 16 Pro', deviceIdHex: '7ad301442e99b1085c62a4f081e39d1267ab9904c2105ef8a4b3701129c84d60' },
+        { deviceName: 'mac-studio-lab', deviceIdHex: '9104bb713a5e820f1c49d82077bc10493e582a10f4c69b28d1307e55429a6c11' }
+      ],
+
+      directMode: 'auto',
+      proxyInput: 'auto'
+    };
+
+    function tr(cs, en) {
+      return state.lang === 'en' ? en : cs;
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function extractHost(raw) {
+      let s = String(raw || '').trim();
+      if (!s) return 'relay.example.test';
+      s = s.replace(/^https?:\/\//i, '').replace(/^wss?:\/\//i, '').split('/')[0];
+      if (s.startsWith('[')) {
+        const idx = s.indexOf(']');
+        return idx > 1 ? s.slice(1, idx) : s;
+      }
+      const colonIdx = s.lastIndexOf(':');
+      if (colonIdx > 0 && /^\d+$/.test(s.slice(colonIdx + 1))) return s.slice(0, colonIdx);
+      return s;
+    }
+
+    function normalizeEndpoint(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return 'relay.example.test:443';
+      if (s.startsWith('[')) return /\]:\d+$/.test(s) ? s : (s + ':443');
+      const colonIdx = s.lastIndexOf(':');
+      if (colonIdx > 0 && /^\d+$/.test(s.slice(colonIdx + 1))) return s;
+      return s + ':443';
+    }
+
+    function copyIdVal(val, label) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).catch(() => {});
+      }
+      showToast(`${tr('Zkopírováno', 'Copied')} (${label}): ${val.slice(0, 20)}…`);
+    }
+
+    function renderScrollableCopyId(val, label) {
+      const raw = String(val || '');
+      const lbl = label || tr('ID zařízení', 'Device ID');
+      const copyTxt = tr('Kopírovat', 'Copy');
+      return `
+        <div class="id-scroll-gadget" title="${escapeHtml(tr('Posuňte vodorovně pro zobrazení celého identifikátoru', 'Scroll horizontally to view full identifier'))}">
+          <div class="id-scroll-track" onmousedown="startIdDragScroll(event, this)">${escapeHtml(raw)}</div>
+          <button type="button" class="id-copy-btn" onclick="copyIdVal(${JSON.stringify(raw)}, ${JSON.stringify(lbl)})" title="${escapeHtml(copyTxt)}">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span>${escapeHtml(copyTxt)}</span>
+          </button>
+        </div>`;
+    }
+
+    function startIdDragScroll(e, el) {
+      if (!el || e.button !== 0) return;
+      const startX = e.pageX;
+      const startLeft = el.scrollLeft;
+      const onMove = (ev) => { el.scrollLeft = startLeft - (ev.pageX - startX); };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    }
+
+    let toastTimer;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+    }
+
+    function setLanguage(lang, announce = false) {
+      state.lang = lang === 'en' ? 'en' : 'cs';
+      document.documentElement.setAttribute('lang', state.lang);
+      try { localStorage.setItem('ap-v2-lang', state.lang); } catch (e) {}
+      document.getElementById('langCsBtn').classList.toggle('active', state.lang === 'cs');
+      document.getElementById('langEnBtn').classList.toggle('active', state.lang === 'en');
+      document.getElementById('studioSubLbl').textContent = tr('Varianta 2 · Náhled nativního GUI', 'Variant 2 · Native GUI Preview');
+      document.getElementById('simConfiguredBtn').textContent = tr('Nastaveno', 'Configured');
+      document.getElementById('simFirstRunBtn').textContent = tr('První spuštění', 'First Run');
+      document.getElementById('modeMobileBtn').textContent = tr('Mobil', 'Mobile');
+      document.getElementById('themeDarkBtn').textContent = tr('Tmavý', 'Dark');
+      document.getElementById('themeLightBtn').textContent = tr('Světlý', 'Light');
+      document.getElementById('studioHubBtn').textContent = tr('Rozcestník', 'Hub');
+      document.getElementById('fbInput').placeholder = tr('Napiš poznámku k této obrazovce APSSH...', 'Write feedback on this APSSH screen...');
+      document.getElementById('fbSendBtn').textContent = tr('Odeslat', 'Send');
+      render();
+      if (announce) showToast(tr('Jazyk: Čeština', 'Language: English'));
+    }
+
+    function setDeviceConfigured(configured, fromSettingsModal = false) {
+      clearInterval(state.dnsTimer);
+      if (!configured) {
+        state.wizardOpenedFromSettings = !!fromSettingsModal;
+      } else {
+        state.wizardOpenedFromSettings = false;
+      }
+      state.deviceConfigured = !!configured;
+      document.getElementById('apsshShell').classList.toggle('is-first-run', !state.deviceConfigured);
+      document.getElementById('simConfiguredBtn').classList.toggle('active', state.deviceConfigured);
+      document.getElementById('simFirstRunBtn').classList.toggle('active', !state.deviceConfigured);
+      const dnsSimGrp = document.getElementById('studioDnsSimGroup');
+      if (dnsSimGrp) dnsSimGrp.style.display = state.deviceConfigured ? 'none' : 'inline-flex';
+      if (!state.deviceConfigured && !state.firstRunInProgress) {
+        state.firstRunStep = 1;
+        state.dnsState = 'ok';
+        state.dnsAnimStep = 5;
+        state.wizVaultReady = false;
+        state.wizAccountMode = 'existing';
+        state.wizUserVerified = false;
+        state.totpCode = '';
+        state.advOpen = false;
+        state.wizQrOpen = false;
+        state.firstRunInProgress = true;
+      }
+      render();
+    }
+
+    function setTheme(theme) {
+      document.documentElement.setAttribute('data-theme', theme);
+      try { localStorage.setItem('ap-v2-theme', theme); } catch (e) {}
+      document.getElementById('themeLightBtn').classList.toggle('active', theme === 'light');
+      document.getElementById('themeDarkBtn').classList.toggle('active', theme === 'dark');
+      updateFbContext();
+      renderHeaderControls();
+    }
+
+    function toggleQuickTheme() {
+      const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+      setTheme(cur === 'dark' ? 'light' : 'dark');
+      if (state.tab === 'settings') render();
+    }
+
+    function setPalette(pal) {
+      state.palette = pal || 'nocturno';
+      if (state.palette === 'terracotta') document.documentElement.removeAttribute('data-palette');
+      else document.documentElement.setAttribute('data-palette', state.palette);
+      render();
+    }
+
+    function setViewport(mode) {
+      state.viewport = mode;
+      document.getElementById('workspace').classList.toggle('mode-mobile', mode === 'mobile');
+      document.getElementById('modeDesktopBtn').classList.toggle('active', mode === 'desktop');
+      document.getElementById('modeMobileBtn').classList.toggle('active', mode === 'mobile');
+      updateFbContext();
+      render();
+    }
+
+    function toggleScreenShield() {
+      state.screenProtected = !state.screenProtected;
+      renderHeaderControls();
+      showToast(state.screenProtected
+        ? tr('Ochrana proti snímání obrazovky aktivní.', 'Screen capture protection enabled.')
+        : tr('Ochrana proti snímání obrazovky vypnuta.', 'Screen capture protection disabled.'));
+      if (state.tab === 'settings') render();
+    }
+
+    function renderHeaderControls() {
+      const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
+      const qTheme = document.getElementById('quickThemeBtn');
+      const qShield = document.getElementById('quickShieldBtn');
+      const sub = document.getElementById('headerAccountSub');
+      if (qTheme) qTheme.textContent = isDark ? tr('Světlý motiv', 'Light theme') : tr('Tmavý motiv', 'Dark theme');
+      if (qShield) qShield.textContent = tr('Ochrana obrazovky: ', 'Screen guard: ') + (state.screenProtected ? tr('ZAP', 'ON') : tr('VYP', 'OFF'));
+      if (sub) {
+        sub.textContent = state.deviceConfigured
+          ? `${tr('Účet', 'Account')}: ${state.accountEmail} · ${tr('zařízení', 'device')}: ${state.deviceName}`
+          : tr('Zařízení zatím není nastaveno (první spuštění)', 'Device not configured yet (first run)');
+      }
+    }
+
+    function getFbMeta() {
+      const mode = state.viewport === 'mobile' ? 'Mobil' : 'Desktop';
+      const theme = document.documentElement.getAttribute('data-theme') === 'light' ? 'Světlý' : 'Tmavý';
+      if (!state.deviceConfigured) {
+        return { page: 'apssh.html', view: `První spuštění · Krok ${state.firstRunStep}/4 (${state.lang.toUpperCase()})`, mode, theme };
+      }
+      const tabNames = {
+        devices: 'Zařízení',
+        map: 'Mapa cest',
+        terminal: 'Terminál',
+        access: 'Příchozí služba (AccessService)',
+        settings: 'Nastavení'
+      };
+      return { page: 'apssh.html', view: `${tabNames[state.tab] || state.tab} (${state.lang.toUpperCase()})`, mode, theme };
+    }
+
+    function updateFbContext() {
+      const el = document.getElementById('fbCtx');
+      if (!el) return;
+      const m = getFbMeta();
+      el.textContent = `${m.page} · ${m.view} · ${m.mode} · ${m.theme}`;
+    }
+
+    async function sendFeedback() {
+      const inp = document.getElementById('fbInput');
+      const status = document.getElementById('fbStatus');
+      const btn = document.getElementById('fbSendBtn');
+      const text = (inp.value || '').trim();
+      if (!text) return;
+      const m = getFbMeta();
+      btn.disabled = true;
+      status.className = 'nm-fb-status';
+      status.textContent = tr('Odesílám...', 'Sending...');
+      try {
+        const res = await fetch('http://127.0.0.1:18787/api/feedback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ page: m.page, view: m.view, mode: m.mode, theme: m.theme, text })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        inp.value = '';
+        status.textContent = tr('✓ Uloženo do feedback.json', '✓ Saved to feedback.json');
+        showToast(tr('Zpětná vazba odeslána GUI agentovi.', 'Feedback sent to GUI agent.'));
+      } catch (err) {
+        status.className = 'nm-fb-status is-err';
+        status.textContent = tr('Chyba odeslání: ', 'Send error: ') + (err.message || 'offline');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function setGwBannerState(st, forceOpen = true) {
+      state.gwBannerState = st;
+      if (forceOpen || st === 'pin_mismatch_mitm') state.gwBannerDismissed = false;
+      renderGwBanner();
+      renderStatusBar();
+    }
+
+    function renderGwBanner() {
+      const wrap = document.getElementById('gwBannerWrap');
+      if (!wrap) return;
+      const host = extractHost(state.relayFqdn);
+      const specs = {
+        unconfigured: {
+          kind: 'kind-info',
+          title: tr('Brána není nastavena', 'Gateway is not configured'),
+          msg: tr('Zadejte FQDN přístupového bodu při prvním spuštění nebo v Nastavení.', 'Enter the access point FQDN during first run or in Settings.'),
+          action: tr('Nastavení', 'Settings'),
+          closable: false
+        },
+        connecting: {
+          kind: 'kind-info',
+          title: tr('Navazování spojení s bránou', 'Connecting to gateway'),
+          msg: tr(`Ověřuje se klíč služby z DNS TXT _ap.${host} přes DoH a otevírá se šifrovaný kanál Noise IK…`, `Verifying service key from DNS TXT _ap.${host} over DoH and opening Noise IK channel…`),
+          action: '',
+          closable: false
+        },
+        connected_primary: {
+          kind: 'kind-success',
+          title: tr('Připojeno k primární bráně', 'Connected to primary gateway'),
+          msg: tr(`Šifrované řídicí spojení (${normalizeEndpoint(state.relayFqdn)}) je aktivní · klíč z _ap.${host} ověřen.`, `Encrypted control channel (${normalizeEndpoint(state.relayFqdn)}) active · key from _ap.${host} verified.`),
+          action: '',
+          closable: true
+        },
+        connected_secondary: {
+          kind: 'kind-warning',
+          title: tr('Záložní brána aktivní (failover)', 'Backup gateway active (failover)'),
+          msg: tr('Primární brána neodpovídá — spojení běží přes ověřený sekundární relay server.', 'Primary gateway unreachable — connected via verified secondary relay.'),
+          action: tr('Zkusit primární', 'Retry primary'),
+          closable: true
+        },
+        offline_retrying: {
+          kind: 'kind-warning',
+          title: tr('Spojení přerušeno — opakování pokusů', 'Connection lost — retrying'),
+          msg: tr('Spojení s relay bránou je dočasně nedostupné, probíhá automatická obnova na pozadí.', 'Gateway temporarily unreachable; automatic reconnect is running in background.'),
+          action: tr('Zkusit ihned', 'Retry now'),
+          closable: false
+        },
+        pin_mismatch_mitm: {
+          kind: 'kind-danger-locked',
+          title: tr('KRITICKÉ BEZPEČNOSTNÍ VAROVÁNÍ — Neshoda klíče brány (možný útok MITM)', 'CRITICAL SECURITY WARNING — Gateway key mismatch (possible MITM attack)'),
+          msg: tr(`Relay server ${host} předložil jiný veřejný klíč X25519, než je v DNS TXT _ap.${host}! Spojení bylo zablokováno.`, `Relay server ${host} presented a different X25519 key than DNS TXT _ap.${host}! Connection blocked.`),
+          action: tr('Zkontrolovat nastavení', 'Check Settings'),
+          closable: false
+        }
+      };
+      const sp = specs[state.gwBannerState] || specs.connected_primary;
+      const forceVis = sp.kind === 'kind-danger-locked' || !sp.closable;
+      if (!forceVis && state.gwBannerDismissed) {
+        wrap.innerHTML = '';
+        return;
+      }
+      wrap.innerHTML = `
+        <div class="gw-banner ${sp.kind}" role="alert">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:700;">${escapeHtml(sp.title)}</div>
+            <div style="font-size:11.5px;opacity:0.92;">${escapeHtml(sp.msg)}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            ${sp.action ? `<button class="nm-btn nm-btn-sm ${sp.kind === 'kind-danger-locked' ? 'nm-btn-danger' : ''}" onclick="handleBannerAction()">${escapeHtml(sp.action)}</button>` : ''}
+            ${sp.closable && sp.kind !== 'kind-danger-locked'
+              ? `<button class="nm-btn nm-btn-ghost nm-btn-sm" onclick="state.gwBannerDismissed=true;renderGwBanner()" aria-label="Close">✕</button>`
+              : ''}
+          </div>
+        </div>`;
+    }
+
+    function handleBannerAction() {
+      if (!state.deviceConfigured) {
+        state.firstRunStep = 1;
+        render();
+      } else if (state.gwBannerState === 'unconfigured' || state.gwBannerState === 'pin_mismatch_mitm') {
+        switchTab('settings');
+      } else {
+        setGwBannerState('connected_primary', true);
+        showToast(tr('Spojení s primární bránou obnoveno ✓', 'Primary gateway connection restored ✓'));
+      }
+    }
+
+    function renderTabBar() {
+      const bar = document.getElementById('apsshTabBar');
+      if (!bar) return;
+      const tabs = [
+        ['devices', tr('Zařízení', 'Devices')],
+        ['map', tr('Mapa cest', 'Route Map')],
+        ['terminal', tr('Terminál', 'Terminal')],
+        ['access', tr('Příchozí služba', 'Incoming Service')],
+        ['settings', tr('Nastavení', 'Settings')]
+      ];
+      bar.innerHTML = tabs.map(([id, lbl]) =>
+        `<button class="apssh-tab ${state.tab === id ? 'active' : ''}" onclick="switchTab('${id}')">${escapeHtml(lbl)}</button>`
+      ).join('');
+    }
+
+    function renderStatusBar() {
+      const bar = document.getElementById('statusBar');
+      if (!bar) return;
+      const dotColor = state.gwBannerState === 'pin_mismatch_mitm'
+        ? 'var(--status-danger)'
+        : (state.gwBannerState === 'connected_primary' ? 'var(--status-online)' : 'var(--status-sleep)');
+      bar.innerHTML = `
+        <span><span style="color:${dotColor};">●</span> Realm: apssh · ${tr('Zařízení v účtu', 'Account devices')}: ${state.devices.length} · ${tr('Příchozí SSH', 'Incoming SSH')}: ${state.allowExec ? tr('povoleno', 'enabled') : tr('zakázáno', 'disabled')}</span>
+        <span>_ap.${escapeHtml(extractHost(state.relayFqdn))}</span>
+      `;
+    }
+
+    function switchTab(tabId) {
+      clearInterval(state.dnsTimer);
+      if (state.tab !== tabId) {
+        state.advOpen = false;
+      }
+      state.tab = tabId;
+      render();
+    }
+
+    function render() {
+      document.getElementById('apsshShell').classList.toggle('is-first-run', !state.deviceConfigured);
+      updateFbContext();
+      renderHeaderControls();
+      renderGwBanner();
+      renderTabBar();
+      renderStatusBar();
+      const main = document.getElementById('mainArea');
+      if (!state.deviceConfigured) renderFirstRunWizard(main);
+      else if (state.tab === 'devices') renderDevicesTab(main);
+      else if (state.tab === 'map') renderMapTab(main);
+      else if (state.tab === 'terminal') renderTerminalTab(main);
+      else if (state.tab === 'access') renderAccessServiceTab(main);
+      else if (state.tab === 'settings') renderSettingsTab(main);
+    }
+
+    /* ---------- FIRST-RUN WIZARD (Only shown when device is unconfigured) ---------- */
+    function setDnsPreview(mode) {
+      clearInterval(state.dnsTimer);
+      state.dnsState = mode;
+      if (mode === 'mitm') { state.dnsAnimStep = 4; setGwBannerState('pin_mismatch_mitm', true); }
+      else if (mode === 'running') { state.dnsAnimStep = 3; setGwBannerState('connecting', true); }
+      else { state.dnsAnimStep = 5; setGwBannerState('connected_primary', true); }
+      render();
+    }
+
+    function playDnsDemo() {
+      clearInterval(state.dnsTimer);
+      state.dnsState = 'running';
+      state.dnsAnimStep = 1;
+      setGwBannerState('connecting', true);
+      render();
+      state.dnsTimer = setInterval(() => {
+        if (state.dnsAnimStep < 5) {
+          state.dnsAnimStep += 1;
+          if (state.dnsAnimStep === 5) {
+            state.dnsState = 'ok';
+            clearInterval(state.dnsTimer);
+            setGwBannerState('connected_primary', true);
+            showToast(tr(`DNS TXT _ap.${extractHost(state.relayFqdn)} ověřen · spojeno ✓`, `DNS TXT _ap.${extractHost(state.relayFqdn)} verified · connected ✓`));
+          }
+          render();
+        }
+      }, 480);
+    }
+
+    function buildDnsStepsHtml() {
+      const host = extractHost(state.relayFqdn);
+      const ep = normalizeEndpoint(state.relayFqdn);
+      const manual = (state.manualPinHex || '').trim().length > 0;
+      const steps = [
+        { title: tr('1. Ověření adresy přístupového bodu AP', '1. Verify AP access point address'), ok: tr(`${ep} (port 443 doplněn automaticky)`, `${ep} (default port 443 applied)`), run: tr(`Kontrola FQDN ${ep}…`, `Checking FQDN ${ep}…`) },
+        { title: tr('2. Načtení klíče a kompatibility brány (HTTPS /ap/v1/compat)', '2. Fetch gateway key & compatibility (HTTPS /ap/v1/compat)'), ok: tr('protokol ap/1 · veřejný klíč X25519 cf99880b…a332d402 načten', 'protocol ap/1 · X25519 public key cf99880b…a332d402 received'), run: `HTTPS GET https://${ep}/ap/v1/compat…` },
+        {
+          title: manual ? tr('3. Kontrola vlastního X25519 pinu (Pokročilé)', '3. Verify custom X25519 pin (Advanced)') : tr(`3. Nezávislé ověření klíče v DNS TXT (_ap.${host} přes DoH)`, `3. Independent DNS TXT key check (_ap.${host} over DoH)`),
+          ok: manual ? tr('Vlastní 64-hex pin souhlasí s klíčem brány', 'Custom 64-hex pin matches gateway key') : tr(`DoH TXT _ap.${host} → "v=ap1; key=cf99880b…a332d402" — SHODA`, `DoH TXT _ap.${host} → "v=ap1; key=cf99880b…a332d402" — MATCH`),
+          run: tr(`Šifrovaný DoH dotaz na TXT záznam _ap.${host}…`, `Encrypted DoH query for TXT record _ap.${host}…`),
+          err: tr(`NESHODA KLÍČE! Brána předložila jiný klíč než DNS TXT _ap.${host} (pin_mismatch_mitm)`, `KEY MISMATCH! Gateway key differs from DNS TXT _ap.${host} (pin_mismatch_mitm)`)
+        },
+        { title: tr('4. Připnutí ověřeného klíče X25519 do profilu (Zero-TOFU)', '4. Pin verified X25519 key to profile (Zero-TOFU)'), ok: tr('otisk 6705 1944 5B7E 8335 · 477B B607 47CB 92F5 · … · 2964 2D4E', 'fingerprint 6705 1944 5B7E 8335 · 477B B607 47CB 92F5 · … · 2964 2D4E'), run: tr('Zápis připnutého X25519 klíče…', 'Saving pinned X25519 key…'), err: tr('Zablokováno bezpečnostním zámkem MITM (fail-closed)', 'Blocked by MITM security lock (fail-closed)') },
+        { title: tr('5. Navázání šifrovaného řídicího spojení Noise IK', '5. Establish encrypted Noise IK control channel'), ok: tr('WSS /apssh · Noise_IK_25519_ChaChaPoly_BLAKE2s aktivní', 'WSS /apssh · Noise_IK_25519_ChaChaPoly_BLAKE2s active'), run: tr('Otevírání WebSocket + Noise IK handshake…', 'Opening WebSocket + Noise IK handshake…') }
+      ];
+      return `<div class="onb-progress-list">` + steps.map((s, idx) => {
+        const n = idx + 1;
+        let cls = 'st-wait', icon = '○', detail = tr('čeká na předchozí krok', 'waiting for previous step');
+        if (state.dnsState === 'ok') { cls = 'st-ok'; icon = '✓'; detail = s.ok; }
+        else if (state.dnsState === 'mitm') {
+          if (n <= 2) { cls = 'st-ok'; icon = '✓'; detail = s.ok; }
+          else if (n <= 4) { cls = 'st-err'; icon = '✗'; detail = s.err; }
+          else { cls = 'st-wait'; icon = '—'; detail = tr('spojení zablokováno', 'connection blocked'); }
+        } else {
+          if (n < state.dnsAnimStep) { cls = 'st-ok'; icon = '✓'; detail = s.ok; }
+          else if (n === state.dnsAnimStep) { cls = 'st-run'; icon = '⚙'; detail = s.run; }
+        }
+        return `
+          <div class="onb-step-row ${cls}">
+            <span class="onb-step-icon">${icon}</span>
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:600;color:var(--text-primary);">${escapeHtml(s.title)}</div>
+              <div class="nm-mono" style="font-size:11px;color:var(--text-secondary);margin-top:2px;word-break:break-word;">${escapeHtml(detail)}</div>
+            </div>
+          </div>`;
+      }).join('') + `</div>`;
+    }
+
+    function buildApsshDnsPlainStatusHtml() {
+      if (state.dnsState === 'mitm') {
+        return `<span style="font-size:12px;color:var(--status-danger);font-weight:500;">${tr('Stav: není připojeno — důvod: MITM neshoda klíče s DNS TXT', 'Status: not connected — reason: MITM key mismatch with DNS TXT')}</span>`;
+      }
+      if (state.dnsState === 'running') {
+        return `<span style="font-size:12px;color:var(--accent);font-weight:500;">${tr(`Stav: probíhá ověřování (${state.dnsAnimStep}/5)…`, `Status: verifying (${state.dnsAnimStep}/5)…`)}</span>`;
+      }
+      return `<span style="font-size:12px;color:var(--status-online);font-weight:500;">${tr('Stav: vše ověřeno a připojeno', 'Status: all verified and connected')}</span>`;
+    }
+
+    function updateFqdnLive(val) {
+      state.relayFqdn = val;
+      const host = extractHost(val);
+      if (/mitm/i.test(host)) {
+        state.dnsState = 'mitm';
+        state.dnsAnimStep = 4;
+        state.gwBannerState = 'pin_mismatch_mitm';
+      } else if (state.dnsState === 'mitm') {
+        state.dnsState = 'ok';
+        state.dnsAnimStep = 5;
+        state.gwBannerState = 'connected_primary';
+      }
+      const txtEl = document.getElementById('apsshDerivedTxt');
+      if (txtEl) txtEl.textContent = `_ap.${host}`;
+      const qrEl = document.getElementById('apsshQrUriText');
+      if (qrEl) qrEl.textContent = `apssh://pair/1?relay=${host}&device=9f4a8b12e701`;
+      const stEl = document.getElementById('apsshDnsPlainStatus');
+      if (stEl) stEl.innerHTML = buildApsshDnsPlainStatusHtml();
+      const progEl = document.getElementById('apsshDnsProgWrap');
+      if (progEl) progEl.innerHTML = buildDnsStepsHtml();
+      renderGwBanner();
+      renderStatusBar();
+    }
+
+    function fillApsshTotpFromVault() {
+      const slot = Math.floor(Date.now() / 30000);
+      const code = String((482913 + slot * 7919) % 1000000).padStart(6, '0');
+      state.totpCode = code.slice(0, 3) + ' ' + code.slice(3);
+      render();
+      showToast(tr(
+        `Automaticky doplněn TOTP kód z trezoru: ${state.totpCode}`,
+        `Auto-filled TOTP code from vault: ${state.totpCode}`
+      ));
+    }
+
+    function submitApsshDeviceReg() {
+      const digits = String(state.totpCode || '').replace(/\D/g, '');
+      if (digits.length < 6) {
+        showToast(tr(
+          'Zadejte 6místný TOTP kód ze svého autentikátoru (např. APChat v telefonu).',
+          'Enter the 6-digit TOTP code from your authenticator app (e.g. APChat on your phone).'
+        ));
+        return;
+      }
+      state.firstRunStep = 4;
+      render();
+    }
+
+    function renderFirstRunWizard(main) {
+      const host = extractHost(state.relayFqdn);
+      const stepLabels = [
+        tr('1. Přístupový bod AP', '1. AP Access Point'),
+        tr('2. Účet uživatele', '2. User Account'),
+        tr('3. Registrace zařízení', '3. Device Registration'),
+        tr('4. Hotovo', '4. Complete')
+      ];
+      let leftHtml = '';
+      if (state.firstRunStep === 1) {
+        leftHtml = `
+          <div class="nm-kicker" style="color:var(--accent);margin-bottom:4px;">${tr('První spuštění · Krok 1 ze 4', 'First Run · Step 1 of 4')}</div>
+          <h3 style="margin:0 0 10px;font-size:15.5px;">${tr('Přístupový bod AP a automatické ověření klíče', 'AP Access Point & Automatic Key Verification')}</h3>
+          <div style="margin-bottom:10px;">
+            <label class="field-label">${tr('Adresa přístupového bodu AP (FQDN brány)', 'AP Access Point Address (Gateway FQDN)')}</label>
+            <input class="nm-input nm-mono" value="${escapeHtml(state.relayFqdn)}" placeholder="relay.example.test" oninput="updateFqdnLive(this.value)" />
+            <div style="font-size:11.5px;color:var(--text-secondary);margin-top:5px;line-height:1.4;">
+              ${tr('Zadané FQDN slouží pro spojení', 'The same FQDN is used for connection')} (<span class="nm-mono">${escapeHtml(normalizeEndpoint(state.relayFqdn))}</span>) ${tr('i pro automatické vyčtení X25519 klíče z', 'and automatic X25519 key lookup from')} <span class="nm-mono" id="apsshDerivedTxt" style="color:var(--accent);font-weight:600;">_ap.${escapeHtml(host)}</span>.
+            </div>
+          </div>
+          <div style="margin-bottom:10px;">
+            <button type="button" class="nm-btn nm-btn-ghost nm-btn-sm" style="padding:4px 8px;" onclick="state.advOpen=!state.advOpen;render()">
+              ${state.advOpen ? tr('▾ Pokročilé', '▾ Advanced') : tr('▸ Pokročilé…', '▸ Advanced…')}
+            </button>
+            ${state.advOpen ? `
+              <div class="nm-card-subtle" style="padding:10px 12px;margin-top:6px;">
+                <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.42;margin-bottom:8px;">
+                  ${tr(
+                    `Veřejný klíč brány (X25519) se standardně vyčítá automaticky z DNS TXT záznamu _ap.${host}. Vlastní 64-hex pin vyplňte pouze u testovací nebo interní brány bez veřejného DNS.`,
+                    `The gateway’s X25519 public key is extracted automatically from the _ap.${host} DNS TXT record. Fill in a custom 64-hex pin only for an internal or test gateway without public DNS.`
+                  )}
+                </div>
+                <label class="field-label">${tr('Vlastní X25519 pin brány (64 hex — volitelné)', 'Custom gateway X25519 pin (64 hex — optional)')}</label>
+                <input class="nm-input nm-mono" style="margin-bottom:8px;" value="${escapeHtml(state.manualPinHex)}" placeholder="cf99880b…" oninput="state.manualPinHex=this.value;updateFqdnLive(state.relayFqdn)" />
+                <label class="field-label">${tr('Záložní (failover) FQDN brány (volitelné)', 'Secondary (failover) gateway FQDN (optional)')}</label>
+                <input class="nm-input nm-mono" value="${escapeHtml(state.secondaryFqdn)}" placeholder="backup.example.test" oninput="state.secondaryFqdn=this.value" />
+              </div>` : ''}
+          </div>
+          <div style="border-top:1px solid var(--border-subtle);padding-top:12px;margin-top:10px;">
+            <div style="margin-bottom:4px;">
+              <div class="nm-kicker" style="margin-bottom:3px;">${tr('Průběh ověření a připojení v dialogu', 'Verification & Connection Progress')}</div>
+              <div id="apsshDnsPlainStatus">${buildApsshDnsPlainStatusHtml()}</div>
+            </div>
+            <div id="apsshDnsProgWrap">${buildDnsStepsHtml()}</div>
+          </div>
+          <div style="margin-top:14px;">
+            <button class="nm-btn nm-btn-primary" ${state.dnsState === 'mitm' ? 'disabled' : ''} onclick="state.firstRunStep=2;render()">${tr('Uložit a pokračovat →', 'Save & Continue →')}</button>
+          </div>`;
+      } else if (state.firstRunStep === 2) {
+        const hasEmail = (state.accountEmail || '').trim().length > 2;
+        leftHtml = `
+          <div class="nm-kicker" style="color:var(--accent);margin-bottom:4px;">${tr('První spuštění · Krok 2 ze 4', 'First Run · Step 2 of 4')}</div>
+          <h3 style="margin:0 0 10px;font-size:15.5px;">${tr('Účet uživatele na bráně', 'User Account on Gateway')}</h3>
+
+          <label class="field-label">${tr(`Máte již registraci účtu na bráně ${host}?`, `Do you already have an account on ${host}?`)}</label>
+          <div class="nm-segment" style="margin-bottom:12px;">
+            <button class="${state.wizAccountMode === 'new' ? 'active' : ''}" onclick="state.wizAccountMode='new';state.wizUserVerified=false;render()">${tr('Nemám registraci (nový účet)', 'New account registration')}</button>
+            <button class="${state.wizAccountMode === 'existing' ? 'active' : ''}" onclick="state.wizAccountMode='existing';state.wizUserVerified=true;render()">${tr('Již mám registraci', 'I already have an account')}</button>
+          </div>
+
+          <div style="max-width:420px;margin-bottom:10px;">
+            <label class="field-label">${tr('Účet uživatele (e-mail / identifikátor)', 'User Account (email / identifier)')}</label>
+            <input class="nm-input nm-mono" value="${escapeHtml(state.accountEmail)}" placeholder="admin@example.test" oninput="state.accountEmail=this.value;if(state.wizAccountMode==='new')state.wizUserVerified=false;render()" />
+          </div>
+
+          ${state.wizAccountMode === 'new' ? `
+            <div class="nm-card-subtle" style="padding:12px;margin-bottom:12px;">
+              <div style="font-size:12px;color:var(--text-secondary);line-height:1.45;margin-bottom:8px;">
+                ${tr(
+                  'Brána odešle potvrzovací odkaz na zadaný e-mail a zobrazí kontrolní kód. Po potvrzení odkazu si účet načtete přes QR do svého externího autentikátoru (např. APChat v telefonu).',
+                  'The gateway sends a confirmation link to your email with a matching verification code. Once confirmed, scan the TOTP QR into your external authenticator (e.g. APChat on your phone).'
+                )}
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <button class="nm-btn ${state.wizUserVerified ? '' : 'nm-btn-primary'}" ${!hasEmail ? 'disabled' : ''} onclick="state.wizUserVerified=true;render();showToast(tr('E-mail ověřen · přidejte TOTP QR do svého autentikátoru ✓', 'Email confirmed · add TOTP QR to your authenticator ✓'))">
+                  ${state.wizUserVerified ? tr('✓ E-mail potvrzen · připraveno pro TOTP', '✓ Email confirmed · ready for TOTP') : tr('Odeslat ověření a založit účet', 'Send Verification & Create Account')}
+                </button>
+                <span class="nm-mono" style="font-size:12px;color:var(--accent);">${tr('Kontrolní kód:', 'Verification code:')} <strong>${escapeHtml(state.emailRegCode)}</strong></span>
+              </div>
+            </div>
+          ` : `
+            <div class="nm-card-subtle" style="padding:11px 12px;margin-bottom:12px;font-size:12px;color:var(--text-secondary);line-height:1.45;">
+              ${tr(
+                'APSSH neobsahuje vestavěný TOTP trezor — v dalším kroku zadáte 6místný kód ze svého autentikátoru (např. APChat v telefonu) a porovnáte párovací kód se schvalujícím zařízením účtu.',
+                'APSSH does not embed a TOTP vault — in the next step you will enter the 6-digit code from your authenticator (e.g. APChat on your phone) and verify the pairing code on an approving device.'
+              )}
+            </div>
+          `}
+
+          <div style="display:flex;gap:8px;margin-top:14px;">
+            <button class="nm-btn" onclick="state.firstRunStep=1;render()">${tr('← Zpět', '← Back')}</button>
+            <button class="nm-btn nm-btn-primary" ${(!hasEmail || (state.wizAccountMode === 'new' && !state.wizUserVerified)) ? 'disabled' : ''} onclick="state.firstRunStep=3;render()">${tr('Pokračovat k registraci zařízení →', 'Proceed to Device Registration →')}</button>
+          </div>`;
+      } else if (state.firstRunStep === 3) {
+        leftHtml = `
+          <div class="nm-kicker" style="color:var(--accent);margin-bottom:4px;">${tr('První spuštění · Krok 3 ze 4', 'First Run · Step 3 of 4')}</div>
+          <h3 style="margin:0 0 10px;font-size:15.5px;">${tr('Registrace tohoto zařízení', 'Register This Device')}</h3>
+          <div style="margin-bottom:10px;font-size:12px;color:var(--status-online);">
+            ✓ ${tr('Účet:', 'Account:')} <strong class="nm-mono">${escapeHtml(state.accountEmail)}</strong> · <span class="nm-mono">${escapeHtml(host)}</span>
+          </div>
+          <div style="max-width:360px;margin-bottom:10px;">
+            <label class="field-label">${tr('Název tohoto zařízení', 'Device Name')}</label>
+            <input class="nm-input" value="${escapeHtml(state.deviceName)}" oninput="state.deviceName=this.value" />
+          </div>
+          <div style="max-width:240px;margin-bottom:12px;">
+            <label class="field-label">${tr('6místný TOTP kód z autentikátoru', '6-Digit TOTP Code from Authenticator')}</label>
+            <input class="nm-input nm-mono" style="font-size:15px;letter-spacing:0.14em;" value="${escapeHtml(state.totpCode)}" placeholder="482 910" oninput="state.totpCode=this.value" />
+          </div>
+          <div class="nm-card-subtle" style="padding:11px 12px;margin-bottom:10px;font-size:12px;color:var(--text-secondary);">
+            <strong style="color:var(--text-primary);">${tr('Hardwarová enkláva připravena:', 'Hardware Enclave Ready:')}</strong>
+            <span class="nm-mono">ECDSA P-256 + ECDH P-256</span> (${tr('OS Keychain / Secure Enclave / TPM', 'OS Keychain / Secure Enclave / TPM')}).
+          </div>
+          ${state.wizAccountMode === 'existing' ? `
+            <div class="nm-card-subtle" style="padding:10px 12px;margin-bottom:12px;font-size:12px;">
+              <div style="font-weight:600;margin-bottom:3px;">${tr('Párovací kód pro schvalující zařízení účtu (apssh approve / Zařízení):', 'Pairing code for an approving account device (apssh approve / Devices):')}</div>
+              <div class="nm-mono" style="font-size:13px;color:var(--accent);letter-spacing:0.08em;">6705-1944 · 5B7E-8335</div>
+            </div>
+          ` : ''}
+          <div style="display:flex;gap:8px;">
+            <button class="nm-btn" onclick="state.firstRunStep=2;render()">${tr('← Zpět', '← Back')}</button>
+            <button class="nm-btn nm-btn-primary" onclick="submitApsshDeviceReg()">${tr('Registrovat zařízení ✓', 'Register Device ✓')}</button>
+          </div>`;
+      } else {
+        leftHtml = `
+          <div class="nm-kicker" style="color:var(--status-online);margin-bottom:4px;">${tr('První spuštění · Krok 4 ze 4', 'First Run · Step 4 of 4')}</div>
+          <h3 style="margin:0 0 6px;font-size:16px;color:var(--status-online);">✓ ${escapeHtml(state.deviceName)} · ${escapeHtml(state.accountEmail)}</h3>
+          <p style="margin:0 0 12px;font-size:12.5px;color:var(--text-secondary);">
+            ${tr('Klíče ECDSA/ECDH P-256 jsou uloženy v enklávě. Po dokončení se veškerá správa brány i zařízení odehrává v Nastavení.', 'ECDSA/ECDH P-256 keys are stored in the enclave. All further gateway and device configuration lives in Settings.')}
+          </p>
+          <div style="margin-bottom:14px;">
+            <label class="field-label">${tr('ID zařízení (SHA-256 · 64 hex)', 'Device ID (SHA-256 · 64 hex)')}</label>
+            ${renderScrollableCopyId(state.deviceIdHex, tr('ID zařízení', 'Device ID'))}
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="nm-btn" onclick="state.firstRunStep=3;render()">${tr('← Zpět', '← Back')}</button>
+            <button class="nm-btn nm-btn-primary" onclick="const d=state.devices.find(x=>x.thisDevice);if(d)d.name=state.deviceName;state.firstRunInProgress=false;setDeviceConfigured(true);showToast(tr('Zařízení nastaveno ✓', 'Device configured ✓'))">${tr('Dokončit a otevřít APSSH ✓', 'Finish & Open APSSH ✓')}</button>
+          </div>`;
+      }
+
+      main.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <div class="wizard-step-header" style="margin-bottom:0;flex:1;">
+            ${stepLabels.map((lbl, idx) => `
+              <div class="wiz-head-item ${idx + 1 === state.firstRunStep ? 'active' : (idx + 1 < state.firstRunStep ? 'done' : '')}">${escapeHtml(lbl)}</div>
+            `).join('')}
+          </div>
+          ${state.wizardOpenedFromSettings ? `
+            <button type="button" class="nm-btn nm-btn-ghost nm-btn-sm" onclick="setDeviceConfigured(true)" title="${escapeHtml(tr('Zavřít průvodce a vrátit se do Nastavení', 'Close wizard and return to Settings'))}">✕</button>
+          ` : ''}
+        </div>
+        <div class="nm-card" style="padding:18px;max-width:760px;">${leftHtml}</div>`;
+    }
+
+    /* ---------- 1. DEVICES TAB ---------- */
+    function renderDevicesTab(main) {
+      main.innerHTML = `
+        <div class="nm-card" style="padding:16px;">
+          <div class="nm-kicker" style="margin-bottom:10px;">${tr('Zařízení účtu — stav, role a okamžité odvolání', 'Account Devices — Status, Role & Instant Revocation')}</div>
+          <div class="table-wrap">
+            <table class="dev-table">
+              <thead>
+                <tr>
+                  <th>${tr('Název zařízení', 'Device Name')}</th>
+                  <th>${tr('Třída / Role', 'Class / Role')}</th>
+                  <th>${tr('Stav', 'Status')}</th>
+                  <th>${tr('Trasa', 'Route')}</th>
+                  <th>${tr('ID zařízení', 'Device ID')}</th>
+                  <th>${tr('Akce', 'Actions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${state.devices.map((d, idx) => `
+                  <tr class="${state.selectedDeviceIdx === idx ? 'selected' : ''}" onclick="selectDeviceRow(${idx})" style="cursor:pointer;">
+                    <td style="font-weight:600;">${escapeHtml(d.name)}${d.thisDevice ? ` <span style="color:var(--text-muted);font-weight:400;">(${tr('toto zařízení', 'this device')})</span>` : ''}</td>
+                    <td class="nm-mono" style="font-size:11.5px;color:var(--text-secondary);">${escapeHtml(d.clsRole)}</td>
+                    <td><span style="color:${d.online ? 'var(--status-online)' : 'var(--text-muted)'};font-weight:600;">${d.online ? 'Online' : 'Offline'}</span></td>
+                    <td>
+                      ${d.thisDevice
+                        ? `<span style="color:var(--text-muted);">${tr('Lokální uzel', 'Local node')}</span>`
+                        : d.route === 'direct'
+                          ? `<span class="nm-pill nm-pill-online"><span class="nm-dot"></span>${tr('Přímé P2P', 'Direct P2P')} (${d.rtt} ms)</span>`
+                          : `<span class="nm-pill">${tr('Přes relay', 'Via relay')} (${d.rtt} ms)</span>`}
+                    </td>
+                    <td class="nm-mono" style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(d.idHex.slice(0, 12))}…</td>
+                    <td style="white-space:nowrap;" onclick="event.stopPropagation()">
+                      ${d.thisDevice
+                        ? `<span style="font-size:11.5px;color:var(--text-muted);">${tr('Aktivní stanice', 'Active station')}</span>`
+                        : `<button class="nm-btn nm-btn-sm nm-btn-primary" onclick="openTerminalForDevice('${d.idHex}')">${tr('Terminál', 'Terminal')}</button>
+                           <button class="nm-btn nm-btn-sm nm-btn-danger" onclick="revokeAccountDevice(${idx})">${tr('Odvolat', 'Revoke')}</button>`}
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+            <label class="field-label">${tr('Plné ID vybraného zařízení (64 hex — posuvné + kopírování)', 'Selected Device Full ID (64 hex — scrollable + copy)')}</label>
+            <div style="margin-bottom:12px;">
+              ${renderScrollableCopyId((state.devices[state.selectedDeviceIdx] || state.devices[0]).idHex, tr('ID zařízení', 'Device ID'))}
+            </div>
+            <div style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;">
+              <div>
+                <label class="field-label">${tr('Přejmenování vybraného zařízení', 'Rename Selected Device')}</label>
+                <input class="nm-input" style="width:260px;" value="${escapeHtml(state.renameInput)}" oninput="state.renameInput=this.value" />
+              </div>
+              <button class="nm-btn" onclick="applyRenameDevice()">${tr('Přejmenovat zařízení', 'Rename Device')}</button>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    function selectDeviceRow(idx) {
+      state.selectedDeviceIdx = idx;
+      state.renameInput = state.devices[idx].name;
+      render();
+    }
+    function applyRenameDevice() {
+      const d = state.devices[state.selectedDeviceIdx];
+      if (!d || !state.renameInput.trim()) return;
+      d.name = state.renameInput.trim();
+      if (d.thisDevice) state.deviceName = d.name;
+      render();
+      showToast(tr('Zařízení přejmenováno.', 'Device renamed.'));
+    }
+    function revokeAccountDevice(idx) {
+      const removed = state.devices.splice(idx, 1)[0];
+      state.selectedDeviceIdx = 0;
+      render();
+      if (removed) showToast(tr(`Zařízení „${removed.name}“ odvoláno.`, `Device "${removed.name}" revoked.`));
+    }
+    function openTerminalForDevice(idHex) {
+      state.execTargetIdHex = idHex;
+      switchTab('terminal');
+    }
+
+    /* ---------- 2. ROUTE MAP TAB ---------- */
+    function renderMapTab(main) {
+      const peers = state.devices.filter(d => !d.thisDevice);
+      const selected = peers[state.selectedMapPeerIdx - 1] || peers[0];
+      const host = extractHost(state.relayFqdn);
+
+      main.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+          <div class="nm-kicker">${tr('Vizuální mapa cest — lokální uzel, relay brána a přímé P2P spojení', 'Visual Route Map — Local Node, Relay Gateway & Direct P2P')}</div>
+          <button class="nm-btn nm-btn-sm" onclick="showToast(tr('Přeměření cest spuštěno · RTT aktualizováno ✓', 'Route probe completed · RTT updated ✓'))">${tr('Přeměřit cesty', 'Probe Routes')}</button>
+        </div>
+        <div class="map-grid">
+          <div class="map-canvas">
+            <svg viewBox="0 0 640 360" width="100%" style="display:block;">
+              <circle cx="320" cy="185" r="130" fill="none" stroke="var(--border-subtle)" stroke-width="1" opacity="0.55" />
+              <circle cx="320" cy="185" r="76" fill="none" stroke="var(--border-subtle)" stroke-width="1" opacity="0.4" />
+              <path d="M 105 200 Q 210 72 320 72" fill="none" stroke="var(--accent)" stroke-width="2" opacity="0.85" />
+              <circle cx="178" cy="142" r="3.5" fill="var(--status-sleep)" />
+              <circle cx="246" cy="96" r="3.5" fill="var(--status-sleep)" />
+              ${peers.slice(0, 3).map((p, i) => {
+                const y = 105 + i * 95;
+                const isDirect = p.route === 'direct';
+                return isDirect
+                  ? `<path d="M 105 200 Q 320 ${y + 34} 525 ${y}" fill="none" stroke="var(--status-online)" stroke-width="2.8" />
+                     <path d="M 105 200 Q 320 ${y + 34} 525 ${y}" fill="none" stroke="#EEEEEE" stroke-width="1.6" class="p2p-flow" opacity="0.65" />`
+                  : `<path d="M 320 72 Q 430 72 525 ${y}" fill="none" stroke="var(--accent)" stroke-width="1.9" stroke-dasharray="5 5" />`;
+              }).join('')}
+              <g>
+                <circle cx="105" cy="200" r="18" fill="var(--accent)" />
+                <text x="105" y="234" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">${escapeHtml(state.deviceName)}</text>
+                <text x="105" y="249" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">${tr('Lokální uzel', 'Local node')}</text>
+              </g>
+              <g>
+                <circle cx="320" cy="72" r="15" fill="var(--accent)" />
+                <text x="320" y="44" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">Relay: ${escapeHtml(host)}</text>
+              </g>
+              ${peers.slice(0, 3).map((p, i) => {
+                const y = 105 + i * 95;
+                const isDirect = p.route === 'direct';
+                return `
+                  <g class="map-node" onclick="state.selectedMapPeerIdx=${i + 1};render()">
+                    <circle cx="525" cy="${y}" r="15" fill="${isDirect ? 'var(--status-online)' : 'var(--accent)'}" />
+                    <text x="525" y="${y + 29}" text-anchor="middle" font-size="11.5" font-family="var(--nm-font-mono)" font-weight="700" fill="var(--text-primary)">${escapeHtml(p.name)}</text>
+                    <text x="360" y="${isDirect ? y + 20 : y - 10}" text-anchor="middle" font-size="10.5" font-family="var(--nm-font-mono)" fill="${isDirect ? 'var(--status-online)' : 'var(--text-secondary)'}">
+                      ${isDirect ? tr('Přímé P2P', 'Direct P2P') : tr('Přes relay', 'Via relay')} · ${p.rtt} ms
+                    </text>
+                  </g>`;
+              }).join('')}
+              <text x="18" y="346" font-size="10.5" fill="var(--text-muted)">● ${tr('Lokální uzel', 'Local node')}   ● ${tr('Přímé P2P (RTT ms)', 'Direct P2P (RTT ms)')}   ● ${tr('Trasa přes relay (RTT ms)', 'Relay route (RTT ms)')}</text>
+            </svg>
+          </div>
+          <div class="nm-card" style="padding:16px;">
+            ${selected ? `
+              <div class="nm-kicker" style="margin-bottom:6px;">${tr('Detail vybraného uzlu', 'Selected Node Details')}</div>
+              <div class="nm-mono" style="font-size:15px;font-weight:700;margin-bottom:8px;">${escapeHtml(selected.name)}</div>
+              <div class="sec-row"><span style="color:var(--text-secondary);">${tr('Aktivní trasa', 'Active route')}</span><span class="nm-mono">${selected.route === 'direct' ? tr('Přímé P2P', 'Direct P2P') : tr('Přes relay', 'Via relay')} (${selected.rtt} ms)</span></div>
+              <div class="sec-row"><span style="color:var(--text-secondary);">${tr('Koncový bod', 'Endpoint')}</span><span class="nm-mono" style="font-size:11.5px;">${escapeHtml(selected.endpoint)}</span></div>
+              <div class="sec-row"><span style="color:var(--text-secondary);">${tr('Záložní relay RTT', 'Backup relay RTT')}</span><span class="nm-mono">${selected.relayRtt} ms</span></div>
+              <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+                <button class="nm-btn nm-btn-sm nm-btn-primary" onclick="togglePeerPath('${selected.idHex}')">
+                  ${selected.route === 'direct' ? tr('Simulovat přechod na Relay', 'Simulate Relay Fallback') : tr('Simulovat upgrade na Přímé P2P', 'Simulate Direct P2P Upgrade')}
+                </button>
+                <button class="nm-btn nm-btn-sm" onclick="openTerminalForDevice('${selected.idHex}')">${tr('Otevřít terminál', 'Open Terminal')}</button>
+              </div>` : ''}
+          </div>
+        </div>`;
+    }
+
+    function togglePeerPath(idHex) {
+      const p = state.devices.find(d => d.idHex === idHex);
+      if (!p) return;
+      if (p.route === 'direct') { p.route = 'relay'; p.rtt = p.relayRtt; }
+      else { p.route = 'direct'; p.rtt = Math.max(6, Math.round(p.relayRtt * 0.28)); }
+      render();
+    }
+
+    /* ---------- 3. TERMINAL TAB ---------- */
+    function renderTerminalTab(main) {
+      const remotes = state.devices.filter(d => !d.thisDevice);
+      main.innerHTML = `
+        <div class="nm-card" style="padding:16px;">
+          <div class="nm-kicker" style="margin-bottom:10px;">${tr('Vzdálený příkaz (SSH exec uvnitř E2EE relace)', 'Remote Command (SSH exec inside E2EE Session)')}</div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:10px;">
+            <div>
+              <label class="field-label">${tr('Cílové zařízení', 'Target Device')}</label>
+              <select class="nm-select nm-mono" onchange="state.execTargetIdHex=this.value;render()">
+                ${remotes.map(r => `<option value="${r.idHex}" ${r.idHex === state.execTargetIdHex ? 'selected' : ''}>${escapeHtml(r.name)} [${r.online ? 'online' : 'offline'}]</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="field-label">${tr('Přístupové heslo cíle (SecretBytes — pouze při 1. spojení)', 'Target Access Password (SecretBytes — 1st connection only)')}</label>
+              <input class="nm-input" type="password" value="${escapeHtml(state.execPassword)}" placeholder="${tr('Po odeslání se okamžitě nuluje v RAM…', 'Zeroized in RAM immediately after send…')}" oninput="state.execPassword=this.value" />
+            </div>
+          </div>
+          <div style="margin-bottom:10px;">
+            <label class="field-label">${tr('Příkaz', 'Command')}</label>
+            <input class="nm-input nm-mono" value="${escapeHtml(state.execCommand)}" placeholder="uname -a && uptime" oninput="state.execCommand=this.value" onkeydown="if(event.key==='Enter')runRemoteExec()" />
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <button class="nm-btn nm-btn-primary" onclick="runRemoteExec()">${tr('Spustit příkaz', 'Run Command')}</button>
+            <button class="nm-btn" onclick="showToast(tr('Aktivní povolení na cíli zrušeno.', 'Active grant on target revoked.'))">${tr('Zrušit povolení na cíli', 'End Target Authorization')}</button>
+            <button class="nm-btn nm-btn-sm" onclick="state.termLines=[];render()">${tr('Vymazat výstup', 'Clear Output')}</button>
+          </div>
+          <div class="nm-mono" style="font-size:11.5px;color:var(--text-secondary);margin-bottom:8px;">
+            ${tr('Poslední kód', 'Last exit code')}: ${state.lastExitCode} · ${tr('SSH klíč cíle', 'Target SSH key')}: ${escapeHtml(state.lastHostKeyFp)}
+          </div>
+          <div class="term-window">${escapeHtml(state.termLines.join('\n'))}</div>
+        </div>`;
+    }
+
+    function runRemoteExec() {
+      const target = state.devices.find(d => d.idHex === state.execTargetIdHex) || state.devices[1];
+      const cmd = (state.execCommand || '').trim() || 'uname -a';
+      const usedPw = state.execPassword.length > 0;
+      state.execPassword = '';
+      state.termLines.push(`$ ${cmd}`);
+      if (usedPw) state.termLines.push(tr('[info] Přístupové heslo ověřeno a vymazáno ze SecretBytes.', '[info] Access password verified and wiped from SecretBytes.'));
+      state.termLines.push(`[${target ? target.name : 'remote'}] exit_status=0 (${target && target.route === 'direct' ? 'Direct P2P' : 'Relay'})`);
+      render();
+    }
+
+    /* ---------- 4. ACCESS SERVICE TAB ---------- */
+    function renderAccessServiceTab(main) {
+      main.innerHTML = `
+        <div class="nm-card" style="padding:16px;">
+          <div class="nm-kicker" style="color:var(--accent);margin-bottom:6px;">${tr('Správa příchozí služby vzdáleného přístupu (AccessService)', 'Incoming Remote Access Service (AccessService)')}</div>
+          <div style="font-size:13px;margin-bottom:8px;">
+            ${tr('Systémový účet procesu', 'Process OS account')}: <strong>${escapeHtml(state.accessAccount)}</strong> · ${tr('Ověřovač', 'Verifier')}: <strong>${escapeHtml(state.accessVerifier)}</strong> · ${tr('Aktivní SSH relace', 'Active SSH sessions')}: <strong>${state.allowExec ? 1 : 0}</strong>
+          </div>
+          <div style="margin-bottom:14px;">
+            <label class="field-label">${tr('Otisk klíče hostitele SSH', 'SSH Host Key Fingerprint')}</label>
+            ${renderScrollableCopyId(state.accessHostFp, tr('Otisk klíče SSH', 'SSH Host Key'))}
+          </div>
+          <div style="border-top:1px solid var(--border-subtle);padding-top:12px;margin-bottom:14px;">
+            <div style="font-weight:600;font-size:13.5px;margin-bottom:4px;">${tr('Přístupové heslo a povolení příkazů (allow_exec)', 'Access Password & Command Execution Policy (allow_exec)')}</div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-bottom:10px;">
+              ${state.accessPasswordSet
+                ? tr('Stav přístupového hesla: nastaveno v paměti (nikdy se neukládá na disk).', 'Access password status: set in memory (never written to disk).')
+                : tr('Stav přístupového hesla: dosud nenastaveno (min. 6 znaků).', 'Access password status: not set yet (min. 6 chars).')}
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+              <input class="nm-input" type="password" style="max-width:300px;" value="${escapeHtml(state.localPwDraft)}" placeholder="${tr('Nové přístupové heslo (min. 6 znaků)…', 'New access password (min. 6 chars)…')}" oninput="state.localPwDraft=this.value" />
+              <button class="nm-btn" onclick="state.accessPasswordSet=true;state.localPwDraft='';render();showToast(tr('Přístupové heslo uloženo v RAM (SecretBytes).', 'Access password stored in RAM (SecretBytes).'))">${tr('Nastavit přístupové heslo', 'Set Access Password')}</button>
+            </div>
+            <div class="sec-row">
+              <div>
+                <div style="font-weight:600;">${tr('Povolit vzdálené příkazy z mých zařízení', 'Allow remote commands from my devices')} (<span class="nm-mono">allow_exec</span>)</div>
+                <div style="font-size:12px;color:var(--text-secondary);">${tr('Po 3 chybných pokusech o heslo zablokuje zdroj na 15 minut.', 'Locks out source for 15 minutes after 3 failed password attempts.')}</div>
+              </div>
+              <button class="nm-switch ${state.allowExec ? 'on' : ''}" onclick="state.allowExec=!state.allowExec;render()"></button>
+            </div>
+          </div>
+          <div style="border-top:1px solid var(--border-subtle);padding-top:12px;">
+            <div class="nm-kicker" style="margin-bottom:8px;">${tr('Aktivní povolení zařízení (grants v paměti)', 'Active Device Grants (In-Memory)')}</div>
+            ${state.grants.length === 0
+              ? `<div style="font-size:12.5px;color:var(--text-muted);">${tr('Žádné aktivní povolení — při příštím spojení bude vyžadováno heslo.', 'No active grants — password will be required on next connection.')}</div>`
+              : `<div class="table-wrap">
+                  <table class="dev-table">
+                    <thead><tr><th>${tr('Zařízení', 'Device')}</th><th>${tr('ID zařízení (hex)', 'Device ID (hex)')}</th><th>${tr('Akce', 'Action')}</th></tr></thead>
+                    <tbody>
+                      ${state.grants.map((g, idx) => `
+                        <tr>
+                          <td style="font-weight:600;">${escapeHtml(g.deviceName)}</td>
+                          <td class="nm-mono" style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(g.deviceIdHex.slice(0, 24))}…</td>
+                          <td><button class="nm-btn nm-btn-danger nm-btn-sm" onclick="state.grants.splice(${idx},1);render()">${tr('Odvolat', 'Revoke')}</button></td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+                <button class="nm-btn nm-btn-danger nm-btn-sm" style="margin-top:10px;" onclick="state.grants=[];render()">${tr('Odvolat všechna povolení', 'Revoke All Grants')}</button>`}
+          </div>
+        </div>`;
+    }
+
+    /* ---------- 5. SETTINGS TAB (All post-setup gateway & device registration lives here!) ---------- */
+    function renderSettingsTab(main) {
+      const host = extractHost(state.relayFqdn);
+      const palettes = [
+        { id: 'nocturno', label: tr('Nocturno (výchozí)', 'Nocturno (default)') },
+        { id: 'terracotta', label: 'Terracotta' },
+        { id: 'niceday', label: 'Nice Day' },
+        { id: 'slate', label: tr('Břidlice (Slate)', 'Slate') }
+      ];
+      main.innerHTML = `
+        <div class="nm-card" style="padding:16px;margin-bottom:14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+            <span class="nm-kicker" style="color:var(--status-online);">${tr('Registrace zařízení', 'Device Registration')}</span>
+            <span class="nm-pill nm-pill-online"><span class="nm-dot"></span>${tr('Registrováno', 'Registered')}</span>
+          </div>
+          <div style="font-weight:600;font-size:14.5px;margin-bottom:8px;">${escapeHtml(state.deviceName)} · <span class="nm-mono" style="font-weight:400;font-size:12.5px;color:var(--text-secondary);">${escapeHtml(state.accountEmail)}</span></div>
+          <div style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <div>
+              <label class="field-label">${tr('Název tohoto zařízení', 'This Device Name')}</label>
+              <input class="nm-input" style="width:260px;" value="${escapeHtml(state.deviceName)}" oninput="state.deviceName=this.value" />
+            </div>
+            <button class="nm-btn nm-btn-sm" onclick="const d=state.devices.find(x=>x.thisDevice);if(d)d.name=state.deviceName;render();showToast(tr('Název zařízení uložen ✓', 'Device name saved ✓'))">${tr('Uložit název', 'Save Name')}</button>
+          </div>
+          <label class="field-label">${tr('ID zařízení (SHA-256 · 64 hex — posuvné + kopírování)', 'Device ID (SHA-256 · 64 hex — scrollable + copy)')}</label>
+          <div style="margin-bottom:10px;">
+            ${renderScrollableCopyId(state.deviceIdHex, tr('ID zařízení', 'Device ID'))}
+          </div>
+          <div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:10px;">
+            <strong style="color:var(--text-primary);">${tr('Průvodce registrací zařízení:', 'Device Registration Wizard:')}</strong>
+            ${tr('ověří X25519 otisk Gateway, TOTP kód a uloží klíč zařízení do hardwarové enklávy.', 'verifies the Gateway X25519 fingerprint, TOTP code, and stores the device key in the hardware enclave.')}
+          </div>
+          <button class="nm-btn nm-btn-sm nm-btn-primary" onclick="state.firstRunInProgress=false;setDeviceConfigured(false, true)">${tr('Spustit průvodce registrací zařízení', 'Run Device Registration Wizard')}</button>
+        </div>
+
+        <div class="nm-card" style="padding:16px;margin-bottom:14px;">
+          <div class="nm-kicker" style="color:var(--accent);margin-bottom:10px;">${tr('Brána (jediné FQDN → DNS TXT), přímá cesta P2P a HTTP proxy', 'Gateway (Single FQDN → DNS TXT), Direct P2P & HTTP Proxy')}</div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:10px;">
+            <div>
+              <label class="field-label">${tr('Adresa přístupového bodu AP (FQDN brány)', 'AP Access Point Address (Gateway FQDN)')}</label>
+              <input class="nm-input nm-mono" value="${escapeHtml(state.relayFqdn)}" placeholder="relay.example.test" oninput="state.relayFqdn=this.value;renderGwBanner();renderStatusBar()" />
+              <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">${tr('DNS TXT klíč se čte automaticky z', 'DNS TXT key extracted automatically from')} <span class="nm-mono" style="color:var(--status-online);">_ap.${escapeHtml(host)}</span></div>
+            </div>
+            <div>
+              <label class="field-label">${tr('Přímé spojení P2P', 'Direct P2P Connection')}</label>
+              <select class="nm-select" onchange="state.directMode=this.value">
+                <option value="auto" ${state.directMode === 'auto' ? 'selected' : ''}>${tr('Automaticky (preferovat přímé P2P UDP)', 'Automatic (prefer direct P2P UDP)')}</option>
+                <option value="off" ${state.directMode === 'off' ? 'selected' : ''}>${tr('Vypnuto (vždy přes relay)', 'Disabled (relay only)')}</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">HTTP CONNECT proxy (auto / none / http://host:port)</label>
+              <input class="nm-input nm-mono" value="${escapeHtml(state.proxyInput)}" oninput="state.proxyInput=this.value" />
+            </div>
+            <div>
+              <label class="field-label">${tr('Jazyk aplikace', 'Application Language')}</label>
+              <select class="nm-select" onchange="setLanguage(this.value, true)">
+                <option value="cs" ${state.lang === 'cs' ? 'selected' : ''}>Čeština (cs)</option>
+                <option value="en" ${state.lang === 'en' ? 'selected' : ''}>English (en)</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-bottom:12px;">
+            <button type="button" class="nm-btn nm-btn-ghost nm-btn-sm" style="padding:4px 8px;" onclick="state.advOpen=!state.advOpen;render()">
+              ${state.advOpen ? tr('▾ Pokročilé', '▾ Advanced') : tr('▸ Pokročilé…', '▸ Advanced…')}
+            </button>
+            ${state.advOpen ? `
+              <div class="nm-card-subtle" style="padding:10px 12px;margin-top:6px;">
+                <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.42;margin-bottom:8px;">
+                  ${tr(
+                    `Veřejný klíč brány (X25519) se standardně vyčítá automaticky z DNS TXT záznamu _ap.${host}. Vlastní 64-hex pin vyplňte pouze u testovací nebo interní brány bez veřejného DNS.`,
+                    `The gateway’s X25519 public key is extracted automatically from the _ap.${host} DNS TXT record. Fill in a custom 64-hex pin only for an internal or test gateway without public DNS.`
+                  )}
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;">
+                  <div>
+                    <label class="field-label">${tr('Vlastní X25519 pin brány (64 hex — volitelné)', 'Custom gateway X25519 pin (64 hex — optional)')}</label>
+                    <input class="nm-input nm-mono" value="${escapeHtml(state.manualPinHex)}" placeholder="cf99880b…" oninput="state.manualPinHex=this.value" />
+                  </div>
+                  <div>
+                    <label class="field-label">${tr('Záložní (failover) FQDN brány (volitelné)', 'Secondary (failover) gateway FQDN (optional)')}</label>
+                    <input class="nm-input nm-mono" value="${escapeHtml(state.secondaryFqdn)}" placeholder="backup.example.test" oninput="state.secondaryFqdn=this.value" />
+                  </div>
+                </div>
+              </div>` : ''}
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+              <button class="nm-btn nm-btn-primary" onclick="const m=/mitm/i.test(state.relayFqdn);setGwBannerState(m?'pin_mismatch_mitm':'connected_primary', true);render();showToast(m?tr('Spojení odmítnuto: MITM neshoda klíče','Connection refused: MITM key mismatch'):tr('Nastavení brány uloženo ✓', 'Gateway settings saved ✓'))">${tr('Ověřit a uložit nastavení', 'Verify & Save Settings')}</button>
+              <span style="font-size:12px;font-weight:500;color:${(state.gwBannerState === 'pin_mismatch_mitm' || /mitm/i.test(state.relayFqdn)) ? 'var(--status-danger)' : 'var(--status-online)'};">
+                ${(state.gwBannerState === 'pin_mismatch_mitm' || /mitm/i.test(state.relayFqdn))
+                  ? tr('Stav: není připojeno — důvod: MITM neshoda klíče s DNS TXT', 'Status: not connected — reason: MITM key mismatch with DNS TXT')
+                  : tr('Stav: vše ověřeno a připojeno', 'Status: all verified and connected')}
+              </span>
+            </div>
+            <span class="nm-mono" style="font-size:11px;color:var(--text-muted);">${tr('Složka profilu', 'Profile folder')}: ~/.local/share/ithaca/apssh</span>
+          </div>
+        </div>
+
+        <div class="nm-card" style="padding:16px;">
+          <div class="nm-kicker" style="margin-bottom:10px;">${tr('Vzhled a soukromí okna', 'Appearance & Window Privacy')}</div>
+          <div class="palette-row" style="margin-bottom:12px;">
+            ${palettes.map(p => `
+              <button class="nm-btn ${state.palette === p.id ? 'nm-btn-primary' : ''}" onclick="setPalette('${p.id}')">${escapeHtml(p.label)}</button>
+            `).join('')}
+          </div>
+          <div class="sec-row">
+            <div>
+              <div style="font-weight:600;">${tr('Chránit okno proti snímání obrazovky a záznamu', 'Protect window against screen capture & recording')}</div>
+              <div style="font-size:12px;color:var(--text-secondary);">NSWindowSharingNone (macOS) / WDA_EXCLUDEFROMCAPTURE (Windows) / FLAG_SECURE (Android).</div>
+            </div>
+            <button class="nm-switch ${state.screenProtected ? 'on' : ''}" onclick="toggleScreenShield()"></button>
+          </div>
+        </div>`;
+    }
+
+    (function init() {
+      let savedTheme = 'dark';
+      let savedLang = 'cs';
+      try {
+        savedTheme = localStorage.getItem('ap-v2-theme') || 'dark';
+        savedLang = localStorage.getItem('ap-v2-lang') || 'cs';
+      } catch (e) {}
+      setTheme(savedTheme);
+      setLanguage(savedLang, false);
+    })();
+  </script>
+  <script src="agent-chat.js"></script>
+</body>
+</html>

@@ -1,0 +1,2629 @@
+<!DOCTYPE html>
+<html lang="cs" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>APChat — Varianta 1: Warm Editorial</title>
+  <link rel="stylesheet" href="design-tokens.css">
+  <style>
+    /* Viewport Stage */
+    .stage {
+      padding: 24px 16px 48px;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      min-height: calc(100vh - 58px);
+    }
+
+    /* App Shell — Mobile Mode (default) */
+    .app-shell {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      transition: all var(--dur-norm) var(--ease);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .app-shell[data-mode="mobile"] {
+      width: 404px;
+      max-width: 100%;
+      height: 820px;
+      border-radius: 44px;
+      border: 9px solid #1E1916;
+      box-shadow: var(--shadow-device);
+      display: flex;
+      flex-direction: column;
+    }
+
+    [data-theme="dark"] .app-shell[data-mode="mobile"] {
+      border-color: #0D0B0A;
+    }
+
+    /* Desktop Mode */
+    .app-shell[data-mode="desktop"] {
+      width: 1180px;
+      max-width: 100%;
+      height: 760px;
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-md);
+      display: grid;
+      grid-template-columns: 76px 350px 1fr;
+    }
+
+    /* Mobile Status Bar */
+    .ios-statusbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 24px 6px;
+      font-size: 13px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .ios-island {
+      width: 104px;
+      height: 26px;
+      border-radius: 16px;
+      background: #141110;
+    }
+
+    .app-shell[data-mode="desktop"] .ios-statusbar {
+      display: none;
+    }
+
+    /* Desktop Left Nav Rail */
+    .desktop-rail {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      padding: 18px 10px;
+      gap: 10px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+    }
+
+    .app-shell[data-mode="desktop"] .desktop-rail {
+      display: flex;
+    }
+
+    .rail-logo {
+      width: 40px;
+      height: auto;
+      margin-bottom: 12px;
+    }
+
+    .rail-btn {
+      width: 52px;
+      height: 52px;
+      border-radius: var(--radius-md);
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      font-size: 10.5px;
+      font-weight: 500;
+      transition: all var(--dur-fast) var(--ease);
+    }
+
+    .rail-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .rail-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Left/Primary Pane */
+    .pane-list {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex: 1;
+      background: var(--bg);
+    }
+
+    .app-shell[data-mode="desktop"] .pane-list {
+      border-right: 1px solid var(--border);
+    }
+
+    .app-shell[data-mode="mobile"].mobile-detail-open .pane-list {
+      display: none;
+    }
+
+    /* Detail Pane (Conversation / Scratchpad / Call / Contact Detail) */
+    .pane-detail {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex: 1;
+      background: var(--bg);
+    }
+
+    .app-shell[data-mode="mobile"]:not(.mobile-detail-open) .pane-detail {
+      display: none;
+    }
+
+    /* App Header (faithful to reference prototype) */
+    .ap-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 16px 6px;
+      flex-shrink: 0;
+    }
+
+    .ap-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .ap-brand img {
+      height: 36px;
+      width: auto;
+      flex-shrink: 0;
+    }
+
+    .app-shell[data-mode="desktop"] .ap-brand img {
+      display: none;
+    }
+
+    .ap-brand-title {
+      font-family: var(--font-serif);
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .gw-sep {
+      width: 1px;
+      height: 18px;
+      background: var(--border-strong);
+      margin: 0 2px;
+    }
+
+    .gw-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .ap-header-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Presence Pill (Available / Sleep) */
+    .presence-pill {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
+      padding: 5px 11px;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      text-align: left;
+      line-height: 1.15;
+      transition: background var(--dur-fast) var(--ease);
+    }
+
+    .presence-pill:hover {
+      background: var(--surface-hover);
+    }
+
+    .presence-pill-top {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .presence-pill-sub {
+      font-size: 10px;
+      color: var(--text-muted);
+      padding-left: 13px;
+    }
+
+    /* Scrollable content inside pane */
+    .pane-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 4px 16px 16px;
+    }
+
+    .screen-heading {
+      font-family: var(--font-serif);
+      font-size: 34px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.08;
+      margin: 4px 0 2px;
+    }
+
+    .screen-meta {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-bottom: 12px;
+    }
+
+    /* Search Input */
+    .search-box {
+      position: relative;
+      margin-bottom: 12px;
+    }
+
+    .search-box input {
+      width: 100%;
+      padding: 10px 14px 10px 38px;
+      border-radius: var(--radius-pill);
+      border: 1px solid transparent;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+      transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+    }
+
+    .search-box input:focus {
+      border-color: var(--accent-border);
+      background: var(--surface-elevated);
+    }
+
+    .search-box input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .search-icon {
+      position: absolute;
+      left: 13px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    /* Pinned Self-Notes Card */
+    .notes-card {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 11px 14px;
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      text-align: left;
+      margin-bottom: 12px;
+      transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+    }
+
+    .notes-card:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    .notes-icon-box {
+      width: 38px;
+      height: 38px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text);
+      flex-shrink: 0;
+    }
+
+    .notes-title {
+      font-family: var(--font-serif);
+      font-size: 15.5px;
+      font-weight: 700;
+      display: block;
+    }
+
+    .notes-sub {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      display: block;
+    }
+
+    /* Filter Chips */
+    .filter-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+
+    .filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 14px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--surface-elevated);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 500;
+      transition: all var(--dur-fast) var(--ease);
+    }
+
+    .filter-chip:hover {
+      background: var(--surface);
+    }
+
+    .filter-chip.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--text-on-accent);
+    }
+
+    .chip-count {
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      color: var(--text-on-accent);
+      font-size: 11px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .filter-chip.active .chip-count {
+      background: rgba(255, 251, 247, 0.25);
+    }
+
+    /* Conversation List Rows */
+    .chat-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .chat-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 11px 8px;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      background: transparent;
+      text-align: left;
+      border-radius: var(--radius-sm);
+      transition: background var(--dur-fast) var(--ease);
+    }
+
+    .chat-row:hover {
+      background: var(--surface);
+    }
+
+    .chat-row.selected {
+      background: var(--surface);
+    }
+
+    .avatar {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 14px;
+      flex-shrink: 0;
+      color: #FFFDF9;
+    }
+
+    .avatar.group {
+      background: var(--surface-hover);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .avatar-presence {
+      position: absolute;
+      right: -1px;
+      bottom: -1px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 2px solid var(--bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 9px;
+      line-height: 1;
+    }
+
+    .avatar-presence.online { background: var(--online); }
+    .avatar-presence.offline { background: var(--offline); }
+    .avatar-presence.sleep {
+      background: var(--bg);
+      color: var(--sleep);
+      border: none;
+      font-size: 12px;
+      right: -2px;
+      bottom: -2px;
+    }
+
+    .chat-main {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .chat-name {
+      font-family: var(--font-serif);
+      font-size: 15.5px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .chat-preview {
+      font-size: 13px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+
+    .chat-right {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .chat-time {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .unread-badge {
+      min-width: 20px;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      color: var(--text-on-accent);
+      font-size: 11px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Mobile Bottom Tab Bar */
+    .mobile-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+      padding: 6px 8px 14px;
+      flex-shrink: 0;
+    }
+
+    .app-shell[data-mode="desktop"] .mobile-tabs {
+      display: none;
+    }
+
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      padding: 6px 4px;
+      font-size: 11px;
+      font-weight: 500;
+      position: relative;
+    }
+
+    .tab-btn.active {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .tab-btn.active::after {
+      content: "";
+      position: absolute;
+      bottom: 0;
+      width: 34px;
+      height: 2.5px;
+      border-radius: 2px;
+      background: var(--accent);
+    }
+
+    /* Detail Pane Header */
+    .detail-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+      flex-shrink: 0;
+    }
+
+    .detail-header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .mobile-back-btn {
+      display: inline-flex;
+    }
+
+    .app-shell[data-mode="desktop"] .mobile-back-btn {
+      display: none;
+    }
+
+    .detail-title {
+      font-family: var(--font-serif);
+      font-size: 17px;
+      font-weight: 700;
+      margin: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .detail-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .detail-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    /* Sub-view tabs inside detail pane (Chat / Scratch-pady / Hovor) */
+    .context-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      flex-shrink: 0;
+      overflow-x: auto;
+    }
+
+    .ctx-tab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 5px 12px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+    }
+
+    .ctx-tab.active {
+      background: var(--surface-elevated);
+      border-color: var(--border);
+      color: var(--accent);
+      font-weight: 600;
+      box-shadow: var(--shadow-xs);
+    }
+
+    /* Messages Stream */
+    .msg-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .msg-day {
+      align-self: center;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      background: var(--surface);
+      padding: 3px 10px;
+      border-radius: var(--radius-pill);
+    }
+
+    .msg-bubble {
+      max-width: 82%;
+      padding: 10px 14px;
+      border-radius: 16px;
+      font-size: 14px;
+      line-height: 1.45;
+      position: relative;
+    }
+
+    .msg-bubble.in {
+      align-self: flex-start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 5px;
+    }
+
+    .msg-bubble.out {
+      align-self: flex-end;
+      background: var(--accent);
+      color: var(--text-on-accent);
+      border-bottom-right-radius: 5px;
+    }
+
+    .msg-meta {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      font-size: 10.5px;
+      margin-top: 5px;
+      opacity: 0.78;
+    }
+
+    /* Native Inline Photo Card (<= 8 MB) */
+    .media-card {
+      margin-top: 6px;
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--surface-elevated);
+    }
+
+    .media-caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    /* Big Transfer Card (> 8 MB) */
+    .big-transfer {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      color: var(--text);
+      min-width: 260px;
+    }
+
+    .bt-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+
+    .bt-name {
+      font-weight: 600;
+      font-size: 13.5px;
+      word-break: break-all;
+    }
+
+    .bt-meta {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    .bt-progress-track {
+      height: 6px;
+      border-radius: var(--radius-pill);
+      background: var(--surface);
+      overflow: hidden;
+      margin: 8px 0;
+    }
+
+    .bt-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      border-radius: var(--radius-pill);
+      transition: width 240ms linear;
+    }
+
+    .bt-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    /* Composer with contextual Send / "Mám to ✓" */
+    .composer {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+      flex-shrink: 0;
+    }
+
+    .composer input {
+      flex: 1;
+      padding: 10px 14px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      outline: none;
+      font-size: 14px;
+    }
+
+    .composer input:focus {
+      border-color: var(--accent-border);
+      background: var(--surface-elevated);
+    }
+
+    .composer-action {
+      min-width: 98px;
+      white-space: nowrap;
+    }
+
+    /* Scratchpad View */
+    .scratch-wrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 14px 16px;
+      gap: 12px;
+      overflow-y: auto;
+    }
+
+    .pad-tabs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .conflict-banner {
+      background: var(--warning-soft);
+      border: 1px solid var(--warning);
+      border-radius: var(--radius-md);
+      padding: 11px 13px;
+      font-size: 12.5px;
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .conflict-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .prev-version-box {
+      background: var(--surface-elevated);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      white-space: pre-wrap;
+    }
+
+    .pad-editor {
+      flex: 1;
+      min-height: 220px;
+      width: 100%;
+      resize: vertical;
+      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface-elevated);
+      color: var(--text);
+      font-size: 14.5px;
+      line-height: 1.6;
+      outline: none;
+    }
+
+    .pad-editor:focus {
+      border-color: var(--accent-border);
+    }
+
+    .pad-status {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Call View */
+    .call-wrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 20px 18px;
+      gap: 16px;
+      overflow-y: auto;
+      background: linear-gradient(180deg, var(--surface) 0%, var(--bg) 100%);
+    }
+
+    .call-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 10px;
+      padding: 18px 14px;
+      border-radius: var(--radius-lg);
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+    }
+
+    .call-video-preview {
+      width: 100%;
+      max-width: 360px;
+      height: 164px;
+      border-radius: var(--radius-md);
+      background: var(--term-bg);
+      color: var(--term-text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: 1px solid var(--term-border);
+    }
+
+    .spectrum {
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      height: 30px;
+      margin-top: 6px;
+    }
+
+    .spectrum span {
+      width: 4px;
+      border-radius: 3px;
+      background: var(--accent);
+      animation: eq 1.1s ease-in-out infinite alternate;
+    }
+
+    .spectrum span:nth-child(2) { animation-delay: 0.15s; }
+    .spectrum span:nth-child(3) { animation-delay: 0.3s; }
+    .spectrum span:nth-child(4) { animation-delay: 0.45s; }
+    .spectrum span:nth-child(5) { animation-delay: 0.2s; }
+    .spectrum span:nth-child(6) { animation-delay: 0.5s; }
+
+    @keyframes eq {
+      0% { height: 6px; opacity: 0.5; }
+      100% { height: 28px; opacity: 1; }
+    }
+
+    .call-card {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 13px 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .call-controls {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    /* Contacts & QR Pairing */
+    .contact-field-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin: 12px 0;
+    }
+
+    @media (max-width: 520px) {
+      .contact-field-grid { grid-template-columns: 1fr; }
+    }
+
+    .field-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 11px;
+    }
+
+    .field-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: block;
+    }
+
+    .field-val {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--text);
+    }
+
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .setting-row:last-child {
+      border-bottom: none;
+    }
+
+    /* TOTP Vault */
+    .totp-lock-card {
+      margin: 12px auto;
+      max-width: 320px;
+      text-align: center;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px 18px;
+    }
+
+    .pin-dots {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      margin: 14px 0 16px;
+    }
+
+    .pin-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 1.5px solid var(--border-strong);
+      background: transparent;
+      transition: background var(--dur-fast) var(--ease);
+    }
+
+    .pin-dot.filled {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .pin-pad {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      max-width: 228px;
+      margin: 0 auto;
+    }
+
+    .pin-key {
+      height: 46px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 17px;
+      font-weight: 600;
+      transition: background var(--dur-fast) var(--ease);
+    }
+
+    .pin-key:hover {
+      background: var(--surface-hover);
+    }
+
+    .totp-item {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 13px 15px;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      transition: border-color var(--dur-fast) var(--ease);
+    }
+
+    .totp-item:hover {
+      border-color: var(--accent-border);
+    }
+
+    .totp-code {
+      font-family: var(--font-mono);
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+    }
+
+    .totp-timer-bar {
+      height: 4px;
+      border-radius: var(--radius-pill);
+      background: var(--surface);
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+
+    .totp-timer-fill {
+      height: 100%;
+      background: var(--accent);
+      transition: width 0.95s linear;
+    }
+
+    /* Modal Backdrop */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(20, 15, 12, 0.56);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 300;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      box-shadow: var(--shadow-md);
+    }
+
+    .modal-card h3 {
+      font-family: var(--font-serif);
+      font-size: 21px;
+      margin: 0 0 8px;
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 16px;
+      flex-wrap: wrap;
+    }
+
+    .qr-frame {
+      background: #FFFDF9;
+      padding: 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      display: inline-flex;
+      margin: 10px auto;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <header class="demo-bar">
+    <a class="demo-bar-brand" href="index.html">
+      <img src="../../assets/brand/ap-logo-final-color.svg" alt="AP Logo">
+      <span class="font-serif" style="font-size: 18px;">APChat</span>
+      <span class="demo-bar-tag">Varianta 1 · Warm Editorial</span>
+    </a>
+    <div class="demo-bar-controls">
+      <a class="btn btn-sm" href="index.html">← Rozcestník</a>
+      <a class="btn btn-sm" href="apssh.html">APSSH Desktop</a>
+      <div class="seg-control" role="group" aria-label="Režim zařízení">
+        <button class="seg-btn active" data-set-mode="mobile">Mobil</button>
+        <button class="seg-btn" data-set-mode="desktop">Desktop</button>
+      </div>
+      <div class="seg-control" role="group" aria-label="Barevný režim">
+        <button class="seg-btn active" data-set-theme="light">Světlý</button>
+        <button class="seg-btn" data-set-theme="dark">Tmavý</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div class="app-shell" id="appShell" data-mode="mobile">
+      <!-- Mobile iOS Status Bar -->
+      <div class="ios-statusbar">
+        <span>14:33</span>
+        <div class="ios-island" aria-hidden="true"></div>
+        <span>5G · 92 %</span>
+      </div>
+
+      <!-- Desktop Navigation Rail -->
+      <aside class="desktop-rail" aria-label="Hlavní navigace">
+        <img class="rail-logo" src="../../assets/brand/ap-logo-final-color.svg" alt="APChat">
+        <button class="rail-btn active" data-nav="chats">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+          <span>Chaty</span>
+        </button>
+        <button class="rail-btn" data-nav="contacts">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Kontakty</span>
+        </button>
+        <button class="rail-btn" data-nav="totp">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span>TOTP</span>
+        </button>
+        <button class="rail-btn" data-nav="settings">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Nastavení</span>
+        </button>
+      </aside>
+
+      <!-- LEFT / MAIN LIST PANE -->
+      <section class="pane-list" id="paneList">
+        <!-- App Top Header -->
+        <div class="ap-header">
+          <div class="ap-brand">
+            <img src="../../assets/brand/ap-logo-final-color.svg" alt="APChat Logo">
+            <span class="ap-brand-title">APChat</span>
+            <span class="gw-sep"></span>
+            <span class="gw-badge"><span class="status-dot online"></span> GW připojeno</span>
+          </div>
+          <div class="ap-header-right">
+            <button class="presence-pill" id="presenceToggle" title="Přepnout stav Available / Sleep">
+              <span class="presence-pill-top">
+                <span class="status-dot online" id="presenceDot"></span>
+                <span id="presenceLabel">Available</span>
+                <span style="font-size: 10px; opacity: 0.7;">▾</span>
+              </span>
+              <span class="presence-pill-sub" id="presenceSub">Online pro zprávy</span>
+            </button>
+            <!-- Clean top-right New Message icon (no overlapping FAB +) -->
+            <button class="btn-icon" id="newMsgBtn" title="Nová zpráva">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- TAB 1: CHATS -->
+        <div class="pane-scroll" id="viewChats">
+          <h1 class="screen-heading">Chaty</h1>
+          <div class="screen-meta" id="chatCountMeta">7 konverzací</div>
+
+          <div class="search-box">
+            <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+            <input type="search" id="chatSearch" placeholder="Hledat v chatech...">
+          </div>
+
+          <button class="notes-card" id="selfNotesBtn">
+            <div class="notes-icon-box">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="12" y2="16"/></svg>
+            </div>
+            <div style="flex: 1;">
+              <span class="notes-title">Já – Poznámky</span>
+              <span class="notes-sub">Osobní poznámky</span>
+            </div>
+            <span style="color: var(--text-muted); font-size: 18px;">›</span>
+          </button>
+
+          <div class="filter-row" id="chatFilters">
+            <button class="filter-chip active" data-filter="all">Vše</button>
+            <button class="filter-chip" data-filter="unread">Nepřečtené <span class="chip-count" id="unreadFilterCount">2</span></button>
+            <button class="filter-chip" data-filter="groups">Skupiny</button>
+          </div>
+
+          <div class="chat-list" id="chatList"></div>
+        </div>
+
+        <!-- TAB 2: CONTACTS -->
+        <div class="pane-scroll hidden" id="viewContacts">
+          <div style="display:flex; align-items:flex-end; justify-content:space-between; gap:8px;">
+            <div>
+              <h1 class="screen-heading">Kontakty</h1>
+              <div class="screen-meta">100 % lokální · apchat.store</div>
+            </div>
+            <button class="btn btn-primary btn-sm" id="openQrBtn" style="margin-bottom: 12px;">QR párování</button>
+          </div>
+          <div class="chat-list" id="contactsList"></div>
+        </div>
+
+        <!-- TAB 3: TOTP VAULT -->
+        <div class="pane-scroll hidden" id="viewTotp">
+          <div style="display:flex; align-items:flex-end; justify-content:space-between; gap:8px;">
+            <div>
+              <h1 class="screen-heading">TOTP</h1>
+              <div class="screen-meta">Izolovaný trezor · apchat.totp.vault</div>
+            </div>
+            <button class="btn btn-sm hidden" id="lockTotpBtn" style="margin-bottom: 12px;">Zamknout</button>
+          </div>
+
+          <!-- Locked View -->
+          <div id="totpLocked">
+            <div class="totp-lock-card">
+              <span class="pill pill-accent" style="margin-bottom: 10px;">Secure Enclave · bez přístupu k síti</span>
+              <h3 class="font-serif" style="margin: 6px 0 4px; font-size: 20px;">Trezor je zamčený</h3>
+              <p style="margin: 0 0 12px; font-size: 12.5px; color: var(--text-secondary);">
+                Odemkněte biometrikou nebo záložním 6místným PINem (demo: libovolných 6 číslic).
+              </p>
+              <button class="btn btn-primary" id="bioUnlockBtn" style="width: 100%; margin-bottom: 10px;">
+                Odemknout biometrikou (Face ID)
+              </button>
+              <div class="pin-dots" id="pinDots">
+                <span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span>
+                <span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span>
+              </div>
+              <div class="pin-pad" id="pinPad"></div>
+            </div>
+          </div>
+
+          <!-- Unlocked View -->
+          <div id="totpUnlocked" class="hidden">
+            <div style="display:flex; align-items:center; justify-content:space-between; font-size:12px; color:var(--text-secondary); margin-bottom:6px;">
+              <span>Platnost kódů (RFC 6238)</span>
+              <strong class="font-mono" id="totpCountdown">30 s</strong>
+            </div>
+            <div class="totp-timer-bar">
+              <div class="totp-timer-fill" id="totpTimerFill" style="width: 100%;"></div>
+            </div>
+            <div id="totpItems"></div>
+            <p style="font-size: 11.5px; color: var(--text-muted); margin-top: 8px;">
+              Trezor se automaticky zamkne okamžitě při opuštění záložky TOTP nebo přechodu na pozadí.
+            </p>
+          </div>
+        </div>
+
+        <!-- TAB 4: SETTINGS -->
+        <div class="pane-scroll hidden" id="viewSettings">
+          <h1 class="screen-heading">Nastavení</h1>
+          <div class="screen-meta">Klient v2 · C++20 jádro (C ABI)</div>
+          <div class="field-box" style="margin-bottom: 12px;">
+            <div class="setting-row">
+              <div>
+                <strong>Brána (Relay GW)</strong>
+                <div style="font-size:12px; color:var(--text-secondary);">gw-eu-01.ithaca.cz · TLS 1.3</div>
+              </div>
+              <span class="pill pill-online"><span class="status-dot online"></span> Připojeno</span>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>Hardwarové klíče</strong>
+                <div style="font-size:12px; color:var(--text-secondary);">Secure Enclave · ECDSA P-256</div>
+              </div>
+              <span class="pill">Aktivní</span>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>Režim Sleep (nerušit)</strong>
+                <div style="font-size:12px; color:var(--text-secondary);">Zprávy se doručují, protějšek vidí měsíček ☾</div>
+              </div>
+              <button class="switch" id="settingsSleepSwitch" role="switch" aria-checked="false"></button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>EXIF / GPS ořez médií</strong>
+                <div style="font-size:12px; color:var(--text-secondary);">Automaticky při každém odeslání fotky</div>
+              </div>
+              <span class="pill pill-online">Vždy zapnuto</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mobile Bottom Tab Bar -->
+        <nav class="mobile-tabs" aria-label="Spodní navigace">
+          <button class="tab-btn active" data-nav="chats">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg>
+            <span>Chaty</span>
+          </button>
+          <button class="tab-btn" data-nav="contacts">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Kontakty</span>
+          </button>
+          <button class="tab-btn" data-nav="totp">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+            <span>TOTP</span>
+          </button>
+          <button class="tab-btn" data-nav="settings">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Nastavení</span>
+          </button>
+        </nav>
+      </section>
+
+      <!-- RIGHT / DETAIL PANE -->
+      <section class="pane-detail" id="paneDetail">
+        <div class="detail-header">
+          <div class="detail-header-left">
+            <button class="btn-icon mobile-back-btn" id="mobileBackBtn" title="Zpět">←</button>
+            <div class="avatar" id="detailAvatar" style="width:38px; height:38px; font-size:13px; background:#6D4C3D;">MN</div>
+            <div style="min-width:0;">
+              <h2 class="detail-title" id="detailTitle">Martin Novák</h2>
+              <div class="detail-sub" id="detailSub">Online · E2E podepsáno</div>
+            </div>
+          </div>
+          <div class="detail-actions">
+            <button class="btn-icon" id="quickCallBtn" title="Direct Call (Hovor)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+            </button>
+            <button class="btn-icon" id="quickScratchBtn" title="Sdílené Scratch-pady">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Context switcher inside active conversation -->
+        <div class="context-strip" id="detailTabs">
+          <button class="ctx-tab active" data-detail="chat">Konverzace</button>
+          <button class="ctx-tab" data-detail="scratchpad">Sdílené Scratch-pady</button>
+          <button class="ctx-tab" data-detail="call">Hovor (Direct P2P)</button>
+          <button class="ctx-tab" data-detail="contact">Karta kontaktu</button>
+        </div>
+
+        <!-- SUBVIEW A: CONVERSATION -->
+        <div id="subChat" style="display:flex; flex-direction:column; flex:1; min-height:0;">
+          <div class="msg-stream" id="msgStream"></div>
+          <form class="composer" id="composerForm">
+            <button type="button" class="btn-icon" id="attachBigBtn" title="Přiložit soubor (> 8 MB demo rate-limit)">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            <input type="text" id="msgInput" placeholder="Napiš zprávu..." autocomplete="off">
+            <button type="submit" class="btn btn-primary composer-action" id="composerSubmitBtn">Mám to ✓</button>
+          </form>
+        </div>
+
+        <!-- SUBVIEW B: SHARED SCRATCH-PADS -->
+        <div id="subScratchpad" class="scratch-wrap hidden">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+            <div class="pad-tabs" id="padTabs"></div>
+            <div style="display:flex; gap:6px;">
+              <button class="btn btn-sm" id="renamePadBtn">Přejmenovat</button>
+              <button class="btn btn-sm btn-soft" id="newPadBtn">+ Nový blok</button>
+            </div>
+          </div>
+
+          <div class="conflict-banner" id="conflictBanner">
+            <div>
+              <strong>Souběžná úprava (Lamport #14 · shodný parent #13)</strong> — deterministicky vyhrála verze zařízení <code>Martin-MacBook</code>. Tvoje předchozí verze nebyla ztracena a zůstává v historii revizí.
+            </div>
+            <div class="conflict-actions">
+              <button class="btn btn-sm" id="togglePrevVerBtn">Zobrazit předchozí verzi</button>
+              <button class="btn btn-sm" id="dismissConflictBtn">Zavřít upozornění</button>
+            </div>
+            <div class="prev-version-box hidden" id="prevVerBox"></div>
+          </div>
+
+          <textarea class="pad-editor" id="padEditor" spellcheck="false"></textarea>
+
+          <div class="pad-status">
+            <span id="padSyncStatus">Synchronizováno na hranici slov · Lamport #14</span>
+            <button class="btn btn-sm" id="simConflictBtn">Simulovat souběžnou úpravu</button>
+          </div>
+        </div>
+
+        <!-- SUBVIEW C: DIRECT CALL -->
+        <div id="subCall" class="call-wrap hidden">
+          <div class="call-stage">
+            <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center;">
+              <span class="pill pill-online" id="callBwPill">Direct P2P · UDP Noise · 4,8 Mbps · 14 ms</span>
+              <span class="pill pill-accent" id="callCodecPill">Opus 48 kbps · H.264 HW 720p</span>
+            </div>
+
+            <div class="call-video-preview" id="callVideoBox">
+              <div class="font-serif" style="font-size: 20px;">Martin Novák</div>
+              <div style="font-size: 12px; color: var(--term-muted);" id="callVideoStatus">Videohovor aktivní · 720p (VideoToolbox HW)</div>
+              <div class="spectrum" aria-hidden="true">
+                <span></span><span></span><span></span><span></span><span></span><span></span>
+              </div>
+            </div>
+
+            <div style="font-family: var(--font-mono); font-size: 14px; color: var(--text-secondary);" id="callTimer">00:42</div>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            <div class="call-card">
+              <div>
+                <strong style="display:block; font-size:14px;">Hudební režim · PCM 48 kHz</strong>
+                <span style="font-size:12px; color:var(--text-secondary);" id="musicModeDesc">
+                  Vypne hlasové DSP (NS / AGC / DTX) a přepne na nekomprimované PCM 48 kHz / 16-bit.
+                </span>
+              </div>
+              <button class="switch" id="musicModeSwitch" role="switch" aria-checked="false"></button>
+            </div>
+
+            <div class="call-card">
+              <div>
+                <strong style="display:block; font-size:14px;">Adaptivní měření pásma</strong>
+                <span style="font-size:12px; color:var(--text-secondary);">Vyzkoušejte plynulý pád videa na samotný hlas při slabé lince.</span>
+              </div>
+              <button class="btn btn-sm" id="simWeakLinkBtn">Simulovat slabou linku</button>
+            </div>
+          </div>
+
+          <div class="call-controls">
+            <button class="btn" id="callMuteBtn">Mikrofon: Zap</button>
+            <button class="btn" id="callCamBtn">Kamera: Zap</button>
+            <button class="btn btn-danger" id="callHangupBtn">Zavěsit hovor</button>
+          </div>
+        </div>
+
+        <!-- SUBVIEW D: CONTACT CARD -->
+        <div id="subContact" class="pane-scroll hidden" style="padding-top:14px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <div>
+              <h3 class="font-serif" style="margin:0; font-size:22px;" id="cardFullName">Martin Novák</h3>
+              <span class="font-mono" style="font-size:11.5px; color:var(--text-muted);" id="cardFp">user_fp: 9f3a:41b2:7c08:e519</span>
+            </div>
+            <button class="btn btn-sm btn-soft" id="cardQrBtn">Ověřit přes QR</button>
+          </div>
+
+          <div class="contact-field-grid" id="cardStdFields"></div>
+
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-top:14px;">
+            <strong style="font-size:13.5px;">Vlastní atributy adresáře</strong>
+            <button class="btn btn-sm" id="addCustomAttrBtn">+ Přidat atribut</button>
+          </div>
+          <div class="contact-field-grid" id="cardCustomFields"></div>
+
+          <div class="field-box" style="margin-top:12px;">
+            <div class="setting-row">
+              <div>
+                <strong>Právo být viděn (pro tento kontakt)</strong>
+                <div style="font-size:12px; color:var(--text-secondary);" id="visDesc">Kontakt vidí tvůj stav Available / Sleep</div>
+              </div>
+              <button class="switch" id="contactVisSwitch" role="switch" aria-checked="true"></button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>Notifikace „kontakt je online“</strong>
+                <div style="font-size:12px; color:var(--text-secondary);">Lokální upozornění při příchodu kontaktu</div>
+              </div>
+              <button class="switch" id="contactNotifySwitch" role="switch" aria-checked="true"></button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- MODAL: Rate Limiting Dialog (> 8 MB) -->
+  <div class="modal-backdrop" id="rateLimitModal" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3>Velká příloha (&gt; 8 MB)</h3>
+      <p style="font-size:14px; color:var(--text-secondary); margin: 0 0 10px;">
+        <strong>„The attachment is too big, file will be sent with rate limiting.“</strong>
+      </p>
+      <div class="field-box" style="font-size:12.5px;">
+        Soubor: <strong>prezentace-klient-hd.mov</strong> (24,8 MB)<br>
+        Režim: <strong>Big Transfer</strong> · token-bucket omezení rychlosti<br>
+        Odhadovaný čas (ETA): <strong>~38 s</strong> (textové zprávy mají vždy přednost)
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="cancelBigBtn">Zrušit</button>
+        <button class="btn btn-primary" id="confirmBigBtn">Odeslat s rate-limitingem</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: QR Pairing -->
+  <div class="modal-backdrop" id="qrModal" role="dialog" aria-modal="true">
+    <div class="modal-card" style="text-align:center;">
+      <h3>Osobní QR párování</h3>
+      <p style="font-size:13px; color:var(--text-secondary); margin:0 0 8px;">
+        Naskenujte kód druhým zařízením nebo potvrďte shodu bezpečnostního kódu.
+      </p>
+      <div class="qr-frame" aria-label="QR kód">
+        <svg width="148" height="148" viewBox="0 0 29 29" shape-rendering="crispEdges">
+          <rect width="29" height="29" fill="#FFFDF9"/>
+          <g fill="#1E1713">
+            <!-- Top-left finder -->
+            <path d="M1,1h7v7h-7z M2,2v5h5v-5z M3,3h3v3h-3z"/>
+            <!-- Top-right finder -->
+            <path d="M21,1h7v7h-7z M22,2v5h5v-5z M23,3h3v3h-3z"/>
+            <!-- Bottom-left finder -->
+            <path d="M1,21h7v7h-7z M2,22v5h5v-5z M3,23h3v3h-3z"/>
+            <!-- Deterministic data modules -->
+            <rect x="10" y="2" width="2" height="2"/><rect x="14" y="2" width="3" height="1"/><rect x="18" y="3" width="1" height="3"/>
+            <rect x="10" y="6" width="1" height="4"/><rect x="12" y="5" width="3" height="2"/><rect x="16" y="7" width="3" height="2"/>
+            <rect x="2" y="10" width="3" height="2"/><rect x="7" y="10" width="2" height="3"/><rect x="11" y="11" width="4" height="2"/>
+            <rect x="17" y="11" width="2" height="4"/><rect x="21" y="10" width="3" height="2"/><rect x="26" y="10" width="2" height="3"/>
+            <rect x="3" y="14" width="2" height="3"/><rect x="8" y="15" width="3" height="2"/><rect x="13" y="15" width="3" height="3"/>
+            <rect x="20" y="15" width="4" height="2"/><rect x="25" y="16" width="2" height="3"/><rect x="10" y="20" width="3" height="2"/>
+            <rect x="15" y="20" width="2" height="3"/><rect x="19" y="21" width="3" height="2"/><rect x="24" y="21" width="3" height="3"/>
+            <rect x="11" y="24" width="4" height="2"/><rect x="17" y="25" width="2" height="2"/><rect x="21" y="25" width="4" height="2"/>
+          </g>
+        </svg>
+      </div>
+      <div style="margin: 6px 0;">
+        <span class="pill pill-accent">Platnost QR: <strong class="font-mono" id="qrCountdown">04:59</strong></span>
+      </div>
+      <div class="field-box" style="margin: 10px 0; text-align:center;">
+        <span class="field-label">Bezpečnostní kód shody</span>
+        <span class="font-mono" style="font-size:16px; font-weight:700; letter-spacing:0.06em;" id="qrSecCode">4829 · 7104 · 9351 · 2068</span>
+      </div>
+      <label style="display:flex; align-items:flex-start; gap:8px; text-align:left; font-size:12.5px; cursor:pointer; margin: 10px 0;">
+        <input type="checkbox" id="qrVerifyCheck" style="margin-top:2px;">
+        <span>Potvrzuji, že bezpečnostní kód na obou zařízeních přesně souhlasí.</span>
+      </label>
+      <div class="modal-actions" style="justify-content:space-between;">
+        <button class="btn btn-sm" id="qrRefreshBtn">Obnovit QR</button>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-sm" id="qrCloseBtn">Zavřít</button>
+          <button class="btn btn-sm btn-primary" id="qrConfirmBtn" disabled style="opacity:0.5;">Dokončit párování</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const appShell = document.getElementById('appShell');
+
+      // Theme sync
+      const savedTheme = localStorage.getItem('ap-v1-theme');
+      if (savedTheme === 'dark' || savedTheme === 'light') {
+        root.setAttribute('data-theme', savedTheme);
+      }
+      function syncThemeBtns() {
+        const t = root.getAttribute('data-theme') || 'light';
+        document.querySelectorAll('[data-set-theme]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-set-theme') === t);
+        });
+      }
+      document.querySelectorAll('[data-set-theme]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const t = b.getAttribute('data-set-theme');
+          root.setAttribute('data-theme', t);
+          localStorage.setItem('ap-v1-theme', t);
+          syncThemeBtns();
+        });
+      });
+      syncThemeBtns();
+
+      // Mode switcher (Mobile / Desktop)
+      document.querySelectorAll('[data-set-mode]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const m = b.getAttribute('data-set-mode');
+          appShell.setAttribute('data-mode', m);
+          document.querySelectorAll('[data-set-mode]').forEach((x) => {
+            x.classList.toggle('active', x.getAttribute('data-set-mode') === m);
+          });
+        });
+      });
+
+      // Toast helper
+      const toastEl = document.getElementById('toast');
+      let toastTimer = null;
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2400);
+      }
+
+      // Data model
+      const chats = [
+        {
+          id: 'martin',
+          name: 'Martin Novák',
+          initials: 'MN',
+          color: '#6D5446',
+          presence: 'online',
+          presenceText: 'Online · E2E podepsáno',
+          preview: 'Jasně, platí. Pošlu ti podklady.',
+          time: '14:32',
+          unread: 2,
+          isGroup: false,
+          contact: {
+            firstName: 'Martin', lastName: 'Novák', company: 'Ithaca Labs',
+            nick: 'mnovak', email: 'martin@ithaca.cz', phone1: '+420 602 411 890',
+            phone2: '+420 224 190 012', fp: '9f3a:41b2:7c08:e519',
+            visible: true, notifyOnline: true,
+            custom: [
+              { label: 'Role', value: 'Architekt jádra' },
+              { label: 'Časové pásmo', value: 'CET (Praha)' }
+            ]
+          },
+          messages: [
+            { dir: 'in', text: 'Ahoj, koukal jsem na návrh Design Systemu. Teplé krémové pozadí vypadá skvěle.', time: '14:26' },
+            { dir: 'in', type: 'photo', text: 'Posílám rychlou fotku z ateliéru (Direct ≤ 8 MB).', caption: 'atelier-piano.heic · 2,4 MB · EXIF/GPS oříznuto', time: '14:28' },
+            { dir: 'out', text: 'Super, přesně ten klidný tón chceme i v APSSH.', time: '14:30' },
+            { dir: 'in', type: 'big', filename: 'audit-zaznam-4k.mp4', size: '48,6 MB', eta: '~1 min 12 s', time: '14:31', state: 'ready' },
+            { dir: 'in', text: 'Jasně, platí. Pošlu ti podklady.', time: '14:32' }
+          ]
+        },
+        {
+          id: 'petra',
+          name: 'Petra Svobodová',
+          initials: 'PS',
+          color: '#8C624A',
+          presence: 'sleep',
+          presenceText: '☾ Sleep · Zprávy se doručují, nesleduje telefon',
+          preview: 'Posílám soubor...',
+          time: '13:58',
+          unread: 0,
+          isGroup: false,
+          contact: {
+            firstName: 'Petra', lastName: 'Svobodová', company: 'Ateliér Svobodová',
+            nick: 'petra_s', email: 'petra@atelier.cz', phone1: '+420 777 320 441',
+            phone2: '—', fp: '3c8d:90a1:55e4:b207',
+            visible: true, notifyOnline: false,
+            custom: [{ label: 'Projekt', value: 'Typografie & tisk' }]
+          },
+          messages: [
+            { dir: 'in', text: 'Jdu na zkoušku, zapínám režim Sleep.', time: '13:55' },
+            { dir: 'in', text: 'Posílám soubor...', time: '13:58' }
+          ]
+        },
+        {
+          id: 'devteam',
+          name: 'Vývojový tým · 8 členů',
+          initials: 'VT',
+          color: '#7A6859',
+          presence: 'group',
+          presenceText: 'Skupina · 8/32 členů · podepsaný gossip',
+          preview: 'Nová verze je připravená.',
+          time: '12:41',
+          unread: 4,
+          isGroup: true,
+          messages: [
+            { dir: 'in', text: 'Martin: C++20 jádro prošlo ASan/UBSan i fuzzingem CBOR dekodéru.', time: '12:38' },
+            { dir: 'in', text: 'Nová verze je připravená.', time: '12:41' }
+          ]
+        },
+        {
+          id: 'anna',
+          name: 'Anna Dvořáková',
+          initials: 'AD',
+          color: '#705A4F',
+          presence: 'offline',
+          presenceText: 'Nedostupný / Neznámý',
+          preview: 'Mám to ✓',
+          time: '11:06',
+          unread: 0,
+          isGroup: false,
+          contact: {
+            firstName: 'Anna', lastName: 'Dvořáková', company: 'Bezpečnostní audit s.r.o.',
+            nick: 'anna_d', email: 'anna@audit.cz', phone1: '+420 603 881 204',
+            phone2: '—', fp: '7e10:cc42:19ab:88f1',
+            visible: false, notifyOnline: false,
+            custom: [{ label: 'Certifikace', value: 'ISO 27001' }]
+          },
+          messages: [
+            { dir: 'out', text: 'Můžeš prosím potvrdit přijetí klíčů?', time: '11:02' },
+            { dir: 'in', text: 'Mám to ✓', time: '11:06' }
+          ]
+        },
+        {
+          id: 'prodteam',
+          name: 'Produktový tým · 5 členů',
+          initials: 'PT',
+          color: '#7A6859',
+          presence: 'group',
+          presenceText: 'Skupina · 5/32 členů · podepsaný gossip',
+          preview: 'Zápis ze schůzky',
+          time: '10:24',
+          unread: 0,
+          isGroup: true,
+          messages: [
+            { dir: 'in', text: 'Zápis ze schůzky je ve sdíleném Scratch-padu.', time: '10:24' }
+          ]
+        },
+        {
+          id: 'tomas',
+          name: 'Tomáš Král',
+          initials: 'TK',
+          color: '#917463',
+          presence: 'none',
+          presenceText: 'Naposledy včera',
+          preview: 'Díky, ozvu se.',
+          time: 'Včera',
+          unread: 0,
+          isGroup: false,
+          contact: {
+            firstName: 'Tomáš', lastName: 'Král', company: 'Král Acoustic',
+            nick: 'tkral', email: 'tomas@kral-acoustic.cz', phone1: '+420 731 505 119',
+            phone2: '—', fp: 'a401:2b77:661d:09ce',
+            visible: true, notifyOnline: true,
+            custom: [{ label: 'Nástroj', value: 'Klavír · PCM 48 kHz' }]
+          },
+          messages: [
+            { dir: 'in', text: 'Díky, ozvu se.', time: 'Včera' }
+          ]
+        },
+        {
+          id: 'audit',
+          name: 'Bezpečnostní audit · 6 členů',
+          initials: 'BA',
+          color: '#7A6859',
+          presence: 'group',
+          presenceText: 'Skupina · 6/32 členů · podepsaný gossip',
+          preview: 'Klíče byly ověřeny',
+          time: 'Včera',
+          unread: 0,
+          isGroup: true,
+          messages: [
+            { dir: 'in', text: 'Klíče byly ověřeny', time: 'Včera' }
+          ]
+        }
+      ];
+
+      const selfNotesChat = {
+        id: 'self',
+        name: 'Já – Poznámky',
+        initials: 'JÁ',
+        color: '#B54616',
+        presence: 'none',
+        presenceText: 'Osobní šifrované poznámky · jen tvoje zařízení',
+        isGroup: false,
+        messages: [
+          { dir: 'out', text: 'Zkontrolovat 3vrstvou abstrakci ve SwiftUI a Compose.', time: '09:15' },
+          { dir: 'out', text: 'Připravit testovací sadu pro Hudební režim PCM 48 kHz.', time: '11:40' }
+        ]
+      };
+
+      let activeFilter = 'all';
+      let activeChat = chats[0];
+      let activeDetailView = 'chat';
+      let isSleepMode = false;
+
+      // Presence toggle (Available / Sleep)
+      const presenceToggle = document.getElementById('presenceToggle');
+      const presenceDot = document.getElementById('presenceDot');
+      const presenceLabel = document.getElementById('presenceLabel');
+      const presenceSub = document.getElementById('presenceSub');
+      const settingsSleepSwitch = document.getElementById('settingsSleepSwitch');
+
+      function applyPresence() {
+        if (isSleepMode) {
+          presenceDot.className = 'status-dot sleep';
+          presenceLabel.textContent = 'Sleep ☾';
+          presenceSub.textContent = 'Nesleduji telefon';
+        } else {
+          presenceDot.className = 'status-dot online';
+          presenceLabel.textContent = 'Available';
+          presenceSub.textContent = 'Online pro zprávy';
+        }
+        settingsSleepSwitch.setAttribute('aria-checked', String(isSleepMode));
+      }
+
+      presenceToggle.addEventListener('click', () => {
+        isSleepMode = !isSleepMode;
+        applyPresence();
+        showToast(isSleepMode ? 'Režim Sleep zapnut (zprávy se doručují tiše)' : 'Stav přepnut na Available');
+      });
+
+      settingsSleepSwitch.addEventListener('click', () => {
+        isSleepMode = !isSleepMode;
+        applyPresence();
+      });
+
+      // Navigation tabs (Mobile bottom bar + Desktop left rail)
+      const views = {
+        chats: document.getElementById('viewChats'),
+        contacts: document.getElementById('viewContacts'),
+        totp: document.getElementById('viewTotp'),
+        settings: document.getElementById('viewSettings')
+      };
+
+      function switchMainNav(target) {
+        // Security hygiene: leaving TOTP immediately locks the vault!
+        if (target !== 'totp' && totpIsUnlocked) {
+          lockTotpVault(false);
+        }
+        Object.keys(views).forEach((k) => {
+          views[k].classList.toggle('hidden', k !== target);
+        });
+        document.querySelectorAll('[data-nav]').forEach((btn) => {
+          btn.classList.toggle('active', btn.getAttribute('data-nav') === target);
+        });
+        appShell.classList.remove('mobile-detail-open');
+      }
+
+      document.querySelectorAll('[data-nav]').forEach((btn) => {
+        btn.addEventListener('click', () => switchMainNav(btn.getAttribute('data-nav')));
+      });
+
+      // Render chat list safely with DOM API
+      const chatListEl = document.getElementById('chatList');
+      const chatSearchEl = document.getElementById('chatSearch');
+
+      function renderChatList() {
+        const q = chatSearchEl.value.trim().toLowerCase();
+        const filtered = chats.filter((c) => {
+          if (activeFilter === 'unread' && c.unread === 0) return false;
+          if (activeFilter === 'groups' && !c.isGroup) return false;
+          if (q && !c.name.toLowerCase().includes(q) && !c.preview.toLowerCase().includes(q)) return false;
+          return true;
+        });
+
+        const unreadChatsCount = chats.filter((c) => c.unread > 0).length;
+        document.getElementById('unreadFilterCount').textContent = String(unreadChatsCount);
+        document.getElementById('chatCountMeta').textContent = filtered.length + ' konverzací';
+
+        chatListEl.textContent = '';
+        filtered.forEach((c) => {
+          const row = document.createElement('button');
+          row.className = 'chat-row' + (activeChat.id === c.id ? ' selected' : '');
+
+          const av = document.createElement('div');
+          av.className = 'avatar' + (c.isGroup ? ' group' : '');
+          if (!c.isGroup) av.style.background = c.color;
+          av.textContent = c.isGroup ? '👥' : c.initials;
+
+          if (c.presence === 'online' || c.presence === 'offline' || c.presence === 'sleep') {
+            const p = document.createElement('span');
+            p.className = 'avatar-presence ' + c.presence;
+            if (c.presence === 'sleep') p.textContent = '☾';
+            av.appendChild(p);
+          }
+
+          const main = document.createElement('div');
+          main.className = 'chat-main';
+          const name = document.createElement('div');
+          name.className = 'chat-name';
+          name.textContent = c.name;
+          const prev = document.createElement('div');
+          prev.className = 'chat-preview';
+          prev.textContent = c.preview;
+          main.appendChild(name);
+          main.appendChild(prev);
+
+          const right = document.createElement('div');
+          right.className = 'chat-right';
+          const tm = document.createElement('span');
+          tm.className = 'chat-time';
+          tm.textContent = c.time;
+          right.appendChild(tm);
+          if (c.unread > 0) {
+            const b = document.createElement('span');
+            b.className = 'unread-badge';
+            b.textContent = String(c.unread);
+            right.appendChild(b);
+          }
+
+          row.appendChild(av);
+          row.appendChild(main);
+          row.appendChild(right);
+
+          row.addEventListener('click', () => {
+            c.unread = 0;
+            openChat(c, 'chat');
+          });
+          chatListEl.appendChild(row);
+        });
+      }
+
+      document.querySelectorAll('#chatFilters .filter-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          activeFilter = chip.getAttribute('data-filter');
+          document.querySelectorAll('#chatFilters .filter-chip').forEach((x) => {
+            x.classList.toggle('active', x === chip);
+          });
+          renderChatList();
+        });
+      });
+
+      chatSearchEl.addEventListener('input', renderChatList);
+
+      document.getElementById('selfNotesBtn').addEventListener('click', () => {
+        openChat(selfNotesChat, 'chat');
+      });
+
+      document.getElementById('newMsgBtn').addEventListener('click', () => {
+        openChat(chats[0], 'chat');
+        document.getElementById('msgInput').focus();
+        showToast('Nová zpráva — čistá akce v hlavičce bez plovoucího FAB');
+      });
+
+      document.getElementById('mobileBackBtn').addEventListener('click', () => {
+        appShell.classList.remove('mobile-detail-open');
+      });
+
+      // Open Chat / Detail Pane
+      function openChat(chatObj, subview) {
+        activeChat = chatObj;
+        document.getElementById('detailTitle').textContent = chatObj.name;
+        document.getElementById('detailSub').textContent = chatObj.presenceText;
+        const av = document.getElementById('detailAvatar');
+        av.textContent = chatObj.isGroup ? '👥' : chatObj.initials;
+        av.style.background = chatObj.isGroup ? 'var(--surface-hover)' : chatObj.color;
+        av.style.color = chatObj.isGroup ? 'var(--text)' : '#FFFDF9';
+
+        renderChatList();
+        renderMessages();
+        renderContactCard();
+        switchDetailView(subview || 'chat');
+        appShell.classList.add('mobile-detail-open');
+      }
+
+      const subViews = {
+        chat: document.getElementById('subChat'),
+        scratchpad: document.getElementById('subScratchpad'),
+        call: document.getElementById('subCall'),
+        contact: document.getElementById('subContact')
+      };
+
+      function switchDetailView(name) {
+        activeDetailView = name;
+        Object.keys(subViews).forEach((k) => {
+          subViews[k].classList.toggle('hidden', k !== name);
+        });
+        document.querySelectorAll('#detailTabs .ctx-tab').forEach((t) => {
+          t.classList.toggle('active', t.getAttribute('data-detail') === name);
+        });
+      }
+
+      document.querySelectorAll('#detailTabs .ctx-tab').forEach((t) => {
+        t.addEventListener('click', () => switchDetailView(t.getAttribute('data-detail')));
+      });
+
+      document.getElementById('quickCallBtn').addEventListener('click', () => switchDetailView('call'));
+      document.getElementById('quickScratchBtn').addEventListener('click', () => switchDetailView('scratchpad'));
+
+      // Render Messages
+      const msgStreamEl = document.getElementById('msgStream');
+
+      function createEditorialPhotoSvg() {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('viewBox', '0 0 320 150');
+        svg.setAttribute('width', '100%');
+        svg.style.display = 'block';
+
+        const bg = document.createElementNS(ns, 'rect');
+        bg.setAttribute('width', '320'); bg.setAttribute('height', '150'); bg.setAttribute('fill', '#E8D8C3');
+        svg.appendChild(bg);
+
+        const sun = document.createElementNS(ns, 'circle');
+        sun.setAttribute('cx', '248'); sun.setAttribute('cy', '46'); sun.setAttribute('r', '26'); sun.setAttribute('fill', '#D97B48');
+        svg.appendChild(sun);
+
+        const hill1 = document.createElementNS(ns, 'path');
+        hill1.setAttribute('d', 'M0,115 Q80,68 170,104 T320,92 L320,150 L0,150 Z'); hill1.setAttribute('fill', '#9F6442');
+        svg.appendChild(hill1);
+
+        const hill2 = document.createElementNS(ns, 'path');
+        hill2.setAttribute('d', 'M0,128 Q110,96 220,126 T320,118 L320,150 L0,150 Z'); hill2.setAttribute('fill', '#5E3D2D');
+        svg.appendChild(hill2);
+
+        return svg;
+      }
+
+      function renderMessages() {
+        msgStreamEl.textContent = '';
+        const day = document.createElement('div');
+        day.className = 'msg-day';
+        day.textContent = 'Dnes · E2E šifrováno (Noise + ECDSA P-256)';
+        msgStreamEl.appendChild(day);
+
+        activeChat.messages.forEach((m) => {
+          const b = document.createElement('div');
+          b.className = 'msg-bubble ' + m.dir;
+
+          if (m.type === 'photo') {
+            const pText = document.createElement('div');
+            pText.textContent = m.text;
+            b.appendChild(pText);
+
+            const card = document.createElement('div');
+            card.className = 'media-card';
+            card.appendChild(createEditorialPhotoSvg());
+            const cap = document.createElement('div');
+            cap.className = 'media-caption';
+            cap.textContent = m.caption;
+            card.appendChild(cap);
+            b.appendChild(card);
+          } else if (m.type === 'big') {
+            const bt = document.createElement('div');
+            bt.className = 'big-transfer';
+
+            const top = document.createElement('div');
+            top.className = 'bt-top';
+            const info = document.createElement('div');
+            const fn = document.createElement('div');
+            fn.className = 'bt-name';
+            fn.textContent = m.filename;
+            const meta = document.createElement('div');
+            meta.className = 'bt-meta';
+            meta.textContent = m.size + ' · Big Transfer (> 8 MB, rate-limit)';
+            info.appendChild(fn);
+            info.appendChild(meta);
+
+            const badge = document.createElement('span');
+            badge.className = 'pill pill-warning';
+            badge.textContent = m.state === 'done' ? 'SHA-256 ✓' : 'ETA ' + m.eta;
+
+            top.appendChild(info);
+            top.appendChild(badge);
+            bt.appendChild(top);
+
+            const track = document.createElement('div');
+            track.className = 'bt-progress-track';
+            const fill = document.createElement('div');
+            fill.className = 'bt-progress-fill';
+            fill.style.width = m.state === 'done' ? '100%' : '0%';
+            track.appendChild(fill);
+            bt.appendChild(track);
+
+            const foot = document.createElement('div');
+            foot.className = 'bt-footer';
+            const statusText = document.createElement('span');
+            statusText.textContent = m.state === 'done' ? 'Uloženo šifrovaně · navazovatelný přenos' : 'Čeká na potvrzení příjemce';
+            foot.appendChild(statusText);
+
+            if (m.state !== 'done') {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'btn btn-primary btn-sm';
+              btn.textContent = 'Přijmout / Stáhnout';
+              btn.addEventListener('click', () => {
+                btn.disabled = true;
+                btn.textContent = 'Stahování...';
+                let pct = 0;
+                const iv = setInterval(() => {
+                  pct += 20;
+                  fill.style.width = pct + '%';
+                  const rem = Math.max(0, Math.round((100 - pct) * 0.72));
+                  badge.textContent = rem > 0 ? 'ETA ~' + rem + ' s' : 'SHA-256 ✓';
+                  statusText.textContent = pct < 100 ? 'Streamování chunků (64 KiB · EWMA)...' : 'Ověřeno SHA-256 ✓ · uloženo';
+                  if (pct >= 100) {
+                    clearInterval(iv);
+                    m.state = 'done';
+                    badge.className = 'pill pill-online';
+                    btn.remove();
+                    showToast('Big Transfer dokončen a ověřen (SHA-256)');
+                  }
+                }, 420);
+              });
+              foot.appendChild(btn);
+            }
+
+            bt.appendChild(foot);
+            b.appendChild(bt);
+          } else {
+            const txt = document.createElement('div');
+            txt.textContent = m.text;
+            b.appendChild(txt);
+          }
+
+          const metaRow = document.createElement('div');
+          metaRow.className = 'msg-meta';
+          metaRow.textContent = m.time + (m.dir === 'out' ? ' · ✓✓' : '');
+          b.appendChild(metaRow);
+          msgStreamEl.appendChild(b);
+        });
+
+        msgStreamEl.scrollTop = msgStreamEl.scrollHeight;
+      }
+
+      // Contextual Send / "Mám to ✓" button
+      const msgInput = document.getElementById('msgInput');
+      const composerSubmitBtn = document.getElementById('composerSubmitBtn');
+
+      function updateComposerBtn() {
+        const hasText = msgInput.value.trim().length > 0;
+        composerSubmitBtn.textContent = hasText ? 'Odeslat' : 'Mám to ✓';
+      }
+      msgInput.addEventListener('input', updateComposerBtn);
+
+      document.getElementById('composerForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const text = msgInput.value.trim() || 'Mám to ✓';
+        activeChat.messages.push({ dir: 'out', text: text, time: '14:34' });
+        if (activeChat.id !== 'self') {
+          activeChat.preview = text;
+          activeChat.time = '14:34';
+        }
+        msgInput.value = '';
+        updateComposerBtn();
+        renderMessages();
+        renderChatList();
+      });
+
+      // Rate-limiting modal (> 8 MB)
+      const rateLimitModal = document.getElementById('rateLimitModal');
+      document.getElementById('attachBigBtn').addEventListener('click', () => {
+        rateLimitModal.classList.add('open');
+      });
+      document.getElementById('cancelBigBtn').addEventListener('click', () => {
+        rateLimitModal.classList.remove('open');
+      });
+      document.getElementById('confirmBigBtn').addEventListener('click', () => {
+        rateLimitModal.classList.remove('open');
+        activeChat.messages.push({
+          dir: 'out',
+          type: 'big',
+          filename: 'prezentace-klient-hd.mov',
+          size: '24,8 MB',
+          eta: '~38 s',
+          time: '14:35',
+          state: 'ready'
+        });
+        renderMessages();
+        showToast('Big Transfer zařazen s omezením rychlosti (rate-limit)');
+      });
+
+      // Shared Scratch-pads
+      const pads = [
+        {
+          id: 'p1',
+          name: 'Projektový plán v2',
+          lamport: 14,
+          content: '1. Dokončit Design System tokeny (Warm Editorial)\n2. Přidat Direct Call s Hudebním režimem PCM 48 kHz\n3. Ověřit izolaci TOTP trezoru v samostatném procesu',
+          prevContent: '1. Dokončit Design System tokeny (světlý režim)\n2. Přidat Direct Call (jen hlas Opus)\n3. Zkontrolovat TOTP export přes Argon2id'
+        },
+        {
+          id: 'p2',
+          name: 'Poznámky ke schůzce',
+          lamport: 7,
+          content: 'Schůzka 19. 12.:\n- Shoda na čistém řezu protokolu v2\n- Max 32 členů ve skupině (podepsaný gossip)',
+          prevContent: 'Schůzka 19. 12.:\n- Zvážit limit skupiny 16 nebo 32 členů'
+        },
+        {
+          id: 'p3',
+          name: 'Nákupní seznam',
+          lamport: 3,
+          content: '- Výběrová káva (Ethiopia)\n- Kabel USB-C 2m\n- Poznámkový blok A5',
+          prevContent: '- Výběrová káva\n- Poznámkový blok A5'
+        }
+      ];
+      let activePadIndex = 0;
+
+      const padTabsEl = document.getElementById('padTabs');
+      const padEditorEl = document.getElementById('padEditor');
+      const padSyncStatusEl = document.getElementById('padSyncStatus');
+      const prevVerBoxEl = document.getElementById('prevVerBox');
+      const conflictBannerEl = document.getElementById('conflictBanner');
+
+      function renderPads() {
+        padTabsEl.textContent = '';
+        pads.forEach((p, idx) => {
+          const btn = document.createElement('button');
+          btn.className = 'filter-chip' + (idx === activePadIndex ? ' active' : '');
+          btn.textContent = p.name;
+          btn.addEventListener('click', () => {
+            activePadIndex = idx;
+            renderPads();
+          });
+          padTabsEl.appendChild(btn);
+        });
+        const cur = pads[activePadIndex];
+        padEditorEl.value = cur.content;
+        prevVerBoxEl.textContent = 'Předchozí verze (Lamport #' + (cur.lamport - 1) + '):\n' + cur.prevContent;
+        padSyncStatusEl.textContent = 'Synchronizováno na hranici slov · Lamport #' + cur.lamport;
+      }
+
+      padEditorEl.addEventListener('input', () => {
+        const cur = pads[activePadIndex];
+        const val = padEditorEl.value;
+        cur.content = val;
+        if (/[\s.,!?;:\n]$/.test(val)) {
+          cur.lamport += 1;
+          padSyncStatusEl.textContent = 'Odesláno na hranici slov · Lamport #' + cur.lamport;
+        } else {
+          padSyncStatusEl.textContent = 'Čeká na dokončení slova (word-boundary sync)...';
+        }
+      });
+
+      document.getElementById('newPadBtn').addEventListener('click', () => {
+        const n = pads.length + 1;
+        pads.push({
+          id: 'p' + n,
+          name: 'Nový blok #' + n,
+          lamport: 1,
+          content: 'Sdílený poznámkový blok — úpravy se ukládají na hranici slov.\n',
+          prevContent: '(prázdný blok)'
+        });
+        activePadIndex = pads.length - 1;
+        renderPads();
+        showToast('Vytvořen nový sdílený Scratch-pad');
+      });
+
+      document.getElementById('renamePadBtn').addEventListener('click', () => {
+        const cur = pads[activePadIndex];
+        const nextName = window.prompt('Nový název sdíleného bloku:', cur.name);
+        if (nextName && nextName.trim()) {
+          cur.name = nextName.trim();
+          renderPads();
+          showToast('Blok přejmenován pro oba účastníky');
+        }
+      });
+
+      document.getElementById('togglePrevVerBtn').addEventListener('click', () => {
+        prevVerBoxEl.classList.toggle('hidden');
+      });
+      document.getElementById('dismissConflictBtn').addEventListener('click', () => {
+        conflictBannerEl.classList.add('hidden');
+      });
+      document.getElementById('simConflictBtn').addEventListener('click', () => {
+        const cur = pads[activePadIndex];
+        cur.prevContent = cur.content;
+        cur.lamport += 1;
+        cur.content = cur.content + '\n[Martin-MacBook]: Doplněno souběžně na hranici slov.';
+        conflictBannerEl.classList.remove('hidden');
+        prevVerBoxEl.classList.remove('hidden');
+        renderPads();
+        showToast('Souběžná úprava vyřešena (Lamport) — starší verze uložena');
+      });
+
+      renderPads();
+
+      // Direct Call interactive logic
+      let musicMode = false;
+      let weakLink = false;
+      let callMuted = false;
+      let callCam = true;
+      let callSec = 42;
+
+      const callBwPill = document.getElementById('callBwPill');
+      const callCodecPill = document.getElementById('callCodecPill');
+      const callVideoStatus = document.getElementById('callVideoStatus');
+      const musicModeSwitch = document.getElementById('musicModeSwitch');
+      const simWeakLinkBtn = document.getElementById('simWeakLinkBtn');
+
+      function updateCallUi() {
+        musicModeSwitch.setAttribute('aria-checked', String(musicMode));
+        if (weakLink) {
+          callBwPill.textContent = 'Relay záložní cesta · 180 kbps · RTT 64 ms';
+          callBwPill.className = 'pill pill-warning';
+          callCodecPill.textContent = musicMode ? 'Opus Fullband Music 128 kbps · jen hlas' : 'Opus 24 kbps · adaptivní pád na hlas';
+          callVideoStatus.textContent = 'Video dočasně pozastaveno (ochrana plynulosti hlasu)';
+          simWeakLinkBtn.textContent = 'Obnovit P2P linku';
+        } else {
+          callBwPill.textContent = 'Direct P2P · UDP Noise · 4,8 Mbps · RTT 14 ms';
+          callBwPill.className = 'pill pill-online';
+          if (musicMode) {
+            callCodecPill.textContent = 'Hudební režim · PCM 48 kHz / 16-bit (NS/AGC vypnuto)';
+          } else {
+            callCodecPill.textContent = callCam ? 'Opus 48 kbps · H.264 HW 720p' : 'Opus 48 kbps · pouze hlas';
+          }
+          callVideoStatus.textContent = callCam ? 'Videohovor aktivní · 720p (VideoToolbox HW)' : 'Kamera vypnuta · pouze hlas';
+          simWeakLinkBtn.textContent = 'Simulovat slabou linku';
+        }
+      }
+
+      musicModeSwitch.addEventListener('click', () => {
+        musicMode = !musicMode;
+        updateCallUi();
+        showToast(musicMode ? 'Hudební režim: PCM 48 kHz / 16-bit aktivní' : 'Standardní hlasové DSP (Opus)');
+      });
+      simWeakLinkBtn.addEventListener('click', () => {
+        weakLink = !weakLink;
+        updateCallUi();
+      });
+      document.getElementById('callMuteBtn').addEventListener('click', (e) => {
+        callMuted = !callMuted;
+        e.currentTarget.textContent = callMuted ? 'Mikrofon: Ztlumeno' : 'Mikrofon: Zap';
+      });
+      document.getElementById('callCamBtn').addEventListener('click', (e) => {
+        callCam = !callCam;
+        e.currentTarget.textContent = callCam ? 'Kamera: Zap' : 'Kamera: Vyp';
+        updateCallUi();
+      });
+      document.getElementById('callHangupBtn').addEventListener('click', () => {
+        switchDetailView('chat');
+        showToast('Hovor ukončen');
+      });
+
+      setInterval(() => {
+        if (activeDetailView === 'call') {
+          callSec += 1;
+          const mm = String(Math.floor(callSec / 60)).padStart(2, '0');
+          const ss = String(callSec % 60).padStart(2, '0');
+          document.getElementById('callTimer').textContent = mm + ':' + ss;
+        }
+      }, 1000);
+      updateCallUi();
+
+      // Contacts list & Contact Card
+      const contactsListEl = document.getElementById('contactsList');
+      function renderContactsList() {
+        contactsListEl.textContent = '';
+        chats.filter((c) => c.contact).forEach((c) => {
+          const row = document.createElement('button');
+          row.className = 'chat-row';
+          const av = document.createElement('div');
+          av.className = 'avatar';
+          av.style.background = c.color;
+          av.textContent = c.initials;
+          const main = document.createElement('div');
+          main.className = 'chat-main';
+          const name = document.createElement('div');
+          name.className = 'chat-name';
+          name.textContent = c.contact.firstName + ' ' + c.contact.lastName;
+          const sub = document.createElement('div');
+          sub.className = 'chat-preview';
+          sub.textContent = c.contact.company + ' · ' + (c.contact.visible ? 'Viditelný' : 'Neviditelný');
+          main.appendChild(name);
+          main.appendChild(sub);
+          row.appendChild(av);
+          row.appendChild(main);
+          row.addEventListener('click', () => openChat(c, 'contact'));
+          contactsListEl.appendChild(row);
+        });
+      }
+
+      function renderContactCard() {
+        const c = activeChat.contact || chats[0].contact;
+        document.getElementById('cardFullName').textContent = c.firstName + ' ' + c.lastName;
+        document.getElementById('cardFp').textContent = 'user_fp: ' + c.fp;
+
+        const stdEl = document.getElementById('cardStdFields');
+        stdEl.textContent = '';
+        const stdPairs = [
+          ['Jméno', c.firstName], ['Příjmení', c.lastName],
+          ['Firma', c.company], ['Přezdívka', c.nick],
+          ['E-mail', c.email], ['Telefon primární', c.phone1],
+          ['Telefon sekundární', c.phone2]
+        ];
+        stdPairs.forEach(([lbl, val]) => {
+          const box = document.createElement('div');
+          box.className = 'field-box';
+          const l = document.createElement('span'); l.className = 'field-label'; l.textContent = lbl;
+          const v = document.createElement('span'); v.className = 'field-val'; v.textContent = val;
+          box.appendChild(l); box.appendChild(v);
+          stdEl.appendChild(box);
+        });
+
+        const custEl = document.getElementById('cardCustomFields');
+        custEl.textContent = '';
+        c.custom.forEach((item) => {
+          const box = document.createElement('div');
+          box.className = 'field-box';
+          const l = document.createElement('span'); l.className = 'field-label'; l.textContent = item.label;
+          const v = document.createElement('span'); v.className = 'field-val'; v.textContent = item.value;
+          box.appendChild(l); box.appendChild(v);
+          custEl.appendChild(box);
+        });
+
+        const visSw = document.getElementById('contactVisSwitch');
+        const notSw = document.getElementById('contactNotifySwitch');
+        visSw.setAttribute('aria-checked', String(c.visible));
+        notSw.setAttribute('aria-checked', String(c.notifyOnline));
+        document.getElementById('visDesc').textContent = c.visible
+          ? 'Kontakt vidí tvůj stav Available / Sleep'
+          : 'Zobrazuješ se jako nedostupný / neznámý';
+      }
+
+      document.getElementById('contactVisSwitch').addEventListener('click', () => {
+        const c = activeChat.contact || chats[0].contact;
+        c.visible = !c.visible;
+        renderContactCard();
+        renderContactsList();
+      });
+
+      document.getElementById('contactNotifySwitch').addEventListener('click', () => {
+        const c = activeChat.contact || chats[0].contact;
+        c.notifyOnline = !c.notifyOnline;
+        renderContactCard();
+        showToast(c.notifyOnline ? 'Notifikace při příchodu online zapnuta' : 'Notifikace vypnuta');
+      });
+
+      document.getElementById('addCustomAttrBtn').addEventListener('click', () => {
+        const c = activeChat.contact || chats[0].contact;
+        const lbl = window.prompt('Název vlastního atributu (např. Kancelář):');
+        if (!lbl || !lbl.trim()) return;
+        const val = window.prompt('Hodnota pro "' + lbl.trim() + '":') || '—';
+        c.custom.push({ label: lbl.trim(), value: val.trim() });
+        renderContactCard();
+        showToast('Vlastní atribut uložen do šifrovaného adresáře');
+      });
+
+      // QR Pairing Modal + 5-min countdown
+      const qrModal = document.getElementById('qrModal');
+      const qrCountdownEl = document.getElementById('qrCountdown');
+      const qrVerifyCheck = document.getElementById('qrVerifyCheck');
+      const qrConfirmBtn = document.getElementById('qrConfirmBtn');
+      let qrSeconds = 299;
+
+      function openQrModal() {
+        qrSeconds = 299;
+        qrVerifyCheck.checked = false;
+        qrConfirmBtn.disabled = true;
+        qrConfirmBtn.style.opacity = '0.5';
+        qrModal.classList.add('open');
+      }
+
+      document.getElementById('openQrBtn').addEventListener('click', openQrModal);
+      document.getElementById('cardQrBtn').addEventListener('click', openQrModal);
+      document.getElementById('qrCloseBtn').addEventListener('click', () => qrModal.classList.remove('open'));
+      document.getElementById('qrRefreshBtn').addEventListener('click', () => {
+        qrSeconds = 299;
+        const rnd = () => String(Math.floor(1000 + Math.random() * 9000));
+        document.getElementById('qrSecCode').textContent = rnd() + ' · ' + rnd() + ' · ' + rnd() + ' · ' + rnd();
+        showToast('Vygenerován nový 5minutový QR token');
+      });
+      qrVerifyCheck.addEventListener('change', () => {
+        qrConfirmBtn.disabled = !qrVerifyCheck.checked;
+        qrConfirmBtn.style.opacity = qrVerifyCheck.checked ? '1' : '0.5';
+      });
+      qrConfirmBtn.addEventListener('click', () => {
+        qrModal.classList.remove('open');
+        showToast('Kontakt úspěšně ověřen a spárován ✓');
+      });
+
+      setInterval(() => {
+        if (qrModal.classList.contains('open') && qrSeconds > 0) {
+          qrSeconds -= 1;
+          const m = String(Math.floor(qrSeconds / 60)).padStart(2, '0');
+          const s = String(qrSeconds % 60).padStart(2, '0');
+          qrCountdownEl.textContent = m + ':' + s;
+        }
+      }, 1000);
+
+      // TOTP Vault (Locked + Biometric + PIN pad + Live 30s countdown)
+      let totpIsUnlocked = false;
+      let pinBuffer = '';
+      const totpEntries = [
+        { issuer: 'AP Relay Gateway', account: 'gw-eu-01.ithaca.cz', seed: 482913 },
+        { issuer: 'GitHub', account: 'jnovak@ithaca.cz', seed: 917304 },
+        { issuer: 'Firemní VPN', account: 'praha-hq', seed: 258491 },
+        { issuer: 'Proton Mail', account: 'osobni@proton.me', seed: 641028 }
+      ];
+
+      const pinPadEl = document.getElementById('pinPad');
+      const pinDotsEl = document.getElementById('pinDots');
+      const totpLockedEl = document.getElementById('totpLocked');
+      const totpUnlockedEl = document.getElementById('totpUnlocked');
+      const lockTotpBtn = document.getElementById('lockTotpBtn');
+
+      function updatePinDots() {
+        Array.from(pinDotsEl.children).forEach((dot, i) => {
+          dot.classList.toggle('filled', i < pinBuffer.length);
+        });
+      }
+
+      function unlockTotpVault() {
+        totpIsUnlocked = true;
+        pinBuffer = '';
+        updatePinDots();
+        totpLockedEl.classList.add('hidden');
+        totpUnlockedEl.classList.remove('hidden');
+        lockTotpBtn.classList.remove('hidden');
+        renderTotpCodes();
+        showToast('TOTP trezor odemčen (Secure Enclave)');
+      }
+
+      function lockTotpVault(notify) {
+        totpIsUnlocked = false;
+        pinBuffer = '';
+        updatePinDots();
+        totpLockedEl.classList.remove('hidden');
+        totpUnlockedEl.classList.add('hidden');
+        lockTotpBtn.classList.add('hidden');
+        if (notify) showToast('TOTP trezor zamčen');
+      }
+
+      ['1','2','3','4','5','6','7','8','9','C','0','⌫'].forEach((k) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pin-key';
+        btn.textContent = k;
+        btn.addEventListener('click', () => {
+          if (k === 'C') {
+            pinBuffer = '';
+          } else if (k === '⌫') {
+            pinBuffer = pinBuffer.slice(0, -1);
+          } else if (pinBuffer.length < 6) {
+            pinBuffer += k;
+          }
+          updatePinDots();
+          if (pinBuffer.length === 6) {
+            setTimeout(unlockTotpVault, 180);
+          }
+        });
+        pinPadEl.appendChild(btn);
+      });
+
+      document.getElementById('bioUnlockBtn').addEventListener('click', unlockTotpVault);
+      lockTotpBtn.addEventListener('click', () => lockTotpVault(true));
+
+      const totpItemsEl = document.getElementById('totpItems');
+      function computeDemoTotp(seed, step) {
+        const raw = ((seed * 1103515245 + step * 12345) >>> 0) % 1000000;
+        const s = String(raw).padStart(6, '0');
+        return s.slice(0, 3) + ' ' + s.slice(3);
+      }
+
+      function renderTotpCodes() {
+        if (!totpIsUnlocked) return;
+        const nowSec = Math.floor(Date.now() / 1000);
+        const step = Math.floor(nowSec / 30);
+        const rem = 30 - (nowSec % 30);
+        document.getElementById('totpCountdown').textContent = rem + ' s';
+        document.getElementById('totpTimerFill').style.width = ((rem / 30) * 100) + '%';
+
+        totpItemsEl.textContent = '';
+        totpEntries.forEach((e) => {
+          const code = computeDemoTotp(e.seed, step);
+          const item = document.createElement('div');
+          item.className = 'totp-item';
+          const left = document.createElement('div');
+          const iss = document.createElement('strong');
+          iss.style.display = 'block';
+          iss.textContent = e.issuer;
+          const acc = document.createElement('span');
+          acc.style.fontSize = '12px';
+          acc.style.color = 'var(--text-secondary)';
+          acc.textContent = e.account;
+          left.appendChild(iss);
+          left.appendChild(acc);
+
+          const codeEl = document.createElement('div');
+          codeEl.className = 'totp-code';
+          codeEl.textContent = code;
+
+          item.appendChild(left);
+          item.appendChild(codeEl);
+          item.addEventListener('click', () => {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(code.replace(' ', '')).catch(() => {});
+            }
+            showToast('Kód ' + code + ' zkopírován (citlivá schránka)');
+          });
+          totpItemsEl.appendChild(item);
+        });
+      }
+
+      setInterval(renderTotpCodes, 1000);
+
+      // Initial render
+      renderChatList();
+      renderContactsList();
+      renderMessages();
+      renderContactCard();
+    })();
+  </script>
+</body>
+</html>

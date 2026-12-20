@@ -1,0 +1,444 @@
+/* ==========================================================================
+   APChat & APSSH — Design System Tokens (Varianta 1: Warm Editorial)
+   3-vrstvá GUI abstrakce:
+     1. CoreBridge / ViewModels (C ABI)
+     2. DesignSystem / Theme (tento soubor: tokeny, barvy, typografie, komponenty)
+     3. Layouts / Screens (apchat.html, apssh.html)
+   ========================================================================== */
+
+:root {
+  /* Palette — Light (Warm Editorial Cream) */
+  --bg: #FBF7F0;
+  --bg-canvas: #F3ECE1;
+  --surface: #F2EAE0;
+  --surface-elevated: #FFFDF9;
+  --surface-hover: #EAE0D3;
+  --surface-active: #E4D7C7;
+  --border: #E5D9C9;
+  --border-strong: #D5C5B0;
+
+  /* Text */
+  --text: #1E1713;
+  --text-secondary: #5D4E44;
+  --text-muted: #8A7A6E;
+  --text-on-accent: #FFFBF7;
+
+  /* Brand Accent — Terracotta */
+  --accent: #B54616;
+  --accent-hover: #9B3A10;
+  --accent-soft: #F7E4DA;
+  --accent-border: #E6B9A3;
+
+  /* Semantic Status */
+  --online: #4E8B57;
+  --online-soft: #E5F1E6;
+  --sleep: #8B7665;
+  --sleep-soft: #EFE7DF;
+  --offline: #B0A59B;
+  --offline-soft: #EFEAE4;
+  --warning: #B76E1C;
+  --warning-soft: #FBF0DF;
+  --danger: #B4322B;
+  --danger-soft: #FBE6E4;
+  --p2p: #3D7A52;
+  --p2p-soft: #E3F0E7;
+
+  /* Terminal Surface (Warm Espresso — harmonizes in both modes) */
+  --term-bg: #1E1916;
+  --term-surface: #28211D;
+  --term-border: #3A302A;
+  --term-text: #F2E8DC;
+  --term-muted: #A69586;
+  --term-accent: #E27846;
+  --term-green: #7EC488;
+  --term-amber: #E5B263;
+
+  /* Typography */
+  --font-serif: "New York", "Iowan Old Style", Georgia, "Times New Roman", serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Radii */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+  --radius-pill: 999px;
+
+  /* Shadows */
+  --shadow-xs: 0 1px 2px rgba(30, 23, 19, 0.05);
+  --shadow-sm: 0 4px 12px rgba(30, 23, 19, 0.06);
+  --shadow-md: 0 12px 32px rgba(30, 23, 19, 0.09);
+  --shadow-device: 0 28px 70px rgba(30, 23, 19, 0.16), 0 4px 16px rgba(30, 23, 19, 0.08);
+
+  /* Motion */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 140ms;
+  --dur-norm: 220ms;
+}
+
+/* Dark Mode — Warm Espresso & Charcoal */
+[data-theme="dark"] {
+  --bg: #171311;
+  --bg-canvas: #100D0B;
+  --surface: #221C18;
+  --surface-elevated: #2A231E;
+  --surface-hover: #322A24;
+  --surface-active: #3B312A;
+  --border: #382E27;
+  --border-strong: #4D4037;
+
+  --text: #F4EDE4;
+  --text-secondary: #C2B4A6;
+  --text-muted: #8E7F72;
+  --text-on-accent: #FFFBF7;
+
+  --accent: #D4602C;
+  --accent-hover: #E16E39;
+  --accent-soft: rgba(212, 96, 44, 0.18);
+  --accent-border: rgba(212, 96, 44, 0.42);
+
+  --online: #6BB376;
+  --online-soft: rgba(107, 179, 118, 0.16);
+  --sleep: #C4B09E;
+  --sleep-soft: rgba(196, 176, 158, 0.14);
+  --offline: #7D7268;
+  --offline-soft: rgba(125, 114, 104, 0.16);
+  --warning: #E09C44;
+  --warning-soft: rgba(224, 156, 68, 0.16);
+  --danger: #DF635B;
+  --danger-soft: rgba(223, 99, 91, 0.16);
+  --p2p: #6BB376;
+  --p2p-soft: rgba(107, 179, 118, 0.16);
+
+  --term-bg: #120F0D;
+  --term-surface: #1B1613;
+  --term-border: #332A24;
+  --term-text: #F3EAE0;
+  --term-muted: #9E8E80;
+  --term-accent: #E67E4D;
+  --term-green: #7EC488;
+  --term-amber: #E5B263;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-sm: 0 6px 16px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 16px 40px rgba(0, 0, 0, 0.45);
+  --shadow-device: 0 32px 80px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 240, 224, 0.08);
+}
+
+/* Base Reset */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-canvas);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.48;
+  -webkit-font-smoothing: antialiased;
+  transition: background var(--dur-norm) var(--ease), color var(--dur-norm) var(--ease);
+}
+
+button, input, textarea, select {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* Outline logo adaptation in dark mode */
+[data-theme="dark"] .logo-outline-adaptive {
+  filter: invert(0.92) sepia(0.12) saturate(0.6);
+}
+
+/* Shared Editorial Typography */
+.font-serif {
+  font-family: var(--font-serif);
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+/* Shared Demo Topbar (present across index, apchat, apssh) */
+.demo-bar {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 20px;
+  background: var(--surface-elevated);
+  border-bottom: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+}
+
+.demo-bar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.demo-bar-brand:hover {
+  text-decoration: none;
+}
+
+.demo-bar-brand img {
+  height: 28px;
+  width: auto;
+  display: block;
+}
+
+.demo-bar-tag {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.demo-bar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.seg-control {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  padding: 3px;
+  gap: 2px;
+}
+
+.seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.seg-btn:hover {
+  color: var(--text);
+}
+
+.seg-btn.active {
+  background: var(--accent);
+  color: var(--text-on-accent);
+  box-shadow: var(--shadow-xs);
+}
+
+/* Shared Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: all var(--dur-fast) var(--ease);
+  text-decoration: none;
+}
+
+.btn:hover {
+  background: var(--surface-hover);
+  text-decoration: none;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.btn-primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn-soft {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.btn-soft:hover {
+  border-color: var(--accent-border);
+}
+
+.btn-danger {
+  background: var(--danger-soft);
+  border-color: transparent;
+  color: var(--danger);
+}
+
+.btn-sm {
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+
+.btn-icon {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+
+.btn-icon:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+/* Shared Badges & Dots */
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.status-dot.online { background: var(--online); }
+.status-dot.sleep { background: var(--sleep); }
+.status-dot.offline { background: var(--offline); }
+.status-dot.accent { background: var(--accent); }
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.pill-online {
+  background: var(--online-soft);
+  color: var(--online);
+  border-color: transparent;
+}
+
+.pill-sleep {
+  background: var(--sleep-soft);
+  color: var(--sleep);
+  border-color: transparent;
+}
+
+.pill-accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: transparent;
+}
+
+.pill-warning {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border-color: transparent;
+}
+
+/* Switch toggle */
+.switch {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+  border: none;
+  padding: 0;
+  flex-shrink: 0;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #FFFDF9;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.switch[aria-checked="true"] {
+  background: var(--accent);
+}
+
+.switch[aria-checked="true"]::after {
+  transform: translateX(18px);
+}
+
+/* Toast Notification */
+.toast {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%) translateY(20px);
+  background: var(--text);
+  color: var(--bg);
+  padding: 10px 18px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: var(--shadow-md);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 999;
+  transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}

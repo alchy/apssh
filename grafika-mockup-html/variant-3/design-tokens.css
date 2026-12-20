@@ -1,0 +1,463 @@
+/* ==========================================================================
+   AP Design System — Varianta 3: "Tactile Craft & Adaptive Workspace"
+   Sdílené design tokeny pro APChat & APSSH (Světlý a Tmavý režim)
+   3vrstvá GUI abstrakce:
+     1. CoreBridge / ViewModel (stav & záměry z apchat_c.h / apssh_c.h)
+     2. DesignSystem / Theme (tento soubor — tokeny, povrchy, hmatatelné prvky)
+     3. Layouts / Screens (apchat.html, apssh.html — adaptivní šablony)
+   ========================================================================== */
+
+:root {
+  /* --- Paleta: Teplý papír & Hluboká terakota & Olivová --- */
+  --bg-canvas: #F5EFE6;
+  --bg-surface: #FCF9F4;
+  --bg-surface-alt: #EFE7DB;
+  --bg-recessed: #E8DFD1;
+  --bg-hover: #EFE6D9;
+  --bg-active: #E5DAC8;
+
+  /* --- Text & Inkoust --- */
+  --ink-primary: #221B16;
+  --ink-secondary: #584C42;
+  --ink-muted: #7C6E62;
+  --ink-on-accent: #FDF9F4;
+  --ink-on-olive: #F7FBF8;
+
+  /* --- Akcenty & Sémantika --- */
+  --accent: #9E3B16;
+  --accent-hover: #832F10;
+  --accent-soft: #F2DDD3;
+  --accent-border: rgba(158, 59, 22, 0.28);
+
+  --olive: #2F6F4E;
+  --olive-hover: #24583D;
+  --olive-soft: #DCECE3;
+  --olive-border: rgba(47, 111, 78, 0.30);
+
+  --sleep: #A66E1F;
+  --sleep-soft: #F4E6CE;
+  --sleep-border: rgba(166, 110, 31, 0.32);
+
+  --offline: #8A8178;
+  --offline-soft: #E9E3DB;
+
+  --danger: #A62C2B;
+  --danger-soft: #F6DCDC;
+
+  /* --- Okraje & Hmatatelné linky (Tactile Craft) --- */
+  --border-subtle: rgba(48, 36, 26, 0.10);
+  --border-strong: rgba(48, 36, 26, 0.18);
+  --bevel-top: rgba(255, 255, 255, 0.78);
+  --bevel-bottom: rgba(48, 36, 26, 0.10);
+
+  /* --- Měkké vrstvené stíny --- */
+  --shadow-xs: 0 1px 2px rgba(34, 27, 22, 0.06), inset 0 1px 0 var(--bevel-top);
+  --shadow-sm: 0 2px 6px rgba(34, 27, 22, 0.07), 0 1px 2px rgba(34, 27, 22, 0.05), inset 0 1px 0 var(--bevel-top);
+  --shadow-md: 0 8px 20px rgba(34, 27, 22, 0.09), 0 2px 6px rgba(34, 27, 22, 0.05), inset 0 1px 0 var(--bevel-top);
+  --shadow-lg: 0 18px 40px rgba(34, 27, 22, 0.14), 0 4px 12px rgba(34, 27, 22, 0.07);
+  --shadow-inset: inset 0 2px 4px rgba(34, 27, 22, 0.08), inset 0 1px 1px rgba(34, 27, 22, 0.06);
+
+  /* --- Terminál (teplý studiový kontrast) --- */
+  --term-bg: #1B1714;
+  --term-surface: #241E1A;
+  --term-ink: #EFE7DC;
+  --term-muted: #9C8F82;
+  --term-green: #69C092;
+  --term-amber: #E4A84F;
+  --term-accent: #E2774D;
+
+  /* --- Typografie (100 % offline systémové stacky) --- */
+  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+
+  /* --- Poloměry & Měřítko --- */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+  --radius-pill: 999px;
+
+  /* --- Přechody --- */
+  --ease-tactile: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 140ms;
+  --dur-med: 220ms;
+
+  /* --- Logo filtr pro outline variantu --- */
+  --outline-logo-filter: none;
+}
+
+/* ==========================================================================
+   Tmavý režim: Teplý studiovo-ořechový (#161311)
+   ========================================================================== */
+[data-theme="dark"] {
+  --bg-canvas: #161311;
+  --bg-surface: #201C18;
+  --bg-surface-alt: #28221E;
+  --bg-recessed: #110E0C;
+  --bg-hover: #2C2621;
+  --bg-active: #352D27;
+
+  --ink-primary: #F3ECE2;
+  --ink-secondary: #C5B9AB;
+  --ink-muted: #928578;
+  --ink-on-accent: #FFF9F5;
+  --ink-on-olive: #F3FBF6;
+
+  --accent: #D66439;
+  --accent-hover: #E2754B;
+  --accent-soft: rgba(214, 100, 57, 0.18);
+  --accent-border: rgba(214, 100, 57, 0.38);
+
+  --olive: #4DA074;
+  --olive-hover: #5DB386;
+  --olive-soft: rgba(77, 160, 116, 0.18);
+  --olive-border: rgba(77, 160, 116, 0.38);
+
+  --sleep: #DDA246;
+  --sleep-soft: rgba(221, 162, 70, 0.18);
+  --sleep-border: rgba(221, 162, 70, 0.36);
+
+  --offline: #847B73;
+  --offline-soft: rgba(132, 123, 115, 0.18);
+
+  --danger: #E05C59;
+  --danger-soft: rgba(224, 92, 89, 0.18);
+
+  --border-subtle: rgba(243, 236, 226, 0.09);
+  --border-strong: rgba(243, 236, 226, 0.17);
+  --bevel-top: rgba(255, 245, 235, 0.07);
+  --bevel-bottom: rgba(0, 0, 0, 0.38);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 1px 0 var(--bevel-top);
+  --shadow-sm: 0 3px 8px rgba(0, 0, 0, 0.38), 0 1px 2px rgba(0, 0, 0, 0.28), inset 0 1px 0 var(--bevel-top);
+  --shadow-md: 0 10px 26px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.32), inset 0 1px 0 var(--bevel-top);
+  --shadow-lg: 0 22px 50px rgba(0, 0, 0, 0.62), 0 6px 16px rgba(0, 0, 0, 0.38);
+  --shadow-inset: inset 0 2px 5px rgba(0, 0, 0, 0.45), inset 0 1px 1px rgba(0, 0, 0, 0.35);
+
+  --term-bg: #0E0C0A;
+  --term-surface: #171310;
+
+  --outline-logo-filter: invert(0.92) sepia(0.12) saturate(0.6);
+}
+
+/* ==========================================================================
+   Základní reset & sdílené hmatatelné prvky (Layer 2: DesignSystem)
+   ========================================================================== */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.48;
+  -webkit-font-smoothing: antialiased;
+  transition: background var(--dur-med) var(--ease-tactile), color var(--dur-med) var(--ease-tactile);
+}
+
+button, input, textarea, select {
+  font-family: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.015em;
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+/* Hmatatelné karty */
+.tc-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.tc-recessed {
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-inset);
+}
+
+/* Hmatatelná tlačítka */
+.tc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  transition: transform var(--dur-fast) var(--ease-tactile),
+              background var(--dur-fast) var(--ease-tactile),
+              border-color var(--dur-fast) var(--ease-tactile),
+              box-shadow var(--dur-fast) var(--ease-tactile);
+  user-select: none;
+}
+
+.tc-btn:hover {
+  background: var(--bg-hover);
+}
+
+.tc-btn:active {
+  transform: translateY(1px);
+  box-shadow: var(--shadow-inset);
+}
+
+.tc-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent-hover);
+  color: var(--ink-on-accent);
+  box-shadow: 0 2px 6px rgba(158, 59, 22, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.tc-btn-primary:hover {
+  background: var(--accent-hover);
+}
+
+.tc-btn-olive {
+  background: var(--olive);
+  border-color: var(--olive-hover);
+  color: var(--ink-on-olive);
+  box-shadow: 0 2px 6px rgba(47, 111, 78, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.tc-btn-olive:hover {
+  background: var(--olive-hover);
+}
+
+.tc-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.tc-btn-ghost:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+
+.tc-btn-sm {
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+/* Výrazné stavové pilulky */
+.tc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  box-shadow: var(--shadow-xs);
+  white-space: nowrap;
+}
+
+.tc-pill-olive {
+  background: var(--olive-soft);
+  border-color: var(--olive-border);
+  color: var(--olive);
+}
+
+.tc-pill-accent {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.tc-pill-sleep {
+  background: var(--sleep-soft);
+  border-color: var(--sleep-border);
+  color: var(--sleep);
+}
+
+.tc-pill-offline {
+  background: var(--offline-soft);
+  border-color: var(--border-subtle);
+  color: var(--offline);
+}
+
+.tc-pill-danger {
+  background: var(--danger-soft);
+  border-color: rgba(166, 44, 43, 0.3);
+  color: var(--danger);
+}
+
+.tc-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.tc-dot-olive { background: var(--olive); box-shadow: 0 0 0 2px var(--olive-soft); }
+.tc-dot-accent { background: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.tc-dot-sleep { background: var(--sleep); box-shadow: 0 0 0 2px var(--sleep-soft); }
+.tc-dot-offline { background: var(--offline); }
+.tc-dot-danger { background: var(--danger); }
+
+/* Hmatatelný přepínač (tactile switch) */
+.tc-switch {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-inset);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-tactile), border-color var(--dur-fast);
+  flex-shrink: 0;
+}
+
+.tc-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-xs);
+  transition: transform var(--dur-fast) var(--ease-tactile);
+}
+
+.tc-switch[aria-checked="true"] {
+  background: var(--olive);
+  border-color: var(--olive-hover);
+}
+
+.tc-switch[aria-checked="true"].tc-switch-accent {
+  background: var(--accent);
+  border-color: var(--accent-hover);
+}
+
+.tc-switch[aria-checked="true"]::after {
+  transform: translateX(18px);
+  background: #FFFDF9;
+  border-color: rgba(0, 0, 0, 0.15);
+}
+
+/* Segmented control (přepínač režimů) */
+.tc-segment {
+  display: inline-flex;
+  padding: 3px;
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-inset);
+  gap: 2px;
+}
+
+.tc-segment button {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all var(--dur-fast) var(--ease-tactile);
+}
+
+.tc-segment button.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-xs);
+}
+
+/* Vstupy */
+.tc-input {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-recessed);
+  color: var(--ink-primary);
+  font-size: 13.5px;
+  box-shadow: var(--shadow-inset);
+  outline: none;
+  transition: border-color var(--dur-fast), background var(--dur-fast);
+}
+
+.tc-input:focus {
+  border-color: var(--accent);
+  background: var(--bg-surface);
+}
+
+/* Outline logo automatická adaptace pro dark mode */
+.tc-logo-outline {
+  filter: var(--outline-logo-filter);
+}
+
+/* Scrollbary */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: var(--radius-pill);
+}
+
+/* Toast notifikace */
+.tc-toast {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%) translateY(16px);
+  background: var(--ink-primary);
+  color: var(--bg-surface);
+  padding: 9px 16px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: var(--shadow-lg);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease, transform 200ms var(--ease-tactile);
+  z-index: 9999;
+}
+
+.tc-toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}

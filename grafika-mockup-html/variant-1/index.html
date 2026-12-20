@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="cs" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>APChat &amp; APSSH — Varianta 1: Warm Editorial</title>
+  <link rel="stylesheet" href="design-tokens.css">
+  <style>
+    .hub-wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 36px 24px 64px;
+    }
+
+    .hero {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      padding: 40px 42px;
+      box-shadow: var(--shadow-sm);
+      display: grid;
+      grid-template-columns: 1.35fr 0.85fr;
+      gap: 32px;
+      align-items: center;
+      margin-bottom: 28px;
+    }
+
+    @media (max-width: 820px) {
+      .hero {
+        grid-template-columns: 1fr;
+        padding: 28px 22px;
+      }
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 12px;
+    }
+
+    .hero h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(32px, 4.4vw, 48px);
+      font-weight: 700;
+      line-height: 1.08;
+      letter-spacing: -0.02em;
+      margin: 0 0 14px;
+    }
+
+    .hero p {
+      color: var(--text-secondary);
+      font-size: 15.5px;
+      margin: 0 0 22px;
+      max-width: 56ch;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .logo-showcase {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    .logo-tile {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      text-align: center;
+    }
+
+    .logo-tile img {
+      height: 86px;
+      width: auto;
+      display: block;
+    }
+
+    .logo-tile span {
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .section-title {
+      font-family: var(--font-serif);
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      margin: 34px 0 6px;
+    }
+
+    .section-sub {
+      color: var(--text-secondary);
+      margin: 0 0 18px;
+      font-size: 14.5px;
+    }
+
+    /* App launch cards */
+    .app-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 20px;
+    }
+
+    @media (max-width: 820px) {
+      .app-grid { grid-template-columns: 1fr; }
+    }
+
+    .app-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 26px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+      transition: transform var(--dur-norm) var(--ease), border-color var(--dur-norm) var(--ease);
+    }
+
+    .app-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent-border);
+    }
+
+    .app-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .app-card-title {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .app-card-title img {
+      height: 36px;
+      width: auto;
+    }
+
+    .app-card-title h3 {
+      font-family: var(--font-serif);
+      font-size: 24px;
+      margin: 0;
+    }
+
+    .app-card p {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 14.5px;
+    }
+
+    .feature-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px 14px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .feature-list li {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .feature-list li::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+
+    /* Palette & Typography grid */
+    .tokens-grid {
+      display: grid;
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 20px;
+    }
+
+    @media (max-width: 820px) {
+      .tokens-grid { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 24px;
+      box-shadow: var(--shadow-xs);
+    }
+
+    .panel h3 {
+      font-family: var(--font-serif);
+      font-size: 19px;
+      margin: 0 0 14px;
+    }
+
+    .swatches {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+      gap: 12px;
+    }
+
+    .swatch {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      background: var(--surface-elevated);
+    }
+
+    .swatch-color {
+      height: 54px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .swatch-meta {
+      padding: 8px 10px;
+    }
+
+    .swatch-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      display: block;
+    }
+
+    .swatch-code {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .typo-row {
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .typo-row:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .typo-label {
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .arch-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin-top: 16px;
+    }
+
+    @media (max-width: 720px) {
+      .arch-strip { grid-template-columns: 1fr; }
+    }
+
+    .arch-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+    }
+
+    .arch-step {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+
+    .arch-box h4 {
+      margin: 0 0 6px;
+      font-size: 15px;
+    }
+
+    .arch-box p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .presence-demo {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+    }
+  </style>
+</head>
+<body>
+  <header class="demo-bar">
+    <a class="demo-bar-brand" href="index.html">
+      <img src="../../assets/brand/ap-logo-final-color.svg" alt="AP Logo">
+      <span class="font-serif" style="font-size: 18px;">AP Rodina</span>
+      <span class="demo-bar-tag">Varianta 1 · Warm Editorial</span>
+    </a>
+    <div class="demo-bar-controls">
+      <a class="btn btn-sm" href="apchat.html">Otevřít APChat</a>
+      <a class="btn btn-sm" href="apssh.html">Otevřít APSSH</a>
+      <div class="seg-control" role="group" aria-label="Barevný režim">
+        <button class="seg-btn active" data-set-theme="light">Světlý</button>
+        <button class="seg-btn" data-set-theme="dark">Tmavý</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="hub-wrap">
+    <section class="hero">
+      <div>
+        <div class="eyebrow">Design System · Varianta 1</div>
+        <h1>Warm Editorial pro APChat &amp; APSSH</h1>
+        <p>
+          Věrná, dotažená interpretace referenčního návrhu: teplé krémové plátno, pískové karty, terakotový akcent a klasické patkové nadpisy v kombinaci s klidnou bezpatkovou typografií. Bez překrývajícího se FAB tlačítka <code>+</code> — čistá akce nové zprávy je ukotvená vpravo nahoře.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="apchat.html">Spustit mockup APChat (Mobil + Desktop) →</a>
+          <a class="btn" href="apssh.html">Spustit mockup APSSH (Desktop) →</a>
+        </div>
+      </div>
+
+      <div class="logo-showcase">
+        <div class="logo-tile">
+          <img src="../../assets/brand/ap-logo-final-color.svg" alt="AP Logo Color">
+          <span>ap-logo-final-color.svg<br>Primární barevné logo</span>
+        </div>
+        <div class="logo-tile">
+          <img class="logo-outline-adaptive" src="../../assets/brand/ap-logo-final-outline.svg" alt="AP Logo Outline">
+          <span>ap-logo-final-outline.svg<br>Monochromatická linka</span>
+        </div>
+      </div>
+    </section>
+
+    <h2 class="section-title">Interaktivní prototypy aplikací</h2>
+    <p class="section-sub">100 % offline HTML + CSS + JS nad sdíleným <code>design-tokens.css</code>. Kliknutím otevřete plně ovladatelný náhled.</p>
+
+    <section class="app-grid">
+      <article class="app-card">
+        <div>
+          <div class="app-card-head">
+            <div class="app-card-title">
+              <img src="../../assets/brand/ap-logo-final-color.svg" alt="APChat">
+              <h3>APChat</h3>
+            </div>
+            <span class="pill pill-accent">Mobil + Desktop</span>
+          </div>
+          <p style="margin-top: 10px;">
+            Soukromý E2E komunikátor s přítomností <code>Available / Sleep</code>, sdílenými scratch-pady, Direct Call (včetně Hudebního režimu PCM 48 kHz) a izolovaným TOTP trezorem.
+          </p>
+        </div>
+        <ul class="feature-list">
+          <li>Chaty, filtry &amp; Já – Poznámky</li>
+          <li>Direct ≤ 8 MB &amp; Big Transfer + ETA</li>
+          <li>Kontextové „Odeslat / Mám to ✓“</li>
+          <li>Sdílené Scratch-pady + historie</li>
+          <li>Kontakty, vlastní pole &amp; QR párování</li>
+          <li>Hovor P2P + PCM 48 kHz &amp; TOTP</li>
+        </ul>
+        <div>
+          <a class="btn btn-primary" href="apchat.html">Otevřít interaktivní APChat →</a>
+        </div>
+      </article>
+
+      <article class="app-card">
+        <div>
+          <div class="app-card-head">
+            <div class="app-card-title">
+              <img class="logo-outline-adaptive" src="../../assets/brand/ap-logo-final-outline.svg" alt="APSSH">
+              <h3>APSSH</h3>
+            </div>
+            <span class="pill">Desktop (macOS / Win)</span>
+          </div>
+          <p style="margin-top: 10px;">
+            Nativní desktop klient pro šifrovaný vzdálený přístup nad <code>ithaca::ap</code> ve stejném edičním stylu, ale s 100 % odděleným realmem a procesem.
+          </p>
+        </div>
+        <ul class="feature-list">
+          <li>Přehled zařízení (Direct P2P / Relay)</li>
+          <li>Interaktivní Terminál / <code>exec</code></li>
+          <li>Vizualizace mapy cest (P2P vs Relay)</li>
+          <li>Průvodce připojením k GW</li>
+          <li>Nastavení zabezpečení &amp; enkláva</li>
+          <li>Sdílený Design System + tmavý režim</li>
+        </ul>
+        <div>
+          <a class="btn btn-primary" href="apssh.html">Otevřít interaktivní APSSH →</a>
+        </div>
+      </article>
+    </section>
+
+    <h2 class="section-title">Paleta, typografie &amp; sémantika stavů</h2>
+    <p class="section-sub">Přepněte nahoře režim <strong>Světlý / Tmavý</strong> — všechny tokeny se aktualizují okamžitě bez zásahu do layoutu.</p>
+
+    <section class="tokens-grid">
+      <div class="panel">
+        <h3>Barevné tokeny (<code>design-tokens.css</code>)</h3>
+        <div class="swatches">
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--bg);"></div>
+            <div class="swatch-meta">
+              <span class="swatch-name">--bg</span>
+              <span class="swatch-code">#FBF7F0 / #171311</span>
+            </div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--surface);"></div>
+            <div class="swatch-meta">
+              <span class="swatch-name">--surface</span>
+              <span class="swatch-code">#F2EAE0 / #221C18</span>
+            </div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--accent);"></div>
+            <div class="swatch-meta">
+              <span class="swatch-name">--accent</span>
+              <span class="swatch-code">#B54616 / #D4602C</span>
+            </div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--online);"></div>
+            <div class="swatch-meta">
+              <span class="swatch-name">--online</span>
+              <span class="swatch-code">#4E8B57 / #6BB376</span>
+            </div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--sleep);"></div>
+            <div class="swatch-meta">
+              <span class="swatch-name">--sleep</span>
+              <span class="swatch-code">#8B7665 / #C4B09E</span>
+            </div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--term-bg);"></div>
+            <div class="swatch-meta">
+              <span class="swatch-name">--term-bg</span>
+              <span class="swatch-code">#1E1916 / #120F0D</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="presence-demo">
+          <span class="pill pill-online"><span class="status-dot online"></span> Available · Online</span>
+          <span class="pill pill-sleep">☾ Sleep · Nesleduje telefon</span>
+          <span class="pill"><span class="status-dot offline"></span> Nedostupný / Neznámý</span>
+          <span class="pill pill-accent">Direct P2P · 11 ms</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>Typografická hierarchie</h3>
+        <div class="typo-row">
+          <div class="typo-label">--font-serif · 36px / 700 · Nadpisy obrazovek</div>
+          <div class="font-serif" style="font-size: 34px; font-weight: 700; line-height: 1.1;">Chaty &amp; Zařízení</div>
+        </div>
+        <div class="typo-row">
+          <div class="typo-label">--font-serif · 19px / 600 · Jména kontaktů &amp; sekcí</div>
+          <div class="font-serif" style="font-size: 19px; font-weight: 600;">Martin Novák · Vývojový tým</div>
+        </div>
+        <div class="typo-row">
+          <div class="typo-label">--font-sans · 15px / 400 · Zprávy, formuláře, popisky</div>
+          <div>Jasně, platí. Pošlu ti podklady i sdílený scratch-pad ke schůzce.</div>
+        </div>
+        <div class="typo-row">
+          <div class="typo-label">--font-mono · 13px · Otisky klíčů, TOTP, terminál</div>
+          <div class="font-mono" style="font-size: 13px; color: var(--accent);">4829 · 7104 · fp:9f3a…c81e · 48 kHz PCM</div>
+        </div>
+      </div>
+    </section>
+
+    <h2 class="section-title">3-vrstvá GUI abstrakce</h2>
+    <p class="section-sub">Stejný princip pro SwiftUI, Jetpack Compose i WinUI 3 — vzhled lze přepínat či měnit bez zásahu do C++ jádra.</p>
+    <div class="arch-strip">
+      <div class="arch-box">
+        <div class="arch-step">Vrstva 1 · Logika</div>
+        <h4>CoreBridge / ViewModels</h4>
+        <p>Stavové automaty, E2E protokoly, BlobTransfer, Lamport revize a událostní fronta přes <code>apchat_c.h</code>.</p>
+      </div>
+      <div class="arch-box">
+        <div class="arch-step">Vrstva 2 · Vzhled</div>
+        <h4>DesignSystem / Theme</h4>
+        <p>Tokeny v <code>design-tokens.css</code>: barvy, světlý/tmavý režim, patkové nadpisy, poloměry a sémantické pilulky.</p>
+      </div>
+      <div class="arch-box">
+        <div class="arch-step">Vrstva 3 · Obrazovky</div>
+        <h4>Layouts / Screens</h4>
+        <p>Adaptivní mobilní i desktopové šablony (<code>apchat.html</code>, <code>apssh.html</code>) složené jen z prvků vrstvy 2.</p>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const saved = localStorage.getItem('ap-v1-theme');
+      if (saved === 'dark' || saved === 'light') {
+        root.setAttribute('data-theme', saved);
+      }
+      function syncButtons() {
+        const t = root.getAttribute('data-theme') || 'light';
+        document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+          btn.classList.toggle('active', btn.getAttribute('data-set-theme') === t);
+        });
+      }
+      document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const next = btn.getAttribute('data-set-theme');
+          root.setAttribute('data-theme', next);
+          localStorage.setItem('ap-v1-theme', next);
+          syncButtons();
+        });
+      });
+      syncButtons();
+    })();
+  </script>
+</body>
+</html>

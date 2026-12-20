@@ -1,0 +1,2477 @@
+<!DOCTYPE html>
+<html lang="cs" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>APChat — Varianta 3: Tactile Craft &amp; Adaptive Workspace</title>
+  <link rel="stylesheet" href="design-tokens.css" />
+  <style>
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Horní demo lišta */
+    .workbench-bar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 18px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      box-shadow: var(--shadow-xs);
+    }
+
+    .wb-left, .wb-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .wb-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 16px;
+    }
+
+    .wb-brand img {
+      width: 22px;
+      height: 28px;
+      object-fit: contain;
+    }
+
+    /* Hlavní jeviště */
+    .stage {
+      flex: 1;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 20px 16px 32px;
+    }
+
+    /* =====================================================================
+       REŽIM: MOBIL (ergonomické ovládání jednou rukou)
+       ===================================================================== */
+    .app-frame {
+      width: 404px;
+      max-width: 100%;
+      height: 786px;
+      background: var(--bg-canvas);
+      border-radius: 42px;
+      border: 8px solid #2A231E;
+      box-shadow: var(--shadow-lg), 0 0 0 1px rgba(255,255,255,0.08);
+      display: grid;
+      grid-template-columns: 1fr;
+      grid-template-rows: auto 1fr auto;
+      overflow: hidden;
+      position: relative;
+      transition: width var(--dur-med) var(--ease-tactile), border-radius var(--dur-med) var(--ease-tactile);
+    }
+
+    [data-theme="dark"] .app-frame {
+      border-color: #090807;
+    }
+
+    .mobile-statusbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 24px 6px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--ink-primary);
+      background: var(--bg-canvas);
+    }
+
+    .mobile-notch {
+      width: 96px;
+      height: 22px;
+      border-radius: 999px;
+      background: #14110F;
+    }
+
+    .desktop-rail,
+    .desktop-inspector {
+      display: none;
+    }
+
+    .workspace-body {
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .list-pane {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .main-pane {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      flex-direction: column;
+      overflow: hidden;
+      background: var(--bg-canvas);
+    }
+
+    /* Mobilní přepínání mezi seznamem a detailem */
+    .app-frame.mobile-detail-open .list-pane {
+      display: none;
+    }
+
+    .app-frame.mobile-detail-open .main-pane {
+      display: flex;
+    }
+
+    /* Mobilní spodní navigace */
+    .mobile-tabbar {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      padding: 8px 8px 14px;
+      background: var(--bg-surface);
+      border-top: 1px solid var(--border-subtle);
+      box-shadow: 0 -4px 14px rgba(34, 27, 22, 0.05);
+      gap: 4px;
+    }
+
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--ink-muted);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      padding: 5px 4px;
+      border-radius: 10px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      position: relative;
+    }
+
+    .tab-btn .tab-ico {
+      font-size: 17px;
+      line-height: 1;
+    }
+
+    .tab-btn.active {
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .mobile-fab {
+      position: absolute;
+      right: 18px;
+      bottom: 18px;
+      width: 50px;
+      height: 50px;
+      border-radius: 50%;
+      border: 1px solid var(--accent-hover);
+      background: var(--accent);
+      color: var(--ink-on-accent);
+      font-size: 26px;
+      line-height: 1;
+      cursor: pointer;
+      box-shadow: 0 8px 20px rgba(158, 59, 22, 0.38), inset 0 1px 0 rgba(255,255,255,0.28);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 10;
+    }
+
+    /* =====================================================================
+       REŽIM: DESKTOP (kompaktní adaptivní třísloupcový workspace)
+       ===================================================================== */
+    .app-frame[data-mode="desktop"] {
+      width: min(1320px, 100%);
+      height: calc(100vh - 102px);
+      min-height: 680px;
+      border-radius: 20px;
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-lg);
+      grid-template-columns: 74px 318px 1fr 296px;
+      grid-template-rows: 1fr;
+    }
+
+    .app-frame[data-mode="desktop"] .mobile-statusbar,
+    .app-frame[data-mode="desktop"] .mobile-tabbar,
+    .app-frame[data-mode="desktop"] .mobile-fab,
+    .app-frame[data-mode="desktop"] .mobile-back-btn {
+      display: none !important;
+    }
+
+    .app-frame[data-mode="desktop"] .desktop-rail {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px 10px;
+      gap: 10px;
+      background: var(--bg-surface-alt);
+      border-right: 1px solid var(--border-subtle);
+    }
+
+    .app-frame[data-mode="desktop"] .workspace-body {
+      display: contents;
+    }
+
+    .app-frame[data-mode="desktop"] .list-pane {
+      display: flex !important;
+      border-right: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+    }
+
+    .app-frame[data-mode="desktop"] .main-pane {
+      display: flex !important;
+      background: var(--bg-canvas);
+    }
+
+    .app-frame[data-mode="desktop"] .desktop-inspector {
+      display: flex;
+      flex-direction: column;
+      border-left: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      overflow-y: auto;
+      padding: 16px;
+      gap: 14px;
+    }
+
+    .rail-btn {
+      width: 48px;
+      height: 48px;
+      border-radius: 14px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-secondary);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      font-size: 10px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all var(--dur-fast);
+    }
+
+    .rail-btn .rail-ico {
+      font-size: 17px;
+      line-height: 1;
+    }
+
+    .rail-btn:hover {
+      background: var(--bg-hover);
+    }
+
+    .rail-btn.active {
+      background: var(--bg-surface);
+      color: var(--accent);
+      border-color: var(--accent-border);
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* =====================================================================
+       HLAVIČKA & SEZNAM CHATŮ
+       ===================================================================== */
+    .pane-header {
+      padding: 12px 16px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      flex-shrink: 0;
+    }
+
+    .chat-brand-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .chat-brand-row img {
+      width: 28px;
+      height: 36px;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+
+    .chat-brand-name {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 18px;
+    }
+
+    .status-strip {
+      padding: 8px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+    }
+
+    .pane-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .chats-title-block h1 {
+      font-family: var(--font-display);
+      font-size: 30px;
+      line-height: 1.05;
+      margin: 2px 0 2px;
+    }
+
+    .chats-title-block small {
+      color: var(--ink-muted);
+      font-size: 12px;
+    }
+
+    .self-notes-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface-alt);
+      border: 1px solid var(--border-subtle);
+      box-shadow: var(--shadow-xs);
+      cursor: pointer;
+      transition: background var(--dur-fast);
+    }
+
+    .self-notes-card:hover {
+      background: var(--bg-hover);
+    }
+
+    .self-notes-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 17px;
+      box-shadow: var(--shadow-xs);
+      flex-shrink: 0;
+    }
+
+    .filter-row {
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+
+    .filter-pill {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--ink-secondary);
+      border-radius: var(--radius-pill);
+      padding: 5px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: var(--shadow-xs);
+    }
+
+    .filter-pill.active {
+      background: var(--accent);
+      border-color: var(--accent-hover);
+      color: var(--ink-on-accent);
+    }
+
+    .count-badge {
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      color: var(--ink-on-accent);
+      font-size: 11px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .filter-pill.active .count-badge {
+      background: rgba(255,255,255,0.22);
+      color: #fff;
+    }
+
+    .chat-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .chat-row {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 9px 10px;
+      border-radius: var(--radius-md);
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background var(--dur-fast), border-color var(--dur-fast);
+    }
+
+    .chat-row:hover {
+      background: var(--bg-hover);
+    }
+
+    .chat-row.active {
+      background: var(--bg-surface);
+      border-color: var(--accent-border);
+      box-shadow: var(--shadow-xs);
+    }
+
+    .avatar {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      background: var(--bg-surface-alt);
+      border: 1px solid var(--border-strong);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--ink-primary);
+      position: relative;
+      flex-shrink: 0;
+      box-shadow: var(--shadow-xs);
+    }
+
+    .avatar.group {
+      border-radius: 13px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent-border);
+    }
+
+    .presence-badge {
+      position: absolute;
+      right: -2px;
+      bottom: -2px;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      border: 2px solid var(--bg-surface);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 9px;
+      font-weight: 800;
+    }
+
+    .presence-badge.online { background: var(--olive); }
+    .presence-badge.sleep { background: var(--sleep-soft); color: var(--sleep); border-color: var(--sleep-border); }
+    .presence-badge.offline { background: var(--offline); }
+
+    .chat-row-body {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .chat-row-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 6px;
+    }
+
+    .chat-row-name {
+      font-weight: 700;
+      font-size: 14px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .chat-row-time {
+      font-size: 11px;
+      color: var(--ink-muted);
+      flex-shrink: 0;
+    }
+
+    .chat-row-bottom {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .chat-row-preview {
+      font-size: 12.5px;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* =====================================================================
+       HLAVNÍ PLOCHA: KONVERZACE / SCRATCH-PADY / HOVOR / KONTAKTY / TOTP
+       ===================================================================== */
+    .main-header {
+      padding: 11px 16px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .main-header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .main-header-title {
+      font-weight: 700;
+      font-size: 15px;
+      line-height: 1.15;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .main-header-sub {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+
+    .subview-tabs {
+      display: flex;
+      gap: 6px;
+      padding: 8px 16px;
+      background: var(--bg-surface-alt);
+      border-bottom: 1px solid var(--border-subtle);
+      overflow-x: auto;
+      flex-shrink: 0;
+    }
+
+    .subview-tabs button {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: var(--radius-pill);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .subview-tabs button.active {
+      background: var(--bg-surface);
+      color: var(--accent);
+      border-color: var(--accent-border);
+      box-shadow: var(--shadow-xs);
+    }
+
+    /* Zprávy */
+    .messages-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .msg-wrap {
+      display: flex;
+      flex-direction: column;
+      max-width: 82%;
+    }
+
+    .msg-wrap.me {
+      align-self: flex-end;
+      align-items: flex-end;
+    }
+
+    .msg-wrap.them {
+      align-self: flex-start;
+      align-items: flex-start;
+    }
+
+    .msg-bubble {
+      padding: 10px 13px;
+      border-radius: 16px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      box-shadow: var(--shadow-xs);
+      font-size: 13.5px;
+      line-height: 1.44;
+    }
+
+    .msg-wrap.me .msg-bubble {
+      background: var(--accent);
+      border-color: var(--accent-hover);
+      color: var(--ink-on-accent);
+      box-shadow: 0 3px 10px rgba(158, 59, 22, 0.22), inset 0 1px 0 rgba(255,255,255,0.2);
+    }
+
+    .msg-meta {
+      font-size: 10.5px;
+      color: var(--ink-muted);
+      margin-top: 4px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Inline nativní médium <= 8 MB */
+    .media-card {
+      width: 260px;
+      max-width: 100%;
+      overflow: hidden;
+      border-radius: 14px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .media-thumb {
+      height: 136px;
+      background: linear-gradient(135deg, #3A2C22 0%, #6E3B20 45%, #2F5642 100%);
+      position: relative;
+      display: flex;
+      align-items: flex-end;
+      padding: 10px;
+      color: #FDF7EE;
+    }
+
+    .media-caption {
+      padding: 8px 11px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+    }
+
+    /* Karta Big Transfer > 8 MB */
+    .big-transfer-card {
+      width: 310px;
+      max-width: 100%;
+      padding: 13px;
+      border-radius: 16px;
+      background: var(--bg-surface);
+      border: 1px solid var(--accent-border);
+      box-shadow: var(--shadow-md);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .progress-track {
+      height: 8px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-recessed);
+      box-shadow: var(--shadow-inset);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--olive));
+      border-radius: var(--radius-pill);
+      transition: width 260ms linear;
+    }
+
+    /* Composer s kontextovým tlačítkem Odeslat / Mám to ✓ */
+    .composer {
+      padding: 10px 12px;
+      background: var(--bg-surface);
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .composer input {
+      flex: 1;
+    }
+
+    .context-send-btn {
+      min-width: 96px;
+      white-space: nowrap;
+    }
+
+    /* =====================================================================
+       SDÍLENÉ SCRATCH-PADY
+       ===================================================================== */
+    .pad-layout {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 14px 16px;
+      gap: 12px;
+      overflow-y: auto;
+    }
+
+    .pad-pills {
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .conflict-banner {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--sleep-soft);
+      border: 1px solid var(--sleep-border);
+      color: var(--ink-primary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+    }
+
+    .pad-editor {
+      width: 100%;
+      min-height: 210px;
+      resize: vertical;
+      padding: 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      box-shadow: var(--shadow-inset);
+      font-size: 14px;
+      line-height: 1.6;
+      outline: none;
+    }
+
+    .pad-editor:focus {
+      border-color: var(--accent);
+    }
+
+    .revision-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .revision-item {
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    /* =====================================================================
+       KONTAKTY & QR PÁROVÁNÍ
+       ===================================================================== */
+    .detail-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .kv-box {
+      padding: 9px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-recessed);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .kv-label {
+      font-size: 11px;
+      color: var(--ink-muted);
+      margin-bottom: 2px;
+    }
+
+    .kv-val {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface-alt);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .qr-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      padding: 18px;
+      text-align: center;
+    }
+
+    .qr-frame {
+      padding: 14px;
+      border-radius: 16px;
+      background: #FFFDF9;
+      border: 2px solid var(--accent-border);
+      box-shadow: var(--shadow-md);
+    }
+
+    .safety-code {
+      font-family: var(--font-mono);
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-recessed);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-inset);
+    }
+
+    /* =====================================================================
+       HOVOR (DIRECT CALL + HUDEBNÍ REŽIM PCM 48 kHz)
+       ===================================================================== */
+    .call-stage {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .call-video-card {
+      border-radius: 20px;
+      padding: 20px;
+      background: linear-gradient(155deg, #2A221C 0%, #171310 62%, #203128 100%);
+      color: #F6EFE6;
+      border: 1px solid rgba(255,255,255,0.1);
+      box-shadow: var(--shadow-md);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      position: relative;
+    }
+
+    .vu-meter {
+      display: grid;
+      grid-template-columns: repeat(16, 1fr);
+      gap: 4px;
+      height: 30px;
+      align-items: end;
+      padding: 6px 8px;
+      border-radius: 10px;
+      background: rgba(0, 0, 0, 0.34);
+    }
+
+    .vu-bar {
+      background: var(--olive);
+      border-radius: 3px;
+      min-height: 4px;
+      transition: height 180ms ease;
+    }
+
+    .music-mode-panel {
+      padding: 13px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--accent-border);
+      background: var(--accent-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .call-controls {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* =====================================================================
+       TOTP TREZOR (ZAMČENÝ PIN/BIOMETRIKA + ODEMČENÝ 30s ODPOČET)
+       ===================================================================== */
+    .totp-lock-card {
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      text-align: center;
+    }
+
+    .pin-dots {
+      display: flex;
+      gap: 10px;
+      margin: 4px 0;
+    }
+
+    .pin-dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 2px solid var(--border-strong);
+      background: var(--bg-recessed);
+    }
+
+    .pin-dot.filled {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .keypad {
+      display: grid;
+      grid-template-columns: repeat(3, 66px);
+      gap: 10px;
+    }
+
+    .keypad button {
+      height: 50px;
+      border-radius: 14px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      font-size: 18px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .keypad button:active {
+      transform: translateY(1px);
+      box-shadow: var(--shadow-inset);
+    }
+
+    .totp-item {
+      padding: 13px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+    }
+
+    .totp-code {
+      font-family: var(--font-mono);
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      color: var(--accent);
+    }
+
+    .totp-ring-bar {
+      height: 6px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-recessed);
+      overflow: hidden;
+      margin-top: 8px;
+    }
+
+    .totp-ring-fill {
+      height: 100%;
+      background: var(--olive);
+      transition: width 250ms linear;
+    }
+
+    /* Dialog */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(18, 14, 11, 0.56);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 200;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-card {
+      width: 380px;
+      max-width: 100%;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header class="workbench-bar">
+    <div class="wb-left">
+      <a class="tc-btn tc-btn-sm" href="index.html">← Rozcestník V3</a>
+      <div class="wb-brand">
+        <img src="../../assets/brand/ap-logo-final-color.svg" alt="AP" />
+        <span>APChat Mockup</span>
+      </div>
+      <span class="tc-pill tc-pill-accent">Tactile Craft</span>
+    </div>
+
+    <div class="wb-right">
+      <div class="tc-segment" role="group" aria-label="Režim zobrazení">
+        <button id="modeMobileBtn" class="active" type="button">Mobil</button>
+        <button id="modeDesktopBtn" type="button">Desktop</button>
+      </div>
+      <div class="tc-segment" role="group" aria-label="Motiv">
+        <button id="themeLightBtn" class="active" type="button">Světlý</button>
+        <button id="themeDarkBtn" type="button">Tmavý</button>
+      </div>
+      <a class="tc-btn tc-btn-sm tc-btn-olive" href="apssh.html">APSSH →</a>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div class="app-frame" id="appFrame" data-mode="mobile">
+      <!-- Mobilní horní lišta -->
+      <div class="mobile-statusbar">
+        <span>14:33</span>
+        <div class="mobile-notch" aria-hidden="true"></div>
+        <span>5G · 94 %</span>
+      </div>
+
+      <!-- Desktop levý rail -->
+      <nav class="desktop-rail" aria-label="Hlavní navigace">
+        <img src="../../assets/brand/ap-logo-final-color.svg" alt="APChat" style="width:34px;height:44px;margin-bottom:8px;" />
+        <button class="rail-btn active" data-nav="chats" type="button"><span class="rail-ico">💬</span><span>Chaty</span></button>
+        <button class="rail-btn" data-nav="contacts" type="button"><span class="rail-ico">👥</span><span>Kontakty</span></button>
+        <button class="rail-btn" data-nav="totp" type="button"><span class="rail-ico">🛡</span><span>TOTP</span></button>
+        <button class="rail-btn" data-nav="settings" type="button"><span class="rail-ico">⚙</span><span>Nastav.</span></button>
+        <div style="margin-top:auto;">
+          <img class="tc-logo-outline" src="../../assets/brand/ap-logo-final-outline.svg" alt="Outline" style="width:24px;opacity:0.55;" />
+        </div>
+      </nav>
+
+      <div class="workspace-body">
+        <!-- SLOUPEC 1: SEZNAM (Chaty / Kontakty / TOTP info / Nastavení) -->
+        <section class="list-pane" id="listPane">
+          <div class="pane-header">
+            <div class="chat-brand-row">
+              <img src="../../assets/brand/ap-logo-final-color.svg" alt="APChat" />
+              <span class="chat-brand-name">APChat</span>
+            </div>
+            <button id="gwPill" class="tc-pill tc-pill-olive" type="button" title="Kliknutím nasimuluj stav brány" style="cursor:pointer;">
+              <span class="tc-dot tc-dot-olive"></span>
+              <span>GW připojeno</span>
+            </button>
+          </div>
+
+          <div class="status-strip">
+            <button id="presenceToggleBtn" class="tc-pill tc-pill-olive" type="button" style="cursor:pointer;">
+              <span class="tc-dot tc-dot-olive" id="myPresenceDot"></span>
+              <span id="myPresenceText">Available · Online</span>
+            </button>
+            <button id="quickQrBtn" class="tc-btn tc-btn-sm" type="button">⊞ QR</button>
+          </div>
+
+          <div class="pane-scroll" id="listScroll">
+            <div class="chats-title-block">
+              <h1 id="listHeading">Chaty</h1>
+              <small id="listSubheading">7 konverzací · E2E Noise v2</small>
+            </div>
+
+            <input id="chatSearch" class="tc-input" type="search" placeholder="Hledat v chatech a kontaktech…" />
+
+            <div class="self-notes-card" id="selfNotesBtn" role="button" tabindex="0">
+              <div class="self-notes-icon">🗒</div>
+              <div style="flex:1;min-width:0;">
+                <div style="font-weight:700;font-size:14px;">Já – Poznámky</div>
+                <div style="font-size:12px;color:var(--ink-muted);">Osobní šifrované poznámky (self)</div>
+              </div>
+              <span style="color:var(--ink-muted);">›</span>
+            </div>
+
+            <div class="filter-row" id="filterRow">
+              <button class="filter-pill active" data-filter="all" type="button">Vše</button>
+              <button class="filter-pill" data-filter="unread" type="button">Nepřečtené <span class="count-badge" id="unreadCountBadge">2</span></button>
+              <button class="filter-pill" data-filter="groups" type="button">Skupiny</button>
+            </div>
+
+            <div class="chat-list" id="chatList"></div>
+          </div>
+
+          <button class="mobile-fab" id="mobileFab" type="button" title="Nový chat / QR párování">+</button>
+        </section>
+
+        <!-- SLOUPEC 2: HLAVNÍ POHLED (Konverzace / Scratch-pady / Kontakty & QR / Hovor / TOTP / Nastavení) -->
+        <section class="main-pane" id="mainPane"></section>
+      </div>
+
+      <!-- SLOUPEC 3 (DESKTOP): KONTEXTOVÝ INSPEKTOR -->
+      <aside class="desktop-inspector" id="desktopInspector"></aside>
+
+      <!-- Mobilní spodní navigace -->
+      <nav class="mobile-tabbar" aria-label="Mobilní navigace">
+        <button class="tab-btn active" data-nav="chats" type="button"><span class="tab-ico">💬</span><span>Chaty</span></button>
+        <button class="tab-btn" data-nav="contacts" type="button"><span class="tab-ico">👥</span><span>Kontakty</span></button>
+        <button class="tab-btn" data-nav="totp" type="button"><span class="tab-ico">🛡</span><span>TOTP</span></button>
+        <button class="tab-btn" data-nav="settings" type="button"><span class="tab-ico">⚙</span><span>Nastavení</span></button>
+      </nav>
+    </div>
+  </main>
+
+  <!-- Dialog pro odeslání souboru > 8 MB -->
+  <div class="modal-backdrop" id="bigFileModal">
+    <div class="modal-card tc-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong class="font-display" style="font-size:19px;">Big Transfer (&gt; 8 MB)</strong>
+        <span class="tc-pill tc-pill-accent">Token-bucket</span>
+      </div>
+      <p style="margin:0;color:var(--ink-secondary);font-size:13.5px;">
+        <em>„The attachment is too big, file will be sent with rate limiting.“</em>
+      </p>
+      <div class="tc-recessed" style="padding:10px 12px;font-size:12.5px;">
+        <div><strong>Soubor:</strong> <code>Piano_session_raw.wav</code> (42,6 MB)</div>
+        <div><strong>Odhadovaný čas (ETA):</strong> ~01:08 při 640 KB/s</div>
+        <div><strong>Priorita na drátě:</strong> Text a řízení mají vždy přednost</div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="tc-btn" id="cancelBigFileBtn" type="button">Zrušit</button>
+        <button class="tc-btn tc-btn-primary" id="confirmBigFileBtn" type="button">Odeslat s omezením</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="tc-toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // LAYER 1: Mock ViewModel State (ekvivalent snímků z apchat_c.h)
+    // =========================================================================
+    const state = {
+      mode: location.hash === '#desktop' ? 'desktop' : 'mobile',
+      nav: 'chats',          // chats | contacts | totp | settings
+      subview: 'conversation', // conversation | scratchpad | call | contact_detail | qr
+      mobileDetailOpen: false,
+      gwOnline: true,
+      myPresence: 'available', // available | sleep
+      filter: 'all',
+      search: '',
+      activeChatId: 'martin',
+
+      // Big transfer stav
+      bigTransfer: {
+        status: 'ready', // ready | downloading | paused | done
+        progress: 0,
+        speedKbs: 640,
+        sizeMb: 64.8,
+        timer: null
+      },
+
+      // Scratch-pady
+      activePadId: 'pad1',
+      showConflictBanner: true,
+      showRevisions: false,
+      wordSyncStatus: 'Synchronizováno · L#14',
+      pads: [
+        {
+          id: 'pad1',
+          title: 'Nahrávací seznam',
+          lamport: 14,
+          text: '1. Mikrofon Rode NT1 — přímý vstup 48 kHz\n2. Zkontrolovat akustiku v malé místnosti\n3. Poslat master mix přes APChat Big Transfer ',
+          revisions: [
+            { rev: 'L#13 · Petra (iPhone)', time: '14:21', text: '1. Mikrofon Rode NT1 — přímý vstup 48 kHz\n2. Přidat i záznam ze druhého mikrofonu\n3. Poslat master mix večer' },
+            { rev: 'L#12 · Já (MacBook)', time: '14:15', text: '1. Mikrofon Rode NT1 — přímý vstup 48 kHz\n2. Zkontrolovat akustiku' }
+          ]
+        },
+        {
+          id: 'pad2',
+          title: 'Checklist nasazení v2',
+          lamport: 7,
+          text: '- Ověřit CBOR dekodér na fuzzingu\n- Zkontrolovat SHA-256 u BlobTransfer\n- Testovat TOTP XPC enklávu ',
+          revisions: [
+            { rev: 'L#6 · Martin', time: 'Včera', text: '- Ověřit CBOR dekodér\n- Zkontrolovat BlobTransfer' }
+          ]
+        }
+      ],
+
+      // Hovor
+      call: {
+        active: true,
+        videoOn: true,
+        muted: false,
+        musicMode: false,
+        weakLink: false,
+        seconds: 194
+      },
+
+      // QR párování
+      qrSeconds: 300,
+      qrVerified: false,
+
+      // TOTP trezor
+      totpUnlocked: false,
+      totpPin: '',
+      totpRemaining: 23,
+      totpAccounts: [
+        { issuer: 'AP Relay', account: 'gw.ithaca.cz', code: '482 915' },
+        { issuer: 'GitHub', account: 'jan.novak', code: '731 044' },
+        { issuer: 'Cloudflare', account: 'prod-admin', code: '190 628' },
+        { issuer: 'Proton', account: 'soukromy@proton.me', code: '854 312' }
+      ],
+
+      chats: [
+        {
+          id: 'martin',
+          name: 'Martin Novák',
+          initials: 'MN',
+          isGroup: false,
+          presence: 'online',
+          time: '14:32',
+          unread: 2,
+          preview: 'Jasně, platí. Pošlu ti podklady.',
+          contact: {
+            firstName: 'Martin', lastName: 'Novák', company: 'Ithaca Audio Lab',
+            nickname: 'Márty', email: 'martin@ithaca.cz', phone1: '+420 602 118 420', phone2: '+420 224 810 900',
+            visibleToContact: true, onlineAlert: true,
+            customAttrs: [
+              { key: 'Nástroj', val: 'Klavír Steinway' },
+              { key: 'Časové pásmo', val: 'Europe/Prague (CET)' }
+            ]
+          },
+          messages: [
+            { from: 'them', text: 'Ahoj, právě jsem doprošel návrh protokolu v2. Vypadá to čistě.', time: '14:26', sig: 'ECDSA ✓' },
+            { from: 'them', kind: 'media', filename: 'Studio_setup.webp', size: '2,4 MB', time: '14:28' },
+            { from: 'them', kind: 'big', filename: 'Master_mix_48kHz.wav', size: '64,8 MB', time: '14:30' },
+            { from: 'them', text: 'Jasně, platí. Pošlu ti podklady.', time: '14:32', sig: 'ECDSA ✓' }
+          ]
+        },
+        {
+          id: 'petra',
+          name: 'Petra Svobodová',
+          initials: 'PS',
+          isGroup: false,
+          presence: 'sleep',
+          time: '13:58',
+          unread: 0,
+          preview: 'Posílám soubor…',
+          contact: {
+            firstName: 'Petra', lastName: 'Svobodová', company: 'Studio Vltava',
+            nickname: 'Péťa', email: 'petra@vltava.studio', phone1: '+420 777 304 912', phone2: '—',
+            visibleToContact: true, onlineAlert: false,
+            customAttrs: [
+              { key: 'Role', val: 'Zvuková režie' }
+            ]
+          },
+          messages: [
+            { from: 'them', text: 'Teď jsem v režimu Sleep (zkouška ve studiu), zprávy se mi doručí a kouknu později.', time: '13:55', sig: 'ECDSA ✓' },
+            { from: 'them', text: 'Posílám soubor…', time: '13:58', sig: 'ECDSA ✓' }
+          ]
+        },
+        {
+          id: 'devteam',
+          name: 'Vývojový tým · 8 členů',
+          initials: 'VT',
+          isGroup: true,
+          presence: 'online',
+          time: '12:41',
+          unread: 4,
+          preview: 'Nová verze je připravená.',
+          messages: [
+            { from: 'them', sender: 'Karel', text: 'Podepsaný gossip pro skupiny do 32 členů prošel všemi testy.', time: '12:38', sig: 'ECDSA ✓' },
+            { from: 'them', sender: 'Eva', text: 'Nová verze je připravená.', time: '12:41', sig: 'ECDSA ✓' }
+          ]
+        },
+        {
+          id: 'anna',
+          name: 'Anna Dvořáková',
+          initials: 'AD',
+          isGroup: false,
+          presence: 'offline',
+          time: '11:06',
+          unread: 0,
+          preview: 'Mám to ✓',
+          contact: {
+            firstName: 'Anna', lastName: 'Dvořáková', company: 'Nezávislá',
+            nickname: 'Anička', email: 'anna@dvorakova.cz', phone1: '+420 608 552 101', phone2: '—',
+            visibleToContact: false, onlineAlert: false,
+            customAttrs: [{ key: 'Poznámka', val: 'Bezpečnostní audit' }]
+          },
+          messages: [
+            { from: 'me', text: 'Poslal jsem ti nový klíč pro testovací relay.', time: '11:02', sig: 'ECDSA ✓' },
+            { from: 'them', text: 'Mám to ✓', time: '11:06', sig: 'ECDSA ✓' }
+          ]
+        },
+        {
+          id: 'product',
+          name: 'Produktový tým · 5 členů',
+          initials: 'PT',
+          isGroup: true,
+          presence: 'online',
+          time: '10:24',
+          unread: 0,
+          preview: 'Zápis ze schůzky',
+          messages: [
+            { from: 'them', sender: 'Jana', text: 'Zápis ze schůzky je ve sdíleném scratch-padu.', time: '10:24', sig: 'ECDSA ✓' }
+          ]
+        },
+        {
+          id: 'tomas',
+          name: 'Tomáš Král',
+          initials: 'TK',
+          isGroup: false,
+          presence: 'offline',
+          time: 'Včera',
+          unread: 0,
+          preview: 'Díky, ozvu se.',
+          contact: {
+            firstName: 'Tomáš', lastName: 'Král', company: 'Král Systems',
+            nickname: 'Tom', email: 'tomas@kralsys.cz', phone1: '+420 731 990 124', phone2: '—',
+            visibleToContact: true, onlineAlert: true,
+            customAttrs: []
+          },
+          messages: [
+            { from: 'them', text: 'Díky, ozvu se.', time: 'Včera', sig: 'ECDSA ✓' }
+          ]
+        },
+        {
+          id: 'audit',
+          name: 'Bezpečnostní audit · 6 členů',
+          initials: 'BA',
+          isGroup: true,
+          presence: 'online',
+          time: 'Včera',
+          unread: 0,
+          preview: 'Klíče byly ověřeny',
+          messages: [
+            { from: 'them', sender: 'Lukáš', text: 'Klíče byly ověřeny, TOTP enkláva bez síťových oprávnění.', time: 'Včera', sig: 'ECDSA ✓' }
+          ]
+        },
+        {
+          id: 'self',
+          name: 'Já – Poznámky',
+          initials: 'JÁ',
+          isGroup: false,
+          isSelf: true,
+          presence: 'online',
+          time: 'Dnes',
+          unread: 0,
+          preview: 'Osobní šifrované poznámky',
+          messages: [
+            { from: 'me', text: 'Připomínka: vyzkoušet Hudební režim PCM 48 kHz na zkoušce v pátek.', time: '09:14', sig: 'Lokální AES-GCM' }
+          ]
+        }
+      ]
+    };
+
+    const $ = id => document.getElementById(id);
+    const appFrame = $('appFrame');
+    const mainPane = $('mainPane');
+    const inspector = $('desktopInspector');
+    const toast = $('toast');
+    let toastTimer;
+
+    function showToast(msg) {
+      toast.textContent = msg;
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 2200);
+    }
+
+    function getActiveChat() {
+      return state.chats.find(c => c.id === state.activeChatId) || state.chats[0];
+    }
+
+    function formatMMSS(sec) {
+      const m = String(Math.floor(sec / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      return `${m}:${s}`;
+    }
+
+    // =========================================================================
+    // PŘEPÍNAČE REŽIMU A MOTIVU
+    // =========================================================================
+    function setMode(mode) {
+      state.mode = mode;
+      appFrame.setAttribute('data-mode', mode);
+      $('modeMobileBtn').classList.toggle('active', mode === 'mobile');
+      $('modeDesktopBtn').classList.toggle('active', mode === 'desktop');
+      renderAll();
+    }
+
+    function setTheme(theme) {
+      document.documentElement.setAttribute('data-theme', theme);
+      $('themeLightBtn').classList.toggle('active', theme === 'light');
+      $('themeDarkBtn').classList.toggle('active', theme === 'dark');
+      try { localStorage.setItem('ap-v3-theme', theme); } catch (_) {}
+    }
+
+    $('modeMobileBtn').onclick = () => setMode('mobile');
+    $('modeDesktopBtn').onclick = () => setMode('desktop');
+    $('themeLightBtn').onclick = () => setTheme('light');
+    $('themeDarkBtn').onclick = () => setTheme('dark');
+
+    try {
+      const saved = localStorage.getItem('ap-v3-theme');
+      if (saved === 'dark' || saved === 'light') setTheme(saved);
+    } catch (_) {}
+
+    // GW & Presence přepínače
+    $('gwPill').onclick = () => {
+      state.gwOnline = !state.gwOnline;
+      const p = $('gwPill');
+      p.className = state.gwOnline ? 'tc-pill tc-pill-olive' : 'tc-pill tc-pill-danger';
+      p.innerHTML = state.gwOnline
+        ? '<span class="tc-dot tc-dot-olive"></span><span>GW připojeno</span>'
+        : '<span class="tc-dot tc-dot-danger"></span><span>GW odpojeno</span>';
+      showToast(state.gwOnline ? 'Brána GW připojena (Noise TLS)' : 'Simulován výpadek GW — zprávy ve frontě');
+    };
+
+    $('presenceToggleBtn').onclick = () => {
+      state.myPresence = state.myPresence === 'available' ? 'sleep' : 'available';
+      const btn = $('presenceToggleBtn');
+      if (state.myPresence === 'available') {
+        btn.className = 'tc-pill tc-pill-olive';
+        btn.innerHTML = '<span class="tc-dot tc-dot-olive"></span><span>Available · Online</span>';
+        showToast('Režim Available: kontakty vidí, že jsi online');
+      } else {
+        btn.className = 'tc-pill tc-pill-sleep';
+        btn.innerHTML = '<span>☾ Sleep · Nesleduji telefon</span>';
+        showToast('Režim Sleep: zprávy se doručují, ale protějšek vidí měsíček');
+      }
+    };
+
+    $('quickQrBtn').onclick = () => {
+      state.nav = 'contacts';
+      state.subview = 'qr';
+      state.mobileDetailOpen = true;
+      renderAll();
+    };
+
+    $('mobileFab').onclick = () => {
+      state.nav = 'contacts';
+      state.subview = 'qr';
+      state.mobileDetailOpen = true;
+      renderAll();
+    };
+
+    $('selfNotesBtn').onclick = () => {
+      state.nav = 'chats';
+      state.activeChatId = 'self';
+      state.subview = 'conversation';
+      state.mobileDetailOpen = true;
+      renderAll();
+    };
+
+    $('chatSearch').addEventListener('input', e => {
+      state.search = e.target.value.trim().toLowerCase();
+      renderChatList();
+    });
+
+    document.querySelectorAll('#filterRow .filter-pill').forEach(btn => {
+      btn.onclick = () => {
+        state.filter = btn.dataset.filter;
+        document.querySelectorAll('#filterRow .filter-pill').forEach(b => b.classList.toggle('active', b === btn));
+        renderChatList();
+      };
+    });
+
+    // Navigace (rail + spodní tabbar)
+    document.querySelectorAll('[data-nav]').forEach(btn => {
+      btn.onclick = () => {
+        const prevNav = state.nav;
+        state.nav = btn.dataset.nav;
+        // Automatické zamčení TOTP při opuštění záložky TOTP
+        if (prevNav === 'totp' && state.nav !== 'totp' && state.totpUnlocked) {
+          state.totpUnlocked = false;
+          state.totpPin = '';
+          showToast('TOTP trezor byl automaticky uzamčen');
+        }
+        if (state.nav === 'chats') {
+          state.subview = 'conversation';
+          state.mobileDetailOpen = false;
+        } else if (state.nav === 'contacts') {
+          state.subview = 'contact_detail';
+          state.mobileDetailOpen = true;
+        } else if (state.nav === 'totp') {
+          state.mobileDetailOpen = true;
+        } else if (state.nav === 'settings') {
+          state.mobileDetailOpen = true;
+        }
+        renderAll();
+      };
+    });
+
+    // =========================================================================
+    // RENDER SEZNAMU CHATŮ
+    // =========================================================================
+    function renderChatList() {
+      const list = $('chatList');
+      const unreadChats = state.chats.filter(c => !c.isSelf && c.unread > 0).length;
+      $('unreadCountBadge').textContent = unreadChats;
+
+      const items = state.chats.filter(c => {
+        if (c.isSelf) return false;
+        if (state.nav === 'contacts' && c.isGroup) return false;
+        if (state.filter === 'unread' && c.unread === 0) return false;
+        if (state.filter === 'groups' && !c.isGroup) return false;
+        if (state.search && !c.name.toLowerCase().includes(state.search) && !c.preview.toLowerCase().includes(state.search)) return false;
+        return true;
+      });
+
+      $('listHeading').textContent = state.nav === 'contacts' ? 'Kontakty' : 'Chaty';
+      $('listSubheading').textContent = state.nav === 'contacts'
+        ? `${items.length} ověřených kontaktů · lokální adresář`
+        : `${items.length} konverzací · E2E Noise v2`;
+
+      list.innerHTML = '';
+      items.forEach(c => {
+        const row = document.createElement('div');
+        row.className = 'chat-row' + (c.id === state.activeChatId ? ' active' : '');
+        const presHtml = c.isGroup ? '' : (
+          c.presence === 'online' ? '<span class="presence-badge online" title="Online"></span>' :
+          c.presence === 'sleep' ? '<span class="presence-badge sleep" title="Sleep">☾</span>' :
+          '<span class="presence-badge offline" title="Nedostupný"></span>'
+        );
+        row.innerHTML = `
+          <div class="avatar ${c.isGroup ? 'group' : ''}">
+            ${c.isGroup ? '👥' : c.initials}
+            ${presHtml}
+          </div>
+          <div class="chat-row-body">
+            <div class="chat-row-top">
+              <span class="chat-row-name">${c.name}</span>
+              <span class="chat-row-time">${c.time}</span>
+            </div>
+            <div class="chat-row-bottom">
+              <span class="chat-row-preview">${c.preview}</span>
+              ${c.unread > 0 ? `<span class="count-badge">${c.unread}</span>` : ''}
+            </div>
+          </div>
+        `;
+        row.onclick = () => {
+          state.activeChatId = c.id;
+          c.unread = 0;
+          if (state.nav === 'contacts') {
+            state.subview = 'contact_detail';
+          } else {
+            state.nav = 'chats';
+            state.subview = 'conversation';
+          }
+          state.mobileDetailOpen = true;
+          renderAll();
+        };
+        list.appendChild(row);
+      });
+    }
+
+    // =========================================================================
+    // RENDER HLAVNÍHO PANELU
+    // =========================================================================
+    function renderMain() {
+      appFrame.classList.toggle('mobile-detail-open', state.mobileDetailOpen && state.mode === 'mobile');
+
+      if (state.nav === 'totp') return renderTotpView();
+      if (state.nav === 'settings') return renderSettingsView();
+
+      const chat = getActiveChat();
+      if (state.subview === 'qr') return renderQrView();
+      if (state.subview === 'contact_detail') return renderContactDetail(chat);
+      if (state.subview === 'scratchpad') return renderScratchpadView(chat);
+      if (state.subview === 'call') return renderCallView(chat);
+      return renderConversationView(chat);
+    }
+
+    function presencePillHtml(chat) {
+      if (chat.isSelf) return '<span class="tc-pill">Lokální trezor</span>';
+      if (chat.isGroup) return '<span class="tc-pill tc-pill-accent">Skupina · Pairwise gossip</span>';
+      if (chat.presence === 'online') return '<span class="tc-pill tc-pill-olive"><span class="tc-dot tc-dot-olive"></span>Online</span>';
+      if (chat.presence === 'sleep') return '<span class="tc-pill tc-pill-sleep">☾ Sleep · Doručuji</span>';
+      return '<span class="tc-pill tc-pill-offline"><span class="tc-dot tc-dot-offline"></span>Nedostupný</span>';
+    }
+
+    function renderChatHeader(chat) {
+      return `
+        <div class="main-header">
+          <div class="main-header-left">
+            <button class="tc-btn tc-btn-sm mobile-back-btn" id="mobileBackBtn" type="button">←</button>
+            <div class="avatar ${chat.isGroup ? 'group' : ''}" style="width:36px;height:36px;font-size:13px;">
+              ${chat.isGroup ? '👥' : chat.initials}
+            </div>
+            <div style="min-width:0;">
+              <div class="main-header-title">${chat.name}</div>
+              <div class="main-header-sub">${chat.isSelf ? 'Šifrováno AES-256-GCM' : 'E2E Noise · apchat v2'}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            ${presencePillHtml(chat)}
+          </div>
+        </div>
+        <div class="subview-tabs">
+          <button class="${state.subview === 'conversation' ? 'active' : ''}" data-sub="conversation" type="button">💬 Konverzace</button>
+          <button class="${state.subview === 'scratchpad' ? 'active' : ''}" data-sub="scratchpad" type="button">📝 Scratch-pady</button>
+          ${!chat.isGroup && !chat.isSelf ? `<button class="${state.subview === 'call' ? 'active' : ''}" data-sub="call" type="button">🎧 Hovor</button>` : ''}
+          ${!chat.isGroup && !chat.isSelf ? `<button class="${state.subview === 'contact_detail' ? 'active' : ''}" data-sub="contact_detail" type="button">👤 Kontakt</button>` : ''}
+          <button class="${state.subview === 'qr' ? 'active' : ''}" data-sub="qr" type="button">⊞ QR párování</button>
+        </div>
+      `;
+    }
+
+    function bindHeaderActions() {
+      const back = $('mobileBackBtn');
+      if (back) {
+        back.onclick = () => {
+          state.mobileDetailOpen = false;
+          if (state.nav === 'totp' && state.totpUnlocked) {
+            state.totpUnlocked = false;
+            state.totpPin = '';
+            showToast('TOTP trezor uzamčen');
+          }
+          state.nav = 'chats';
+          renderAll();
+        };
+      }
+      mainPane.querySelectorAll('[data-sub]').forEach(btn => {
+        btn.onclick = () => {
+          state.subview = btn.dataset.sub;
+          renderAll();
+        };
+      });
+    }
+
+    // --- 1. KONVERZACE ---
+    function renderConversationView(chat) {
+      const bt = state.bigTransfer;
+      const etaSec = Math.max(0, Math.round(((100 - bt.progress) / 100) * 102));
+      const btStatusText =
+        bt.status === 'ready' ? `ETA ~01:42 · ${bt.speedKbs} KB/s (token-bucket)` :
+        bt.status === 'downloading' ? `Stahuji ${bt.progress} % · ETA ${formatMMSS(etaSec)} · EWMA ${bt.speedKbs} KB/s` :
+        bt.status === 'paused' ? `Pozastaveno na ${bt.progress} % · Navazovatelné` :
+        'Staženo · SHA-256 ověřeno ✓';
+
+      const msgsHtml = chat.messages.map(m => {
+        if (m.kind === 'media') {
+          return `
+            <div class="msg-wrap them">
+              <div class="media-card">
+                <div class="media-thumb">
+                  <span class="tc-pill" style="background:rgba(20,16,13,0.72);color:#FDF7EE;border-color:rgba(255,255,255,0.18);">
+                    🖼 Nativní médium ≤ 8 MB · EXIF ořezáno
+                  </span>
+                </div>
+                <div class="media-caption">
+                  <strong>${m.filename}</strong>
+                  <span>${m.size} · Direct send</span>
+                </div>
+              </div>
+              <div class="msg-meta">${m.time} · ECDSA ✓</div>
+            </div>
+          `;
+        }
+        if (m.kind === 'big') {
+          return `
+            <div class="msg-wrap them">
+              <div class="big-transfer-card">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <div>
+                    <div style="font-weight:700;font-size:13.5px;">🎵 ${m.filename}</div>
+                    <div style="font-size:11.5px;color:var(--ink-muted);">${m.size} · Big Transfer (&gt; 8 MB)</div>
+                  </div>
+                  <span class="tc-pill tc-pill-accent">Rate-limited</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" style="width:${bt.progress}%;"></div>
+                </div>
+                <div style="font-size:11.5px;color:var(--ink-secondary);" class="font-mono">${btStatusText}</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  ${bt.status === 'ready' ? `<button class="tc-btn tc-btn-primary tc-btn-sm" id="btAcceptBtn" type="button">↓ Přijmout / Stáhnout</button>` : ''}
+                  ${bt.status === 'downloading' ? `<button class="tc-btn tc-btn-sm" id="btPauseBtn" type="button">⏸ Pozastavit</button>` : ''}
+                  ${bt.status === 'paused' ? `<button class="tc-btn tc-btn-olive tc-btn-sm" id="btResumeBtn" type="button">▶ Navázat přenos</button>` : ''}
+                  ${bt.status === 'done' ? `<span class="tc-pill tc-pill-olive">✓ Uloženo v šifrovaném blobs/</span>` : ''}
+                </div>
+              </div>
+              <div class="msg-meta">${m.time} · Pull-based chunked 64 KiB</div>
+            </div>
+          `;
+        }
+        return `
+          <div class="msg-wrap ${m.from}">
+            <div class="msg-bubble">
+              ${m.sender ? `<div style="font-size:11px;font-weight:700;opacity:0.75;margin-bottom:2px;">${m.sender}</div>` : ''}
+              ${m.text}
+            </div>
+            <div class="msg-meta">${m.time} · ${m.sig || 'ECDSA ✓'}</div>
+          </div>
+        `;
+      }).join('');
+
+      mainPane.innerHTML = `
+        ${renderChatHeader(chat)}
+        <div class="messages-scroll" id="messagesScroll">${msgsHtml}</div>
+        <div class="composer">
+          <button class="tc-btn tc-btn-sm" id="attachBtn" type="button" title="Přiložit soubor (simulace > 8 MB)">📎</button>
+          <input class="tc-input" id="msgInput" type="text" placeholder="Napiš zprávu… (nebo klikni Mám to ✓)" />
+          <button class="tc-btn tc-btn-olive context-send-btn" id="contextSendBtn" type="button">Mám to ✓</button>
+        </div>
+      `;
+
+      bindHeaderActions();
+
+      const msgScroll = $('messagesScroll');
+      msgScroll.scrollTop = msgScroll.scrollHeight;
+
+      const input = $('msgInput');
+      const sendBtn = $('contextSendBtn');
+
+      function updateContextBtn() {
+        const hasText = input.value.trim().length > 0;
+        if (hasText) {
+          sendBtn.textContent = 'Odeslat';
+          sendBtn.className = 'tc-btn tc-btn-primary context-send-btn';
+        } else {
+          sendBtn.textContent = 'Mám to ✓';
+          sendBtn.className = 'tc-btn tc-btn-olive context-send-btn';
+        }
+      }
+
+      input.addEventListener('input', updateContextBtn);
+      input.addEventListener('keydown', e => {
+        if (e.key === 'Enter') sendBtn.click();
+      });
+
+      sendBtn.onclick = () => {
+        const text = input.value.trim() || 'Mám to ✓';
+        const now = new Date();
+        const ts = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+        chat.messages.push({ from: 'me', text, time: ts, sig: 'ECDSA ✓' });
+        chat.preview = text;
+        chat.time = ts;
+        input.value = '';
+        renderChatList();
+        renderConversationView(chat);
+        showToast(text === 'Mám to ✓' ? 'Odesláno rychlé potvrzení „Mám to ✓“' : 'Zpráva podepsána a odeslána');
+      };
+
+      $('attachBtn').onclick = () => $('bigFileModal').classList.add('open');
+
+      const acceptBtn = $('btAcceptBtn');
+      if (acceptBtn) acceptBtn.onclick = startBigTransfer;
+      const pauseBtn = $('btPauseBtn');
+      if (pauseBtn) pauseBtn.onclick = () => {
+        clearInterval(state.bigTransfer.timer);
+        state.bigTransfer.status = 'paused';
+        renderConversationView(chat);
+      };
+      const resumeBtn = $('btResumeBtn');
+      if (resumeBtn) resumeBtn.onclick = startBigTransfer;
+    }
+
+    function startBigTransfer() {
+      const bt = state.bigTransfer;
+      bt.status = 'downloading';
+      clearInterval(bt.timer);
+      renderAll();
+      bt.timer = setInterval(() => {
+        bt.progress = Math.min(100, bt.progress + 12);
+        bt.speedKbs = 580 + Math.floor(Math.random() * 140);
+        if (bt.progress >= 100) {
+          clearInterval(bt.timer);
+          bt.status = 'done';
+          showToast('Big Transfer dokončen · SHA-256 ověřeno ✓');
+        }
+        if (state.nav === 'chats' && state.subview === 'conversation') {
+          renderConversationView(getActiveChat());
+        }
+      }, 450);
+    }
+
+    $('cancelBigFileBtn').onclick = () => $('bigFileModal').classList.remove('open');
+    $('confirmBigFileBtn').onclick = () => {
+      $('bigFileModal').classList.remove('open');
+      const chat = getActiveChat();
+      chat.messages.push({
+        from: 'me',
+        text: '📎 Odesílám Piano_session_raw.wav (42,6 MB) · Big Transfer s rate-limitingem (ETA ~01:08)',
+        time: 'Teď',
+        sig: 'BlobTransfer'
+      });
+      renderConversationView(chat);
+      showToast('Big Transfer zařazen s token-bucket omezením');
+    };
+
+    // --- 2. SDÍLENÉ SCRATCH-PADY ---
+    function renderScratchpadView(chat) {
+      const pad = state.pads.find(p => p.id === state.activePadId) || state.pads[0];
+
+      mainPane.innerHTML = `
+        ${renderChatHeader(chat)}
+        <div class="pad-layout">
+          <div class="pad-pills">
+            ${state.pads.map(p => `
+              <button class="filter-pill ${p.id === pad.id ? 'active' : ''}" data-pad="${p.id}" type="button">📝 ${p.title}</button>
+            `).join('')}
+            <button class="tc-btn tc-btn-sm" id="addPadBtn" type="button">+ Nový blok</button>
+            <button class="tc-btn tc-btn-sm" id="renamePadBtn" type="button">✎ Přejmenovat</button>
+          </div>
+
+          ${state.showConflictBanner ? `
+            <div class="conflict-banner">
+              <div>
+                <strong>⚠ Souběžná úprava (parent L#13):</strong> Petra upravila blok současně z iPhone.
+                Přepsaná verze byla bezpečně uložena do historie revizí.
+              </div>
+              <button class="tc-btn tc-btn-sm" id="toggleRevBtn" type="button">
+                ${state.showRevisions ? 'Skrýt historii' : 'Historie verzí (2)'}
+              </button>
+            </div>
+          ` : ''}
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span class="tc-pill tc-pill-olive" id="wordSyncPill"><span class="tc-dot tc-dot-olive"></span>${state.wordSyncStatus}</span>
+            <span class="font-mono" style="font-size:11.5px;color:var(--ink-muted);">Lamport L#${pad.lamport} · hranice slov</span>
+          </div>
+
+          <textarea class="pad-editor" id="padEditor" aria-label="Sdílený poznámkový blok">${pad.text}</textarea>
+
+          ${state.showRevisions ? `
+            <div class="tc-card" style="padding:12px;">
+              <div style="font-weight:700;font-size:13px;margin-bottom:8px;">Historie verzí (kruhový buffer revizí)</div>
+              <div class="revision-list">
+                ${pad.revisions.map((r, idx) => `
+                  <div class="revision-item tc-recessed">
+                    <div style="min-width:0;">
+                      <div style="font-weight:700;font-size:12.5px;">${r.rev} · ${r.time}</div>
+                      <div style="font-size:12px;color:var(--ink-muted);white-space:pre-line;margin-top:3px;">${r.text}</div>
+                    </div>
+                    <button class="tc-btn tc-btn-sm" data-restore="${idx}" type="button">Obnovit</button>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      `;
+
+      bindHeaderActions();
+
+      mainPane.querySelectorAll('[data-pad]').forEach(btn => {
+        btn.onclick = () => {
+          state.activePadId = btn.dataset.pad;
+          renderScratchpadView(chat);
+        };
+      });
+
+      const toggleRev = $('toggleRevBtn');
+      if (toggleRev) {
+        toggleRev.onclick = () => {
+          state.showRevisions = !state.showRevisions;
+          renderScratchpadView(chat);
+        };
+      }
+
+      $('addPadBtn').onclick = () => {
+        const id = 'pad' + (state.pads.length + 1);
+        state.pads.push({
+          id,
+          title: `Sdílený blok #${state.pads.length + 1}`,
+          lamport: 1,
+          text: 'Nový sdílený blok… ',
+          revisions: []
+        });
+        state.activePadId = id;
+        renderScratchpadView(chat);
+        showToast('Vytvořen nový sdílený Scratch-pad');
+      };
+
+      $('renamePadBtn').onclick = () => {
+        const next = prompt('Nový název sdíleného bloku:', pad.title);
+        if (next && next.trim()) {
+          pad.title = next.trim();
+          pad.lamport += 1;
+          renderScratchpadView(chat);
+          showToast('Blok přejmenován pro obě strany');
+        }
+      };
+
+      const editor = $('padEditor');
+      editor.addEventListener('input', e => {
+        const val = e.target.value;
+        pad.text = val;
+        const lastChar = val.slice(-1);
+        const pill = $('wordSyncPill');
+        if (/[\s.,!?;:\n]/.test(lastChar)) {
+          pad.lamport += 1;
+          state.wordSyncStatus = `Odesláno na hranici slova · L#${pad.lamport}`;
+          pill.className = 'tc-pill tc-pill-olive';
+          pill.innerHTML = `<span class="tc-dot tc-dot-olive"></span>${state.wordSyncStatus}`;
+        } else {
+          state.wordSyncStatus = 'Píšu slovo (čekám na mezeru/interpunkci)…';
+          pill.className = 'tc-pill tc-pill-sleep';
+          pill.innerHTML = `<span class="tc-dot tc-dot-sleep"></span>${state.wordSyncStatus}`;
+        }
+      });
+
+      mainPane.querySelectorAll('[data-restore]').forEach(btn => {
+        btn.onclick = () => {
+          const rev = pad.revisions[Number(btn.dataset.restore)];
+          pad.text = rev.text;
+          pad.lamport += 1;
+          state.wordSyncStatus = `Obnovena revize · L#${pad.lamport}`;
+          renderScratchpadView(chat);
+          showToast(`Obnovena verze ${rev.rev}`);
+        };
+      });
+    }
+
+    // --- 3. KONTAKTY & QR PÁROVÁNÍ ---
+    function renderContactDetail(chat) {
+      const target = chat.contact ? chat : state.chats[0];
+      const c = target.contact;
+
+      mainPane.innerHTML = `
+        ${renderChatHeader(target)}
+        <div class="detail-scroll">
+          <div class="tc-card" style="padding:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:12px;">
+              <div class="avatar" style="width:52px;height:52px;font-size:18px;">${target.initials}</div>
+              <div>
+                <div class="font-display" style="font-size:21px;font-weight:700;">${c.firstName} ${c.lastName}</div>
+                <div style="font-size:12.5px;color:var(--ink-muted);">${c.company} · přezdívka „${c.nickname}“</div>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="tc-btn tc-btn-olive tc-btn-sm" id="openCallFromContact" type="button">🎧 Hovor</button>
+              <button class="tc-btn tc-btn-primary tc-btn-sm" id="openQrFromContact" type="button">⊞ QR párování</button>
+            </div>
+          </div>
+
+          <div class="tc-card" style="padding:14px;display:flex;flex-direction:column;gap:10px;">
+            <div style="font-weight:700;font-size:13px;">Soukromí &amp; přítomnost pro tento kontakt</div>
+            <div class="toggle-row">
+              <div>
+                <div style="font-weight:600;font-size:13px;">Právo být viděn (Per-contact viditelnost)</div>
+                <div style="font-size:11.5px;color:var(--ink-muted);">
+                  ${c.visibleToContact ? 'Visible — kontakt vidí tvůj stav Available / Sleep' : 'Invisible — kontakt tě vidí jednotně jako Nedostupný'}
+                </div>
+              </div>
+              <button class="tc-switch" id="visSwitch" role="switch" aria-checked="${c.visibleToContact}" type="button"></button>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <div style="font-weight:600;font-size:13px;">Online alert</div>
+                <div style="font-size:11.5px;color:var(--ink-muted);">Lokální upozornění, až bude kontakt znovu online</div>
+              </div>
+              <button class="tc-switch tc-switch-accent" id="alertSwitch" role="switch" aria-checked="${c.onlineAlert}" type="button"></button>
+            </div>
+          </div>
+
+          <div class="tc-card" style="padding:14px;display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong style="font-size:13px;">Lokální adresář (100 % šifrovaný v apchat.store)</strong>
+              <span class="tc-pill">Nejde na relay</span>
+            </div>
+            <div class="kv-grid">
+              <div class="kv-box"><div class="kv-label">E-mail</div><div class="kv-val">${c.email}</div></div>
+              <div class="kv-box"><div class="kv-label">Firma</div><div class="kv-val">${c.company}</div></div>
+              <div class="kv-box"><div class="kv-label">Telefon primární</div><div class="kv-val">${c.phone1}</div></div>
+              <div class="kv-box"><div class="kv-label">Telefon sekundární</div><div class="kv-val">${c.phone2}</div></div>
+            </div>
+          </div>
+
+          <div class="tc-card" style="padding:14px;display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong style="font-size:13px;">Vlastní uživatelské atributy</strong>
+              <button class="tc-btn tc-btn-sm" id="addAttrBtn" type="button">+ Přidat atribut</button>
+            </div>
+            <div class="kv-grid">
+              ${c.customAttrs.length ? c.customAttrs.map(a => `
+                <div class="kv-box"><div class="kv-label">${a.key}</div><div class="kv-val">${a.val}</div></div>
+              `).join('') : '<div style="font-size:12px;color:var(--ink-muted);">Zatím bez vlastních atributů.</div>'}
+            </div>
+          </div>
+        </div>
+      `;
+
+      bindHeaderActions();
+
+      $('openCallFromContact').onclick = () => { state.subview = 'call'; renderAll(); };
+      $('openQrFromContact').onclick = () => { state.subview = 'qr'; renderAll(); };
+      $('visSwitch').onclick = () => {
+        c.visibleToContact = !c.visibleToContact;
+        renderContactDetail(target);
+        showToast(c.visibleToContact ? 'Viditelnost pro kontakt: Visible' : 'Viditelnost: Invisible (kontakt vidí Nedostupný)');
+      };
+      $('alertSwitch').onclick = () => {
+        c.onlineAlert = !c.onlineAlert;
+        renderContactDetail(target);
+        showToast(c.onlineAlert ? 'Online alert zapnut' : 'Online alert vypnut');
+      };
+      $('addAttrBtn').onclick = () => {
+        const k = prompt('Název vlastního atributu (např. Adresa studia):');
+        if (!k || !k.trim()) return;
+        const v = prompt(`Hodnota pro „${k.trim()}“:`) || '—';
+        c.customAttrs.push({ key: k.trim(), val: v.trim() });
+        renderContactDetail(target);
+        showToast('Vlastní atribut uložen do lokálního adresáře');
+      };
+    }
+
+    function renderQrView() {
+      const chat = getActiveChat();
+      mainPane.innerHTML = `
+        ${renderChatHeader(chat)}
+        <div class="detail-scroll">
+          <div class="tc-card qr-box">
+            <span class="tc-pill tc-pill-accent">Osobní QR párování · Jednorázový token</span>
+            <div class="font-display" style="font-size:22px;font-weight:700;">Spárovat nový kontakt</div>
+            <div class="qr-frame" aria-label="QR kód pro spárování">
+              <svg width="152" height="152" viewBox="0 0 21 21" shape-rendering="crispEdges">
+                <rect width="21" height="21" fill="#FFFDF9"/>
+                <path fill="#221B16" d="M0,0h7v7h-7z M1,1v5h5v-5z M2,2h3v3h-3z M14,0h7v7h-7z M15,1v5h5v-5z M16,2h3v3h-3z M0,14h7v7h-7z M1,15v5h5v-5z M2,16h3v3h-3z M9,1h2v2h-2z M8,4h2v2h-2z M11,4h2v3h-2z M9,8h3v2h-3z M1,9h3v2h-3z M5,8h2v4h-2z M13,9h2v2h-2z M17,9h3v2h-3z M8,12h2v3h-2z M11,11h3v2h-3z M15,12h2v3h-2z M18,13h2v2h-2z M9,16h2v4h-2z M12,15h2v2h-2z M15,17h4v3h-4z M12,19h2v2h-2z"/>
+                <rect x="9" y="9" width="3" height="3" fill="#9E3B16"/>
+              </svg>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;">
+              <span class="tc-pill tc-pill-sleep font-mono" id="qrCountdownPill">⏱ Platnost: ${formatMMSS(state.qrSeconds)}</span>
+              <button class="tc-btn tc-btn-sm" id="resetQrBtn" type="button">↻ Obnovit 5:00</button>
+            </div>
+            <div style="width:100%;max-width:320px;">
+              <div style="font-size:11.5px;color:var(--ink-muted);margin-bottom:5px;">Bezpečnostní kód (ověřte nahlas nebo z očí do očí)</div>
+              <div class="safety-code">8412 · 9054 · 3318 · 7721</div>
+            </div>
+            <label style="display:flex;align-items:center;gap:9px;font-size:13px;cursor:pointer;max-width:320px;text-align:left;">
+              <input type="checkbox" id="qrMatchCheck" ${state.qrVerified ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--olive);" />
+              <span>Potvrzuji shodu bezpečnostního kódu na obou zařízeních</span>
+            </label>
+            <button class="tc-btn tc-btn-olive" id="finishQrBtn" type="button" ${state.qrVerified ? '' : 'disabled style="opacity:0.45;cursor:not-allowed;"'}>
+              ✓ Dokončit ověřené spárování
+            </button>
+          </div>
+        </div>
+      `;
+
+      bindHeaderActions();
+
+      $('resetQrBtn').onclick = () => {
+        state.qrSeconds = 300;
+        renderQrView();
+        showToast('Vygenerován nový 5minutový QR token');
+      };
+      $('qrMatchCheck').onchange = e => {
+        state.qrVerified = e.target.checked;
+        renderQrView();
+      };
+      $('finishQrBtn').onclick = () => {
+        if (!state.qrVerified) return;
+        showToast('Kontakt ověřen a uložen do šifrovaného adresáře ✓');
+        state.subview = 'conversation';
+        renderAll();
+      };
+    }
+
+    // --- 4. HOVOR (DIRECT CALL + HUDEBNÍ REŽIM PCM 48 kHz) ---
+    function renderCallView(chat) {
+      const target = chat.isGroup || chat.isSelf ? state.chats[0] : chat;
+      const c = state.call;
+      const bwText = c.weakLink ? '280 kbps · RTT 68 ms · 1,4 % ztráta' : '2,4 Mbps · RTT 18 ms · 0,1 % ztráta';
+      const codecLabel = c.musicMode
+        ? (c.weakLink ? 'Opus Fullband Music · 160 kbps (48 kHz)' : 'PCM 48 kHz / 16-bit · Uncompressed')
+        : (c.weakLink ? 'Opus Voice · 24 kbps (video automaticky pozastaveno)' : 'Opus Voice 32 kbps + H.264 720p HW');
+      const videoActive = c.videoOn && !c.weakLink;
+
+      mainPane.innerHTML = `
+        ${renderChatHeader(target)}
+        <div class="call-stage">
+          <div class="call-video-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="tc-pill tc-pill-olive"><span class="tc-dot tc-dot-olive"></span>Direct P2P · UDP Noise</span>
+              <span class="font-mono" style="font-size:12px;opacity:0.85;" id="callTimer">${formatMMSS(c.seconds)}</span>
+            </div>
+
+            <div style="display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 0;">
+              <div class="avatar" style="width:72px;height:72px;font-size:24px;background:#3D2E25;color:#F7EFE4;border-color:rgba(255,255,255,0.2);">
+                ${target.initials}
+              </div>
+              <div class="font-display" style="font-size:22px;font-weight:700;">${target.name}</div>
+              <div style="font-size:12px;opacity:0.8;">
+                ${videoActive ? 'Adaptivní video 720p (VideoToolbox HW)' : 'Pouze hlasový přenos (adaptivní pád z videa)'}
+              </div>
+            </div>
+
+            <div class="vu-meter" id="vuMeter">
+              ${Array.from({ length: 16 }).map((_, i) => `<div class="vu-bar" style="height:${22 + ((i * 19) % 68)}%;background:${c.musicMode ? 'var(--accent)' : 'var(--olive)'};"></div>`).join('')}
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;opacity:0.9;" class="font-mono">
+              <span>Pásmo: ${bwText}</span>
+              <span>${codecLabel}</span>
+            </div>
+          </div>
+
+          <div class="music-mode-panel">
+            <div>
+              <div style="font-weight:700;font-size:13.5px;color:var(--accent);">♪ Hudební režim · PCM 48 kHz</div>
+              <div style="font-size:12px;color:var(--ink-secondary);">
+                ${c.musicMode
+                  ? 'Aktivní: NS, AGC a DTX vypnuty · plný rozsah 20 Hz – 20 kHz (ideální pro piano).'
+                  : 'Zapni pro čistý nekomprimovaný zvuk bez hlasového potlačení dozvuků.'}
+              </div>
+            </div>
+            <button class="tc-switch tc-switch-accent" id="musicModeSwitch" role="switch" aria-checked="${c.musicMode}" type="button"></button>
+          </div>
+
+          <div class="tc-card" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div>
+              <div style="font-weight:700;font-size:12.5px;">Měření pásma (0,5s smyčka)</div>
+              <div style="font-size:11.5px;color:var(--ink-muted);">Otestuj adaptivní chování při poklesu propustnosti linky</div>
+            </div>
+            <button class="tc-btn tc-btn-sm" id="weakLinkBtn" type="button">
+              ${c.weakLink ? '✓ Obnovit silnou P2P linku' : '↘ Simulovat slabou linku'}
+            </button>
+          </div>
+
+          <div class="call-controls">
+            <button class="tc-btn ${c.muted ? 'tc-btn-primary' : ''}" id="muteBtn" type="button">${c.muted ? '🔇 Ztlumeno' : '🎙 Mikrofon'}</button>
+            <button class="tc-btn ${videoActive ? 'tc-btn-olive' : ''}" id="videoBtn" type="button">${c.videoOn ? '📹 Video zap.' : '📹 Video vyp.'}</button>
+            <button class="tc-btn" id="hangupBtn" type="button" style="background:var(--danger);color:#fff;border-color:var(--danger);">✕ Zavěsit</button>
+          </div>
+        </div>
+      `;
+
+      bindHeaderActions();
+
+      $('musicModeSwitch').onclick = () => {
+        c.musicMode = !c.musicMode;
+        renderCallView(target);
+        showToast(c.musicMode ? 'Hudební režim zapnut: PCM 48 kHz / DSP vypnuto' : 'Standardní hlasový režim (Opus + AEC/NS)');
+      };
+      $('weakLinkBtn').onclick = () => {
+        c.weakLink = !c.weakLink;
+        renderCallView(target);
+        showToast(c.weakLink ? 'Slabá linka: video plynule shozeno na hlas' : 'Silná P2P linka obnovena');
+      };
+      $('muteBtn').onclick = () => { c.muted = !c.muted; renderCallView(target); };
+      $('videoBtn').onclick = () => { c.videoOn = !c.videoOn; renderCallView(target); };
+      $('hangupBtn').onclick = () => {
+        state.subview = 'conversation';
+        renderAll();
+        showToast('Hovor ukončen (efemérní média zahozena)');
+      };
+    }
+
+    // --- 5. TOTP TREZOR ---
+    function renderTotpView() {
+      if (!state.totpUnlocked) {
+        mainPane.innerHTML = `
+          <div class="main-header">
+            <div class="main-header-left">
+              <button class="tc-btn tc-btn-sm mobile-back-btn" id="mobileBackBtn" type="button">←</button>
+              <div>
+                <div class="main-header-title">TOTP Trezor</div>
+                <div class="main-header-sub">Izolovaná enkláva · apchat.totp.vault</div>
+              </div>
+            </div>
+            <span class="tc-pill tc-pill-danger">🔒 Zamčeno</span>
+          </div>
+          <div class="detail-scroll">
+            <div class="tc-card totp-lock-card">
+              <span class="tc-pill tc-pill-olive">Bez síťového přístupu · Secure Enclave / XPC</span>
+              <div class="font-display" style="font-size:24px;font-weight:700;">Odemknout autentizátor</div>
+              <div style="font-size:12.5px;color:var(--ink-muted);max-width:30ch;">
+                Použij biometriku čipu nebo zadej 6místný záložní PIN (v demu libovolných 6 číslic).
+              </div>
+
+              <button class="tc-btn tc-btn-primary" id="bioUnlockBtn" type="button" style="padding:10px 18px;">
+                ◉ Odemknout biometrikou (FaceID / TouchID)
+              </button>
+
+              <div class="pin-dots">
+                ${Array.from({ length: 6 }).map((_, i) => `<span class="pin-dot ${i < state.totpPin.length ? 'filled' : ''}"></span>`).join('')}
+              </div>
+
+              <div class="keypad" id="totpKeypad">
+                ${['1','2','3','4','5','6','7','8','9','C','0','⌫'].map(k => `<button type="button" data-key="${k}">${k}</button>`).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+        bindHeaderActions();
+
+        $('bioUnlockBtn').onclick = () => {
+          state.totpUnlocked = true;
+          state.totpPin = '';
+          renderTotpView();
+          showToast('TOTP trezor odemčen přes Secure Enclave ✓');
+        };
+
+        $('totpKeypad').querySelectorAll('button').forEach(b => {
+          b.onclick = () => {
+            const k = b.dataset.key;
+            if (k === 'C') state.totpPin = '';
+            else if (k === '⌫') state.totpPin = state.totpPin.slice(0, -1);
+            else if (state.totpPin.length < 6) state.totpPin += k;
+
+            if (state.totpPin.length === 6) {
+              state.totpUnlocked = true;
+              state.totpPin = '';
+              showToast('PIN ověřen · TOTP trezor odemčen');
+            }
+            renderTotpView();
+          };
+        });
+        return;
+      }
+
+      const pct = Math.round((state.totpRemaining / 30) * 100);
+      mainPane.innerHTML = `
+        <div class="main-header">
+          <div class="main-header-left">
+            <button class="tc-btn tc-btn-sm mobile-back-btn" id="mobileBackBtn" type="button">←</button>
+            <div>
+              <div class="main-header-title">TOTP Trezor</div>
+              <div class="main-header-sub">RFC 6238 · automatické zamčení při opuštění</div>
+            </div>
+          </div>
+          <button class="tc-btn tc-btn-sm" id="lockTotpBtn" type="button">🔒 Zamknout</button>
+        </div>
+        <div class="detail-scroll">
+          <div class="tc-card" style="padding:12px 14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong style="font-size:13px;">Platnost aktuálních kódů</strong>
+              <span class="tc-pill ${state.totpRemaining <= 5 ? 'tc-pill-danger' : 'tc-pill-olive'} font-mono" id="totpTimerLabel">
+                ${state.totpRemaining} s / 30 s
+              </span>
+            </div>
+            <div class="totp-ring-bar"><div class="totp-ring-fill" id="totpTimerFill" style="width:${pct}%;background:${state.totpRemaining <= 5 ? 'var(--danger)' : 'var(--olive)'};"></div></div>
+          </div>
+
+          ${state.totpAccounts.map(a => `
+            <div class="tc-card totp-item" data-code="${a.code.replace(/\s/g,'')}">
+              <div>
+                <div style="font-weight:700;font-size:14px;">${a.issuer}</div>
+                <div style="font-size:12px;color:var(--ink-muted);">${a.account}</div>
+              </div>
+              <div style="text-align:right;">
+                <div class="totp-code">${a.code}</div>
+                <div style="font-size:11px;color:var(--ink-muted);">Kliknutím zkopíruješ</div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+
+      bindHeaderActions();
+      $('lockTotpBtn').onclick = () => {
+        state.totpUnlocked = false;
+        renderTotpView();
+        showToast('TOTP trezor uzamčen (SecretBytes vymazány)');
+      };
+      mainPane.querySelectorAll('.totp-item').forEach(item => {
+        item.onclick = () => {
+          const code = item.dataset.code;
+          if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
+          showToast(`Kód ${code} zkopírován do citlivé schránky`);
+        };
+      });
+    }
+
+    // --- 6. NASTAVENÍ ---
+    function renderSettingsView() {
+      mainPane.innerHTML = `
+        <div class="main-header">
+          <div class="main-header-left">
+            <button class="tc-btn tc-btn-sm mobile-back-btn" id="mobileBackBtn" type="button">←</button>
+            <div>
+              <div class="main-header-title">Nastavení</div>
+              <div class="main-header-sub">APChat v2 · izolovaný profil</div>
+            </div>
+          </div>
+          <span class="tc-pill tc-pill-olive">Secure Enclave</span>
+        </div>
+        <div class="detail-scroll">
+          <div class="tc-card" style="padding:14px;display:flex;flex-direction:column;gap:10px;">
+            <strong style="font-size:13px;">Účet &amp; Brána (GW)</strong>
+            <div class="kv-grid">
+              <div class="kv-box"><div class="kv-label">Relay brána</div><div class="kv-val font-mono">gw.ithaca.cz:443</div></div>
+              <div class="kv-box"><div class="kv-label">Protokol</div><div class="kv-val font-mono">apchat v2 (CBOR)</div></div>
+              <div class="kv-box"><div class="kv-label">Hardwarové klíče</div><div class="kv-val">Apple Secure Enclave</div></div>
+              <div class="kv-box"><div class="kv-label">Šifrované úložiště</div><div class="kv-val">142 MB / 2 GB</div></div>
+            </div>
+          </div>
+          <div class="tc-card" style="padding:14px;display:flex;flex-direction:column;gap:10px;">
+            <strong style="font-size:13px;">Bezpečnostní pravidla</strong>
+            <div class="toggle-row">
+              <div>
+                <div style="font-weight:600;font-size:13px;">Automatické ořezání EXIF / GPS</div>
+                <div style="font-size:11.5px;color:var(--ink-muted);">Vždy odstranit metadata u fotek z galerie</div>
+              </div>
+              <span class="tc-pill tc-pill-olive">Vynuceno</span>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <div style="font-weight:600;font-size:13px;">Prázdný Push wake-up (Zákon 2)</div>
+                <div style="font-size:11.5px;color:var(--ink-muted);">Push nikdy nenese text ani odesílatele</div>
+              </div>
+              <span class="tc-pill tc-pill-olive">Aktivní</span>
+            </div>
+          </div>
+        </div>
+      `;
+      bindHeaderActions();
+    }
+
+    // =========================================================================
+    // PRAVÝ DESKTOP INSPEKTOR
+    // =========================================================================
+    function renderInspector() {
+      const chat = getActiveChat();
+      const pad = state.pads[0];
+      inspector.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <strong class="font-display" style="font-size:17px;">Inspektor</strong>
+          <span class="tc-pill">3sloupcový režim</span>
+        </div>
+
+        <div class="tc-card" style="padding:13px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div class="avatar ${chat.isGroup ? 'group' : ''}" style="width:40px;height:40px;">${chat.isGroup ? '👥' : chat.initials}</div>
+            <div style="min-width:0;">
+              <div style="font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${chat.name}</div>
+              <div style="font-size:11.5px;color:var(--ink-muted);">${chat.isGroup ? 'Skupinová konverzace' : 'Ověřený kontakt'}</div>
+            </div>
+          </div>
+          <div>${presencePillHtml(chat)}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+            ${!chat.isGroup && !chat.isSelf ? `<button class="tc-btn tc-btn-olive tc-btn-sm" id="inspCallBtn" type="button">🎧 Hovor</button>` : ''}
+            <button class="tc-btn tc-btn-sm" id="inspPadBtn" type="button">📝 Scratch-pady</button>
+            <button class="tc-btn tc-btn-sm" id="inspQrBtn" type="button">⊞ QR</button>
+          </div>
+        </div>
+
+        <div class="tc-card" style="padding:13px;display:flex;flex-direction:column;gap:7px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:12.5px;">Aktivní Scratch-pad</strong>
+            <span class="font-mono" style="font-size:11px;color:var(--olive);">L#${pad.lamport}</span>
+          </div>
+          <div style="font-size:12px;color:var(--ink-secondary);white-space:pre-line;max-height:84px;overflow:hidden;">${pad.text}</div>
+          <button class="tc-btn tc-btn-sm" id="inspOpenPad" type="button">Otevřít editor bloků →</button>
+        </div>
+
+        <div class="tc-recessed" style="padding:12px;font-size:11.5px;color:var(--ink-secondary);display:flex;flex-direction:column;gap:5px;">
+          <div><strong>Cesta:</strong> Direct P2P / Relay GW</div>
+          <div><strong>Obálka:</strong> CBOR v2 · ECDSA P-256</div>
+          <div><strong>TOTP Enkláva:</strong> ${state.totpUnlocked ? 'Odemčeno (izolováno)' : 'Zamčeno (Secure Enclave)'}</div>
+        </div>
+      `;
+
+      const cb = $('inspCallBtn');
+      if (cb) cb.onclick = () => { state.nav = 'chats'; state.subview = 'call'; renderAll(); };
+      $('inspPadBtn').onclick = () => { state.nav = 'chats'; state.subview = 'scratchpad'; renderAll(); };
+      $('inspOpenPad').onclick = () => { state.nav = 'chats'; state.subview = 'scratchpad'; renderAll(); };
+      $('inspQrBtn').onclick = () => { state.nav = 'contacts'; state.subview = 'qr'; renderAll(); };
+    }
+
+    function syncNavHighlight() {
+      document.querySelectorAll('[data-nav]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.nav === state.nav);
+      });
+    }
+
+    function renderAll() {
+      syncNavHighlight();
+      renderChatList();
+      renderMain();
+      renderInspector();
+    }
+
+    // Živé časovače (QR 5min odpočet, TOTP 30s odpočet, čas hovoru + VU metr)
+    setInterval(() => {
+      // QR odpočet
+      if (state.qrSeconds > 0) state.qrSeconds -= 1;
+      const qrEl = $('qrCountdownPill');
+      if (qrEl) qrEl.textContent = `⏱ Platnost: ${formatMMSS(state.qrSeconds)}`;
+
+      // Hovor čas + VU
+      state.call.seconds += 1;
+      const callEl = $('callTimer');
+      if (callEl) callEl.textContent = formatMMSS(state.call.seconds);
+      const vu = $('vuMeter');
+      if (vu) {
+        vu.querySelectorAll('.vu-bar').forEach(bar => {
+          const base = state.call.muted ? 12 : (state.call.musicMode ? 28 : 18);
+          const span = state.call.muted ? 8 : (state.call.musicMode ? 70 : 54);
+          bar.style.height = `${base + Math.floor(Math.random() * span)}%`;
+        });
+      }
+
+      // TOTP 30s odpočet
+      state.totpRemaining -= 1;
+      if (state.totpRemaining <= 0) {
+        state.totpRemaining = 30;
+        state.totpAccounts.forEach(a => {
+          const n = String(Math.floor(100000 + Math.random() * 900000));
+          a.code = `${n.slice(0,3)} ${n.slice(3)}`;
+        });
+        if (state.nav === 'totp' && state.totpUnlocked) renderTotpView();
+      } else if (state.nav === 'totp' && state.totpUnlocked) {
+        const lbl = $('totpTimerLabel');
+        const fill = $('totpTimerFill');
+        if (lbl) {
+          lbl.textContent = `${state.totpRemaining} s / 30 s`;
+          lbl.className = `tc-pill ${state.totpRemaining <= 5 ? 'tc-pill-danger' : 'tc-pill-olive'} font-mono`;
+        }
+        if (fill) {
+          fill.style.width = `${Math.round((state.totpRemaining / 30) * 100)}%`;
+          fill.style.background = state.totpRemaining <= 5 ? 'var(--danger)' : 'var(--olive)';
+        }
+      }
+    }, 1000);
+
+    // Inicializace
+    setMode(state.mode);
+  </script>
+</body>
+</html>
