@@ -222,3 +222,13 @@ async def test_contacts_default_false_numeric_bounds_and_mailer_hardening():
     assert await mailer.send("tomas@firma.cz", "Predmet\nX-Injected: 1", "Telo") is False
     assert await mailer.send("tomas\x00@firma.cz", "Predmet", "Telo") is False
     assert await mailer.send("neplatna adresa @@ bez domeny", "Predmet", "Telo") is False
+
+
+def test_format_dns_txt_banner():
+    from ap_relay.app import format_dns_txt_banner
+
+    pub = bytes(range(1, 33))
+    banner = format_dns_txt_banner("relay.example.org", pub)
+    assert "Do DNS zony example.org" in banner
+    assert "_ap.relay (plne jmeno _ap.relay.example.org)" in banner
+    assert f"v=ap1; key={pub.hex()}; fp=" in banner

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Jednotny build wrapper pro ap-relay (macOS / Linux) s podporou vzdaleneho Linux buildu (--remote / --key).
+# Vychozi rezim je PLNE VERBOSE: vypisuje stav prostredi a gitu, instalaci zavislosti, kompletni
+# vystup pytest (-v), architektonicky lint, podrobnosti sestaveneho kontejneru vcetne SHA-256 manifestu
+# klientskych baliku ke stazeni a kontrolu / vypis Zero-TOFU X25519 klice relaye v DNS TXT.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,9 +13,11 @@ SRC_DIR="$REPO_ROOT/relay"
 BUILD_DIR="$REPO_ROOT/build-relay"
 VENV_DIR="$BUILD_DIR/.venv"
 LAYERS_JSON="$SRC_DIR/layers.json"
+DNS_HELPER="$REPO_ROOT/tools/build/check_relay_dns.py"
 
 REMOTE_HOST="${AP_RELAY_BUILD_HOST:-}"
 SSH_KEY="${AP_RELAY_BUILD_KEY:-}"
+RELAY_PUBLIC_HOST="${AP_RELAY_PUBLIC_HOST:-}"
 IMAGE_TAG="localhost/ap-relay:latest"
 
 usage() {
@@ -20,16 +25,22 @@ usage() {
 Pouziti: ./build-relay.sh [volby] <target>
 
 Targety:
-  check            Overi prostredi (Python 3, git, deps/ithaca-lib, podman nebo ssh pro --remote)
-  clean            Smaze build-relay/
-  build-all        Submoduly + .venv v build-relay/.venv + pytest + codemap.py --lint
-  build-all prod   Testy + lint + stavba kontejneru (lokalne podman nebo vzdalene pres --remote) + export do dist/relay/
-  build-all-prod   Alias pro `build-all prod`
+  check                  Overi prostredi (Python 3, git, deps/ithaca-lib, podman nebo ssh pro --remote)
+  clean                  Smaze build-relay/
+  build-all              Submoduly + .venv v build-relay/.venv + pytest -v + codemap.py --lint
+  build-all prod         Testy + lint + stavba kontejneru + vypis SHA-256 manifestu + kontrola DNS TXT klice
+  build-all-prod         Alias pro `build-all prod`
+  check-dns <domena>     Nacte zivy /ap/v1/compat z <domena>, zkontroluje TXT _ap.<domena> a vypise DNS zaznam
 
 Volby:
   --remote <user@host>   Vzdaleny Linux host pro stavbu kontejneru (nebo env AP_RELAY_BUILD_HOST)
   --key <cesta-k-klici>  SSH klic pro pripojeni k --remote (nebo env AP_RELAY_BUILD_KEY)
+  --relay-host <domena>  Verejne jmeno nasazeneho relaye pro kontrolu Zero-TOFU DNS TXT klice (env AP_RELAY_PUBLIC_HOST)
   --tag <tag>            Tag vysledneho kontejneru (vychozi: localhost/ap-relay:latest)
+
+Promenne prostredi:
+  AP_BUILD_VERBOSE=1     Plny verbose vypis pytest -v a inspekce obrazu (vychozi: 1; nastav 0 pro zkraceny)
+  AP_LIBRARY=<cesta>     Volitelna cesta ke zkompilovane libap (.dylib/.so) pro zive C++ E2E testy
 EOF
 }
 
@@ -44,6 +55,11 @@ while [[ $# -gt 0 ]]; do
         --key)
             [[ $# -ge 2 ]] || die "--key vyzaduje cestu k SSH klici"
             SSH_KEY="$2"
+            shift 2
+            ;;
+        --relay-host)
+            [[ $# -ge 2 ]] || die "--relay-host vyzaduje verejnou domenu relaye"
+            RELAY_PUBLIC_HOST="$2"
             shift 2
             ;;
         --tag)
@@ -76,7 +92,9 @@ check_relay_env() {
     if [[ -n "$REMOTE_HOST" ]]; then
         require_tool ssh ssh || ok=1
         require_tool tar tar || ok=1
-        if [[ -n "$SSH_KEY" && ! -f "$SSH_KEY" ]]; then
+        if [[ -n "$SSH_KEY" && ! ! -f "$SSH_KEY" ]]; then
+            :
+        elif [[ -n "$SSH_KEY" && ! -f "$SSH_KEY" ]]; then
             printf '[build] CHYBI SSH klic: %s\n' "$SSH_KEY" >&2
             ok=1
         fi
@@ -87,23 +105,49 @@ check_relay_env() {
         die "Kontrola prostredi pro relay selhala (dopln chybejici nastroje vyse)."
     fi
     if [[ -n "$REMOTE_HOST" ]]; then
-        info "Prostredi relay OK (remote build: $REMOTE_HOST, $(python3 --version))."
+        info "Prostredi relay OK (remote build host: $REMOTE_HOST, tag: $IMAGE_TAG, $(python3 --version))."
     else
-        info "Prostredi relay OK (lokalni podman, $(python3 --version))."
+        info "Prostredi relay OK (lokalni podman, tag: $IMAGE_TAG, $(python3 --version))."
+    fi
+    if [[ -z "${AP_LIBRARY:-}" ]]; then
+        for candidate in \
+            "$REPO_ROOT/deps/ithaca-lib/build/ap/libap.dylib" \
+            "$REPO_ROOT/deps/ithaca-lib/build/ap/libap.so"; do
+            if [[ -f "$candidate" ]]; then
+                export AP_LIBRARY="$candidate"
+                break
+            fi
+        done
+    fi
+    if [[ -n "${AP_LIBRARY:-}" ]]; then
+        info "Zive C++ jadro pro E2E testy (AP_LIBRARY): $AP_LIBRARY"
+    else
+        info "AP_LIBRARY neni nastavena (testy bez zkompilovane libap preskoci zive C++ E2E a pobězi nad protokolem)."
     fi
 }
 
 setup_venv_and_test() {
+    section "PYTHON PROSTREDI & ZAVISLOSTI (relay)"
     mkdir -p "$BUILD_DIR"
     if [[ ! -x "$VENV_DIR/bin/python" ]]; then
         info "Vytvarim Python .venv v $VENV_DIR..."
         python3 -m venv "$VENV_DIR"
     fi
-    info "Instaluji zavislosti relay[test] do $VENV_DIR..."
-    "$VENV_DIR/bin/pip" install --quiet --upgrade pip
-    "$VENV_DIR/bin/pip" install --quiet -e "$SRC_DIR[test]"
-    info "Spoustim pytest v relay/..."
-    (cd "$SRC_DIR" && "$VENV_DIR/bin/pytest")
+    info "Instaluji / aktualizuji zavislosti relay[test] v $VENV_DIR..."
+    if [[ "$BUILD_VERBOSE" == "1" ]]; then
+        "$VENV_DIR/bin/pip" install --upgrade pip
+        "$VENV_DIR/bin/pip" install -e "$SRC_DIR[test]"
+    else
+        "$VENV_DIR/bin/pip" install --quiet --upgrade pip
+        "$VENV_DIR/bin/pip" install --quiet -e "$SRC_DIR[test]"
+    fi
+
+    section "TESTOVACI SADA (pytest): relay"
+    local pytest_args=()
+    if [[ "$BUILD_VERBOSE" == "1" ]]; then
+        pytest_args+=(-v)
+    fi
+    (cd "$SRC_DIR" && "$VENV_DIR/bin/pytest" "${pytest_args[@]}")
     run_codemap_lint "$SRC_DIR" "$LAYERS_JSON"
 }
 
@@ -113,8 +157,10 @@ archive_git_tree_or_worktree() {
     local out_tar="$3"
     shift 3
     if [[ -z "$(git -C "$repo_dir" status --porcelain -- "$@")" ]]; then
+        info "  git archive ($commit) z $repo_dir -> $out_tar"
         git -C "$repo_dir" archive --format=tar.gz "$commit" "$@" > "$out_tar"
     else
+        info "  pracovni strom obsahuje necommitnute zmeny -> balim sledovane + nove soubory z $repo_dir -> $out_tar"
         python3 - "$repo_dir" "$out_tar" "$@" <<'PY'
 import os, subprocess, sys, tarfile
 repo, out_tar, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
@@ -145,9 +191,11 @@ with tarfile.open(out_tar, "w:gz", format=tarfile.PAX_FORMAT) as tf:
                 tf.addfile(ti, fh)
 PY
     fi
+    info "  Hotovo: $(basename "$out_tar") ($(human_size "$out_tar"), SHA-256 $(sha256_file "$out_tar"))"
 }
 
 prepare_build_sources() {
+    section "PRIPRAVA ZDROJOVYCH ARCHIVU PRO KONTEJNER"
     local build_src="$SRC_DIR/.build-src"
     rm -rf "$build_src"
     mkdir -p "$build_src"
@@ -159,7 +207,8 @@ prepare_build_sources() {
     if [[ ! "$ITHACA_LIB_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
         die "Neplatny ITHACA_LIB_COMMIT: $ITHACA_LIB_COMMIT"
     fi
-    info "Balim cisty archiv zdroju pro apssh/ + apchat/ ($APPS_COMMIT) a ithaca-lib ($ITHACA_LIB_COMMIT)..."
+    info "APPS_COMMIT:       $APPS_COMMIT"
+    info "ITHACA_LIB_COMMIT: $ITHACA_LIB_COMMIT"
     archive_git_tree_or_worktree "$REPO_ROOT" "$APPS_COMMIT" "$build_src/apps-src.tar.gz" apssh apchat
     archive_git_tree_or_worktree "$REPO_ROOT/deps/ithaca-lib" "$ITHACA_LIB_COMMIT" "$build_src/ithaca-lib-src.tar.gz"
 }
@@ -168,23 +217,75 @@ cleanup_build_sources() {
     rm -rf "$SRC_DIR/.build-src"
 }
 
+print_manifest_and_dns_summary() {
+    local manifest_json="$1"
+    local image_id="$2"
+    local mode_label="$3"
+    local out_dir="$REPO_ROOT/dist/relay"
+    mkdir -p "$out_dir"
+
+    printf 'image=%s\nimage_id=%s\nmode=%s\nhost=%s\napps_commit=%s\nithaca_lib_commit=%s\n' \
+        "$IMAGE_TAG" "$image_id" "$mode_label" "${REMOTE_HOST:-localhost}" "$APPS_COMMIT" "$ITHACA_LIB_COMMIT" \
+        > "$out_dir/build-info.txt"
+
+    section "SOUHRN OBRAZU KONTEJNERU & MANIFESTU STAZENI"
+    printf '  Tag obrazu:        %s\n' "$IMAGE_TAG"
+    printf '  ID obrazu:         %s\n' "$image_id"
+    printf '  Misto sestaveni:   %s\n' "${REMOTE_HOST:-localhost (lokalni podman)}"
+    printf '  APPS_COMMIT:       %s\n' "$APPS_COMMIT"
+    printf '  ITHACA_LIB_COMMIT: %s\n' "$ITHACA_LIB_COMMIT"
+    printf '  Metadata ulozena:  %s/build-info.txt\n' "$out_dir"
+
+    if [[ -n "$manifest_json" ]]; then
+        printf '%s\n' "$manifest_json" > "$out_dir/manifest.json"
+        printf '  Manifest ulozen:   %s/manifest.json\n\n' "$out_dir"
+        python3 - "$out_dir/manifest.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1], encoding="utf-8"))
+print(f"  Vestaveny /opt/ap/download/manifest.json (built_at={m.get('built_at')}, version={m.get('version')}):")
+for idx, f in enumerate(m.get("files", []), 1):
+    print(f"    [{idx}] {f['file']} ({f['system']}, glibc>={f.get('glibc') or '-'})")
+    print(f"        Velikost: {f['size']:,} B ({f['size'] / (1024*1024):.2f} MiB)")
+    print(f"        SHA-256:  {f['sha256']}")
+    print(f"        Programy: {', '.join(f.get('programs', []))}")
+PY
+    fi
+
+    if [[ -n "$RELAY_PUBLIC_HOST" ]]; then
+        python3 "$DNS_HELPER" --host "$RELAY_PUBLIC_HOST" || true
+    else
+        section "KONTROLA ZERO-TOFU KLICE SLUZBY & DNS TXT ZAZNAMU"
+        cat <<EOF
+  Obraz kontejneru neobsahuje soukromy klic AP_RELAY_SERVICE_KEY (ten lezi az na cilovem serveru
+  v secrets/ap-relay.env). Pro zobrazeni / kontrolu verejneho X25519 klice a DNS TXT zaznamu:
+
+  1) Proti zivemu nasazenemu relayi:
+       ./build-relay.sh check-dns <verejna-domena-relaye>
+     (nebo pridejte pri stavbe volbu: --relay-host <verejna-domena-relaye>)
+
+  2) Primo na cilovem serveru z konfigurace kontejneru (i pred spustenim HTTPS):
+       podman run --rm --userns keep-id:uid=1000,gid=1000 --env-file \$HOME/secrets/ap-relay.env \\
+           -v \$HOME/conf.d:/etc/ap-relay/conf.d:ro,Z $IMAGE_TAG dns-record
+EOF
+    fi
+}
+
 build_container_local() {
     prepare_build_sources
     trap cleanup_build_sources EXIT
-    info "Stavim kontejner ap-relay lokalne (tag: $IMAGE_TAG, apps: ${APPS_COMMIT:0:7}, lib: ${ITHACA_LIB_COMMIT:0:7})..."
+    section "LOKALNI STAVBA KONTEJNERU ($IMAGE_TAG)"
     APPS_COMMIT="$APPS_COMMIT" ITHACA_LIB_COMMIT="$ITHACA_LIB_COMMIT" \
         "$SRC_DIR/deploy/container-build-ap-relay.sh" "$IMAGE_TAG"
     cleanup_build_sources
     trap - EXIT
-    local out_dir="$REPO_ROOT/dist/relay"
-    mkdir -p "$out_dir"
-    printf 'image=%s\nmode=local\napps_commit=%s\nithaca_lib_commit=%s\n' \
-        "$IMAGE_TAG" "$APPS_COMMIT" "$ITHACA_LIB_COMMIT" > "$out_dir/build-info.txt"
-    info "Kontejner $IMAGE_TAG sestaven lokalne (info v $out_dir/build-info.txt)."
+
+    local image_id manifest_json
+    image_id="$(podman image inspect "$IMAGE_TAG" --format '{{.Id}}' 2>/dev/null || echo 'neznamy')"
+    manifest_json="$(podman run --rm --entrypoint python "$IMAGE_TAG" -c "import pathlib; print(pathlib.Path('/opt/ap/download/manifest.json').read_text())" 2>/dev/null || true)"
+    print_manifest_and_dns_summary "$manifest_json" "$image_id" "local"
 }
 
 build_container_remote() {
-    # Overeni tvaru tagu a hostu proti injection v shellu a podstrceni voleb (zadny uvodni '-').
     if [[ ! "$IMAGE_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$ ]]; then
         die "Neplatny tvar tagu kontejneru: $IMAGE_TAG"
     fi
@@ -203,9 +304,8 @@ build_container_remote() {
     local quoted_tag
     quoted_tag="$(printf '%q' "$IMAGE_TAG")"
 
-    info "Prenasim cisty kontext relay/ + git archive zdroju (bez tajemstvi) na $REMOTE_HOST a stavim kontejner $IMAGE_TAG..."
-    # Vytvor cisty archiv bez tajemstvi (.env, *secret*, *.key, *.pem, .venv, __pycache__, tests)
-    # vcetne pribaleneho `.build-src/` a posli ho pres rouru primo do ssh.
+    section "VZDALENA STAVBA KONTEJNERU ($IMAGE_TAG na $REMOTE_HOST)"
+    info "Prenasim cisty kontext relay/ + zdrojove archivy (bez tajemstvi) pres SSH na $REMOTE_HOST..."
     tar -C "$SRC_DIR" -czf - \
         --exclude='.venv' \
         --exclude='__pycache__' \
@@ -233,27 +333,37 @@ build_container_remote() {
     cleanup_build_sources
     trap - EXIT
 
-    local out_dir="$REPO_ROOT/dist/relay"
-    mkdir -p "$out_dir"
-    printf 'image=%s\nmode=remote\nhost=%s\napps_commit=%s\nithaca_lib_commit=%s\n' \
-        "$IMAGE_TAG" "$REMOTE_HOST" "$APPS_COMMIT" "$ITHACA_LIB_COMMIT" > "$out_dir/build-info.txt"
-    info "Kontejner $IMAGE_TAG sestaven na $REMOTE_HOST (info v $out_dir/build-info.txt)."
+    local image_id manifest_json
+    image_id="$(ssh "${ssh_opts[@]}" -- "$REMOTE_HOST" "podman image inspect $quoted_tag --format '{{.Id}}'" 2>/dev/null || echo 'neznamy')"
+    manifest_json="$(ssh "${ssh_opts[@]}" -- "$REMOTE_HOST" "podman run --rm --entrypoint python $quoted_tag -c \"import pathlib; print(pathlib.Path('/opt/ap/download/manifest.json').read_text())\"" 2>/dev/null || true)"
+    print_manifest_and_dns_summary "$manifest_json" "$image_id" "remote"
 }
 
 case "$cmd" in
     check)
+        print_build_banner "ap-relay" "check"
         check_relay_env
         ;;
     clean)
         clean_dir "$BUILD_DIR"
         ;;
+    check-dns)
+        target_host="${sub:-$RELAY_PUBLIC_HOST}"
+        [[ -n "$target_host" ]] || die "Pouziti: ./build-relay.sh check-dns <verejna-domena-relaye>"
+        python3 "$DNS_HELPER" --host "$target_host"
+        ;;
     build-all)
         ensure_submodules
+        print_build_banner "ap-relay" "build-all (pytest -v + codemap --lint)"
         check_relay_env
         setup_venv_and_test
+        if [[ -n "$RELAY_PUBLIC_HOST" ]]; then
+            python3 "$DNS_HELPER" --host "$RELAY_PUBLIC_HOST" || true
+        fi
         ;;
     build-all-prod)
         ensure_submodules
+        print_build_banner "ap-relay" "build-all prod (testy + lint + kontejner $IMAGE_TAG)"
         check_relay_env
         setup_venv_and_test
         if [[ -n "$REMOTE_HOST" ]]; then

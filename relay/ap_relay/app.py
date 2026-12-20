@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import signal
+import sys
 from pathlib import Path
 
 import redis.asyncio as redis_asyncio
@@ -86,9 +88,38 @@ async def _sweeper(ctx: RelayContext) -> None:
             await expiry.sweep(ctx)
 
 
+def format_dns_txt_banner(public_host: str, service_public_key: bytes) -> str:
+    """Sestavi prehledny vypis verejneho X25519 klice sluzby, otisku a doporuceneho DNS TXT zaznamu."""
+    host = public_host.strip().rstrip(".").lower().split(":", 1)[0]
+    parts = [p for p in host.split(".") if p]
+    full_record = f"_ap.{host}"
+    if len(parts) >= 3:
+        zone = ".".join(parts[-2:])
+        relative_host = f"_ap.{'.'.join(parts[:-2])}"
+    elif len(parts) == 2:
+        zone = host
+        relative_host = "_ap"
+    else:
+        zone = host
+        relative_host = full_record
+    key_hex = service_public_key.hex()
+    fp_hex = hashlib.sha256(b"ap-service/1\x00" + service_public_key).hexdigest()
+    txt_val = f"v=ap1; key={key_hex}; fp={fp_hex}"
+    return (
+        f"[ap-relay] Zero-TOFU X25519 service_key ({host}): {key_hex}\n"
+        f"[ap-relay] Otisk ap_fingerprint('service'): {fp_hex}\n"
+        f"[ap-relay] Do DNS zony {zone} pridejte / overte zaznam:\n"
+        f"  • Nazev (Host): {relative_host} (plne jmeno {full_record})\n"
+        f"  • Typ:          TXT\n"
+        f"  • TTL:          3600\n"
+        f'  • Hodnota:      "{txt_val}"'
+    )
+
+
 async def serve(config: RelayConfig) -> None:
     """Beh uzlu az do SIGTERM / SIGINT."""
     core = load_core(config.secrets.service_key, config.node)
+    print(format_dns_txt_banner(str(config["public_host"]), core.service_public_key), file=sys.stderr, flush=True)
     mailer = SmtpMailer(str(config["smtp.host"]), int(config["smtp.port"]),
                         starttls=bool(config["smtp.starttls"]), username=str(config["smtp.username"]),
                         password=config.secrets.smtp_password, sender=str(config["smtp.sender"]),
