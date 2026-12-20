@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.autumnpartials.apchat"
-        minSdk = 26
+        minSdk = 31
         targetSdk = 35
         versionCode = 1
         versionName = "2.0.0"

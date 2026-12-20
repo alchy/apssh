@@ -55,15 +55,21 @@ public struct ConversationListView: View {
 
     @ViewBuilder
     private var gatewayPill: some View {
-        switch viewModel.gatewayState {
-        case .connected(let latencyMs, _):
-            StatusPill("GW · \(latencyMs) ms", tone: .online, showDot: true)
-        case .failover(let latencyMs, _, _):
-            StatusPill("Failover · \(latencyMs) ms", tone: .sleep, showDot: true)
-        case .connecting:
-            StatusPill("GW · Připojování…", tone: .sleep, showDot: true)
-        case .offline:
-            StatusPill("GW · Offline", tone: .offline, showDot: true)
+        if viewModel.gatewaySnapshot.gatewayStateCode == .pinMismatchMitm {
+            StatusPill("GW · MITM BLOKOVÁNO", tone: .danger, systemImage: "exclamationmark.shield.fill")
+        } else if case .mitmPinMismatch = viewModel.diagnosticState {
+            StatusPill("GW · MITM BLOKOVÁNO", tone: .danger, systemImage: "exclamationmark.shield.fill")
+        } else {
+            switch viewModel.gatewayState {
+            case .connected(let latencyMs, _):
+                StatusPill("GW · \(latencyMs) ms", tone: .online, showDot: true)
+            case .failover(let latencyMs, _, _):
+                StatusPill("Failover · \(latencyMs) ms", tone: .sleep, showDot: true)
+            case .connecting:
+                StatusPill("GW · Připojování…", tone: .sleep, showDot: true)
+            case .offline:
+                StatusPill("GW · Offline", tone: .offline, showDot: true)
+            }
         }
     }
 
@@ -205,7 +211,7 @@ public struct ConversationListView: View {
                         if conv.unreadCount > 0 {
                             Text("\(conv.unreadCount)")
                                 .font(APTypography.mono(10.5, weight: .bold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(theme.bubbleOutText)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(theme.accent, in: Capsule())

@@ -211,6 +211,27 @@ def test_package_without_windows(tmp_path):
     assert [entry["system"] for entry in manifest["files"]] == ["linux-x86_64"]
 
 
+def test_package_with_dynamic_libssh_shared_library(tmp_path):
+    """Podpora pribaleni sdilene `libssh.so*` vedle `apssh` (LGPL-2.1 §6b, `$ORIGIN` RUNPATH)."""
+    base_apps = _apps(tmp_path)
+    shared_so = tmp_path / "libssh.so.4"
+    shared_so.write_bytes(b"\x7fELF falesna libssh.so.4")
+    apps = downloads.Apps(
+        base_apps.source, base_apps.commit, base_apps.apssh_program, base_apps.apchat_program,
+        shared_libs=(shared_so,),
+    )
+    out, manifest = _package(tmp_path, None, apps=apps)
+    linux = manifest["files"][0]
+    with tarfile.open(out / linux["file"]) as archive:
+        members = {member.name: member for member in archive.getmembers()}
+        stem = "apssh-0.1.0-f6004a6-linux-x86_64"
+        so_member = members[f"{stem}/libssh.so.4"]
+        assert so_member.mode == 0o755
+        assert archive.extractfile(so_member).read() == b"\x7fELF falesna libssh.so.4"
+        readme = archive.extractfile(f"{stem}/README.txt").read().decode("utf-8")
+        assert "$ORIGIN RUNPATH" in readme
+
+
 def test_load_skips_bad_entries(tmp_path):
     out, manifest = _package(tmp_path, _windows_dist(tmp_path))
     assert [entry.file for entry in downloads.load(out).files] == [entry["file"] for entry in manifest["files"]]
@@ -435,3 +456,25 @@ def test_package_refuses_bad_android_metadata(tmp_path):
     }), encoding="utf-8")
     with pytest.raises(downloads.PackageError, match="commitu"):
         _package(tmp_path, dist)
+
+
+def test_package_with_apchat_totp_helper(tmp_path):
+    base_apps = _apps(tmp_path)
+    helper = tmp_path / "apchat-totp-helper"
+    helper.write_bytes(b"\x7fELF falesny program apchat-totp-helper")
+    apps = downloads.Apps(
+        base_apps.source,
+        base_apps.commit,
+        base_apps.apssh_program,
+        base_apps.apchat_program,
+        (),
+        helper,
+    )
+    out, manifest = _package(tmp_path, None, apps=apps)
+    linux = manifest["files"][0]
+    with tarfile.open(out / linux["file"]) as archive:
+        members = {member.name: member for member in archive.getmembers()}
+        stem = "apssh-0.1.0-f6004a6-linux-x86_64"
+        helper_member = members[f"{stem}/apchat-totp-helper"]
+        assert helper_member.mode == 0o755
+        assert archive.extractfile(helper_member).read() == b"\x7fELF falesny program apchat-totp-helper"

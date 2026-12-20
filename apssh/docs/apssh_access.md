@@ -53,6 +53,7 @@ Nad komponentou stojí C API 1.4.0 (kapitola C API níže, nad [`ap_c`](../../de
 | `AccessService::setAllowExec(allow)` | zapne / vypne spouštění; **vypnutí odvolá všechna povolení a zavře běžící relace** (po novém zapnutí chce cíl znovu heslo) |
 | `AccessService::info()` | účet, otisk klíče hostitele, `allow_exec`, jméno ověřovače, zda je dostupný a zda je testovací, počet relací |
 | `AccessService::grants() / revoke(device) / revokeAll()` | povolení; odvolání zavře i běžící relace zařízení a zapíše `access_ended` (`local_revoke`) |
+| `AccessService::pruneToAccountDevices(remaining)` | okamžitě zruší povolení (`access_ended` s `account_revoked`) a uzavře živé SSH relace všech zařízení, která chybí v `remaining` (při prázdném `remaining` = `AccountLost` zavolá `revokeAll()`); automaticky napojeno přes `Device::setRevocationCallback` při `AccessService::open` a odregistrováno v `AccessService::shutdown` |
 | `RemoteConnection::open(device, target, options)` | `Device::connectTo(target, "apssh")`, ověření protějšku, SSH a přihlášení; `ssh()` dává `ssh::ClientConnection` |
 | `exec(device, target, request, options)` | jeden příkaz: spojení, přihlášení, příkaz, konec; vrací `ExecOutcome` (`result`, `used_password`, `host_key_fingerprint`) |
 | `endAccess(device, target)` | zruší na cíli povolení tohoto zařízení; bez povolení nic nedělá |

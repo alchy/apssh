@@ -17,6 +17,8 @@ public struct APChatRootView: View {
     @State private var isShowingAlarmSheet: Bool = false
     @State private var wizardModel: APDeviceRegistrationWizardModel?
     @State private var migrationModel: APZeroBrickMigrationModel?
+    @State private var backupFilePath: String = ""
+    @State private var backupPassphrase: String = ""
 
     public init(viewModel: AppViewModel, totpViewModel: TotpVaultViewModel) {
         self.viewModel = viewModel
@@ -63,60 +65,74 @@ public struct APChatRootView: View {
     }
 
     public var body: some View {
-        APWallpaperLayer(kind: activeWallpaper) {
-            if !viewModel.isRegistered {
-                firstRunOnboardingView
-            } else {
-                ZStack(alignment: .bottom) {
-                    VStack(spacing: 0) {
-                        APGlobalVisibilityBar(
-                            isInvisible: viewModel.isInvisible,
-                            isSleep: viewModel.isSleep,
-                            nextActiveAlarm: activeAlarmSummary,
-                            sectionTitle: liveSectionTitle,
-                            onToggleInvisible: { viewModel.toggleGlobalVisibility() },
-                            onOpenAlarm: { isShowingAlarmSheet = true },
-                            onToggleSleep: { viewModel.toggleSleepMode() }
-                        )
-                        Divider().overlay(theme.borderSubtle)
-                        if let diag = viewModel.diagnosticState {
-                            APDiagnosticBannerView(
-                                state: diag,
-                                lockoutRemainingSeconds: { now in
-                                    viewModel.diagnosticLockoutRemainingSeconds(at: now)
-                                },
-                                onRetry: {
-                                    viewModel.onNetworkChanged()
-                                    viewModel.syncDiagnosticsFromCore()
-                                },
-                                onOpenRelayConfig: {
-                                    wizardModel = APDeviceRegistrationWizardModel(realm: "apchat")
-                                },
-                                onDismiss: {
-                                    _ = viewModel.dismissDiagnosticBanner()
-                                }
+        ZStack {
+            APWallpaperLayer(kind: activeWallpaper) {
+                if !viewModel.isRegistered {
+                    firstRunOnboardingView
+                } else {
+                    ZStack(alignment: .bottom) {
+                        VStack(spacing: 0) {
+                            APGlobalVisibilityBar(
+                                isInvisible: viewModel.isInvisible,
+                                isSleep: viewModel.isSleep,
+                                nextActiveAlarm: activeAlarmSummary,
+                                sectionTitle: liveSectionTitle,
+                                onToggleInvisible: { viewModel.toggleGlobalVisibility() },
+                                onOpenAlarm: { isShowingAlarmSheet = true },
+                                onToggleSleep: { viewModel.toggleSleepMode() }
                             )
+                            Divider().overlay(theme.borderSubtle)
+                            if let diag = viewModel.diagnosticState {
+                                APDiagnosticBannerView(
+                                    state: diag,
+                                    lockoutRemainingSeconds: { now in
+                                        viewModel.diagnosticLockoutRemainingSeconds(at: now)
+                                    },
+                                    onRetry: {
+                                        viewModel.onNetworkChanged()
+                                        viewModel.syncDiagnosticsFromCore()
+                                    },
+                                    onOpenRelayConfig: {
+                                        wizardModel = APDeviceRegistrationWizardModel(realm: "apchat")
+                                    },
+                                    onDismiss: {
+                                        _ = viewModel.dismissDiagnosticBanner()
+                                    }
+                                )
+                            }
+                            adaptiveLayout
                         }
-                        adaptiveLayout
-                    }
 
-                    if let activeCall = viewModel.activeCall {
-                        CallOverlayView(
-                            call: activeCall,
-                            onToggleMusicMode: { viewModel.toggleMusicMode() },
-                            onToggleMute: { viewModel.toggleMute() },
-                            onToggleCamera: { viewModel.toggleCamera() },
-                            onEndCall: { viewModel.endCall() }
-                        )
-                        .padding(theme.spacing.lg)
-                        .frame(maxWidth: 680)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        if let activeCall = viewModel.activeCall {
+                            CallOverlayView(
+                                call: activeCall,
+                                onToggleMusicMode: { viewModel.toggleMusicMode() },
+                                onToggleMute: { viewModel.toggleMute() },
+                                onToggleCamera: { viewModel.toggleCamera() },
+                                onEndCall: { viewModel.endCall() }
+                            )
+                            .padding(theme.spacing.lg)
+                            .frame(maxWidth: 680)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
                 }
             }
+
+            #if os(iOS)
+            if scenePhase != .active {
+                APPrivacyOverlayView()
+                    .transition(.opacity)
+            }
+            #endif
         }
         .environment(\.apTheme, theme)
         .preferredColorScheme(viewModel.colorScheme)
+        .onChange(of: viewModel.selectedTab) { oldTab, newTab in
+            if oldTab == .totp && newTab != .totp {
+                totpViewModel.lockImmediately()
+            }
+        }
         .onChange(of: scenePhase) { oldPhase, newPhase in
             switch newPhase {
             case .active:
@@ -162,8 +178,10 @@ public struct APChatRootView: View {
                 APDeviceRegistrationWizardView(
                     model: model,
                     totpEnclave: totpViewModel.enclavePort,
+                    corePort: viewModel.corePort,
                     onComplete: { deviceId in
                         let result = APDeviceRegistrationResult(
+                            mode: model.registrationMode,
                             deviceIdSha256: deviceId,
                             deviceName: model.deviceName,
                             primaryRelayAddress: model.primaryRelayAddress,
@@ -683,6 +701,137 @@ public struct APChatRootView: View {
                 .padding(theme.spacing.md)
                 .apCard()
 
+                VStack(alignment: .leading, spacing: theme.spacing.md) {
+                    SectionHeader("Stav 6stavové brány, R2 schvalování & Šifrovaná záloha")
+
+                    diagRow("Stav brány", viewModel.gatewaySnapshot.gatewayStateCode.rawValue)
+                    diagRow("Primární relay", viewModel.gatewaySnapshot.relay.isEmpty ? "—" : viewModel.gatewaySnapshot.relay)
+                    if !viewModel.gatewaySnapshot.safetyCodeHex.isEmpty {
+                        SectionHeader("Kód bezpečnosti účtu (plných 64-hex)")
+                        MonospaceCodeView(
+                            APSafetyCodeFormatter.formatDisplay(viewModel.gatewaySnapshot.safetyCodeHex),
+                            fontSize: 12,
+                            weight: .semibold
+                        )
+                    }
+
+                    if !viewModel.gatewaySnapshot.pendingRequests.isEmpty {
+                        Divider().overlay(theme.borderSubtle)
+                        SectionHeader("Čekající R2 žádosti o přidání zařízení (pair_approve)")
+                        ForEach(viewModel.gatewaySnapshot.pendingRequests) { req in
+                            VStack(alignment: .leading, spacing: theme.spacing.sm) {
+                                Text("\(req.deviceName) (\(req.deviceClass))")
+                                    .font(APTypography.headline)
+                                    .foregroundStyle(theme.textPrimary)
+                                MonospaceCodeView(
+                                    APSafetyCodeFormatter.formatDisplay(req.pairingCodeHex),
+                                    fontSize: 12,
+                                    weight: .bold,
+                                    highlighted: true
+                                )
+                                HStack(spacing: theme.spacing.sm) {
+                                    Button {
+                                        _ = viewModel.approvePendingDeviceRequest(pairingIdHex: req.pairingIdHex, approve: false)
+                                    } label: {
+                                        Text("Zamítnout")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(theme.statusDanger)
+                                            .padding(.horizontal, 12)
+                                            .frame(minHeight: 40)
+                                            .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Spacer()
+
+                                    Button {
+                                        _ = viewModel.approvePendingDeviceRequest(pairingIdHex: req.pairingIdHex, approve: true)
+                                    } label: {
+                                        Text("Schválit R2 zařízení")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(theme.bubbleOutText)
+                                            .padding(.horizontal, 14)
+                                            .frame(minHeight: 40)
+                                            .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(theme.spacing.sm)
+                            .apCard(subtle: true)
+                        }
+                    }
+
+                    Divider().overlay(theme.borderSubtle)
+
+                    SectionHeader("Šifrovaná záloha databáze (export_backup / import_backup)")
+                    TextField("Cesta k souboru zálohy (.apbkp)", text: $backupFilePath)
+                        .textFieldStyle(.plain)
+                        .font(APTypography.mono(12, weight: .regular))
+                        .foregroundStyle(theme.textPrimary)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 40)
+                        .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                .strokeBorder(theme.borderSubtle, lineWidth: 1)
+                        )
+
+                    SecureField("Heslová fráze zálohy", text: $backupPassphrase)
+                        .textFieldStyle(.plain)
+                        .font(APTypography.mono(12, weight: .regular))
+                        .foregroundStyle(theme.textPrimary)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 40)
+                        .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                .strokeBorder(theme.borderSubtle, lineWidth: 1)
+                        )
+
+                    HStack(spacing: theme.spacing.sm) {
+                        Button {
+                            let pass = backupPassphrase
+                            backupPassphrase = ""
+                            _ = viewModel.exportEncryptedBackup(path: backupFilePath, passphrase: pass)
+                        } label: {
+                            Label("Exportovat zálohu", systemImage: "square.and.arrow.up")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(theme.bubbleOutText)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
+                                .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            let pass = backupPassphrase
+                            backupPassphrase = ""
+                            _ = viewModel.importEncryptedBackup(path: backupFilePath, passphrase: pass)
+                        } label: {
+                            Label("Obnovit ze zálohy", systemImage: "square.and.arrow.down")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
+                                .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                        .strokeBorder(theme.borderStrong, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let msg = viewModel.backupStatusMessage {
+                        Text(msg)
+                            .font(APTypography.caption)
+                            .foregroundStyle(theme.textSecondary)
+                    }
+                }
+                .padding(theme.spacing.md)
+                .apCard()
+
                 VStack(alignment: .leading, spacing: theme.spacing.sm) {
                     SectionHeader("Architektura & Bezpečnost jádra")
                     diagRow("Protokol", "APChat v2 (CBOR + ECDSA P-256 obálky)")
@@ -748,5 +897,144 @@ public struct APChatRootView: View {
             Spacer()
         }
         .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Privacy Overlay (iOS App Switcher / Background Shield)
+
+public struct APPrivacyOverlayView: View {
+    @Environment(\.apTheme) private var theme
+
+    public init() {}
+
+    public var body: some View {
+        ZStack {
+            theme.bgCanvas
+                .ignoresSafeArea()
+
+            VStack(spacing: theme.spacing.md) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: theme.radii.lg, style: .continuous)
+                        .fill(theme.bgSurface)
+                        .frame(width: 64, height: 64)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.radii.lg, style: .continuous)
+                                .strokeBorder(theme.borderStrong, lineWidth: 1)
+                        )
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                }
+
+                Text("APChat · Obsah skryt")
+                    .font(APTypography.title)
+                    .foregroundStyle(theme.textPrimary)
+
+                Text("TOTP enkláva uzamčena · soukromí chráněno mimo aktivní okno.")
+                    .font(APTypography.caption)
+                    .foregroundStyle(theme.textMuted)
+            }
+            .padding(theme.spacing.xl)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("APChat obsah skryt pro ochranu soukromí")
+    }
+}
+
+// MARK: - Dedicated Fail-Closed Production Startup Error Screen (REV-CRIT-12)
+
+public struct APStartupFailureView: View {
+    private let title: String
+    private let detail: String
+    private let onRetry: (() -> Void)?
+    private let theme: APTheme
+
+    public init(
+        title: String = "Kritická chyba zabezpečeného úložiště",
+        detail: String,
+        theme: APTheme = .dark,
+        onRetry: (() -> Void)? = nil
+    ) {
+        self.title = title
+        self.detail = detail
+        self.theme = theme
+        self.onRetry = onRetry
+    }
+
+    public var body: some View {
+        ZStack {
+            theme.bgCanvas
+                .ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: theme.spacing.lg) {
+                HStack(spacing: theme.spacing.md) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous)
+                            .fill(theme.statusDangerBg)
+                            .frame(width: 52, height: 52)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous)
+                                    .strokeBorder(theme.statusDangerBorder, lineWidth: 1)
+                            )
+                        Image(systemName: "exclamationmark.shield.fill")
+                            .font(.system(size: 24, weight: .bold))
+                            .foregroundStyle(theme.statusDanger)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("APChat · Fail-Closed zastavení startu")
+                            .font(APTypography.kicker)
+                            .tracking(0.8)
+                            .foregroundStyle(theme.statusDanger)
+                        Text(title)
+                            .font(APTypography.title)
+                            .foregroundStyle(theme.textPrimary)
+                    }
+                }
+
+                Text("Šifrované úložiště APChat v2, klíčenka nebo izolovaná TOTP enkláva nemohly být bezpečně otevřeny. Z bezpečnostních důvodů aplikace odmítla načíst jakákoli náhradní data.")
+                    .font(APTypography.body)
+                    .foregroundStyle(theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("TECHNICKÝ DETAIL")
+                        .font(APTypography.kicker)
+                        .foregroundStyle(theme.textMuted)
+                    Text(detail)
+                        .font(APTypography.mono(12, weight: .medium))
+                        .foregroundStyle(theme.statusDanger)
+                        .textSelection(.enabled)
+                        .padding(theme.spacing.sm)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(theme.bgCode, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                .strokeBorder(theme.statusDangerBorder, lineWidth: 1)
+                        )
+                }
+
+                if let onRetry {
+                    Button(action: onRetry) {
+                        Label("Zkusit otevřít znovu", systemImage: "arrow.clockwise")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(theme.bubbleOutText)
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.md, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(theme.spacing.xxl)
+            .frame(maxWidth: 540)
+            .background(theme.bgSurface, in: RoundedRectangle(cornerRadius: theme.radii.lg, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.radii.lg, style: .continuous)
+                    .strokeBorder(theme.statusDangerBorder, lineWidth: 1)
+            )
+            .padding(theme.spacing.xl)
+        }
+        .environment(\.apTheme, theme)
+        .preferredColorScheme(.dark)
     }
 }

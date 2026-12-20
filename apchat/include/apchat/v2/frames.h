@@ -293,4 +293,27 @@ Status                       verifyEnvelopeSignature(const MessageFrameV2& msg, 
 // Kontrola povolenych znaku UTF-8 textu (note = false povoluje \t a \n).
 bool isAllowedTextV2(std::string_view utf8, bool note) noexcept;
 
+// Prirustkovy FIPS 180-4 SHA-256 pro streamovane soubory/bloby/zalohy bez nacitani do RAM.
+// Destruktor bezpecne nuluje vnitrni stav a buffer pres crypto::secureZero.
+class Sha256Stream {
+public:
+    Sha256Stream() noexcept;
+    ~Sha256Stream() noexcept;
+
+    Sha256Stream(const Sha256Stream&) = delete;
+    Sha256Stream& operator=(const Sha256Stream&) = delete;
+
+    void                 reset() noexcept;
+    void                 update(ByteView data) noexcept;
+    crypto::Sha256Digest finish() noexcept;
+
+private:
+    void compressBlock(const uint8_t* block) noexcept;
+
+    std::array<uint32_t, 8> state_{};
+    std::array<uint8_t, 64> buffer_{};
+    size_t                  buffer_len_ = 0;
+    uint64_t                total_bytes_ = 0;
+};
+
 }  // namespace apchat::v2

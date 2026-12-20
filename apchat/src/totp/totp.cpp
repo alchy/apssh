@@ -12,15 +12,28 @@
 #include <mbedtls/md.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cctype>
+#include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
+
+#if !defined(_WIN32)
+#  include <cerrno>
+#  include <fcntl.h>
+#  include <unistd.h>
+#endif
 
 namespace apchat::totp {
 namespace {
 
-constexpr uint8_t kVaultMagic[8] = {'A', 'P', 'T', 'V', '3', 0, 0, 0};
+constexpr uint8_t kVaultMagic[8]   = {'A', 'P', 'T', 'V', '3', 0, 0, 0};
+constexpr uint8_t kKeyPortMagic[8] = {'A', 'P', 'T', 'K', 'P', '1', 0, 0};
+constexpr uint8_t kKeyPortAad[]    = {'a', 'p', 'c', 'h', 'a', 't', '-', 't', 'o', 't', 'p', '-', 'k', 'p', '1'};
+constexpr size_t  kKeyPortFileSize = 8 + 8 + crypto::kAeadKeySize;   // 48 B
 
 void appendBe16(std::vector<uint8_t>& out, uint16_t v) {
     out.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
@@ -40,6 +53,31 @@ void appendBe64(std::vector<uint8_t>& out, uint64_t v) {
     }
 }
 
+void writeBe16(std::span<uint8_t> dst, size_t& pos, uint16_t v) noexcept {
+    dst[pos++] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    dst[pos++] = static_cast<uint8_t>(v & 0xFF);
+}
+
+void writeBe32(std::span<uint8_t> dst, size_t& pos, uint32_t v) noexcept {
+    dst[pos++] = static_cast<uint8_t>((v >> 24) & 0xFF);
+    dst[pos++] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    dst[pos++] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    dst[pos++] = static_cast<uint8_t>(v & 0xFF);
+}
+
+void writeBe64(std::span<uint8_t> dst, size_t& pos, uint64_t v) noexcept {
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        dst[pos++] = static_cast<uint8_t>((v >> shift) & 0xFF);
+    }
+}
+
+void writeBytes(std::span<uint8_t> dst, size_t& pos, ByteView src) noexcept {
+    if (!src.empty()) {
+        std::memcpy(dst.data() + pos, src.data(), src.size());
+        pos += src.size();
+    }
+}
+
 uint16_t readBe16(ByteView s) noexcept {
     return static_cast<uint16_t>((static_cast<uint16_t>(s[0]) << 8) | static_cast<uint16_t>(s[1]));
 }
@@ -55,12 +93,37 @@ uint64_t readBe64(ByteView s) noexcept {
     return v;
 }
 
+uint64_t systemUnixTimeMs() noexcept {
+    const auto dur = std::chrono::system_clock::now().time_since_epoch();
+    if (dur.count() <= 0) return 0;
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(dur).count());
+}
+
+uint64_t systemUnixTimeSec() noexcept {
+    const auto dur = std::chrono::system_clock::now().time_since_epoch();
+    if (dur.count() <= 0) return 0;
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(dur).count());
+}
+
 bool isValidPin(std::string_view pin) noexcept {
     if (pin.size() < kMinPinDigits || pin.size() > kMaxPinDigits) return false;
     for (const char ch : pin) {
         if (ch < '0' || ch > '9') return false;
     }
     return true;
+}
+
+bool isValidCode6(std::string_view code) noexcept {
+    if (code.size() != 6) return false;
+    for (const char ch : code) {
+        if (ch < '0' || ch > '9') return false;
+    }
+    return true;
+}
+
+bool isAllowedKdfIterations(uint32_t iterations, bool allow_fast_kdf_for_tests) noexcept {
+    const uint32_t min_iter = allow_fast_kdf_for_tests ? kMinFastTestKdfIterations : kMinPinKdfIterations;
+    return iterations >= min_iter && iterations <= kMaxPinKdfIterations;
 }
 
 bool isSafeLabelText(std::string_view s) noexcept {
@@ -103,7 +166,7 @@ Result<std::string> percentDecode(std::string_view input) {
 std::string percentEncode(std::string_view input) {
     static constexpr char kHexUpper[] = "0123456789ABCDEF";
     std::string out;
-    out.reserve(input.size() * 3 / 2 + 4);
+    out.reserve(input.size() * 3);
     for (const char ch : input) {
         const auto c = static_cast<unsigned char>(ch);
         const bool unreserved =
@@ -126,36 +189,250 @@ std::string toUpperAscii(std::string_view s) {
     return out;
 }
 
-// PBKDF2-HMAC-SHA256 pro odvozeni 32 B klice ze zalozniho PINu (RFC 2898, 1 blok = 32 B).
-Result<crypto::SecretBytes> derivePinKey(std::string_view pin, ByteView salt, uint32_t iterations) {
-    if (iterations < kMinPinKdfIterations) {
-        return makeError(ErrorCode::InvalidArgument, "TotpVault: kdf iterations too low");
+// Bezpecne prepsani souboru na miste nulami, fsync a smazani (vcetne pripadneho .tmp).
+Status secureWipeAndRemoveFile(const std::string& path) {
+    std::error_code ec;
+    std::filesystem::remove(path + ".tmp", ec);
+    ec.clear();
+    if (!std::filesystem::exists(path, ec)) {
+        return okStatus();
     }
-    const ByteView pin_bytes(reinterpret_cast<const uint8_t*>(pin.data()), pin.size());
-    std::vector<uint8_t> salt_block(salt.begin(), salt.end());
-    appendBe32(salt_block, 1);
+    const auto fsize = std::filesystem::file_size(path, ec);
+    const size_t wipe_total =
+        (!ec && fsize > 0 && fsize <= 16ull * 1024ull * 1024ull) ? static_cast<size_t>(fsize) : 4096u;
 
-    auto u_res = crypto::hmacSha256(pin_bytes, salt_block);
-    if (!u_res.ok()) return u_res.error();
-
-    crypto::Sha256Digest u = u_res.value();
-    crypto::Sha256Digest acc = u;
-
-    for (uint32_t iter = 1; iter < iterations; ++iter) {
-        auto next = crypto::hmacSha256(pin_bytes, u);
-        if (!next.ok()) {
-            crypto::secureZero(u.data(), u.size());
-            crypto::secureZero(acc.data(), acc.size());
-            return next.error();
+    std::array<uint8_t, 4096> zeros{};
+#if !defined(_WIN32)
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        size_t remaining = wipe_total;
+        while (remaining > 0) {
+            const size_t chunk = std::min(remaining, zeros.size());
+            const ssize_t written = ::write(fd, zeros.data(), chunk);
+            if (written < 0 && errno == EINTR) continue;
+            if (written <= 0) break;
+            remaining -= static_cast<size_t>(written);
         }
-        u = next.value();
-        for (size_t i = 0; i < acc.size(); ++i) acc[i] ^= u[i];
+        (void)::fsync(fd);
+        ::close(fd);
+    }
+#else
+    {
+        std::fstream out(path, std::ios::binary | std::ios::in | std::ios::out);
+        if (out.is_open()) {
+            size_t remaining = wipe_total;
+            while (remaining > 0 && out.good()) {
+                const size_t chunk = std::min(remaining, zeros.size());
+                out.write(reinterpret_cast<const char*>(zeros.data()), static_cast<std::streamsize>(chunk));
+                remaining -= chunk;
+            }
+            out.flush();
+        }
+    }
+#endif
+
+    ec.clear();
+    std::filesystem::remove(path, ec);
+    if (ec && std::filesystem::exists(path, ec)) {
+        return makeError(ErrorCode::Io, "TotpVault: failed to delete vault file");
+    }
+    return okStatus();
+}
+
+// Vychozi lokalni VaultKeyPort nad oddelenym privatnim souborem 0600 `<vault_path>.keyport`.
+// Uchovava CSPRNG 32 B KEK a 64bitovou monotonni epochu, takze prepsani samotneho souboru trezoru
+// ani jeho rollback na starsi zalohu nelze provest bez pristupu a shody s .keyport.
+class FileKeyPort final : public VaultKeyPort {
+public:
+    explicit FileKeyPort(std::string keyport_path) : keyport_path_(std::move(keyport_path)) {}
+
+    Result<std::vector<uint8_t>> wrapKey(ByteView raw_master_key) override {
+        if (raw_master_key.size() != crypto::kAeadKeySize) {
+            return makeError(ErrorCode::InvalidArgument, "FileKeyPort: key must be 32 bytes");
+        }
+        auto state = loadOrCreateState();
+        if (!state.ok()) return state.error();
+
+        std::array<uint8_t, crypto::kAeadNonceSize> nonce{};
+        if (const Status st = crypto::randomBytes(nonce); !st.ok()) return st;
+
+        auto ct = crypto::aeadSeal(crypto::AeadAlgorithm::Aes256Gcm, state.value().kek.view(),
+                                   nonce, kKeyPortAad, raw_master_key);
+        if (!ct.ok()) return ct.error();
+
+        std::vector<uint8_t> wrapped;
+        wrapped.reserve(nonce.size() + ct.value().size());
+        wrapped.insert(wrapped.end(), nonce.begin(), nonce.end());
+        wrapped.insert(wrapped.end(), ct.value().begin(), ct.value().end());
+        return wrapped;
     }
 
-    crypto::SecretBytes key(acc);
-    crypto::secureZero(u.data(), u.size());
-    crypto::secureZero(acc.data(), acc.size());
-    return key;
+    Result<crypto::SecretBytes> unwrapKey(ByteView wrapped_key) override {
+        constexpr size_t kExpectedWrappedLen = crypto::kAeadNonceSize + crypto::kAeadKeySize + crypto::kAeadTagSize;
+        if (wrapped_key.size() != kExpectedWrappedLen) {
+            return makeError(ErrorCode::VerificationFailed, "FileKeyPort: invalid wrapped key length");
+        }
+        auto state = loadExistingState();
+        if (!state.ok()) {
+            return makeError(ErrorCode::VerificationFailed, "FileKeyPort: keyport state unavailable");
+        }
+        return crypto::aeadOpen(crypto::AeadAlgorithm::Aes256Gcm, state.value().kek.view(),
+                                wrapped_key.subspan(0, crypto::kAeadNonceSize), kKeyPortAad,
+                                wrapped_key.subspan(crypto::kAeadNonceSize));
+    }
+
+    Result<uint64_t> readEpoch() override {
+        auto state = loadExistingState();
+        if (!state.ok()) return state.error();
+        return state.value().epoch;
+    }
+
+    Status writeEpoch(uint64_t epoch) override {
+        auto state = loadOrCreateState();
+        if (!state.ok()) return state.error();
+        if (epoch < state.value().epoch) {
+            return makeError(ErrorCode::VerificationFailed, "FileKeyPort: epoch rollback rejected");
+        }
+        state.value().epoch = epoch;
+        return saveState(state.value());
+    }
+
+private:
+    struct State {
+        uint64_t            epoch = 0;
+        crypto::SecretBytes kek;
+    };
+
+    Result<State> loadExistingState() const {
+        auto priv = io::isPrivateFile(keyport_path_);
+        if (!priv.ok()) return priv.error();
+        if (!priv.value()) {
+            return makeError(ErrorCode::VerificationFailed, "FileKeyPort: keyport file permissions are not private");
+        }
+
+        std::ifstream in(keyport_path_, std::ios::binary | std::ios::ate);
+        if (!in.is_open()) {
+            return makeError(ErrorCode::NotFound, "FileKeyPort: keyport file not found");
+        }
+        const std::streamsize sz = in.tellg();
+        if (sz != static_cast<std::streamsize>(kKeyPortFileSize)) {
+            return makeError(ErrorCode::VerificationFailed, "FileKeyPort: invalid keyport file size");
+        }
+        in.seekg(0, std::ios::beg);
+
+        std::array<uint8_t, kKeyPortFileSize> raw{};
+        const bool read_ok = static_cast<bool>(in.read(reinterpret_cast<char*>(raw.data()), sz));
+        if (!read_ok || std::memcmp(raw.data(), kKeyPortMagic, sizeof(kKeyPortMagic)) != 0) {
+            crypto::secureZero(raw.data(), raw.size());
+            return makeError(ErrorCode::VerificationFailed, "FileKeyPort: corrupted keyport file");
+        }
+
+        State st;
+        st.epoch = readBe64(ByteView(raw.data() + 8, 8));
+        st.kek = crypto::SecretBytes(ByteView(raw.data() + 16, crypto::kAeadKeySize));
+        crypto::secureZero(raw.data(), raw.size());
+        return st;
+    }
+
+    Result<State> loadOrCreateState() const {
+        auto existing = loadExistingState();
+        if (existing.ok()) return existing;
+        if (existing.error().code != ErrorCode::NotFound) {
+            return existing.error();
+        }
+
+        auto kek = crypto::randomSecret(crypto::kAeadKeySize);
+        if (!kek.ok()) return kek.error();
+
+        State fresh;
+        fresh.epoch = 0;
+        fresh.kek = std::move(kek.value());
+        if (const Status st = saveState(fresh); !st.ok()) return st;
+        return fresh;
+    }
+
+    Status saveState(const State& st) const {
+        if (st.kek.size() != crypto::kAeadKeySize) {
+            return makeError(ErrorCode::Internal, "FileKeyPort: invalid KEK size");
+        }
+        crypto::SecretBytes encoded(kKeyPortFileSize);
+        auto dst = encoded.mutableView();
+        size_t pos = 0;
+        writeBytes(dst, pos, kKeyPortMagic);
+        writeBe64(dst, pos, st.epoch);
+        writeBytes(dst, pos, st.kek.view());
+        assert(pos == kKeyPortFileSize);
+        return io::writePrivateFile(keyport_path_, encoded.view());
+    }
+
+    std::string keyport_path_;
+};
+
+// PBKDF2-HMAC-SHA256 pro odvozeni 32 B klice ze zalozniho PINu (RFC 2898, 1 blok = 32 B).
+Result<crypto::SecretBytes> derivePinKey(std::string_view pin, ByteView salt, uint32_t iterations,
+                                         bool allow_fast_kdf_for_tests) {
+    if (!isAllowedKdfIterations(iterations, allow_fast_kdf_for_tests)) {
+        return makeError(ErrorCode::InvalidArgument, "TotpVault: kdf iterations out of allowed bounds");
+    }
+
+    const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (info == nullptr) {
+        return makeError(ErrorCode::Internal, "TotpVault: SHA-256 unavailable");
+    }
+
+    mbedtls_md_context_t ctx;
+    mbedtls_md_init(&ctx);
+
+    std::array<uint8_t, 32> u{};
+    std::array<uint8_t, 32> acc{};
+    std::vector<uint8_t> salt_block(salt.size() + 4);
+    if (!salt.empty()) {
+        std::memcpy(salt_block.data(), salt.data(), salt.size());
+    }
+    salt_block[salt.size() + 0] = 0;
+    salt_block[salt.size() + 1] = 0;
+    salt_block[salt.size() + 2] = 0;
+    salt_block[salt.size() + 3] = 1;
+
+    struct Cleanup {
+        mbedtls_md_context_t*    ctx;
+        std::array<uint8_t, 32>* u;
+        std::array<uint8_t, 32>* acc;
+        std::vector<uint8_t>*    salt_block;
+        ~Cleanup() {
+            mbedtls_md_free(ctx);
+            crypto::secureZero(u->data(), u->size());
+            crypto::secureZero(acc->data(), acc->size());
+            if (!salt_block->empty()) {
+                crypto::secureZero(salt_block->data(), salt_block->size());
+            }
+        }
+    } cleanup{&ctx, &u, &acc, &salt_block};
+
+    if (mbedtls_md_setup(&ctx, info, 1) != 0) {
+        return makeError(ErrorCode::Internal, "TotpVault: HMAC setup failed");
+    }
+    const uint8_t dummy = 0;
+    const uint8_t* pin_ptr = pin.empty() ? &dummy : reinterpret_cast<const uint8_t*>(pin.data());
+    if (mbedtls_md_hmac_starts(&ctx, pin_ptr, pin.size()) != 0 ||
+        mbedtls_md_hmac_update(&ctx, salt_block.data(), salt_block.size()) != 0 ||
+        mbedtls_md_hmac_finish(&ctx, u.data()) != 0) {
+        return makeError(ErrorCode::Internal, "TotpVault: PBKDF2 initial HMAC failed");
+    }
+
+    acc = u;
+    for (uint32_t iter = 1; iter < iterations; ++iter) {
+        if (mbedtls_md_hmac_reset(&ctx) != 0 ||
+            mbedtls_md_hmac_update(&ctx, u.data(), u.size()) != 0 ||
+            mbedtls_md_hmac_finish(&ctx, u.data()) != 0) {
+            return makeError(ErrorCode::Internal, "TotpVault: PBKDF2 iteration failed");
+        }
+        for (size_t i = 0; i < acc.size(); ++i) {
+            acc[i] ^= u[i];
+        }
+    }
+
+    return crypto::SecretBytes(acc);
 }
 
 Result<std::vector<uint8_t>> readFileBytes(const std::string& path) {
@@ -200,12 +477,19 @@ std::vector<uint8_t> buildVaultAad(uint8_t mode, uint32_t kdf_iterations, ByteVi
     return aad;
 }
 
-Result<crypto::Sha256Digest> computeBackoffMac(const ParsedVaultFile& f, VaultKeyPort* backoff_port) {
+Result<crypto::Sha256Digest> computeBackoffMac(const ParsedVaultFile& f,
+                                               VaultKeyPort* backoff_port,
+                                               std::optional<uint64_t> epoch) {
+    if (backoff_port == nullptr || f.backoff_wrapped_key.empty()) {
+        return makeError(ErrorCode::VerificationFailed, "TotpVault: authenticated backoff_key_port required");
+    }
+
     auto ct_hash = crypto::sha256(f.ciphertext);
     if (!ct_hash.ok()) return ct_hash.error();
 
     std::vector<uint8_t> msg;
-    msg.reserve(8 + 1 + 4 + 4 + 8 + 16 + 12 + 2 + f.wrapped_key.size() + 2 + f.backoff_wrapped_key.size() + 32);
+    msg.reserve(8 + 1 + 4 + 4 + 8 + 16 + 12 + 2 + f.wrapped_key.size() +
+                2 + f.backoff_wrapped_key.size() + 32 + (epoch.has_value() ? 8 : 0));
     msg.insert(msg.end(), std::begin(kVaultMagic), std::end(kVaultMagic));
     msg.push_back(f.mode);
     appendBe32(msg, f.kdf_iterations);
@@ -218,24 +502,49 @@ Result<crypto::Sha256Digest> computeBackoffMac(const ParsedVaultFile& f, VaultKe
     appendBe16(msg, static_cast<uint16_t>(f.backoff_wrapped_key.size()));
     msg.insert(msg.end(), f.backoff_wrapped_key.begin(), f.backoff_wrapped_key.end());
     msg.insert(msg.end(), ct_hash.value().begin(), ct_hash.value().end());
-
-    if (!f.backoff_wrapped_key.empty()) {
-        if (backoff_port == nullptr) {
-            return makeError(ErrorCode::VerificationFailed, "TotpVault: backoff_key_port required for HW backoff MAC");
-        }
-        auto mac_key = backoff_port->unwrapKey(f.backoff_wrapped_key);
-        if (!mac_key.ok()) return makeError(ErrorCode::VerificationFailed, "TotpVault: failed to unwrap backoff key");
-        return crypto::hmacSha256(mac_key.value().view(), msg);
+    if (epoch.has_value()) {
+        appendBe64(msg, *epoch);
     }
 
-    // Bez HW portu: dedikovany integrity MAC s domenovym klicem vazanym na salt a ciphertext.
-    static constexpr uint8_t kDomain[] = {'a','p','c','h','a','t','-','t','o','t','p','-','b','a','c','k','o','f','f','\0'};
-    std::vector<uint8_t> key_in(std::begin(kDomain), std::end(kDomain));
-    key_in.insert(key_in.end(), f.salt.begin(), f.salt.end());
-    key_in.insert(key_in.end(), ct_hash.value().begin(), ct_hash.value().end());
-    auto derived_key = crypto::sha256(key_in);
-    if (!derived_key.ok()) return derived_key.error();
-    return crypto::hmacSha256(derived_key.value(), msg);
+    auto mac_key = backoff_port->unwrapKey(f.backoff_wrapped_key);
+    if (!mac_key.ok() || mac_key.value().size() != crypto::kAeadKeySize) {
+        return makeError(ErrorCode::VerificationFailed, "TotpVault: failed to unwrap backoff key");
+    }
+    return crypto::hmacSha256(mac_key.value().view(), msg);
+}
+
+Result<std::optional<uint64_t>> queryEpochForWrite(VaultKeyPort* port) {
+    if (port == nullptr) {
+        return makeError(ErrorCode::Internal, "TotpVault: missing backoff key port");
+    }
+    auto ep_res = port->readEpoch();
+    if (ep_res.ok()) {
+        if (ep_res.value() == std::numeric_limits<uint64_t>::max()) {
+            return makeError(ErrorCode::Internal, "TotpVault: backoff epoch overflow");
+        }
+        return std::optional<uint64_t>(ep_res.value() + 1);
+    }
+    if (ep_res.error().code == ErrorCode::Unsupported) {
+        return std::optional<uint64_t>(std::nullopt);
+    }
+    if (ep_res.error().code == ErrorCode::NotFound) {
+        return std::optional<uint64_t>(1ull);
+    }
+    return ep_res.error();
+}
+
+Result<std::optional<uint64_t>> queryEpochForVerify(VaultKeyPort* port) {
+    if (port == nullptr) {
+        return makeError(ErrorCode::VerificationFailed, "TotpVault: missing backoff key port");
+    }
+    auto ep_res = port->readEpoch();
+    if (ep_res.ok()) {
+        return std::optional<uint64_t>(ep_res.value());
+    }
+    if (ep_res.error().code == ErrorCode::Unsupported) {
+        return std::optional<uint64_t>(std::nullopt);
+    }
+    return makeError(ErrorCode::VerificationFailed, "TotpVault: failed to read backoff epoch");
 }
 
 std::vector<uint8_t> encodeVaultFile(const ParsedVaultFile& f) {
@@ -258,7 +567,7 @@ std::vector<uint8_t> encodeVaultFile(const ParsedVaultFile& f) {
     return out;
 }
 
-Result<ParsedVaultFile> parseVaultFile(ByteView data) {
+Result<ParsedVaultFile> parseVaultFile(ByteView data, bool allow_fast_kdf_for_tests) {
     constexpr size_t kMinHeader = 8 + 1 + 4 + 4 + 8 + 16 + 12 + 2 + 2 + 32 + 4;
     if (data.size() < kMinHeader || std::memcmp(data.data(), kVaultMagic, 8) != 0) {
         return makeError(ErrorCode::Format, "TotpVault: invalid vault header");
@@ -268,6 +577,9 @@ Result<ParsedVaultFile> parseVaultFile(ByteView data) {
     f.mode = data[pos++];
     f.kdf_iterations = readBe32(data.subspan(pos, 4));
     pos += 4;
+    if (!isAllowedKdfIterations(f.kdf_iterations, allow_fast_kdf_for_tests)) {
+        return makeError(ErrorCode::Format, "TotpVault: kdf_iterations out of allowed bounds");
+    }
     f.failed_attempts = readBe32(data.subspan(pos, 4));
     pos += 4;
     f.lockout_until_ms = readBe64(data.subspan(pos, 8));
@@ -307,21 +619,31 @@ Result<ParsedVaultFile> parseVaultFile(ByteView data) {
     return f;
 }
 
-std::vector<uint8_t> serializeEntries(const std::vector<TotpEntry>& entries) {
-    std::vector<uint8_t> out;
-    appendBe32(out, static_cast<uint32_t>(entries.size()));
+// Dvoupruduchova serializace primo do SecretBytes presne velikosti (0 realokaci na halde).
+crypto::SecretBytes serializeEntries(const std::vector<TotpEntry>& entries) {
+    size_t total_size = 4;
     for (const auto& e : entries) {
-        out.insert(out.end(), e.id.begin(), e.id.end());
-        appendBe16(out, static_cast<uint16_t>(e.issuer.size()));
-        out.insert(out.end(), e.issuer.begin(), e.issuer.end());
-        appendBe16(out, static_cast<uint16_t>(e.account.size()));
-        out.insert(out.end(), e.account.begin(), e.account.end());
-        out.push_back(static_cast<uint8_t>(e.algorithm));
-        out.push_back(e.digits);
-        appendBe32(out, e.period);
-        appendBe16(out, static_cast<uint16_t>(e.secret.size()));
-        out.insert(out.end(), e.secret.view().begin(), e.secret.view().end());
+        total_size += 16 + 2 + e.issuer.size() + 2 + e.account.size() + 1 + 1 + 4 + 2 + e.secret.size();
     }
+
+    crypto::SecretBytes out(total_size);
+    std::span<uint8_t> dst = out.mutableView();
+    size_t pos = 0;
+
+    writeBe32(dst, pos, static_cast<uint32_t>(entries.size()));
+    for (const auto& e : entries) {
+        writeBytes(dst, pos, e.id);
+        writeBe16(dst, pos, static_cast<uint16_t>(e.issuer.size()));
+        writeBytes(dst, pos, ByteView(reinterpret_cast<const uint8_t*>(e.issuer.data()), e.issuer.size()));
+        writeBe16(dst, pos, static_cast<uint16_t>(e.account.size()));
+        writeBytes(dst, pos, ByteView(reinterpret_cast<const uint8_t*>(e.account.data()), e.account.size()));
+        dst[pos++] = static_cast<uint8_t>(e.algorithm);
+        dst[pos++] = e.digits;
+        writeBe32(dst, pos, e.period);
+        writeBe16(dst, pos, static_cast<uint16_t>(e.secret.size()));
+        writeBytes(dst, pos, e.secret.view());
+    }
+    assert(pos == total_size);
     return out;
 }
 
@@ -330,7 +652,7 @@ Result<std::vector<TotpEntry>> deserializeEntries(ByteView data) {
     size_t pos = 0;
     const uint32_t count = readBe32(data.subspan(pos, 4));
     pos += 4;
-    if (count > 1024) return makeError(ErrorCode::Format, "TotpVault: too many entries");
+    if (count > kMaxVaultEntries) return makeError(ErrorCode::Format, "TotpVault: too many entries");
 
     std::vector<TotpEntry> entries;
     entries.reserve(count);
@@ -417,6 +739,7 @@ Result<crypto::SecretBytes> decodeBase32Secret(std::string_view encoded) {
             decoded.push_back(static_cast<uint8_t>((buffer >> bits_left) & 0xFF));
         }
     }
+    buffer = 0;
 
     if (decoded.empty()) {
         return makeError(ErrorCode::InvalidArgument, "decodeBase32Secret: empty secret");
@@ -499,13 +822,14 @@ std::array<uint8_t, 20> sha1Compute(ByteView data) noexcept {
     crypto::secureZero(msg.data(), msg.size());
 
     std::array<uint8_t, 20> out{};
-    const uint32_t hs[5] = {h0, h1, h2, h3, h4};
+    uint32_t hs[5] = {h0, h1, h2, h3, h4};
     for (size_t i = 0; i < 5; ++i) {
         out[i * 4]     = static_cast<uint8_t>((hs[i] >> 24) & 0xFF);
         out[i * 4 + 1] = static_cast<uint8_t>((hs[i] >> 16) & 0xFF);
         out[i * 4 + 2] = static_cast<uint8_t>((hs[i] >> 8) & 0xFF);
         out[i * 4 + 3] = static_cast<uint8_t>(hs[i] & 0xFF);
     }
+    crypto::secureZero(hs, sizeof(hs));
     return out;
 }
 
@@ -529,7 +853,7 @@ std::array<uint8_t, 20> hmacSha1Compute(ByteView key, ByteView data) {
     for (size_t i = 0; i < 64; ++i) outer[i] = k_block[i] ^ 0x5Cu;
     std::memcpy(outer + 64, inner_hash.data(), 20);
     crypto::secureZero(inner_hash.data(), inner_hash.size());
-    const auto res = sha1Compute(outer);
+    auto res = sha1Compute(outer);
     crypto::secureZero(k_block, sizeof(k_block));
     crypto::secureZero(outer, sizeof(outer));
     return res;
@@ -551,23 +875,29 @@ Result<std::string> generateTotpRaw(ByteView secret, TotpAlgorithm algorithm, ui
     size_t digest_len = 20;
 
     if (algorithm == TotpAlgorithm::Sha1) {
-        const auto h = hmacSha1Compute(secret, counter_be);
+        auto h = hmacSha1Compute(secret, counter_be);
         std::memcpy(mac, h.data(), h.size());
+        crypto::secureZero(h.data(), h.size());
         digest_len = 20;
     } else {
         const mbedtls_md_type_t md_type = (algorithm == TotpAlgorithm::Sha256) ? MBEDTLS_MD_SHA256 : MBEDTLS_MD_SHA512;
         digest_len = (algorithm == TotpAlgorithm::Sha256) ? 32 : 64;
         const mbedtls_md_info_t* info = mbedtls_md_info_from_type(md_type);
-        if (info == nullptr) return makeError(ErrorCode::Internal, "generateTotp: unsupported MD algorithm");
+        if (info == nullptr) {
+            crypto::secureZero(counter_be, sizeof(counter_be));
+            return makeError(ErrorCode::Internal, "generateTotp: unsupported MD algorithm");
+        }
         const int rc = mbedtls_md_hmac(info, secret.data(), secret.size(), counter_be, sizeof(counter_be), mac);
         if (rc != 0) {
+            crypto::secureZero(counter_be, sizeof(counter_be));
             crypto::secureZero(mac, sizeof(mac));
             return makeError(ErrorCode::Internal, "generateTotp: HMAC failed");
         }
     }
+    crypto::secureZero(counter_be, sizeof(counter_be));
 
     const size_t offset = static_cast<size_t>(mac[digest_len - 1] & 0x0F);
-    const uint32_t bin_code =
+    uint32_t bin_code =
         ((static_cast<uint32_t>(mac[offset]) & 0x7Fu) << 24) |
         (static_cast<uint32_t>(mac[offset + 1]) << 16) |
         (static_cast<uint32_t>(mac[offset + 2]) << 8) |
@@ -576,10 +906,10 @@ Result<std::string> generateTotpRaw(ByteView secret, TotpAlgorithm algorithm, ui
 
     uint32_t mod = 1;
     for (uint8_t i = 0; i < digits; ++i) mod *= 10;
-    const uint32_t otp = bin_code % mod;
+    uint32_t v = bin_code % mod;
+    crypto::secureZero(&bin_code, sizeof(bin_code));
 
     std::string code(digits, '0');
-    uint32_t v = otp;
     for (int i = static_cast<int>(digits) - 1; i >= 0; --i) {
         code[static_cast<size_t>(i)] = static_cast<char>('0' + (v % 10));
         v /= 10;
@@ -620,6 +950,9 @@ Result<TotpEntry> parseOtpAuthUri(std::string_view uri) {
     } else {
         entry.account = label;
     }
+    if (entry.account.empty()) {
+        return makeError(ErrorCode::Format, "parseOtpAuthUri: empty account");
+    }
 
     bool has_secret = false;
     std::string_view query = rest.substr(qpos + 1);
@@ -636,32 +969,43 @@ Result<TotpEntry> parseOtpAuthUri(std::string_view uri) {
         const std::string_view key = pair.substr(0, eq);
         auto val_res = percentDecode(pair.substr(eq + 1));
         if (!val_res.ok()) return val_res.error();
-        const std::string& val = val_res.value();
+        std::string& val = val_res.value();
 
         if (key == "secret") {
             auto sec = decodeBase32Secret(val);
-            crypto::secureZero(val_res.value().data(), val_res.value().size());
+            crypto::secureZero(val.data(), val.size());
             if (!sec.ok()) return sec.error();
             entry.secret = std::move(sec.value());
             has_secret = true;
         } else if (key == "issuer") {
-            if (!isSafeLabelText(val)) return makeError(ErrorCode::Format, "parseOtpAuthUri: invalid issuer");
+            if (val.empty() || !isSafeLabelText(val)) {
+                crypto::secureZero(val.data(), val.size());
+                return makeError(ErrorCode::Format, "parseOtpAuthUri: invalid issuer");
+            }
             entry.issuer = val;
+            crypto::secureZero(val.data(), val.size());
         } else if (key == "algorithm") {
             const std::string up = toUpperAscii(val);
+            crypto::secureZero(val.data(), val.size());
             if (up == "SHA1") entry.algorithm = TotpAlgorithm::Sha1;
             else if (up == "SHA256") entry.algorithm = TotpAlgorithm::Sha256;
             else if (up == "SHA512") entry.algorithm = TotpAlgorithm::Sha512;
             else return makeError(ErrorCode::Format, "parseOtpAuthUri: unsupported algorithm");
         } else if (key == "digits") {
-            if (val == "6") entry.digits = 6;
-            else if (val == "7") entry.digits = 7;
-            else if (val == "8") entry.digits = 8;
+            const std::string digits_copy = val;
+            crypto::secureZero(val.data(), val.size());
+            if (digits_copy == "6") entry.digits = 6;
+            else if (digits_copy == "7") entry.digits = 7;
+            else if (digits_copy == "8") entry.digits = 8;
             else return makeError(ErrorCode::Format, "parseOtpAuthUri: digits must be 6..8");
         } else if (key == "period") {
-            if (val == "30") entry.period = 30;
-            else if (val == "60") entry.period = 60;
+            const std::string period_copy = val;
+            crypto::secureZero(val.data(), val.size());
+            if (period_copy == "30") entry.period = 30;
+            else if (period_copy == "60") entry.period = 60;
             else return makeError(ErrorCode::Format, "parseOtpAuthUri: period must be 30 or 60");
+        } else {
+            crypto::secureZero(val.data(), val.size());
         }
     }
 
@@ -688,22 +1032,34 @@ Result<std::string> formatOtpAuthUri(const TotpEntry& entry) {
         return makeError(ErrorCode::InvalidArgument, "formatOtpAuthUri: empty label");
     }
 
+    const std::string enc_issuer  = entry.issuer.empty() ? std::string{} : percentEncode(entry.issuer);
+    const std::string enc_account = percentEncode(entry.account);
+    const std::string digits_str  = std::to_string(entry.digits);
+    const std::string period_str  = std::to_string(entry.period);
+    const std::string_view alg_sv = totpAlgorithmName(entry.algorithm);
+
     std::string b32 = encodeBase32Secret(entry.secret.view());
+
+    size_t exact_len = 15 + enc_account.size() + 8 + b32.size() + 11 + alg_sv.size() +
+                       8 + digits_str.size() + 8 + period_str.size();
+    if (!entry.issuer.empty()) {
+        exact_len += enc_issuer.size() + 1 + 8 + enc_issuer.size();
+    }
+
     std::string uri;
-    uri.reserve(64 + entry.issuer.size() * 3 + entry.account.size() * 3 + b32.size());
+    uri.reserve(exact_len);
     uri.append("otpauth://totp/");
 
     if (!entry.issuer.empty()) {
-        const std::string enc_issuer = percentEncode(entry.issuer);
         uri.append(enc_issuer);
         uri.push_back(':');
-        uri.append(percentEncode(entry.account));
+        uri.append(enc_account);
         uri.append("?secret=");
         uri.append(b32);
         uri.append("&issuer=");
         uri.append(enc_issuer);
     } else {
-        uri.append(percentEncode(entry.account));
+        uri.append(enc_account);
         uri.append("?secret=");
         uri.append(b32);
     }
@@ -711,11 +1067,11 @@ Result<std::string> formatOtpAuthUri(const TotpEntry& entry) {
     crypto::secureZero(b32.data(), b32.size());
 
     uri.append("&algorithm=");
-    uri.append(totpAlgorithmName(entry.algorithm));
+    uri.append(alg_sv);
     uri.append("&digits=");
-    uri.append(std::to_string(entry.digits));
+    uri.append(digits_str);
     uri.append("&period=");
-    uri.append(std::to_string(entry.period));
+    uri.append(period_str);
 
     if (uri.size() > 2048) {
         crypto::secureZero(uri.data(), uri.size());
@@ -725,10 +1081,18 @@ Result<std::string> formatOtpAuthUri(const TotpEntry& entry) {
 }
 
 TotpVault::TotpVault(std::string vault_path, VaultOptions options)
-    : vault_path_(std::move(vault_path)), options_(options), kdf_iterations_(options.pin_kdf_iterations) {}
+    : vault_path_(std::move(vault_path)), options_(options), kdf_iterations_(options.pin_kdf_iterations) {
+    if (options_.backoff_key_port == nullptr) {
+        default_key_port_ = std::make_unique<FileKeyPort>(vault_path_ + ".keyport");
+    }
+}
 
 TotpVault::~TotpVault() {
     lock();
+}
+
+VaultKeyPort* TotpVault::activeBackoffPort() const noexcept {
+    return (options_.backoff_key_port != nullptr) ? options_.backoff_key_port : default_key_port_.get();
 }
 
 uint64_t TotpVault::computeBackoffMs(uint32_t failed_attempts) noexcept {
@@ -745,29 +1109,57 @@ void TotpVault::lock() noexcept {
     unlocked_ = false;
 }
 
+Status TotpVault::resetVault() {
+    lock();
+    crypto::secureZero(salt_.data(), salt_.size());
+    salt_.fill(0);
+    if (!wrapped_key_.empty()) {
+        crypto::secureZero(wrapped_key_.data(), wrapped_key_.size());
+        wrapped_key_.clear();
+    }
+    if (!backoff_wrapped_key_.empty()) {
+        crypto::secureZero(backoff_wrapped_key_.data(), backoff_wrapped_key_.size());
+        backoff_wrapped_key_.clear();
+    }
+    failed_attempts_ = 0;
+    lockout_until_ms_ = 0;
+    mode_ = UnlockMode::None;
+
+    const Status st_vault = secureWipeAndRemoveFile(vault_path_);
+    const Status st_kp    = secureWipeAndRemoveFile(vault_path_ + ".keyport");
+    if (!st_vault.ok()) return st_vault;
+    return st_kp;
+}
+
 Status TotpVault::createWithPin(std::string_view pin) {
     if (!isValidPin(pin)) {
         return makeError(ErrorCode::InvalidArgument, "TotpVault: PIN must be 6..32 digits");
     }
-    if (options_.pin_kdf_iterations < kMinPinKdfIterations) {
-        return makeError(ErrorCode::InvalidArgument, "TotpVault: kdf iterations too low");
+    if (!isAllowedKdfIterations(options_.pin_kdf_iterations, options_.allow_fast_kdf_for_tests)) {
+        return makeError(ErrorCode::InvalidArgument, "TotpVault: kdf iterations out of allowed bounds");
     }
+    std::error_code ec;
+    if (std::filesystem::exists(vault_path_, ec)) {
+        return makeError(ErrorCode::Busy, "TotpVault: vault already exists; call resetVault first");
+    }
+
     lock();
     if (const Status st = crypto::randomBytes(salt_); !st.ok()) return st;
-    auto key_res = derivePinKey(pin, salt_, options_.pin_kdf_iterations);
+    auto key_res = derivePinKey(pin, salt_, options_.pin_kdf_iterations, options_.allow_fast_kdf_for_tests);
     if (!key_res.ok()) return key_res.error();
 
-    backoff_wrapped_key_.clear();
-    if (options_.backoff_key_port != nullptr) {
-        auto bkey = crypto::randomSecret(crypto::kAeadKeySize);
-        if (!bkey.ok()) return bkey.error();
-        auto bw = options_.backoff_key_port->wrapKey(bkey.value().view());
-        if (!bw.ok()) return bw.error();
-        if (bw.value().empty() || bw.value().size() > 65535) {
-            return makeError(ErrorCode::InvalidArgument, "TotpVault: invalid wrapped backoff key");
-        }
-        backoff_wrapped_key_ = std::move(bw.value());
+    VaultKeyPort* bport = activeBackoffPort();
+    if (bport == nullptr) {
+        return makeError(ErrorCode::Internal, "TotpVault: missing backoff key port");
     }
+    auto bkey = crypto::randomSecret(crypto::kAeadKeySize);
+    if (!bkey.ok()) return bkey.error();
+    auto bw = bport->wrapKey(bkey.value().view());
+    if (!bw.ok()) return bw.error();
+    if (bw.value().empty() || bw.value().size() > 65535) {
+        return makeError(ErrorCode::InvalidArgument, "TotpVault: invalid wrapped backoff key");
+    }
+    backoff_wrapped_key_ = std::move(bw.value());
 
     mode_ = UnlockMode::Pin;
     kdf_iterations_ = options_.pin_kdf_iterations;
@@ -782,6 +1174,14 @@ Status TotpVault::createWithPin(std::string_view pin) {
 }
 
 Status TotpVault::createWithHardwareKey(VaultKeyPort& key_port) {
+    if (!isAllowedKdfIterations(options_.pin_kdf_iterations, options_.allow_fast_kdf_for_tests)) {
+        return makeError(ErrorCode::InvalidArgument, "TotpVault: kdf iterations out of allowed bounds");
+    }
+    std::error_code ec;
+    if (std::filesystem::exists(vault_path_, ec)) {
+        return makeError(ErrorCode::Busy, "TotpVault: vault already exists; call resetVault first");
+    }
+
     lock();
     auto raw_key = crypto::randomSecret(crypto::kAeadKeySize);
     if (!raw_key.ok()) return raw_key.error();
@@ -791,11 +1191,23 @@ Status TotpVault::createWithHardwareKey(VaultKeyPort& key_port) {
         return makeError(ErrorCode::InvalidArgument, "TotpVault: invalid wrapped key length");
     }
 
+    VaultKeyPort* bport = activeBackoffPort();
+    if (bport == nullptr) {
+        return makeError(ErrorCode::Internal, "TotpVault: missing backoff key port");
+    }
+    auto bkey = crypto::randomSecret(crypto::kAeadKeySize);
+    if (!bkey.ok()) return bkey.error();
+    auto bw = bport->wrapKey(bkey.value().view());
+    if (!bw.ok()) return bw.error();
+    if (bw.value().empty() || bw.value().size() > 65535) {
+        return makeError(ErrorCode::InvalidArgument, "TotpVault: invalid wrapped backoff key");
+    }
+
     mode_ = UnlockMode::Hardware;
     kdf_iterations_ = options_.pin_kdf_iterations;
     salt_.fill(0);
     wrapped_key_ = std::move(wrapped.value());
-    backoff_wrapped_key_.clear();
+    backoff_wrapped_key_ = std::move(bw.value());
     failed_attempts_ = 0;
     lockout_until_ms_ = 0;
     master_key_ = std::move(raw_key.value());
@@ -805,6 +1217,10 @@ Status TotpVault::createWithHardwareKey(VaultKeyPort& key_port) {
     return st;
 }
 
+Status TotpVault::unlockWithPinNow(std::string_view pin) {
+    return unlockWithPin(pin, systemUnixTimeMs());
+}
+
 Status TotpVault::unlockWithPin(std::string_view pin, uint64_t now_ms) {
     if (!isValidPin(pin)) {
         return makeError(ErrorCode::InvalidArgument, "TotpVault: PIN must be 6..32 digits");
@@ -812,7 +1228,7 @@ Status TotpVault::unlockWithPin(std::string_view pin, uint64_t now_ms) {
     lock();
     auto file_res = readFileBytes(vault_path_);
     if (!file_res.ok()) return file_res.error();
-    auto parsed_res = parseVaultFile(file_res.value());
+    auto parsed_res = parseVaultFile(file_res.value(), options_.allow_fast_kdf_for_tests);
     if (!parsed_res.ok()) return parsed_res.error();
     ParsedVaultFile f = std::move(parsed_res.value());
 
@@ -820,8 +1236,13 @@ Status TotpVault::unlockWithPin(std::string_view pin, uint64_t now_ms) {
         return makeError(ErrorCode::InvalidArgument, "TotpVault: vault is not PIN-protected");
     }
 
-    // Overime integritu hlavicky a backoff poli pred jakymkoli pokusem o desifrovani.
-    auto expected_mac = computeBackoffMac(f, options_.backoff_key_port);
+    VaultKeyPort* bport = activeBackoffPort();
+    auto epoch_res = queryEpochForVerify(bport);
+    if (!epoch_res.ok()) return epoch_res.error();
+    const std::optional<uint64_t> current_epoch = epoch_res.value();
+
+    // Overime integritu hlavicky, backoff poli a monotonni epochy pred jakymkoli pokusem o PBKDF2/desifrovani.
+    auto expected_mac = computeBackoffMac(f, bport, current_epoch);
     if (!expected_mac.ok()) return expected_mac.error();
     if (!crypto::constantTimeEqual(expected_mac.value(), f.backoff_mac)) {
         return makeError(ErrorCode::VerificationFailed, "TotpVault: backoff header integrity check failed");
@@ -834,22 +1255,33 @@ Status TotpVault::unlockWithPin(std::string_view pin, uint64_t now_ms) {
         return makeError(ErrorCode::Busy, "TotpVault: PIN locked out (exponential backoff)");
     }
 
-    auto key_res = derivePinKey(pin, f.salt, f.kdf_iterations);
+    auto key_res = derivePinKey(pin, f.salt, f.kdf_iterations, options_.allow_fast_kdf_for_tests);
     if (!key_res.ok()) return key_res.error();
 
     const auto aad = buildVaultAad(f.mode, f.kdf_iterations, f.salt, f.nonce, f.wrapped_key, f.backoff_wrapped_key);
     auto pt_res = crypto::aeadOpen(crypto::AeadAlgorithm::Aes256Gcm, key_res.value().view(), f.nonce, aad, f.ciphertext);
     if (!pt_res.ok()) {
-        // Zaznamename chybny pokus, saturujeme scitani casu a prepocteme backoff MAC.
-        f.failed_attempts = (f.failed_attempts == std::numeric_limits<uint32_t>::max()) ? f.failed_attempts : f.failed_attempts + 1;
+        // Zaznamename chybny pokus, saturujeme scitani casu, zvysime monotonni epochu a prepocteme backoff MAC.
+        f.failed_attempts = (f.failed_attempts == std::numeric_limits<uint32_t>::max())
+                                ? f.failed_attempts
+                                : (f.failed_attempts + 1);
         const uint64_t backoff = computeBackoffMs(f.failed_attempts);
         f.lockout_until_ms = (now_ms > std::numeric_limits<uint64_t>::max() - backoff)
                                  ? std::numeric_limits<uint64_t>::max()
                                  : (now_ms + backoff);
-        auto new_mac = computeBackoffMac(f, options_.backoff_key_port);
+
+        std::optional<uint64_t> next_epoch;
+        if (current_epoch.has_value()) {
+            next_epoch = (*current_epoch == std::numeric_limits<uint64_t>::max())
+                             ? *current_epoch
+                             : (*current_epoch + 1);
+        }
+        auto new_mac = computeBackoffMac(f, bport, next_epoch);
         if (new_mac.ok()) {
             f.backoff_mac = new_mac.value();
-            (void)io::writePrivateFile(vault_path_, encodeVaultFile(f));
+            if (io::writePrivateFile(vault_path_, encodeVaultFile(f)).ok() && next_epoch.has_value()) {
+                (void)bport->writeEpoch(*next_epoch);
+            }
         }
         failed_attempts_ = f.failed_attempts;
         lockout_until_ms_ = f.lockout_until_ms;
@@ -871,7 +1303,11 @@ Status TotpVault::unlockWithPin(std::string_view pin, uint64_t now_ms) {
     unlocked_ = true;
 
     if (f.failed_attempts > 0 || f.lockout_until_ms > 0) {
-        (void)serializeAndSaveLocked();
+        const Status save_st = serializeAndSaveLocked();
+        if (!save_st.ok()) {
+            lock();
+            return save_st;
+        }
     }
     return okStatus();
 }
@@ -880,7 +1316,7 @@ Status TotpVault::unlockWithHardwareKey(VaultKeyPort& key_port) {
     lock();
     auto file_res = readFileBytes(vault_path_);
     if (!file_res.ok()) return file_res.error();
-    auto parsed_res = parseVaultFile(file_res.value());
+    auto parsed_res = parseVaultFile(file_res.value(), options_.allow_fast_kdf_for_tests);
     if (!parsed_res.ok()) return parsed_res.error();
     ParsedVaultFile f = std::move(parsed_res.value());
 
@@ -888,7 +1324,11 @@ Status TotpVault::unlockWithHardwareKey(VaultKeyPort& key_port) {
         return makeError(ErrorCode::InvalidArgument, "TotpVault: vault is not hardware-key protected");
     }
 
-    auto expected_mac = computeBackoffMac(f, options_.backoff_key_port);
+    VaultKeyPort* bport = activeBackoffPort();
+    auto epoch_res = queryEpochForVerify(bport);
+    if (!epoch_res.ok()) return epoch_res.error();
+
+    auto expected_mac = computeBackoffMac(f, bport, epoch_res.value());
     if (!expected_mac.ok()) return expected_mac.error();
     if (!crypto::constantTimeEqual(expected_mac.value(), f.backoff_mac)) {
         return makeError(ErrorCode::VerificationFailed, "TotpVault: header integrity check failed");
@@ -988,12 +1428,60 @@ Result<std::string> TotpVault::generateCode(const TotpEntryId& id, uint64_t unix
     return makeError(ErrorCode::NotFound, "TotpVault: entry not found");
 }
 
+Result<bool> TotpVault::verifyCodeAt(const TotpEntryId* optional_id, std::string_view code6,
+                                     uint64_t unix_time_sec) const {
+    if (!isValidCode6(code6)) {
+        return makeError(ErrorCode::InvalidArgument, "TotpVault: code6 must be exactly 6 ASCII digits");
+    }
+    if (!unlocked_) {
+        return makeError(ErrorCode::VerificationFailed, "TotpVault: vault is locked");
+    }
+
+    const ByteView expected_bytes(reinterpret_cast<const uint8_t*>(code6.data()), code6.size());
+
+    if (optional_id != nullptr) {
+        for (const auto& e : entries_) {
+            if (e.id == *optional_id) {
+                auto generated = generateTotp(e, unix_time_sec);
+                if (!generated.ok()) return generated.error();
+                const ByteView gen_bytes(reinterpret_cast<const uint8_t*>(generated.value().data()),
+                                         generated.value().size());
+                const bool matched = crypto::constantTimeEqual(gen_bytes, expected_bytes);
+                crypto::secureZero(generated.value().data(), generated.value().size());
+                return matched;
+            }
+        }
+        return makeError(ErrorCode::NotFound, "TotpVault: entry not found");
+    }
+
+    uint8_t matched_mask = 0;
+    for (const auto& e : entries_) {
+        auto generated = generateTotp(e, unix_time_sec);
+        if (!generated.ok()) return generated.error();
+        const ByteView gen_bytes(reinterpret_cast<const uint8_t*>(generated.value().data()),
+                                 generated.value().size());
+        const bool eq = crypto::constantTimeEqual(gen_bytes, expected_bytes);
+        matched_mask |= static_cast<uint8_t>(eq ? 1u : 0u);
+        crypto::secureZero(generated.value().data(), generated.value().size());
+    }
+    return matched_mask != 0;
+}
+
+Result<bool> TotpVault::verifyCurrentCode(const TotpEntryId* optional_id, std::string_view code6) const {
+    return verifyCodeAt(optional_id, code6, systemUnixTimeSec());
+}
+
 Status TotpVault::save() {
     if (!unlocked_) return makeError(ErrorCode::VerificationFailed, "TotpVault: vault is locked");
     return serializeAndSaveLocked();
 }
 
 Status TotpVault::serializeAndSaveLocked() {
+    VaultKeyPort* bport = activeBackoffPort();
+    auto next_epoch_res = queryEpochForWrite(bport);
+    if (!next_epoch_res.ok()) return next_epoch_res.error();
+    const std::optional<uint64_t> next_epoch = next_epoch_res.value();
+
     ParsedVaultFile f;
     f.mode = static_cast<uint8_t>(mode_);
     f.kdf_iterations = kdf_iterations_;
@@ -1004,18 +1492,25 @@ Status TotpVault::serializeAndSaveLocked() {
     f.backoff_wrapped_key = backoff_wrapped_key_;
     if (const Status st = crypto::randomBytes(f.nonce); !st.ok()) return st;
 
-    std::vector<uint8_t> plaintext = serializeEntries(entries_);
+    const crypto::SecretBytes plaintext = serializeEntries(entries_);
     const auto aad = buildVaultAad(f.mode, f.kdf_iterations, f.salt, f.nonce, f.wrapped_key, f.backoff_wrapped_key);
-    auto sealed = crypto::aeadSeal(crypto::AeadAlgorithm::Aes256Gcm, master_key_.view(), f.nonce, aad, plaintext);
-    crypto::secureZero(plaintext.data(), plaintext.size());
+    auto sealed = crypto::aeadSeal(crypto::AeadAlgorithm::Aes256Gcm, master_key_.view(), f.nonce, aad, plaintext.view());
     if (!sealed.ok()) return sealed.error();
 
     f.ciphertext = std::move(sealed.value());
-    auto mac = computeBackoffMac(f, options_.backoff_key_port);
+    auto mac = computeBackoffMac(f, bport, next_epoch);
     if (!mac.ok()) return mac.error();
     f.backoff_mac = mac.value();
 
-    return io::writePrivateFile(vault_path_, encodeVaultFile(f));
+    if (const Status io_st = io::writePrivateFile(vault_path_, encodeVaultFile(f)); !io_st.ok()) {
+        return io_st;
+    }
+    if (next_epoch.has_value()) {
+        if (const Status ep_st = bport->writeEpoch(*next_epoch); !ep_st.ok()) {
+            return ep_st;
+        }
+    }
+    return okStatus();
 }
 
 }  // namespace apchat::totp

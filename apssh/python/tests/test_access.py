@@ -27,7 +27,7 @@ from test_device import Watch, wait_until
 RELAY, ADDRESS = device_relay.start()
 TRANSPORT = {"test_root": TEST_ROOT_FILE.read_bytes(), "connect_timeout_ms": 5000, "open_timeout_ms": 8000}
 RECONNECT = {"first_delay_ms": 100, "max_delay_ms": 400}
-EMAIL = "tomas@firma.cz"
+EMAIL = "uzivatel@relay.example.test"
 TEST_PASSWORD = "zkusebni-heslo-1"      # prijima jen testovaci overovac
 WRONG_PASSWORD = "spatne-heslo-2"
 COMMAND = "echo apssh-ok; exit 3"
@@ -359,6 +359,99 @@ class AccessFlow(unittest.TestCase):
         listener.kill()
         output, _ = self.finish(listener, listener.wait())
         self.assertIn("Remote commands are ALLOWED", output.decode("utf-8", "replace"))
+
+    def test_context_managers_friendly_helpers_and_instant_revocation_e2e(self):
+        """Overi `with` context managery, auto_accept, vyhledani podle jmena, ExecResult a REV-HIGH-11."""
+        pc_dir, mac_dir = self.profile("ctx-pc"), self.profile("ctx-mac")
+        with apssh_app.Device(
+            pc_dir, relay=ADDRESS, realm=device_relay.WORLD["realm"], name="Server-Alfa",
+            transport=TRANSPORT, reconnect=RECONNECT, auto_connect=True,
+        ) as pc:
+            pc_watch = Watch(pc)
+            pc.register_account(EMAIL)
+            pc_watch.wait("registration_email_confirmed")
+            pc.complete_registration(REGISTRATION_TOTP)
+            pc_watch.wait("registration_completed")
+
+            with apssh_app.Device(
+                mac_dir, relay=ADDRESS, realm=device_relay.WORLD["realm"], name="Klient-Beta",
+                transport=TRANSPORT, reconnect=RECONNECT, auto_connect=True,
+            ) as mac:
+                mac_watch = Watch(mac)
+                mac.request_device_add(EMAIL)
+                mac_watch.wait("device_add_started")
+                mac.confirm_device_add(DEVICE_ADD_TOTP)
+                mac_watch.wait("pairing_code_ready")
+                req = pc_watch.wait("device_add_requested")
+                mac.confirm_pairing_code()
+                pc.approve_device_add(req.pairing_id)
+                mac_watch.wait("device_add_completed")
+                wait_until(lambda: len(mac.online_devices()) == 1, "Server-Alfa online")
+
+                self.assertEqual(len(pc.device_id), 32)
+                self.assertEqual(len(pc.device_id_hex), 64)
+                found = mac.find_device("Server-Alfa")
+                self.assertEqual(found.device_id, pc.device_id)
+                self.assertEqual(mac.find_device(pc.device_id_hex[:8]).device_id, pc.device_id)
+
+                with apssh_app.AccessService.for_tests(
+                    pc, TEST_PASSWORD, allow_exec=True, auto_accept=True, failure_delay_ms=0,
+                ) as svc:
+                    self.assertTrue(svc.accepting)
+                    self.assertTrue(svc.allow_exec)
+
+                    # Volani podle jmena zarizeni + ExecResult + exec_text + check_exit.
+                    res = mac.exec("Server-Alfa", "echo ahoj-python", password=TEST_PASSWORD)
+                    self.assertTrue(res.ok)
+                    self.assertIn("ahoj-python", res.stdout_text)
+                    self.assertEqual(res.raise_for_status(), res)
+
+                    txt = mac.exec_text(pc.device_id_hex, "echo rychly-text")
+                    self.assertIn("rychly-text", txt)
+
+                    with self.assertRaises(apssh_app.CommandExecutionError) as cm:
+                        mac.exec("Server-Alfa", COMMAND, check_exit=True)
+                    self.assertEqual(cm.exception.exit_status, 3)
+
+                    # Odvolani povoleni podle jmena zarizeni v AccessService.
+                    self.assertEqual(len(svc.grants()), 1)
+                    svc.revoke("Klient-Beta")
+                    self.assertEqual(svc.grants(), [])
+
+                    # Znovu ziskat grant a spustit dlouhy prikaz `sleep 30`, behem nehoz cil odvola zarizeni z uctu!
+                    self.assertTrue(mac.exec("Server-Alfa", "echo znovu-grant", password=TEST_PASSWORD).ok)
+                    self.assertEqual(len(svc.grants()), 1)
+
+                    holder = {}
+
+                    def run_long():
+                        try:
+                            holder["res"] = mac.exec("Server-Alfa", "sleep 30")
+                        except apssh_app.ApError as exc:
+                            holder["err"] = exc
+
+                    worker = threading.Thread(target=run_long, daemon=True)
+                    worker.start()
+                    wait_until(lambda: svc.info().connections > 0, "long SSH command started on Server-Alfa")
+                    time.sleep(0.3)
+
+                    # REV-HIGH-11 E2E: odvolani Klient-Beta z uctu okamzite smaze grant a utne zivou SSH relaci!
+                    t0 = time.monotonic()
+                    pc.revoke("Klient-Beta")
+                    worker.join(15.0)
+                    self.assertFalse(worker.is_alive())
+                    self.assertLess(time.monotonic() - t0, 12.0)
+                    self.assertEqual(svc.grants(), [])
+                    wait_until(lambda: svc.info().connections == 0, "revoked SSH connection closed immediately")
+
+                self.assertTrue(svc.closed)
+                self.assertFalse(svc.accepting)
+            self.assertTrue(mac.closed)
+        self.assertTrue(pc.closed)
+
+        with open(os.path.join(pc_dir, "ap.log"), encoding="utf-8", errors="replace") as log_file:
+            pc_log = log_file.read()
+        self.assertIn('"reason":"account_revoked"', pc_log)
 
 
 if __name__ == "__main__":

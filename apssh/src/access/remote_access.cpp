@@ -1,18 +1,19 @@
 // @component apssh_access
-// @purpose   Sluzba vzdaleneho pristupu (klic hostitele a pokusy v profilu, vlakno na prichozi relaci) a spojeni volajiciho nad relaci fasady.
+// @purpose   Sluzba vzdaleneho pristupu (klic hostitele a pokusy v profilu, vlakno na prichozi relaci, okamzite odvolani relaci pri zmene seznamu zarizeni uctu) a spojeni volajiciho nad relaci fasady.
 // @depends   io, util, apssh_ssh, ap_events
 // @thread    any
 #include <ithaca/apssh/access/remote_access.h>
 
-#include <ithaca/apssh/ssh/ssh_events.h>
 #include <ithaca/apssh/ssh/byte_stream.h>
 #include <ithaca/apssh/ssh/host_key.h>
+#include <ithaca/apssh/ssh/ssh_events.h>
 #include <ithaca/apssh/ssh/ssh_server.h>
 #include <ithaca/io/native_vfs.h>
 #include <ithaca/io/private_file.h>
 #include <ithaca/io/vfs.h>
 #include <ithaca/util/utf8_path.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -60,10 +61,11 @@ struct AccessService::Impl {
     // Jedna obsluhovana relace.
     struct Connection {
         std::unique_ptr<ap::device::Session> session;
-        std::unique_ptr<SessionStream>   stream;
+        std::unique_ptr<ssh::ByteStream>     stream;
         ap::secure::DeviceId                 peer{};
-        std::thread                      thread;
-        std::atomic<bool>                done{false};
+        ap::control::Id16                    session_id{};
+        std::thread                          thread;
+        std::atomic<bool>                    done{false};
     };
 
     Options                                    options;
@@ -77,10 +79,11 @@ struct AccessService::Impl {
     std::shared_ptr<ssh::CommandRunner>        runner;
     bool                                       verifier_available = false;
 
-    mutable std::mutex                         mutex;        // connections, allow_exec, stopping
+    mutable std::mutex                         mutex;        // connections, allow_exec, stopping, callback_registered
     std::list<std::unique_ptr<Connection>>     connections;
     bool                                       allow_exec = false;
     bool                                       stopping = false;
+    bool                                       callback_registered = false;
     std::mutex                                 store_mutex;  // zapis souboru pokusu
 
     explicit Impl(Options options_in) : options(std::move(options_in)), access(options.limits) {}
@@ -108,7 +111,8 @@ struct AccessService::Impl {
     }
 
     void run(Connection& connection, bool allow) {
-        const Status opened = connection.session->waitOpen(options.open_timeout_ms);
+        const Status opened =
+            connection.session != nullptr ? connection.session->waitOpen(options.open_timeout_ms) : okStatus();
         if (opened.ok()) {
             ssh::ServerConfig config;
             config.host_key = &*host_key;
@@ -117,16 +121,20 @@ struct AccessService::Impl {
             config.allow_exec = allow;
             config.runner = runner.get();
             config.peer_device_id = connection.peer;
-            config.session_id = connection.session->sessionId();
+            config.session_id = connection.session_id;
             config.account = account;
             config.logger = logger;
             config.handshake_timeout_ms = options.open_timeout_ms;
             config.failure_delay_ms = options.failure_delay_ms;
             (void)ssh::serveConnection(*connection.stream, config);
         }
-        connection.session->close();
+        if (connection.session != nullptr) {
+            connection.session->close();
+        } else if (connection.stream != nullptr) {
+            connection.stream->close();
+        }
         // Relaci hned uvolnit: dokud objekt zije, fasada ji vede v Device::sessions(). Pod zamkem,
-        // protoze closePeer() a shutdown() saha na `stream` jinych vlaken (jen kdyz neni `done`).
+        // protoze closePeer(), pruneToAccountDevices() a shutdown() sahaji na `stream` jinych vlaken.
         const std::lock_guard<std::mutex> lock(mutex);
         connection.stream.reset();
         connection.session.reset();
@@ -137,11 +145,35 @@ struct AccessService::Impl {
         const std::lock_guard<std::mutex> lock(mutex);
         size_t closed = 0;
         for (const auto& connection : connections) {
-            if (connection->done.load() || (peer != nullptr && connection->peer != *peer)) continue;
+            if (connection->done.load() || connection->stream == nullptr ||
+                (peer != nullptr && connection->peer != *peer)) {
+                continue;
+            }
             connection->stream->close();
             ++closed;
         }
         return closed;
+    }
+
+    Status startConnectionLocked(std::unique_ptr<Connection> connection) {
+        reapLocked();
+        if (stopping || connections.size() >= options.max_connections) {
+            if (connection->session != nullptr) connection->session->close();
+            else if (connection->stream != nullptr) connection->stream->close();
+            return makeError(ErrorCode::Busy, "too many remote access sessions");
+        }
+        Connection* raw = connection.get();
+        Impl*       self = this;
+        const bool  allow = allow_exec;
+        try {
+            connection->thread = std::thread([self, raw, allow] { self->run(*raw, allow); });
+        } catch (const std::exception&) {
+            if (connection->session != nullptr) connection->session->close();
+            else if (connection->stream != nullptr) connection->stream->close();
+            return makeError(ErrorCode::Io, "cannot start the thread of the remote access session");
+        }
+        connections.push_back(std::move(connection));
+        return okStatus();
     }
 };
 
@@ -225,7 +257,28 @@ Result<std::unique_ptr<AccessService>> AccessService::open(ap::device::Device& d
     }
     impl->runner = impl->options.runner;
     if (impl->runner == nullptr) impl->runner = std::shared_ptr<ssh::CommandRunner>(ssh::shellCommandRunner());
-    return std::unique_ptr<AccessService>(new AccessService(std::move(impl)));
+    impl->callback_registered = true;
+
+    std::unique_ptr<AccessService> service(new AccessService(std::move(impl)));
+    AccessService* self = service.get();
+    device.setRevocationCallback([self, dev = &device](const std::vector<ap::control::DeviceId>& revoked) {
+        const ap::device::DeviceStatus st = dev->status();
+        const bool self_revoked = std::find(revoked.begin(), revoked.end(), st.device_id) != revoked.end();
+        if (st.registration != ap::profile::RegistrationState::Registered || self_revoked) {
+            (void)self->pruneToAccountDevices({});
+            return;
+        }
+        const std::vector<ap::device::DeviceRecord> records = dev->devices();
+        std::vector<ap::secure::DeviceId> remaining;
+        remaining.reserve(records.size());
+        for (const ap::device::DeviceRecord& record : records) {
+            if (std::find(revoked.begin(), revoked.end(), record.device_id) == revoked.end()) {
+                remaining.push_back(record.device_id);
+            }
+        }
+        (void)self->pruneToAccountDevices(remaining);
+    });
+    return service;
 }
 
 AccessService::Info AccessService::info() const {
@@ -272,26 +325,25 @@ Status AccessService::serve(std::unique_ptr<ap::device::Session> session) {
         return makeError(ErrorCode::VerificationFailed, "the peer device is not in the signed device list of this account");
     }
     const std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->reapLocked();
-    if (impl_->stopping || impl_->connections.size() >= impl_->options.max_connections) {
-        session->close();
-        return makeError(ErrorCode::Busy, "too many remote access sessions");
-    }
     auto connection = std::make_unique<Impl::Connection>();
     connection->peer = session->peerDeviceId();
+    connection->session_id = session->sessionId();
     connection->session = std::move(session);
     connection->stream = std::make_unique<SessionStream>(*connection->session);
-    Impl::Connection* raw = connection.get();
-    Impl*             impl = impl_.get();
-    const bool        allow = impl_->allow_exec;
-    try {
-        connection->thread = std::thread([impl, raw, allow] { impl->run(*raw, allow); });
-    } catch (const std::exception&) {
-        connection->session->close();
-        return makeError(ErrorCode::Io, "cannot start the thread of the remote access session");
+    return impl_->startConnectionLocked(std::move(connection));
+}
+
+Status AccessService::serveStream(std::unique_ptr<ssh::ByteStream> stream, const ap::secure::DeviceId& peer_device_id,
+                                  const ap::control::Id16& session_id) {
+    if (stream == nullptr) {
+        return makeError(ErrorCode::InvalidArgument, "stream must not be null");
     }
-    impl_->connections.push_back(std::move(connection));
-    return okStatus();
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto connection = std::make_unique<Impl::Connection>();
+    connection->peer = peer_device_id;
+    connection->session_id = session_id;
+    connection->stream = std::move(stream);
+    return impl_->startConnectionLocked(std::move(connection));
 }
 
 std::vector<AccessService::Grant> AccessService::grants() const {
@@ -320,13 +372,72 @@ size_t AccessService::revokeAll() {
     return count;
 }
 
+size_t AccessService::pruneToAccountDevices(std::span<const ap::secure::DeviceId> remaining) {
+    if (remaining.empty()) {
+        return revokeAll();
+    }
+    const auto isRemaining = [&](const ap::secure::DeviceId& id) {
+        return std::find(remaining.begin(), remaining.end(), id) != remaining.end();
+    };
+
+    std::vector<ap::secure::DeviceId> pruned_peers;
+    const auto markPruned = [&](const ap::secure::DeviceId& id) {
+        if (std::find(pruned_peers.begin(), pruned_peers.end(), id) == pruned_peers.end()) {
+            pruned_peers.push_back(id);
+        }
+    };
+
+    // 1. Odvolat vsechna povoleni pro zarizeni, ktera v `remaining` chybi.
+    const std::vector<ssh::AccessControl::Grant> current_grants = impl_->access.grants();
+    for (const ssh::AccessControl::Grant& grant : current_grants) {
+        if (!isRemaining(grant.device_id)) {
+            if (impl_->access.revoke(grant.device_id)) {
+                markPruned(grant.device_id);
+                if (impl_->logger != nullptr) {
+                    (void)ssh::writeEvent(*impl_->logger, ssh::EventId::AccessEnded,
+                                          {ap::events::Field::bytes(grant.device_id),
+                                           ap::events::Field::text("account_revoked")});
+                }
+            }
+        }
+    }
+
+    // 2. Zavrit vsechna ziva spojeni pro zarizeni, ktera v `remaining` chybi.
+    {
+        const std::lock_guard<std::mutex> lock(impl_->mutex);
+        for (const auto& connection : impl_->connections) {
+            if (connection->done.load() || connection->stream == nullptr) continue;
+            if (!isRemaining(connection->peer)) {
+                connection->stream->close();
+                markPruned(connection->peer);
+            }
+        }
+    }
+    return pruned_peers.size();
+}
+
 void AccessService::shutdown() {
+    bool unregister = false;
+    {
+        const std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->callback_registered) {
+            impl_->callback_registered = false;
+            unregister = true;
+        }
+    }
+    // Odregistrovat callback na `device` jeste pred cekanim na vlakna relaci.
+    if (unregister && impl_->device != nullptr) {
+        impl_->device->setRevocationCallback({});
+    }
+
     std::list<std::unique_ptr<Impl::Connection>> closing;
     {
         const std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->stopping = true;
         for (const auto& connection : impl_->connections) {
-            if (!connection->done.load()) connection->stream->close();
+            if (!connection->done.load() && connection->stream != nullptr) {
+                connection->stream->close();
+            }
         }
         closing.swap(impl_->connections);
     }
@@ -338,7 +449,7 @@ void AccessService::shutdown() {
 // ---- Volajici -----------------------------------------------------------------------------------------
 
 struct RemoteConnection::Impl {
-    std::unique_ptr<ap::device::Session>       session;
+    std::unique_ptr<ap::device::Session>   session;
     std::unique_ptr<SessionStream>         stream;
     std::unique_ptr<ssh::ClientConnection> client;
 };

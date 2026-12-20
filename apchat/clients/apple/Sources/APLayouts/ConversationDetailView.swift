@@ -181,7 +181,7 @@ public struct ConversationDetailView: View {
                 .padding(theme.spacing.lg)
             }
 
-            // Bottom thumb-zone dock: unhighlighted "+ Nový budík" directly above highlighted "+ Nová poznámka"
+            // Spodni dok: nezvyrazneny Novy budik primo nad zvyraznenou Novou poznamkou
             APBottomActionDock(
                 primary: APBottomDockAction(title: "+ Nová poznámka", systemImage: "square.and.pencil") {
                     viewModel.createScratchpad(title: "Poznámka")
@@ -471,7 +471,7 @@ private struct ReminderComposerSheet: View {
             .font(APTypography.subheadline)
             .foregroundStyle(theme.textPrimary)
 
-            // Jen jednou vs. Opakovaně (Po-Ne)
+            // Jen jednou vs. Opakovane (Po-Ne)
             VStack(alignment: .leading, spacing: theme.spacing.sm) {
                 HStack(spacing: theme.spacing.sm) {
                     Button {

@@ -12,8 +12,10 @@
   "admin.realm": "apssh",
   "realm.apssh.slots_total": 256,
   "realm.apssh.locked": false,
+  "realm.apssh.contacts_enabled": false,
   "realm.apchat.slots_total": 256,
   "realm.apchat.locked": false,
   "realm.apchat.client_role_applications": ["chat"],
-  "realm.apchat.contacts_enabled": true
+  "realm.apchat.contacts_enabled": true,
+  "realm.apchat.max_devices": 1
 }

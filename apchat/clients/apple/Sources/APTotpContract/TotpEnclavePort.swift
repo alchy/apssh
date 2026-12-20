@@ -89,10 +89,15 @@ public protocol TotpEnclavePort: Sendable {
     var isUnlocked: Bool { get }
     var failedPinAttempts: Int { get }
     func createPin(_ pin: String) throws
+    func resetVault() throws
     func unlockWithBiometrics() throws
+    func unlockWithBiometricsAsync() async throws
     func unlockWithPin(_ pin: String) throws
+    func unlockWithPinNow(_ pin: String) throws
     func lock()
     func currentCodes(at date: Date) -> [APTotpAccount]
+    func listCodesNow() throws -> [APTotpAccount]
+    func verifyCurrentCode(entryIdHex: String?, code6: String) throws -> Bool
     func addAccount(issuer: String, label: String, secretBase32: String) throws
     func removeEntry(id: String) throws
     func exportAptotp(passphrase: String) throws -> Data
@@ -107,6 +112,40 @@ public protocol TotpEnclavePort: Sendable {
 public extension TotpEnclavePort {
     func createPin(_ pin: String) throws {
         try unlockWithPin(pin)
+    }
+
+    func resetVault() throws {
+        lock()
+    }
+
+    func unlockWithBiometricsAsync() async throws {
+        try unlockWithBiometrics()
+    }
+
+    func unlockWithPinNow(_ pin: String) throws {
+        try unlockWithPin(pin)
+    }
+
+    func listCodesNow() throws -> [APTotpAccount] {
+        guard isUnlocked else {
+            throw APTotpUnlockError.biometryUnavailable
+        }
+        return currentCodes(at: Date())
+    }
+
+    func verifyCurrentCode(entryIdHex: String?, code6: String) throws -> Bool {
+        guard isUnlocked else {
+            throw APTotpUnlockError.biometryUnavailable
+        }
+        let clean = code6.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count == 6, clean.allSatisfy(\.isNumber) else {
+            return false
+        }
+        let codes = currentCodes(at: Date())
+        if let entryIdHex, !entryIdHex.isEmpty {
+            return codes.first(where: { $0.id == entryIdHex })?.currentCode == clean
+        }
+        return codes.contains(where: { $0.currentCode == clean })
     }
 
     func exportAptotp(passphrase: String) throws -> Data {
@@ -170,10 +209,18 @@ public final class PreviewTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendab
         self.expectedPin = expectedPin
         self.maxAttempts = maxAttempts
         self.seeds = [
-            StoredSeed(id: "totp-relay", issuer: "AP Relay Gateway", label: "admin@ap-relay.eu", seedHash: 0x4A91_7C23_881B_10EF, period: 30),
-            StoredSeed(id: "totp-git", issuer: "Ithaca Forge", label: "j@ithaca.dev", seedHash: 0x91D0_5F11_2C7A_4412, period: 30),
-            StoredSeed(id: "totp-vault", issuer: "Studio Backup", label: "archive-key", seedHash: 0x2F08_BE44_71C3_99A0, period: 30)
+            StoredSeed(id: "totp-relay", issuer: "AP Relay Gateway", label: "admin@relay.example.test", seedHash: 0x4A91_7C23_881B_10EF, period: 30),
+            StoredSeed(id: "totp-git", issuer: "Ithaca Forge", label: "j@relay.example.test", seedHash: 0x91D0_5F11_2C7A_4412, period: 30),
+            StoredSeed(id: "totp-vault", issuer: "Studio Backup", label: "archive-key@relay.example.test", seedHash: 0x2F08_BE44_71C3_99A0, period: 30)
         ]
+    }
+
+    public func resetVault() throws {
+        lockObj.lock()
+        unlocked = false
+        attempts = 0
+        seeds.removeAll()
+        lockObj.unlock()
     }
 
     public func createPin(_ pin: String) throws {
@@ -316,7 +363,7 @@ public final class PreviewTotpEnclaveAdapter: TotpEnclavePort, @unchecked Sendab
         return APTotpMultiQrExport(
             transferId: "0123456789abcdef",
             qrKeyHex: String(repeating: "ab", count: 32),
-            frames: ["AQ1-PREVIEW-FRAME-1"]
+            frames: ["AQ1-PREVIEW-FRAME-1", "AQ1-PREVIEW-FRAME-2"]
         )
     }
 
@@ -365,6 +412,8 @@ public final class TotpVaultViewModel {
     public private(set) var lockoutUntilDate: Date?
     public private(set) var lastExportPassphrase: String?
     public private(set) var lastExportedUri: String?
+    public private(set) var activeMultiQrExport: APTotpMultiQrExport?
+    public private(set) var lastMultiQrImportSummary: APTotpImportSummary?
 
     public func lockoutRemainingSeconds(at date: Date = Date()) -> Int {
         guard let until = lockoutUntilDate else { return 0 }
@@ -396,6 +445,20 @@ public final class TotpVaultViewModel {
     public func unlockWithBiometrics(at date: Date = Date()) {
         do {
             try enclave.unlockWithBiometrics()
+            isUnlocked = enclave.isUnlocked
+            pinInput = ""
+            errorMessage = nil
+            accounts = enclave.currentCodes(at: date)
+            recordActivity()
+        } catch {
+            errorMessage = "Biometrické ověření selhalo. Použijte 6místný PIN."
+        }
+    }
+
+    /// Neblokujici asynchronni biometricke odemknuti (nikdy neblokuje @MainActor).
+    public func unlockWithBiometricsAsync(at date: Date = Date()) async {
+        do {
+            try await enclave.unlockWithBiometricsAsync()
             isUnlocked = enclave.isUnlocked
             pinInput = ""
             errorMessage = nil
@@ -484,6 +547,58 @@ public final class TotpVaultViewModel {
         copiedAccountId = nil
         lastExportPassphrase = nil
         lastExportedUri = nil
+        activeMultiQrExport = nil
+        lastMultiQrImportSummary = nil
+    }
+
+    @discardableResult
+    public func prepareMultiQrExport(pin6: String) -> APTotpMultiQrExport? {
+        guard isUnlocked else { return nil }
+        let trimmed = pin6.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 6, trimmed.allSatisfy(\.isNumber) else {
+            errorMessage = "Zadejte platný 6místný přenosový PIN."
+            return nil
+        }
+        do {
+            let exported = try enclave.exportMultiQr(pin6: trimmed)
+            activeMultiQrExport = exported
+            errorMessage = nil
+            recordActivity()
+            return exported
+        } catch {
+            errorMessage = "Export offline multi-QR selhal."
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func importMultiQrFrames(
+        frames: [String],
+        qrKeyHex: String,
+        pin6: String,
+        at date: Date = Date()
+    ) -> APTotpImportSummary? {
+        guard isUnlocked else { return nil }
+        let cleanFrames = frames
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let cleanKey = qrKeyHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPin = pin6.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanFrames.isEmpty, cleanKey.count == 64, cleanPin.count == 6 else {
+            errorMessage = "Vyplňte všechny rámce multi-QR, 64zn. klíč i 6místný PIN."
+            return nil
+        }
+        do {
+            let summary = try enclave.importMultiQr(frames: cleanFrames, qrKeyHex: cleanKey, pin6: cleanPin)
+            lastMultiQrImportSummary = summary
+            accounts = enclave.currentCodes(at: date)
+            errorMessage = nil
+            recordActivity()
+            return summary
+        } catch {
+            errorMessage = "Import offline multi-QR selhal (zkontrolujte PIN, klíč a úplnost rámců)."
+            return nil
+        }
     }
 
     public func generateBackupPassphrase() -> String? {
@@ -514,6 +629,8 @@ public final class TotpVaultViewModel {
     public func clearExportSecrets() {
         lastExportPassphrase = nil
         lastExportedUri = nil
+        activeMultiQrExport = nil
+        lastMultiQrImportSummary = nil
     }
 
     public func refreshCodes(at date: Date = Date()) {

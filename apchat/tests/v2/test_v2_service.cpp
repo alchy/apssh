@@ -1,10 +1,11 @@
 // @component apchat-tests
-// @purpose   Unit testy Single-Actor ChatServiceV2: sendText, importAndSendAttachment s EXIF stripem + readBlobAt, onBackground/onForeground, wake callback mimo zamky, Sleep pritomnost, per-contact viditelnost, scratchpad revize, skupina do 32 clenu a QoS P0..P4.
-// @depends   core, crypto, ap_codec, apchat_protocol_v2, apchat_service_v2
+// @purpose   Unit testy Single-Actor ChatServiceV2: sendText, importAndSendAttachment s EXIF stripem + readBlobAt, onBackground/onForeground, wake callback mimo zamky, Sleep pritomnost, per-contact viditelnost, scratchpad revize, skupina do 32 clenu, QoS P0..P4, deterministicky fallback Invite a wipeDevice.
+// @depends   core, crypto, ap_secure, apchat_protocol_v2, apchat_service_v2
 // @thread    test
 #include <apchat/v2/media_guard.h>
 #include <apchat/v2/service.h>
 
+#include <ithaca/ap/secure/fingerprint.h>
 #include <ithaca/crypto/hash.h>
 #include <ithaca/crypto/software_device_keys.h>
 
@@ -251,7 +252,7 @@ TEST_CASE("v2_service: Sleep pritomnost, per-contact viditelnost, vlastni atribu
         auto mk = ithaca::crypto::SoftwareDeviceKeys::generate().take();
         GroupMember gm;
         gm.signing_public_key = mk->signingPublicKey();
-        gm.user_fp            = ithaca::crypto::sha256(gm.signing_public_key).take();
+        gm.user_fp            = ithaca::ap::secure::userKeyFingerprint(gm.signing_public_key).take();
         gm.role               = GroupRole::Member;
         members31.push_back(gm);
     }
@@ -262,7 +263,7 @@ TEST_CASE("v2_service: Sleep pritomnost, per-contact viditelnost, vlastni atribu
     auto extra = ithaca::crypto::SoftwareDeviceKeys::generate().take();
     GroupMember gm33;
     gm33.signing_public_key = extra->signingPublicKey();
-    gm33.user_fp            = ithaca::crypto::sha256(gm33.signing_public_key).take();
+    gm33.user_fp            = ithaca::ap::secure::userKeyFingerprint(gm33.signing_public_key).take();
     gm33.role               = GroupRole::Member;
     members31.push_back(gm33);
     auto grp33 = svc->createGroup("Moc velka", members31);
@@ -419,4 +420,61 @@ TEST_CASE("v2_service: importAndSendAttachmentFd (streamovany binarni soubor + J
     t1.join();
     t2.join();
     CHECK(svc->isClosed());
+}
+
+TEST_CASE("v2_service: REV-CRIT-05/REV-HIGH-07/REV-HIGH-08 deterministicka fallback Invite identita (shodny safetyCode), acceptInvite ulozi kontakt, zakaz SVG MIME a wipeDevice vymaze qos_queues") {
+    TempDir tmp_a;
+    TempDir tmp_b;
+    auto dk_a = std::shared_ptr<ithaca::crypto::DeviceKeys>(ithaca::crypto::SoftwareDeviceKeys::generate().take());
+    auto dk_b = std::shared_ptr<ithaca::crypto::DeviceKeys>(ithaca::crypto::SoftwareDeviceKeys::generate().take());
+
+    ChatServiceV2Config cfg_a;
+    cfg_a.store_dir          = tmp_a.path.string();
+    cfg_a.master_key         = makeMasterKey(0x12);
+    cfg_a.shared_device_keys = dk_a;
+    auto svc_a = ChatServiceV2::open(std::move(cfg_a)).take();
+
+    ChatServiceV2Config cfg_b;
+    cfg_b.store_dir          = tmp_b.path.string();
+    cfg_b.master_key         = makeMasterKey(0x34);
+    cfg_b.shared_device_keys = dk_b;
+    auto svc_b = ChatServiceV2::open(std::move(cfg_b)).take();
+
+    // REV-CRIT-05: deviceIdOf != surove sha256(pub) a selfUserFp == userKeyFingerprint(pub).
+    CHECK(svc_a->deviceId() == ithaca::ap::secure::deviceIdOf(dk_a->signingPublicKey()).take());
+    CHECK(svc_a->deviceId() != ithaca::crypto::sha256(dk_a->signingPublicKey()).take());
+    CHECK(svc_a->selfUserFp() == ithaca::ap::secure::userKeyFingerprint(dk_a->signingPublicKey()).take());
+
+    // REV-HIGH-07: fallback SignedDeviceList v createInvite/acceptInvite je deterministicky -> safetyCode MUSI souhlasit na obou stranach!
+    auto inv1 = svc_a->createInvite("Alice");
+    REQUIRE(inv1.ok());
+    auto acc_b = svc_b->acceptInvite(inv1.value().code, inv1.value().box_a, "Bob");
+    REQUIRE(acc_b.ok());
+
+    // Hned po acceptInvite musi mit Bob ulozeny kontakt Alice i jeji zarizeni v ChatStoreV2!
+    auto bob_contacts = svc_b->listContacts();
+    REQUIRE(bob_contacts.ok());
+    REQUIRE(bob_contacts.value().size() == 1);
+    CHECK(bob_contacts.value()[0].user_fp == svc_a->selfUserFp());
+    auto bob_devs = svc_b->listAllContactDevices();
+    REQUIRE(bob_devs.ok());
+    REQUIRE(bob_devs.value().size() == 1);
+    CHECK(bob_devs.value()[0].device_id == svc_a->deviceId());
+
+    auto comp_a = svc_a->completeInvite(inv1.value().handle, acc_b.value().box_b);
+    REQUIRE(comp_a.ok());
+    CHECK(comp_a.value().safety_code == acc_b.value().safety_code);
+    CHECK(comp_a.value().safety_code_formatted == acc_b.value().safety_code_formatted);
+
+    // REV-HIGH-08: SVG/HTML MIME v importAndSendAttachment musi byt odmitnuty.
+    const auto self_conv = selfConversationIdV2(svc_a->selfUserFp()).take();
+    const std::vector<uint8_t> dummy_bytes = {'a', 'b', 'c', 'd'};
+    CHECK_FALSE(svc_a->importAndSendAttachment(self_conv, dummy_bytes, "IMAGE/SVG+XML", "x.svg", "").ok());
+    CHECK_FALSE(svc_a->importAndSendAttachment(self_conv, dummy_bytes, "Text/HTML", "x.html", "").ok());
+
+    // wipeDevice musi vymazat i qos_queues.
+    REQUIRE(svc_a->enqueueOutboundFrame(PresenceFrameV2{PresenceStateV2::Available, "hi", 1000}, false).ok());
+    CHECK(svc_a->outboundQueueSize() > 0);
+    REQUIRE(svc_a->wipeDevice().ok());
+    CHECK(svc_a->outboundQueueSize() == 0);
 }

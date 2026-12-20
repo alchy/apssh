@@ -5,6 +5,7 @@
 #include <apchat/v2/vfs_aead.h>
 
 #include <ithaca/crypto/aead.h>
+#include <ithaca/crypto/hash.h>
 #include <ithaca/crypto/random.h>
 #include <ithaca/crypto/secret_bytes.h>
 
@@ -256,6 +257,21 @@ int aeadWrite(sqlite3_file* pFile, const void* zBuf, int iAmt, sqlite3_int64 iOf
     if (iAmt == 0) return SQLITE_OK;
 
     auto* f = reinterpret_cast<AeadFile*>(pFile);
+    if (f->role != DbFileRole::MainDb) {
+        sqlite3_file* inner = innerFile(f);
+        sqlite3_int64 phys_size = 0;
+        const int fs_rc = inner->pMethods->xFileSize(inner, &phys_size);
+        if (fs_rc != SQLITE_OK) return fs_rc;
+        if (phys_size < 0) return SQLITE_CORRUPT;
+        if (phys_size == 0) {
+            // Pred jakymkoli zapisem na offset > 0 (napr. SQLite -journal na offset 4124)
+            // nejprve zapiseme platnou zasifrovanou hlavicku velikosti 0 na fyzicky offset 0,
+            // aby pripadny SQLITE_FULL nebo pad pred xSync nikdy nezanechal nulovou hlavicku (SQLITE_CORRUPT).
+            const int init_hdr_rc = writeLogicalSizeHeader(f, 0);
+            if (init_hdr_rc != SQLITE_OK) return init_hdr_rc;
+        }
+    }
+
     uint64_t logical_size = 0;
     const int sz_rc = loadLogicalSize(f, logical_size);
     if (sz_rc != SQLITE_OK) return sz_rc;
@@ -531,6 +547,15 @@ Result<std::unique_ptr<AeadVfs>> AeadVfs::create(crypto::SecretBytes master_key)
         return makeError(ErrorCode::InvalidArgument, "AeadVfs: master_key must be 32 bytes");
     }
 
+    constexpr std::string_view kDbPageDomain = "apchat-v2-db-page/1";
+    const crypto::ByteView domain_info(reinterpret_cast<const uint8_t*>(kDbPageDomain.data()), kDbPageDomain.size());
+    auto derived_key = crypto::hkdfSha256(crypto::ByteView{}, master_key.view(), domain_info, crypto::kAeadKeySize);
+    crypto::secureZero(master_key.data(), master_key.size());
+    master_key = crypto::SecretBytes{};
+    if (!derived_key.ok()) {
+        return derived_key.error();
+    }
+
     sqlite3_vfs* base = sqlite3_vfs_find(nullptr);
     if (base == nullptr) {
         return makeError(ErrorCode::Internal, "AeadVfs: default SQLite VFS not found");
@@ -538,7 +563,7 @@ Result<std::unique_ptr<AeadVfs>> AeadVfs::create(crypto::SecretBytes master_key)
 
     auto impl = std::make_unique<Impl>();
     impl->ctx.base_vfs   = base;
-    impl->ctx.master_key = std::move(master_key);
+    impl->ctx.master_key = std::move(derived_key.value());
     impl->ctx.name       = "apchat_aead_v2_" + std::to_string(g_vfs_counter.fetch_add(1, std::memory_order_relaxed));
 
     sqlite3_vfs& v   = impl->ctx.vfs;

@@ -1,6 +1,6 @@
 // @component apchat-tests
-// @purpose   Unit testy Vlny 2b: perzistence + restart round-trip (reminders, muted_until_ms, app_settings, scratchpads, rozsirene kontakty), Invite se skutecnym SignedDeviceList, migrace .apbackup + Noise PSK, wipeDevice a apchat_v2_last_error_json.
-// @depends   core, crypto, ap_codec, ap_identity, apchat_transport_v2, apchat_v2_shared, json
+// @purpose   Unit testy Vlny 2b: perzistence + restart round-trip (reminders, muted_until_ms, app_settings, scratchpads, rozsirene kontakty, groups), Invite se skutecnym SignedDeviceList, Argon2id migrace .apbackup + KDF limity + staging verifyEof, Noise PSK, wipeDevice a apchat_v2_last_error_json.
+// @depends   core, crypto, ap_codec, ap_identity, ap_secure, apchat_modules, apchat_store_v2, apchat_service_v2, apchat_transport_v2, apchat_c_v2
 // @thread    test
 #include <apchat/v2/apchat_c_v2.h>
 #include <apchat/v2/invite.h>
@@ -11,6 +11,7 @@
 
 #include <ithaca/ap/codec/text.h>
 #include <ithaca/ap/identity/device_list.h>
+#include <ithaca/ap/secure/fingerprint.h>
 #include <ithaca/ap/secure/signatures.h>
 #include <ithaca/crypto/hash.h>
 #include <ithaca/crypto/p256.h>
@@ -79,7 +80,7 @@ std::pair<crypto::P256KeyPair, std::vector<uint8_t>> makeRealSignedDeviceList(cr
                                                                                const std::string& dev_name) {
     auto user_kp = crypto::p256GenerateKeyPair();
     REQUIRE(user_kp.ok());
-    auto ufp = crypto::sha256(user_kp.value().public_key);
+    auto ufp = ithaca::ap::secure::userKeyFingerprint(user_kp.value().public_key);
     REQUIRE(ufp.ok());
     const std::string user_id = "u_" + toHexStr(ByteView(ufp.value().data(), 16));
 
@@ -430,13 +431,15 @@ TEST_CASE("v2_w2b: migrace Telefon A -> Telefon B (.apbackup s novym master_key,
             MigrationAccountData acc;
             acc.user_private_key    = user_kp.value().private_key.clone();
             acc.user_fp             = svc_a.selfUserFp();
-            acc.primary_relay       = "relay.apchat.example:443";
+            acc.primary_relay       = "relay.example.test:443";
             acc.primary_service_key = relay_pin;
             acc.app_settings        = st;
 
             BackupExportOptions opts;
-            opts.include_blobs  = true;
-            opts.kdf_iterations = 1000;  // rychle pro unit test
+            opts.include_blobs   = true;
+            opts.kdf_mem_kib     = 16384;  // minimalni povolene Argon2id 16 MiB pro rychly test
+            opts.kdf_iterations  = 1;
+            opts.kdf_parallelism = 1;
             return exportApBackup(store, &blobs, acc, passphrase, backup_file, opts);
         });
         REQUIRE(exp_st.ok());
@@ -482,7 +485,7 @@ TEST_CASE("v2_w2b: migrace Telefon A -> Telefon B (.apbackup s novym master_key,
         }, true);
         REQUIRE(imp_st.ok());
         CHECK(imp_out.blobs_imported == 1);
-        CHECK(imp_out.account.primary_relay == "relay.apchat.example:443");
+        CHECK(imp_out.account.primary_relay == "relay.example.test:443");
         REQUIRE(imp_out.account.primary_service_key.has_value());
         CHECK(*imp_out.account.primary_service_key == relay_pin);
         CHECK(crypto::constantTimeEqual(imp_out.account.user_private_key.view(), user_kp.value().private_key.view()));
@@ -510,7 +513,7 @@ TEST_CASE("v2_w2b: migrace Telefon A -> Telefon B (.apbackup s novym master_key,
         CHECK(!wrong_open.ok());
     }
 
-    // 4. Poskozeni 1 bajtu v sifrovanem chunku .apbackup -> musi selhat s VerificationFailed.
+    // 4. Poskozeni 1 bajtu v sifrovanem chunku NEBO pridani prebytecnych bajtu (verifyEof) -> musi selhat s VerificationFailed a ziva DB zustane NEDOTCENA!
     {
         const std::string corrupted_file = (dir_bak.path / "corrupted.apbackup").string();
         fs::copy_file(backup_file, corrupted_file);
@@ -527,9 +530,51 @@ TEST_CASE("v2_w2b: migrace Telefon A -> Telefon B (.apbackup s novym master_key,
         TempDir dir_c("mig_c");
         auto store_c = ChatStoreV2::open((dir_c.path / "apchat_v2.db").string(), makeKey(0xCC));
         REQUIRE(store_c.ok());
+
+        // Vlozime zaznam do zive DB pred neuspesnym importem -> musi prezit beze zmeny!
+        ContactRecord keep_me;
+        keep_me.user_fp.fill(0xEE);
+        keep_me.display_name = "PrezijChybnyImport";
+        REQUIRE(store_c.value()->upsertContact(keep_me).ok());
+
         auto bad_imp = importApBackup(corrupted_file, passphrase, *store_c.value(), nullptr);
         CHECK(!bad_imp.ok());
         CHECK(bad_imp.error().code == ErrorCode::VerificationFailed);
+
+        // Overeni staging izolace: ziva DB zustala nedotcena!
+        auto still_there = store_c.value()->getContact(keep_me.user_fp);
+        REQUIRE(still_there.ok());
+        REQUIRE(still_there.value().has_value());
+        CHECK(still_there.value()->display_name == "PrezijChybnyImport");
+
+        // Prebytecne bajty na konci .apbackup -> verifyEof() selze v stagingu, ziva DB zustane nedotcena!
+        const std::string trailing_file = (dir_bak.path / "trailing.apbackup").string();
+        fs::copy_file(backup_file, trailing_file);
+        {
+            std::ofstream f(trailing_file, std::ios::binary | std::ios::app);
+            const char junk[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+            f.write(junk, sizeof(junk));
+        }
+        auto bad_eof = importApBackup(trailing_file, passphrase, *store_c.value(), nullptr);
+        CHECK(!bad_eof.ok());
+        auto still_there2 = store_c.value()->getContact(keep_me.user_fp);
+        REQUIRE(still_there2.ok());
+        REQUIRE(still_there2.value().has_value());
+
+        // Striktna kontrola KDF mezi v hlavicce PRED vypoctem KDF (Argon2id mem_kib > 262144 a PBKDF2 iterations < 200000).
+        const std::string bad_kdf_file = (dir_bak.path / "bad_kdf.apbackup").string();
+        fs::copy_file(backup_file, bad_kdf_file);
+        {
+            std::fstream f(bad_kdf_file, std::ios::in | std::ios::out | std::ios::binary);
+            REQUIRE(f.is_open());
+            // Offset 10 = kdf_mem_kib (uint32 BE): nastavime 999999 KiB (> 262144) -> okamzite odmitnuto PRED KDF!
+            const uint8_t huge_mem[4] = {0x00, 0x0F, 0x42, 0x3F};
+            f.seekp(10);
+            f.write(reinterpret_cast<const char*>(huge_mem), 4);
+        }
+        auto bad_kdf = importApBackup(bad_kdf_file, passphrase, *store_c.value(), nullptr);
+        CHECK(!bad_kdf.ok());
+        CHECK((bad_kdf.error().code == ErrorCode::Format || bad_kdf.error().code == ErrorCode::InvalidArgument));
     }
 
     // 5. P2P Wi-Fi Noise PSK kanal (64 KiB chunky + detekce manipulace + spatny PSK).

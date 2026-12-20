@@ -1,5 +1,5 @@
 // @component apchat_c_v2
-// @purpose   Stabilni ploche C ABI v2 (APCHAT_V2_API_VERSION 20000) nad Single-Actor ChatServiceV2 pro iOS (Swift), Android (JNI), macOS, Linux a Windows.
+// @purpose   Stabilni ploche C ABI v2 (APCHAT_V2_API_VERSION 20000) nad Single-Actor ChatServiceV2 a IthacaTransportAdapter pro iOS (Swift), Android (JNI), macOS, Linux, Windows a Python.
 // @depends   ap_c
 // @thread    any
 //
@@ -34,6 +34,8 @@ extern "C" {
 
 #define APCHAT_V2_API_VERSION 20000
 
+/* APCHAT-V2-CDEF-BEGIN */
+
 typedef struct apchat_v2_service     apchat_v2_service;
 typedef struct apchat_v2_blob_reader apchat_v2_blob_reader;
 
@@ -43,25 +45,40 @@ APCHAT_V2_API uint32_t apchat_v2_api_version(void);
 // Uvolni pamet vystupniho `ap_buffer` a bezpecne ji vynuluje pres crypto::secureZero.
 APCHAT_V2_API void apchat_v2_buffer_free(ap_buffer* buffer);
 
-// Text posledni chyby na tomto vlakne (UTF-8). Uvolnuje apchat_v2_buffer_free.
+// Text posledni chyby (UTF-8, sanitizovany bez cest k souborum). Uvolnuje apchat_v2_buffer_free.
 APCHAT_V2_API int apchat_v2_last_error(ap_buffer* out_text);
 
-// Strukturovana posledni chyba na tomto vlakne jako sanitizovany JSON:
+// Strukturovana posledni chyba jako sanitizovany JSON:
 // {"code":"...","category":"network|auth|mitm|totp_lockout|keystore|storage|protocol|internal",
 //  "relay_error":"...","retry_after_sec":0}
 // Uvolnuje apchat_v2_buffer_free.
 APCHAT_V2_API int apchat_v2_last_error_json(ap_buffer* out_json);
 
+// Prisny prevod podpisu ECDSA-P256 z ASN.1 DER na kanonicky 64B surovy podpis r || s (Low-S).
+// Uvolnuje apchat_v2_buffer_free.
+APCHAT_V2_API int apchat_v2_p256_der_to_raw64(const uint8_t* der_sig, size_t der_size,
+                                              ap_buffer* out_raw64);
+
 // ---- Zivotni cyklus sluzby ----
 
 // Otevre Single-Actor sluzbu podle JSON konfigurace:
-// {"store_dir":"...", "master_key_hex":"<64 hex>", "device_keys_hex":"<128 hex, nepovinne>",
+// {"store_dir":"...", "master_key_hex":"<64 hex>", "profile_dir":"<nepovinne>",
+//  "primary_relay":"<nepovinne>", "device_keys_hex":"<128 hex, nepovinne>",
 //  "self_user_fp_hex":"<64 hex, nepovinne>", "big_blob_rate_bytes_per_sec":..., "big_blob_burst_bytes":...}
 APCHAT_V2_API int  apchat_v2_open(const char* config_json, size_t config_size, apchat_v2_service** out);
+
+// Otevre Single-Actor sluzbu nad externim/hardwarovym ulozistem klicu (Secure Enclave, Keystore, TPM).
+// Pokud `hw_keys == NULL`, chova se stejne jako `apchat_v2_open`.
+// `hw_keys->destroy(hw_keys->user_data)` se zavola VYHRADNE pri zaniku uspesne otevrene sluzby
+// (NIKDY pri selhani `apchat_v2_open_with_keys`!).
+APCHAT_V2_API int  apchat_v2_open_with_keys(const char* config_json, size_t config_size,
+                                            const ap_device_keys_callbacks* hw_keys,
+                                            apchat_v2_service** out);
+
 APCHAT_V2_API void apchat_v2_free(apchat_v2_service* svc);
 APCHAT_V2_API int  apchat_v2_start(apchat_v2_service* svc);
 APCHAT_V2_API int  apchat_v2_close(apchat_v2_service* svc);
-// Bezpecny wipe zarizeni: odpoji transport, emituje push_unregister, crypto-shred DB a blobu.
+// Bezpecny wipe zarizeni: odpoji transport, smaze HW klice a profil, emituje push_unregister, crypto-shred DB a blobu.
 APCHAT_V2_API int  apchat_v2_wipe_device(apchat_v2_service* svc);
 
 // ---- Bez-deadlockovy udalostni model (nulovy polling) ----
@@ -84,7 +101,7 @@ APCHAT_V2_API int apchat_v2_on_push_wake(apchat_v2_service* svc, uint32_t budget
 
 // kind: "conversations" | "history" | "contacts" | "custom_attr_defs" | "scratchpads"
 //     | "scratchpad_revisions" | "groups" | "blob_progress" | "reminders" | "call_state"
-//     | "app_settings" | "self"
+//     | "app_settings" | "self" | "gateway" | "devices"
 // params_json smi byt NULL pouze pokud params_size == 0.
 APCHAT_V2_API int apchat_v2_snapshot(apchat_v2_service* svc, const char* kind,
                                      const char* params_json, size_t params_size, ap_buffer* out_json);
@@ -96,14 +113,17 @@ APCHAT_V2_API int apchat_v2_snapshot(apchat_v2_service* svc, const char* kind,
 //       | "reminder_snooze" | "reminder_cancel" | "reminder_tick" | "invite_create" | "invite_verify"
 //       | "invite_fetch" | "invite_accept" | "invite_done" | "invite_cancel" | "invite_reject"
 //       | "call_start" | "call_accept" | "call_mode" | "call_hangup" | "wipe_device"
+//       | "gateway_connect" | "gateway_disconnect" | "set_relay" | "set_invisible"
+//       | "register_account" | "pair_start" | "pair_approve" | "revoke_device"
+//       | "export_backup" | "import_backup"
 // out_json smi byt NULL, pokud volajici nepotrebuje odpoved.
 APCHAT_V2_API int apchat_v2_dispatch_intent(apchat_v2_service* svc, const char* action,
                                             const char* params_json, size_t params_size, ap_buffer* out_json);
 
 // ---- Streamovany import a random-access cteni priloh (zero-plaintext na disku) ----
 
-// Cte prilohu streamovane po 48 KiB blocich primo z FD (bez nacteni celeho souboru do RAM),
-// aplikuje MediaGuard (zakaz SVG, EXIF/GPS strip JPEG/PNG, sanitizace nazvu) a odesle obalku.
+// Cte prilohu streamovane po 48 KiB blocich primo z FD mimo Core Worker vlakno,
+// aplikuje MediaGuard (zakaz SVG/HTML, EXIF/XMP/GPS strip, sanitizace nazvu) a odesle obalku.
 APCHAT_V2_API int apchat_v2_blob_import_fd(apchat_v2_service* svc, int fd, const char* conv_id_hex,
                                            const char* mime_hint, const char* filename, const char* caption,
                                            ap_buffer* out_json);
@@ -120,6 +140,8 @@ APCHAT_V2_API int  apchat_v2_blob_reader_open(apchat_v2_service* svc, const char
 APCHAT_V2_API int  apchat_v2_blob_reader_read_at(apchat_v2_blob_reader* reader, uint64_t offset,
                                                  uint8_t* dst, size_t len, size_t* out_read);
 APCHAT_V2_API void apchat_v2_blob_reader_close(apchat_v2_blob_reader* reader);
+
+/* APCHAT-V2-CDEF-END */
 
 #ifdef __cplusplus
 }

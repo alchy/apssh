@@ -33,6 +33,11 @@ stage_apssh_prod() {
     elif [[ -f "$BUILD_DIR/lib/libapssh.so" ]]; then
         files+=("$BUILD_DIR/lib/libapssh.so")
     fi
+    if [[ -f "$BUILD_DIR/lib/libssh.dylib" ]]; then
+        files+=("$BUILD_DIR/lib/libssh.dylib")
+    elif [[ -f "$BUILD_DIR/lib/libssh.so" ]]; then
+        files+=("$BUILD_DIR/lib/libssh.so")
+    fi
     stage_dist_files "apssh" "${files[@]}"
 }
 

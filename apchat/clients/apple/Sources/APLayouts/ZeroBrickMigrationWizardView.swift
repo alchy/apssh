@@ -322,13 +322,12 @@ public struct ZeroBrickMigrationWizardView: View {
                     .buttonStyle(.plain)
                 }
 
-                if let multiQr = model.exportedMultiQr, let firstFrame = multiQr.frames.first {
-                    VStack(spacing: theme.spacing.xs) {
-                        APQRCodeImage(payload: firstFrame, size: 156)
-                        Text("Připraveno rámců multi-QR: \(multiQr.frames.count)")
-                            .font(APTypography.caption)
-                            .foregroundStyle(theme.statusOnline)
-                    }
+                if let multiQr = model.exportedMultiQr, !multiQr.frames.isEmpty {
+                    APMultiQrCarouselView(
+                        frames: multiQr.frames,
+                        qrKeyHex: multiQr.qrKeyHex,
+                        size: 164
+                    )
                     .frame(maxWidth: .infinity)
                 }
 

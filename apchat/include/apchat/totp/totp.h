@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -24,13 +25,15 @@ using namespace ::ithaca;
 using ByteView    = std::span<const uint8_t>;
 using TotpEntryId = std::array<uint8_t, 16>;
 
-inline constexpr size_t   kMinPinDigits            = 6;
-inline constexpr size_t   kMaxPinDigits            = 32;
-inline constexpr uint32_t kDefaultPinKdfIterations = 600000;          // OWASP PBKDF2-HMAC-SHA256
-inline constexpr uint32_t kMinPinKdfIterations     = 1000;
-inline constexpr size_t   kMaxVaultEntries         = 1024;
-inline constexpr size_t   kMaxEntryFieldBytes      = 65535;
-inline constexpr uint64_t kMaxBackoffMs            = 900ull * 1000;   // 15 minut
+inline constexpr size_t   kMinPinDigits             = 6;
+inline constexpr size_t   kMaxPinDigits             = 32;
+inline constexpr uint32_t kDefaultPinKdfIterations  = 600000;          // OWASP PBKDF2-HMAC-SHA256
+inline constexpr uint32_t kMinPinKdfIterations      = 600000;
+inline constexpr uint32_t kMaxPinKdfIterations      = 2000000;
+inline constexpr uint32_t kMinFastTestKdfIterations = 1000;
+inline constexpr size_t   kMaxVaultEntries          = 1024;
+inline constexpr size_t   kMaxEntryFieldBytes       = 65535;
+inline constexpr uint64_t kMaxBackoffMs             = 900ull * 1000;   // 15 minut
 
 enum class TotpAlgorithm : uint8_t { Sha1, Sha256, Sha512 };
 
@@ -66,26 +69,36 @@ Result<std::string> generateTotp(const TotpEntry& entry, uint64_t unix_time_sec)
 Result<std::string> generateTotpRaw(ByteView secret, TotpAlgorithm algorithm, uint8_t digits,
                                     uint32_t period, uint64_t unix_time_sec);
 
-// Prisny parser `otpauth://totp/...` URI. Odmita hotp, neplatne/nebezpecne URI a ridici znaky.
+// Prisny parser `otpauth://totp/...` URI. Odmita hotp, prazdny account/issuer a ridici znaky.
 Result<TotpEntry> parseOtpAuthUri(std::string_view uri);
 // Formatuje polozku do standardniho `otpauth://totp/...` URI (s URL-enkodovanim).
 // Vystup obsahuje tajny secret - volajici musi retezec po pouziti vynulovat pres secureZero.
 Result<std::string> formatOtpAuthUri(const TotpEntry& entry);
 
-// Injektovany port pro HW-wrapped klic trezoru (Secure Enclave / StrongBox / TPM).
+// Injektovany port pro HW-wrapped klic trezoru a volitelnou monotonni epochu (Secure Enclave / StrongBox / TPM).
 class VaultKeyPort {
 public:
     virtual ~VaultKeyPort() = default;
-    // Zabali 32 B master klic trezoru v HW cipu.
+    // Zabali 32 B master/backoff klic trezoru v HW cipu.
     virtual Result<std::vector<uint8_t>> wrapKey(ByteView raw_master_key) = 0;
-    // Rozbali master klic zpet do SecretBytes (po biometrickem overeni OS).
+    // Rozbali master/backoff klic zpet do SecretBytes (po biometrickem overeni OS).
     virtual Result<crypto::SecretBytes>  unwrapKey(ByteView wrapped_key) = 0;
+    // Volitelne cteni monotonni epochy pro ochranu proti rollbacku souboru trezoru z disku.
+    // Vychozi chovani vraci ErrorCode::Unsupported (= port epochu neposkytuje).
+    virtual Result<uint64_t> readEpoch() {
+        return makeError(ErrorCode::Unsupported, "VaultKeyPort: epoch not supported");
+    }
+    // Volitelny zapis monotonni epochy.
+    virtual Status writeEpoch(uint64_t /*epoch*/) {
+        return makeError(ErrorCode::Unsupported, "VaultKeyPort: epoch not supported");
+    }
 };
 
 // Nastaveni trezoru (vychozi hodnoty jsou produkcni OWASP parametry).
 struct VaultOptions {
-    uint32_t      pin_kdf_iterations = kDefaultPinKdfIterations;
-    VaultKeyPort* backoff_key_port   = nullptr;   // volitelny HW port pro autentizaci backoffu
+    uint32_t      pin_kdf_iterations       = kDefaultPinKdfIterations;
+    VaultKeyPort* backoff_key_port         = nullptr;   // volitelny HW port pro autentizaci backoffu
+    bool          allow_fast_kdf_for_tests = false;     // jen pro C++ unit testy (vynucuje 1000..2000000)
 };
 
 // Oddeleny sifrovany trezor `apchat.totp.vault` (AES-256-GCM + atomicky writePrivateFile).
@@ -99,12 +112,19 @@ public:
     TotpVault& operator=(const TotpVault&) = delete;
 
     // Vytvori novy prazdny trezor chraneny zaloznim PINem (>= 6 cislic) a ulozi ho na disk.
+    // Selze, pokud soubor trezoru jiz existuje (vyzaduje explicitni resetVault).
     Status createWithPin(std::string_view pin);
     // Vytvori novy prazdny trezor chraneny HW-wrapped klicem pres VaultKeyPort a ulozi ho na disk.
+    // Selze, pokud soubor trezoru jiz existuje (vyzaduje explicitni resetVault).
     Status createWithHardwareKey(VaultKeyPort& key_port);
+
+    // Zamkne trezor v RAM, vynuluje tajemstvi a bezpecne prepise a smaze soubor trezoru i .keyport.
+    Status resetVault();
 
     // Odemkne trezor ze souboru pomoci PINu (vynucuje exponencialni backoff pri chybnych pokusech).
     Status unlockWithPin(std::string_view pin, uint64_t now_ms);
+    // Odemkne trezor ze souboru pomoci PINu s casem ctenym primo ze system_clock uvnitr enklavy.
+    Status unlockWithPinNow(std::string_view pin);
     // Odemkne trezor ze souboru pomoci HW-wrapped klice.
     Status unlockWithHardwareKey(VaultKeyPort& key_port);
 
@@ -120,6 +140,13 @@ public:
     Result<std::string>                   exportEntryUri(const TotpEntryId& id) const;
     Result<std::string>                   generateCode(const TotpEntryId& id, uint64_t unix_time_sec) const;
 
+    // Overi 6 ASCII cislic v konstantnim case proti oknu `unix_time_sec` (resp. system_clock)
+    // pro konkretni `optional_id` (pokud != nullptr) nebo vsechny polozky (pokud == nullptr) bez exportu seedu.
+    Result<bool>                          verifyCodeAt(const TotpEntryId* optional_id, std::string_view code6,
+                                                       uint64_t unix_time_sec) const;
+    Result<bool>                          verifyCurrentCode(const TotpEntryId* optional_id,
+                                                            std::string_view code6) const;
+
     // Atomicky ulozi soucasny stav trezoru na disk.
     Status save();
 
@@ -133,20 +160,22 @@ public:
 private:
     enum class UnlockMode : uint8_t { None = 0, Pin = 1, Hardware = 2 };
 
-    Status serializeAndSaveLocked();
+    VaultKeyPort* activeBackoffPort() const noexcept;
+    Status        serializeAndSaveLocked();
 
-    std::string            vault_path_;
-    VaultOptions           options_;
-    bool                   unlocked_ = false;
-    UnlockMode             mode_ = UnlockMode::None;
-    uint32_t               kdf_iterations_ = kDefaultPinKdfIterations;
-    std::array<uint8_t, 16> salt_{};
-    std::vector<uint8_t>   wrapped_key_;
-    std::vector<uint8_t>   backoff_wrapped_key_;
-    uint32_t               failed_attempts_ = 0;
-    uint64_t               lockout_until_ms_ = 0;
-    crypto::SecretBytes    master_key_;
-    std::vector<TotpEntry> entries_;
+    std::string                    vault_path_;
+    VaultOptions                   options_;
+    std::unique_ptr<VaultKeyPort>  default_key_port_;
+    bool                           unlocked_ = false;
+    UnlockMode                     mode_ = UnlockMode::None;
+    uint32_t                       kdf_iterations_ = kDefaultPinKdfIterations;
+    std::array<uint8_t, 16>        salt_{};
+    std::vector<uint8_t>           wrapped_key_;
+    std::vector<uint8_t>           backoff_wrapped_key_;
+    uint32_t                       failed_attempts_ = 0;
+    uint64_t                       lockout_until_ms_ = 0;
+    crypto::SecretBytes            master_key_;
+    std::vector<TotpEntry>         entries_;
 };
 
 }  // namespace apchat::totp

@@ -183,8 +183,42 @@ def test_deploy_example_config_loads():
     assert relay_config.realm("apssh").slots_total == 256 and relay_config.realm("apchat").slots_total == 256
     assert relay_config.client_role_applications_for("apchat") == {"chat", config.DIRECT_HELPER}
     assert relay_config.client_role_applications_for("apssh") == frozenset()
+    assert relay_config.contacts_enabled_for("apchat") is True
+    assert relay_config.contacts_enabled_for("apssh") is False
+    assert relay_config.max_devices_for("apchat") == 1
+    assert relay_config.max_devices_for("apssh") == 64
     names = [line.split("=")[0] for line in (PACKAGE.parent / "deploy" / "ap-relay.env.example")
              .read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
     assert sorted(names) == sorted(config.ALL_SECRETS)
     assert all(line.endswith("=") for line in (PACKAGE.parent / "deploy" / "ap-relay.env.example")
                .read_text(encoding="utf-8").splitlines() if line and not line.startswith("#"))
+
+
+async def test_contacts_default_false_numeric_bounds_and_mailer_hardening():
+    from ap_relay.mailer import SmtpMailer
+    # Realm pojmenovany `apchat` nema implicitne zapnute kontakty bez explicitni konfigurace (AM-03)
+    cfg = config.build_config({
+        "public_host": "relay.example.org",
+        "admin.realm": "apchat",
+        "realm.apchat.slots_total": 16,
+    }, config.Secrets())
+    assert cfg.contacts_enabled_for("apchat") is False
+
+    # Kladne ciselne meze v konfiguraci (AM-10)
+    for key, bad_value in (
+        ("audit.retention_days", 0),
+        ("log.stream_lines", 0),
+        ("console.session_minutes", 0),
+        ("smtp.port", 0),
+        ("smtp.port", 65536),
+        ("smtp.timeout_seconds", 0),
+    ):
+        with pytest.raises(config.ConfigError, match=key.split(".")[0]):
+            config.build_config({"public_host": "relay.example.org", key: bad_value}, config.Secrets())
+
+    # Ochrana SmtpMailer proti CRLF/NUL injection a vadne RFC5322 adrese (AM-10 / REV-LOW-01)
+    mailer = SmtpMailer("127.0.0.1", 1, starttls=False, username="", password="", sender="ap <relay@example.org>")
+    assert await mailer.send("tomas@firma.cz\r\nBcc: evil@example.org", "Predmet", "Telo") is False
+    assert await mailer.send("tomas@firma.cz", "Predmet\nX-Injected: 1", "Telo") is False
+    assert await mailer.send("tomas\x00@firma.cz", "Predmet", "Telo") is False
+    assert await mailer.send("neplatna adresa @@ bez domeny", "Predmet", "Telo") is False

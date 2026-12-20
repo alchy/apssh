@@ -139,7 +139,7 @@ fun MigrationWizardModal(
             onDismiss()
         }
     ) {
-        // 5segmentovy krokovač
+        // 5segmentovy krokovac
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp)

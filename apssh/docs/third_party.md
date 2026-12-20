@@ -2,73 +2,83 @@
 
 Aplikace apssh má vlastní cizí knihovnu **libssh** (`apssh/3rd-party/libssh/`, verze a původ
 v [`3rd-party/VERSIONS.md`](../3rd-party/VERSIONS.md)); ostatní cizí knihovny (Mbed TLS,
-nlohmann/json, KCP, doctest) bere z knihovny ithaca-lib
+nlohmann/json, KCP, SDL3, Dear ImGui, doctest) bere z knihovny ithaca-lib
 ([`third_party.md`](../../deps/ithaca-lib/docs/api/third_party.md)). Cíl CMake definuje `cmake/Libssh.cmake`.
 
 | Alias | Druh | Knihovna | Staví se | Kdo ho smí linkovat |
 |---|---|---|---|---|
-| `ithaca::3p_libssh` | STATIC | libssh 0.12 (LGPL-2.1) nad `ithaca::3p_mbedtls` | `APSSH_WITH_SSH` | jen komponenta `apssh_ssh` |
+| `ithaca::3p_libssh` | SHARED | libssh 0.12 (LGPL-2.1) nad `ithaca::3p_mbedtls` | `APSSH_WITH_SSH` | jen komponenta `apssh_ssh` |
 
 ## libssh (cíl `ithaca::3p_libssh`)
 
-- **Statická knihovna:** cíl `ithaca::3p_libssh` je `STATIC` – libssh je celá uvnitř programu
-  `apssh` a uvnitř sdílené knihovny `apssh` (C API, Python); vedle nich neleží žádný další soubor.
-  Sdílená varianta (`apssh-libssh`) už není: znamenala by druhou kopii Mbed TLS a dvě cesty
-  sestavení. Volba `APSSH_WITH_SSH` (výchozí `ON`) je jen v projektu `apssh/`; knihovna ithaca-lib
-  libssh nezná – sestavení pro relay a apchat libssh vůbec nepřekládají a jejich Mbed TLS se nemění.
-- **Symboly ven nejdou:** libssh se překládá s `LIBSSH_STATIC` a skrytou viditelností. Sdílená
-  knihovna `apssh` exportuje dál jen `ap_*` a `apssh_*` (Windows: jen funkce s `AP_API`; Linux: seznam
-  exportů a `--exclude-libs,ALL`; macOS: seznam exportů) – hlídá to `test_ap_python`
-  knihovny pro její sdílenou knihovnu (Linux a macOS přes `nm`).
+- **Dynamická (sdílená) knihovna dle LGPL-2.1 §6b:** cíl `ithaca::3p_libssh` se staví jako `SHARED`
+  s `OUTPUT_NAME ssh`, takže vznikne samostatná dynamická knihovna `libssh.dylib` (macOS),
+  `libssh.so` (Linux) nebo `ssh.dll` (Windows). Program `apssh`, sdílená knihovna `libapssh`
+  (`apssh.dll` / `libapssh.so` / `libapssh.dylib`) i C++ testy ji linkují dynamicky přes relativní
+  cesty `RPATH` (`@loader_path` a `@loader_path/lib` na macOS; `$ORIGIN` a `$ORIGIN/lib` na Linuxu;
+  složka programu na Windows), takže ji za běhu najdou bez nastavování `DYLD_LIBRARY_PATH` nebo
+  `LD_LIBRARY_PATH` jak ve složce sestavení `build-apssh/`, tak ve výstupní distribuční složce
+  `dist/apssh/`. Volba `APSSH_WITH_SSH` (výchozí `ON`) je jen v projektu `apssh/`; knihovna
+  ithaca-lib libssh nezná – sestavení pro relay a apchat libssh vůbec nepřekládají.
+- **Řízený export symbolů:** `libssh` se překládá se skrytou výchozí viditelností
+  (`C_VISIBILITY_PRESET hidden`; na Windows s `LIBSSH_EXPORTS` a na Linuxu s `--exclude-libs,ALL`),
+  takže exportuje výhradně své veřejné funkce `LIBSSH_API` a neexportuje žádné interní symboly Mbed TLS.
+  Sdílená knihovna `apssh` (`libapssh`) exportuje dál výhradně `ap_*` a `apssh_*`.
 - Cíl je definovaný v `cmake/Libssh.cmake` ze souborů `3rd-party/libssh/src/*.c` (vlastní CMake
-  libssh se nepoužívá, zdrojáky jsou beze změny). Ručně psaná konfigurace je v
-  `src/ssh/libssh/config.h` (Windows, Linux, macOS), verze v `libssh/libssh_version.h`.
-- **Kryptografie – jedna kopie Mbed TLS:** backend Mbed TLS (`HAVE_LIBMBEDCRYPTO`) nad cílem
-  `ithaca::3p_mbedtls`, tedy nad stejnou kopií, jakou používá `crypto` (dvě kopie by se při
-  statickém linkování střetly). Sestavení s SSH k jeho konfiguraci přidá doplněk
-  `src/mbedtls/ithaca_mbedtls_ssh_config.h` (volbou knihovny `ITHACA_LIB_MBEDTLS_USER_CONFIG`): zámky vláken
-  `MBEDTLS_THREADING_C`, SHA-1, MD5, SHA-224, režim CTR, generování prvočísel, zápis klíčů, texty
-  chyb. **Komponentě `crypto` nic neubírá a nabídku klienta TLS nemění** – proto v doplňku záměrně
-  není režim CBC ani křivka P-521 (TLS by je začal nabízet); SSH je nepotřebuje, komponenta
-  `apssh_ssh` nabízí výslovný seznam algoritmů ([apssh-ssh](apssh-ssh.md)).
+  libssh se nepoužívá, zdrojáky jsou beze změny a bez SFTP, SCP, pcap, zlib, GSSAPI a DH-GEX). Ručně
+  psaná konfigurace je v `src/ssh/libssh/config.h` (Windows, Linux, macOS), verze v
+  `libssh/libssh_version.h`.
+- **Kryptografie – Mbed TLS:** backend Mbed TLS (`HAVE_LIBMBEDCRYPTO`) nad cílem
+  `ithaca::3p_mbedtls` s doplňkem konfigurace `src/mbedtls/ithaca_mbedtls_ssh_config.h`
+  (volbou knihovny `ITHACA_LIB_MBEDTLS_USER_CONFIG`): zámky vláken `MBEDTLS_THREADING_C`, SHA-1,
+  MD5, SHA-224, režim CTR, generování prvočísel, zápis klíčů, texty chyb. **Komponentě `crypto` nic
+  neubírá a nabídku klienta TLS nemění** – proto v doplňku záměrně není režim CBC ani křivka P-521;
+  komponenta `apssh_ssh` nabízí výslovný seznam silných algoritmů ([apssh-ssh](apssh-ssh.md)).
 - **Zámky Mbed TLS:** libssh má jeden generátor náhodných čísel pro všechna spojení, proto Mbed TLS
   potřebuje vlastní zámky. Na Windows je dává knihovní `src/crypto/mbedtls/ithaca_mbedtls_threading.c`
-  (`MBEDTLS_THREADING_ALT` nad `SRWLOCK`), jinde pthread. Zapíná je jedno volání
-  `ithaca_mbedtls_threading_setup()` – volá ho `crypto` (před `psa_crypto_init`) i napojení libssh;
-  provede se jednou za proces a zámky se už neruší. `crypto` si dál zamyká i sama.
+  (`MBEDTLS_THREADING_ALT` nad `SRWLOCK`), jinde pthread. Zapíná je volání
+  `ithaca_mbedtls_threading_setup()` při inicializaci.
 - Z libssh se nepřekládá `src/threads/mbedtls.c` (ve verzi 0.12.2 jeho větev pro
   `MBEDTLS_THREADING_ALT` nevrací hodnotu a inicializace knihovny na Windows selže; navíc by zámky
-  společné Mbed TLS při `ssh_finalize` zrušil); nahrazuje ho
-  `src/ssh/libssh/threads_mbedtls.c`, který také inicializuje PSA Crypto (se
-  `MBEDTLS_USE_PSA_CRYPTO` přes ni počítá vrstva PK).
+  při `ssh_finalize` zrušil); nahrazuje ho `src/ssh/libssh/threads_mbedtls.c`, který také
+  inicializuje PSA Crypto (`psa_crypto_init()`).
 - libssh nečte žádné soubory uživatele: konfigurace `ssh_config`, `known_hosts` ani klíče z `~/.ssh`
   (zpracování konfigurace je vypnuté volbami relace, cesty v `config.h` míří na neexistující složku).
 
-### Licence libssh při statickém připojení (LGPL-2.1, §6)
+### Licence libssh při dynamickém připojení (LGPL-2.1, §6b)
 
-Rozhodnutí uživatele (2026-12-13): libssh se linkuje staticky; program se neprodává a zdroje jsou
-veřejné. LGPL-2.1 to dovoluje (§6), pokud **každý, kdo dostane soubor obsahující libssh** – program
-`apssh`, sdílenou knihovnu `apssh` nebo balíček Pythonu s ní – dostane i toto:
+Knihovna `libssh` (GNU LGPL-2.1) je připojena jako **samostatná dynamická (sdílená) knihovna** dle
+**LGPL-2.1 §6b** (mechanismus sdílené knihovny operačního systému). Každá produkční distribuce
+(`dist/apssh/` vytvářená příkazem `./build-apssh.sh build-all prod` nebo `.\build-apssh.ps1 build-all prod`)
+obsahuje vedle sebe:
 
-| Co | Kde to je / kam to patří |
+| Soubor v `dist/apssh/` | Význam |
 |---|---|
-| **Text licence** LGPL-2.1 | `3rd-party/libssh/COPYING`. Sestavení ho kopíruje vedle programu jako `LICENSE-libssh.txt` (kořen složky sestavení `apssh/`), `cmake --install … --component apssh` do `licenses/LICENSE-libssh.txt`. Šíří se **spolu se souborem** (v archivu ke stažení, vedle programu) |
-| **Upozornění**, že program obsahuje libssh a že se na ni vztahuje LGPL-2.1 | soubor „čti mě“ nebo stránka, ze které se program stahuje: „Program obsahuje knihovnu libssh 0.12.2 (© autoři libssh, viz `AUTHORS`), licence GNU LGPL 2.1 – text v `LICENSE-libssh.txt`.“ Kdyby program při běhu vypisoval autorská práva, patří tam i toto (dnes nic takového nevypisuje) |
-| **Zdroje libssh** v použité podobě | `3rd-party/libssh/` (beze změny proti vydání 0.12.2, viz `3rd-party/VERSIONS.md`) a naše soubory v `src/ssh/libssh/` |
-| **Možnost libssh upravit a program slinkovat znovu** (§6a) | zdroje **celého programu** veřejně na **přesném commitu**, ze kterého soubor vznikl (repozitář aplikace i `ithaca-lib` jako jeho součást), a **postup sestavení** – přesné volby jsou níže. U stahovaného souboru proto vždy uvést odkaz na repozitář a commit (čti mě, stránka stahování; nejlépe i výpis `apssh` o verzi) |
-| Podmínky zbytku programu | nesmějí zakazovat úpravu pro vlastní potřebu ani zpětný rozbor kvůli ladění takových úprav (§6). Repozitář zatím nemá vlastní soubor licence – až vznikne, musí s tím počítat |
+| `apssh` / `apssh.exe` | program příkazové řádky a nativního desktopového okna (`apssh gui`) |
+| `libapssh.dylib` / `libapssh.so` / `apssh.dll` | sdílená knihovna C API (`ap_*` + `apssh_*`) pro integrace a Python balíček `apssh_app` |
+| `libssh.dylib` / `libssh.so` / `ssh.dll` | dynamicky linkovaná knihovna `libssh` 0.12.2 (LGPL-2.1) |
+| `LICENSE-libssh.txt` | plný text licence GNU LGPL-2.1 (`3rd-party/libssh/COPYING`) |
 
-Zdroje musí zůstat dostupné stejnou cestou jako soubor (stahují-li se ze stejného místa, stačí
-odkaz vedle něj). Kdo libssh upraví, nahradí obsah `3rd-party/libssh/` a sestaví znovu:
+Splnění podmínek LGPL-2.1 §6b:
+
+1. **Výměna sdílené knihovny uživatelem (§6b):** uživatel může soubor `libssh.dylib` / `libssh.so` /
+   `ssh.dll` ve složce s programem nahradit vlastní upravenou, rozhraním kompatibilní verzí
+   knihovny `libssh` 0.12, aniž by musel přelinkovat program `apssh` nebo knihovnu `libapssh`.
+2. **Text licence a upozornění:** soubor `LICENSE-libssh.txt` se vždy šíří ve stejné složce vedle
+   binárních souborů. V průvodní dokumentaci ke stažení uvádějte:
+   *„Program využívá dynamicky připojenou knihovnu libssh 0.12.2 (© autoři libssh, viz `AUTHORS`),
+   šířenou pod licencí GNU LGPL 2.1 – text licence je přiložen v `LICENSE-libssh.txt`.“*
+3. **Zdrojové kódy použité verze libssh:** přesné zdrojové soubory použité ke stavbě sdílené knihovny
+   jsou v `apssh/3rd-party/libssh/` (vydání 0.12.2, viz `3rd-party/VERSIONS.md`) a lepidlo pro Mbed TLS
+   v `apssh/src/ssh/libssh/`. Samostatné přeložení pouze dynamické knihovny `libssh`:
 
 ```sh
-cmake -S apssh -B build-apssh -DCMAKE_BUILD_TYPE=Release -DAPSSH_WITH_SSH=ON -DAPSSH_BUILD_TESTS=OFF
-cmake --build build-apssh --target apssh    # program: build-apssh/apssh[.exe]
+cmake -S apssh -B build-apssh -G Ninja -DCMAKE_BUILD_TYPE=Release -DAPSSH_WITH_SSH=ON -DAPSSH_BUILD_TESTS=OFF
+cmake --build build-apssh --target ithaca_3p_libssh
+# vystup: build-apssh/lib/libssh.dylib (macOS), build-apssh/lib/libssh.so (Linux) nebo build-apssh/ssh.dll (Windows)
 ```
 
-Na Windows se pro stahovaný program přidává `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` (běhová
-knihovna C uvnitř programu). Mbed TLS je pod Apache-2.0 (`3rd-party/mbedtls/LICENSE`) – text
-licence se přikládá také.
+Mbed TLS je šířeno pod licencí Apache-2.0 (`deps/ithaca-lib/3rd-party/mbedtls/LICENSE`).
 
 ## Známé obezličky
 

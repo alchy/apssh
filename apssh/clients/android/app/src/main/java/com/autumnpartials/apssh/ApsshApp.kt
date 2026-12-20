@@ -1,14 +1,12 @@
 package com.autumnpartials.apssh
 
-import android.os.Build
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyInfo
-import android.security.keystore.KeyProperties
-import android.security.keystore.StrongBoxUnavailableException
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
@@ -20,7 +18,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -30,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,59 +40,151 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.math.BigInteger
-import java.security.KeyFactory
-import java.security.KeyPairGenerator
-import java.security.KeyStore
-import java.security.MessageDigest
-import java.security.PrivateKey
-import java.security.interfaces.ECPublicKey
-import java.security.spec.ECGenParameterSpec
+import java.io.File
+import java.nio.CharBuffer
+import java.util.Arrays
 
 /**
- * Sdilene barevne tokeny Varianty 2 pro APSSH Android:
+ * 4 klidne barevne palety Varianty 2 pro APSSH Android:
  * - Dark default: #121316 + #B8643B
- * - Light strop: #EEEEEE (0 vyskytu #FFFFFF, vč. vsech Material 3 slotu)
- * - Striktne oddeleny realm: "apssh" (nikdy nesdili profily ani ECDSA P-256 klice s "apchat").
+ * - Light tvrdy strop: <= #EEEEEE (0 vyskytu ciste bile #FFFFFF).
  */
-enum class ApsshPalette(val label: String, val darkAccent: Color, val lightAccent: Color) {
-    Terracotta("Grafit & Terakota", Color(0xFFB8643B), Color(0xFF9E512D)),
-    Nocturno("Nocturno", Color(0xFF5E84B5), Color(0xFF446896)),
-    NiceDay("Nice Day", Color(0xFF5A8F70), Color(0xFF497A5E)),
-    Slate("Břidlice", Color(0xFF5C8A8E), Color(0xFF426E72))
+enum class ApsshPalette(val id: String, val label: String, val darkAccent: Color, val lightAccent: Color) {
+    Terracotta("terracotta", "Grafit & Terakota", Color(0xFFB8643B), Color(0xFF9E512D)),
+    Nocturno("nocturno", "Nocturno", Color(0xFF5E84B5), Color(0xFF446896)),
+    NiceDay("niceday", "Nice Day", Color(0xFF5A8F70), Color(0xFF497A5E)),
+    Slate("slate", "Břidlice", Color(0xFF5C8A8E), Color(0xFF426E72))
 }
 
-data class ApsshNode(
-    val id: String,
-    val label: String,
-    val route: String,
-    val deviceIdPrefix: String
-)
+data class ApsshThemeTokens(
+    val isDark: Boolean,
+    val bgCanvas: Color,
+    val bgSurface: Color,
+    val bgSubtle: Color,
+    val bgHover: Color,
+    val bgActive: Color,
+    val bgTerminal: Color,
+    val borderSubtle: Color,
+    val borderStrong: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textTerminal: Color,
+    val accent: Color,
+    val onAccent: Color,
+    val statusOnline: Color,
+    val statusOnlineBg: Color,
+    val statusWarning: Color,
+    val statusWarningBg: Color,
+    val danger: Color,
+    val dangerBg: Color
+) {
+    fun allColors(): List<Color> = listOf(
+        bgCanvas, bgSurface, bgSubtle, bgHover, bgActive, bgTerminal,
+        borderSubtle, borderStrong, textPrimary, textSecondary, textTerminal,
+        accent, onAccent, statusOnline, statusOnlineBg,
+        statusWarning, statusWarningBg, danger, dangerBg
+    )
+}
 
-private val APSSH_HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
+object ApsshThemeSpec {
+    const val LIGHT_MAX_CHANNEL: Int = 0xEE // #EEEEEE hard ceiling
 
-private fun isValidApsshHostPort(value: String): Boolean {
+    fun isPureWhite(color: Color): Boolean {
+        val argb = color.toArgb()
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        return r == 0xFF && g == 0xFF && b == 0xFF
+    }
+
+    fun exceedsLightCeiling(color: Color): Boolean {
+        val argb = color.toArgb()
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        return r > LIGHT_MAX_CHANNEL || g > LIGHT_MAX_CHANNEL || b > LIGHT_MAX_CHANNEL
+    }
+
+    fun tokens(palette: ApsshPalette, darkMode: Boolean): ApsshThemeTokens {
+        return if (darkMode) {
+            ApsshThemeTokens(
+                isDark = true,
+                bgCanvas = Color(0xFF121316),
+                bgSurface = Color(0xFF17181C),
+                bgSubtle = Color(0xFF1C1E24),
+                bgHover = Color(0xFF23262E),
+                bgActive = Color(0xFF2B2E38),
+                bgTerminal = Color(0xFF0B0C0F),
+                borderSubtle = Color(0xFF262830),
+                borderStrong = Color(0xFF343742),
+                textPrimary = Color(0xFFF4F4F5),
+                textSecondary = Color(0xFFA1A1AA),
+                textTerminal = Color(0xFFE4E4E7),
+                accent = palette.darkAccent,
+                onAccent = Color(0xFFF4F4F5),
+                statusOnline = Color(0xFF5BB982),
+                statusOnlineBg = Color(0x1C5BB982),
+                statusWarning = Color(0xFFD9A756),
+                statusWarningBg = Color(0x1CD9A756),
+                danger = Color(0xFFD97777),
+                dangerBg = Color(0x1CD97777)
+            )
+        } else {
+            ApsshThemeTokens(
+                isDark = false,
+                bgCanvas = Color(0xFFE3E2DE),
+                bgSurface = Color(0xFFEEEEEE),
+                bgSubtle = Color(0xFFE8E7E3),
+                bgHover = Color(0xFFDFDDD8),
+                bgActive = Color(0xFFD8D6D0),
+                bgTerminal = Color(0xFF141519),
+                borderSubtle = Color(0xFFCECBC3),
+                borderStrong = Color(0xFFBCB8AE),
+                textPrimary = Color(0xFF18181B),
+                textSecondary = Color(0xFF4A4A52),
+                textTerminal = Color(0xFFE4E4E7),
+                accent = palette.lightAccent,
+                onAccent = Color(0xFFEEEEEE),
+                statusOnline = Color(0xFF166534),
+                statusOnlineBg = Color(0xFFDCE8DF),
+                statusWarning = Color(0xFF92400E),
+                statusWarningBg = Color(0xFFEAE1CE),
+                danger = Color(0xFF991B1B),
+                dangerBg = Color(0xFFEBDADA)
+            )
+        }
+    }
+}
+
+enum class ApsshMainTab(val title: String) {
+    Devices("Zařízení"),
+    Terminal("Terminál"),
+    Routes("Mapa cest"),
+    Settings("Nastavení")
+}
+
+internal val APSSH_HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+internal fun isValidApsshHostPort(value: String): Boolean {
     val trimmed = value.trim()
     if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
     val colonIdx = trimmed.lastIndexOf(':')
@@ -110,202 +200,162 @@ private fun isValidApsshHostPort(value: String): Boolean {
     return port in 1..65535
 }
 
-private fun isValidApsshNonZeroX25519PinHex(value: String): Boolean {
+internal fun isValidApsshNonZeroX25519PinHex(value: String): Boolean {
     val trimmed = value.trim()
     if (!APSSH_HEX_64_REGEX.matches(trimmed)) return false
     return trimmed.any { it != '0' }
 }
 
-/**
- * Hardwarovy Android Keystore adapter pro realm `apssh` (StrongBox -> TEE, fail-closed).
- * Pouziva stabilni alias `ap.apssh.device.ecdsa_p256.primary` a kanonicke `device_id`:
- * `SHA-256("ap-device/1\0" || 0x04 || X(32) || Y(32))` dle `ithaca-lib/src/ap/secure/fingerprint.cpp`.
- */
-private object ApsshKeystoreAdapter {
-    private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-    private const val REALM = "apssh"
-    private const val PRIMARY_ALIAS = "ap.$REALM.device.ecdsa_p256.primary"
-    private val DEVICE_ID_DOMAIN = "ap-device/1".toByteArray(Charsets.US_ASCII)
-
-    fun canonicalDeviceId(ecPublicKey: ECPublicKey): ByteArray {
-        val sec1 = ByteArray(65)
-        sec1[0] = 0x04
-        writeUnsigned32(ecPublicKey.w.affineX, sec1, 1)
-        writeUnsigned32(ecPublicKey.w.affineY, sec1, 33)
-
-        val md = MessageDigest.getInstance("SHA-256")
-        md.update(DEVICE_ID_DOMAIN)
-        md.update(0x00)
-        md.update(sec1)
-        return md.digest()
+/** Prevede pole znaku hesla primo na UTF-8 ByteArray a okamzite vynuluje vstupni CharArray. */
+internal fun encodeAndWipePasswordChars(chars: CharArray): ByteArray {
+    if (chars.isEmpty()) return ByteArray(0)
+    val byteBuf = Charsets.UTF_8.encode(CharBuffer.wrap(chars))
+    Arrays.fill(chars, '\u0000')
+    val out = ByteArray(byteBuf.remaining())
+    byteBuf.get(out)
+    if (byteBuf.hasArray()) {
+        Arrays.fill(byteBuf.array(), 0.toByte())
     }
-
-    private fun writeUnsigned32(value: BigInteger, dst: ByteArray, dstOffset: Int) {
-        require(value.signum() >= 0) { "Záporná hodnota není povolena" }
-        val raw = value.toByteArray()
-        val srcOffset = if (raw.size > 32 && raw[0].toInt() == 0) raw.size - 32 else 0
-        val copyLen = raw.size - srcOffset
-        require(copyLen <= 32) { "Hodnota přesahuje 32 bajtů" }
-        val pad = 32 - copyLen
-        System.arraycopy(raw, srcOffset, dst, dstOffset + pad, copyLen)
-    }
-
-    fun generateOrLoadCanonicalDeviceId(): Pair<ByteArray, String> {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        if (!ks.containsAlias(PRIMARY_ALIAS)) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                try {
-                    generateWithSpec(PRIMARY_ALIAS, useStrongBox = true)
-                } catch (_: StrongBoxUnavailableException) {
-                    generateWithSpec(PRIMARY_ALIAS, useStrongBox = false)
-                }
-            } else {
-                generateWithSpec(PRIMARY_ALIAS, useStrongBox = false)
-            }
-        }
-        val entry = ks.getEntry(PRIMARY_ALIAS, null) as? KeyStore.PrivateKeyEntry
-            ?: throw SecurityException("Alias $PRIMARY_ALIAS není PrivateKeyEntry")
-        val levelLabel = verifyHardwareFailClosed(ks, PRIMARY_ALIAS, entry.privateKey)
-        val ecPub = entry.certificate.publicKey as? ECPublicKey
-            ?: throw SecurityException("Veřejný klíč pro alias $PRIMARY_ALIAS není ECPublicKey")
-        return canonicalDeviceId(ecPub) to levelLabel
-    }
-
-    private fun generateWithSpec(alias: String, useStrongBox: Boolean) {
-        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE)
-        val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_SHA256)
-        if (useStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setIsStrongBoxBacked(true)
-        }
-        kpg.initialize(builder.build())
-        kpg.generateKeyPair()
-    }
-
-    private fun verifyHardwareFailClosed(ks: KeyStore, alias: String, key: PrivateKey): String {
-        val info = KeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE)
-            .getKeySpec(key, KeyInfo::class.java)
-        val hwLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            when (info.securityLevel) {
-                KeyProperties.SECURITY_LEVEL_STRONGBOX -> "StrongBox"
-                KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> "TEE"
-                else -> null
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            if (info.isInsideSecureHardware) "TEE" else null
-        }
-        if (hwLevel == null) {
-            try {
-                ks.deleteEntry(alias)
-            } catch (_: Throwable) {
-            }
-            throw SecurityException("Fail-closed: zařízení neposkytuje hardwarový ECDSA P-256 Keystore (StrongBox/TEE).")
-        }
-        return hwLevel
-    }
+    return out
 }
 
 class ApsshMainActivity : ComponentActivity() {
+
+    private lateinit var controller: ApsshController
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Trvala ochrana okna FLAG_SECURE (terminalovy vystup, parovaci kody, hesla).
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+
+        val profileDir = File(filesDir, "apssh_profile").apply {
+            if (!exists()) mkdirs()
+        }
+        val coreAdapter: ApsshCorePort = try {
+            LiveApsshCoreAdapter()
+        } catch (_: UnsatisfiedLinkError) {
+            FallbackApsshCoreAdapter()
+        } catch (_: Throwable) {
+            FallbackApsshCoreAdapter()
+        }
+
+        controller = ApsshController(
+            corePort = coreAdapter,
+            profileDirPath = profileDir.absolutePath
+        )
+        controller.initializeProfile()
+        registerNetworkCallback()
+
         setContent {
-            ApsshApp(onSecureScreenChanged = ::setSecureFlag)
+            ApsshApp(controller = controller)
         }
     }
 
-    private fun setSecureFlag(enabled: Boolean) {
-        if (enabled) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    override fun onDestroy() {
+        unregisterNetworkCallback()
+        controller.close()
+        super.onDestroy()
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                controller.onNetworkChanged()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                controller.onNetworkChanged()
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            connectivityManager = cm
+            networkCallback = cb
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cm = connectivityManager
+        val cb = networkCallback
+        connectivityManager = null
+        networkCallback = null
+        if (cm != null && cb != null) {
+            try {
+                cm.unregisterNetworkCallback(cb)
+            } catch (_: Throwable) {
+            }
         }
     }
 }
 
 @Composable
-fun ApsshApp(onSecureScreenChanged: (Boolean) -> Unit = {}) {
+fun ApsshApp(controller: ApsshController) {
+    val state by controller.state.collectAsState()
     var darkMode by remember { mutableStateOf(true) }
     var palette by remember { mutableStateOf(ApsshPalette.Terracotta) }
-    var showWizard by remember { mutableStateOf(false) }
-    var nodes by remember {
-        mutableStateOf(
-            listOf(
-                ApsshNode("n1", "bastion-eu.example.invalid", "P2P Direct · ECDSA P-256", "apssh:8c4f1a02…"),
-                ApsshNode("n2", "db-replica.example.invalid", "Relay Primary (X25519 pin)", "apssh:3b9d771e…")
-            )
-        )
-    }
+    var activeTab by remember { mutableStateOf(ApsshMainTab.Devices) }
+    var confirmRevokeTarget by remember { mutableStateOf<ApsshAccountDevice?>(null) }
 
-    val bgCanvas = if (darkMode) Color(0xFF121316) else Color(0xFFE3E2DE)
-    val bgSurface = if (darkMode) Color(0xFF17181C) else Color(0xFFEEEEEE)
-    val bgSubtle = if (darkMode) Color(0xFF1C1E24) else Color(0xFFE8E7E3)
-    val bgHover = if (darkMode) Color(0xFF23262E) else Color(0xFFDFDDD8)
-    val bgActive = if (darkMode) Color(0xFF2B2E38) else Color(0xFFD8D6D0)
-    val borderSubtle = if (darkMode) Color(0xFF262830) else Color(0xFFCECBC3)
-    val borderStrong = if (darkMode) Color(0xFF343742) else Color(0xFFBCB8AE)
-    val textPrimary = if (darkMode) Color(0xFFF4F4F5) else Color(0xFF18181B)
-    val textSecondary = if (darkMode) Color(0xFFA1A1AA) else Color(0xFF4A4A52)
-    val danger = if (darkMode) Color(0xFFD97777) else Color(0xFF991B1B)
-    val dangerBg = if (darkMode) Color(0x1CD97777) else Color(0xFFEBDADA)
-    val accent = if (darkMode) palette.darkAccent else palette.lightAccent
-    val onAccent = if (darkMode) Color(0xFFF4F4F5) else Color(0xFFEEEEEE)
+    val tokens = remember(palette, darkMode) { ApsshThemeSpec.tokens(palette, darkMode) }
 
-    val colorScheme = if (darkMode) {
+    val colorScheme = if (tokens.isDark) {
         darkColorScheme(
-            primary = accent,
-            onPrimary = onAccent,
-            background = bgCanvas,
-            onBackground = textPrimary,
-            surface = bgSurface,
-            onSurface = textPrimary,
-            surfaceVariant = bgSubtle,
-            onSurfaceVariant = textSecondary,
-            outline = borderSubtle,
-            error = danger,
-            onError = onAccent
+            primary = tokens.accent,
+            onPrimary = tokens.onAccent,
+            background = tokens.bgCanvas,
+            onBackground = tokens.textPrimary,
+            surface = tokens.bgSurface,
+            onSurface = tokens.textPrimary,
+            surfaceVariant = tokens.bgSubtle,
+            onSurfaceVariant = tokens.textSecondary,
+            outline = tokens.borderSubtle,
+            error = tokens.danger,
+            onError = tokens.onAccent
         )
     } else {
-        // M3: Vsechny Material 3 sloty v Light rezimu explicitne <= #EEEEEE (0 #FFFFFF).
+        // Vsechny Material 3 sloty v Light rezimu explicitne <= #EEEEEE (0 #FFFFFF).
         lightColorScheme(
-            primary = accent,
-            onPrimary = onAccent,
-            primaryContainer = bgSubtle,
-            onPrimaryContainer = textPrimary,
-            inversePrimary = accent,
-            secondary = Color(0xFF92400E),
-            onSecondary = onAccent,
-            secondaryContainer = Color(0xFFEAE1CE),
-            onSecondaryContainer = textPrimary,
-            tertiary = Color(0xFF166534),
-            onTertiary = onAccent,
-            tertiaryContainer = Color(0xFFDCE8DF),
-            onTertiaryContainer = textPrimary,
-            background = bgCanvas,
-            onBackground = textPrimary,
-            surface = bgSurface,
-            onSurface = textPrimary,
-            surfaceVariant = bgSubtle,
-            onSurfaceVariant = textSecondary,
-            surfaceTint = accent,
-            inverseSurface = textPrimary,
-            inverseOnSurface = onAccent,
-            error = danger,
-            onError = onAccent,
-            errorContainer = dangerBg,
-            onErrorContainer = danger,
-            outline = borderSubtle,
-            outlineVariant = borderStrong,
-            scrim = textPrimary,
-            surfaceBright = bgSurface,
-            surfaceDim = bgHover,
-            surfaceContainerLowest = bgSurface,
-            surfaceContainerLow = bgSubtle,
-            surfaceContainer = bgCanvas,
-            surfaceContainerHigh = bgHover,
-            surfaceContainerHighest = bgActive
+            primary = tokens.accent,
+            onPrimary = tokens.onAccent,
+            primaryContainer = tokens.bgSubtle,
+            onPrimaryContainer = tokens.textPrimary,
+            inversePrimary = tokens.accent,
+            secondary = tokens.statusWarning,
+            onSecondary = tokens.onAccent,
+            secondaryContainer = tokens.statusWarningBg,
+            onSecondaryContainer = tokens.textPrimary,
+            tertiary = tokens.statusOnline,
+            onTertiary = tokens.onAccent,
+            tertiaryContainer = tokens.statusOnlineBg,
+            onTertiaryContainer = tokens.textPrimary,
+            background = tokens.bgCanvas,
+            onBackground = tokens.textPrimary,
+            surface = tokens.bgSurface,
+            onSurface = tokens.textPrimary,
+            surfaceVariant = tokens.bgSubtle,
+            onSurfaceVariant = tokens.textSecondary,
+            surfaceTint = tokens.accent,
+            inverseSurface = tokens.textPrimary,
+            inverseOnSurface = tokens.onAccent,
+            error = tokens.danger,
+            onError = tokens.onAccent,
+            errorContainer = tokens.dangerBg,
+            onErrorContainer = tokens.danger,
+            outline = tokens.borderSubtle,
+            outlineVariant = tokens.borderStrong,
+            scrim = tokens.textPrimary,
+            surfaceBright = tokens.bgSurface,
+            surfaceDim = tokens.bgHover,
+            surfaceContainerLowest = tokens.bgSurface,
+            surfaceContainerLow = tokens.bgSubtle,
+            surfaceContainer = tokens.bgCanvas,
+            surfaceContainerHigh = tokens.bgHover,
+            surfaceContainerHighest = tokens.bgActive
         )
     }
 
@@ -313,17 +363,14 @@ fun ApsshApp(onSecureScreenChanged: (Boolean) -> Unit = {}) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(bgCanvas)
+                .background(tokens.bgCanvas)
                 .safeDrawingPadding()
                 .imePadding()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Horni lista APSSH s jasnym oznacenim oddeleneho realmu `apssh`
+            // Horni stavova lista s oznacenim realmu `apssh`, role `client` a stavu linky
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = bgSurface,
-                border = BorderStroke(1.dp, borderSubtle),
+                color = tokens.bgSurface,
+                border = BorderStroke(1.dp, tokens.borderSubtle),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -331,16 +378,22 @@ fun ApsshApp(onSecureScreenChanged: (Boolean) -> Unit = {}) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "APSSH · Android",
-                            color = textPrimary,
+                            text = "APSSH · Android (role: client)",
+                            color = tokens.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
+                        val linkSummary = when {
+                            state.isConnected && state.registrationState == "registered" -> "● Připojeno · Účet aktivní"
+                            state.isConnected -> "● Připojeno k relay (neregistrováno)"
+                            state.linkPhase == "connecting" -> "◌ Připojování k relay…"
+                            else -> "○ Odpojeno · realm apssh"
+                        }
                         Text(
-                            text = "Realm: apssh (izolován od apchat)",
-                            color = textSecondary,
+                            text = linkSummary,
+                            color = if (state.isConnected) tokens.statusOnline else tokens.textSecondary,
                             fontSize = 11.sp
                         )
                     }
@@ -354,154 +407,829 @@ fun ApsshApp(onSecureScreenChanged: (Boolean) -> Unit = {}) {
                 }
             }
 
-            // Vyber ze 4 klidnych palet Varianty 2
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ApsshPalette.entries.forEach { p ->
-                    val selected = p == palette
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (selected) accent.copy(alpha = 0.16f) else bgSubtle,
-                        border = BorderStroke(1.dp, if (selected) accent else borderSubtle),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { palette = p }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = p.name,
-                                color = if (selected) accent else textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
+            if (state.isBusy) {
+                LinearProgressIndicator(
+                    color = tokens.accent,
+                    trackColor = tokens.bgSubtle,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
-            // Seznam SSH uzlu / zarizeni
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(nodes, key = { it.id }) { node ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = bgSurface,
-                        border = BorderStroke(1.dp, borderSubtle),
-                        modifier = Modifier.fillMaxWidth()
+            // Nezaviratelny MITM banner pri pin_mismatch_mitm (BEZ tlacitka Ignorovat!)
+            if (!state.pinMismatchMitmMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = tokens.dangerBg,
+                    border = BorderStroke(1.5.dp, tokens.danger),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        Text(
+                            text = "⛔ KRITICKÉ VAROVÁNÍ MITM · X25519 PIN NESOUHLASÍ",
+                            color = tokens.danger,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = state.pinMismatchMitmMessage!!,
+                            color = tokens.textPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                        Button(
+                            onClick = { activeTab = ApsshMainTab.Settings },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.accent,
+                                contentColor = tokens.onAccent
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
                         ) {
-                            Text(node.label, color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text(node.route, color = textSecondary, fontSize = 12.sp)
-                            Text(
-                                text = node.deviceIdPrefix,
-                                color = accent,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp
-                            )
+                            Text("Zkontrolovat X25519 pin v Nastavení", fontSize = 12.sp)
                         }
                     }
                 }
             }
 
-            // Spodni akcni tlacitko: APDeviceRegistrationWizard s realmem `apssh`
-            Button(
-                onClick = { showWizard = true },
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+            if (!state.keystoreFailureMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = tokens.dangerBg,
+                    border = BorderStroke(1.dp, tokens.danger),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "🔐 ${state.keystoreFailureMessage}",
+                            color = tokens.danger,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = controller::clearKeystoreBanner,
+                            modifier = Modifier.heightIn(min = 44.dp)
+                        ) { Text("OK", fontSize = 12.sp) }
+                    }
+                }
+            }
+
+            if (!state.statusBannerMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = tokens.bgSubtle,
+                    border = BorderStroke(1.dp, tokens.borderStrong),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = state.statusBannerMessage!!,
+                            color = tokens.textPrimary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = controller::clearStatusBanner,
+                            modifier = Modifier.heightIn(min = 44.dp)
+                        ) { Text("OK", fontSize = 12.sp) }
+                    }
+                }
+            }
+
+            // Obsah aktivni zalozky
+            Box(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                Text("+ Registrovat zařízení (realm apssh)", fontWeight = FontWeight.SemiBold)
+                when (activeTab) {
+                    ApsshMainTab.Devices -> ApsshDevicesTab(
+                        state = state,
+                        tokens = tokens,
+                        onApprove = controller::approvePendingDevice,
+                        onReject = controller::rejectPendingDevice,
+                        onOpenTerminalForDevice = { devId ->
+                            controller.selectExecDevice(devId)
+                            activeTab = ApsshMainTab.Terminal
+                        },
+                        onRequestRevoke = { dev -> confirmRevokeTarget = dev },
+                        onOpenSettings = { activeTab = ApsshMainTab.Settings },
+                        onRefresh = controller::refreshNow
+                    )
+
+                    ApsshMainTab.Terminal -> ApsshTerminalTab(
+                        state = state,
+                        tokens = tokens,
+                        onSelectDevice = controller::selectExecDevice,
+                        onExecCommand = controller::runRemoteCommand,
+                        onEndAccess = controller::endRemoteAccess
+                    )
+
+                    ApsshMainTab.Routes -> ApsshRoutesTab(
+                        state = state,
+                        tokens = tokens
+                    )
+
+                    ApsshMainTab.Settings -> ApsshSettingsTab(
+                        state = state,
+                        tokens = tokens,
+                        palette = palette,
+                        onSelectPalette = { palette = it },
+                        onConnectRelay = controller::configureAndConnect,
+                        onDisconnectRelay = controller::disconnectRelay,
+                        onStartRegistration = controller::startRegistration,
+                        onCompleteRegistration = controller::completeRegistration,
+                        onCancelRegistration = controller::cancelRegistration,
+                        onStartPairing = controller::startPairing,
+                        onConfirmPairingTotp = controller::confirmPairingTotp,
+                        onConfirmPairingCode = controller::confirmPairingCode,
+                        onDiscardPairing = controller::discardPairing
+                    )
+                }
+            }
+
+            // Spodni 4zalozkova navigace
+            Surface(
+                color = tokens.bgSurface,
+                border = BorderStroke(1.dp, tokens.borderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ApsshMainTab.entries.forEach { tab ->
+                        val selected = tab == activeTab
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) tokens.accent.copy(alpha = 0.16f) else tokens.bgSubtle,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) tokens.accent else tokens.borderSubtle
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { activeTab = tab }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = tab.title,
+                                    color = if (selected) tokens.accent else tokens.textSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        if (showWizard) {
-            ApsshDeviceRegistrationWizard(
-                bgSurface = bgSurface,
-                borderSubtle = borderSubtle,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary,
-                danger = danger,
-                accent = accent,
-                onAccent = onAccent,
-                onSecureScreenChanged = onSecureScreenChanged,
-                onDismiss = { showWizard = false },
-                onRegistered = { node ->
-                    nodes = listOf(node) + nodes
-                    showWizard = false
+        // Potvrzovaci modal pro okamzite odvolani zarizeni (destruktivni akce vlevo)
+        val revokeTarget = confirmRevokeTarget
+        if (revokeTarget != null) {
+            Dialog(
+                onDismissRequest = { confirmRevokeTarget = null },
+                properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = tokens.bgSurface,
+                    border = BorderStroke(1.dp, tokens.borderStrong),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 360.dp)
+                        .padding(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Opravdu okamžitě odvolat zařízení?",
+                            color = tokens.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Zařízení „${revokeTarget.name}“ (${revokeTarget.deviceIdHex.take(16)}…) bude ihned odebráno z podepsaného seznamu účtu a relay ukončí jeho spojení.",
+                            color = tokens.textSecondary,
+                            fontSize = 12.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val id = revokeTarget.deviceIdHex
+                                    confirmRevokeTarget = null
+                                    controller.revokeDevice(id)
+                                },
+                                border = BorderStroke(1.dp, tokens.danger),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = tokens.dangerBg,
+                                    contentColor = tokens.danger
+                                ),
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                            ) {
+                                Text("Odvolat", fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = { confirmRevokeTarget = null },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tokens.accent,
+                                    contentColor = tokens.onAccent
+                                ),
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                            ) {
+                                Text("Zrušit")
+                            }
+                        }
+                    }
                 }
-            )
+            }
         }
     }
 }
 
-/**
- * Sdilena 4krokova struktura `APDeviceRegistrationWizard` se striktne oddelenym realmem `apssh`:
- * - FLAG_SECURE aktivni po dobu otevreni pruvodce + `SecureFlagPolicy.SecureOn` na Dialogu
- * - Nezávislé 32B nenulové X25519 piny primárního a sekundárního relay (žádné TOFU)
- * - M6: Realny ECDSA P-256 klíč v Android Keystore pod stabilním aliasem `ap.apssh.device.ecdsa_p256.primary` (fail-closed)
- * - Kanonický `device_id = SHA-256("ap-device/1\0" || sec1_65B)`
- * - Žádné sdílení s realmem `apchat`.
- */
 @Composable
-private fun ApsshDeviceRegistrationWizard(
-    bgSurface: Color,
-    borderSubtle: Color,
-    textPrimary: Color,
-    textSecondary: Color,
-    danger: Color,
-    accent: Color,
-    onAccent: Color,
-    onSecureScreenChanged: (Boolean) -> Unit,
-    onDismiss: () -> Unit,
-    onRegistered: (ApsshNode) -> Unit
+private fun ApsshDevicesTab(
+    state: ApsshUiState,
+    tokens: ApsshThemeTokens,
+    onApprove: (String) -> Unit,
+    onReject: (String) -> Unit,
+    onOpenTerminalForDevice: (String) -> Unit,
+    onRequestRevoke: (ApsshAccountDevice) -> Unit,
+    onOpenSettings: () -> Unit,
+    onRefresh: () -> Unit
 ) {
-    val realm = "apssh"
-    val scope = rememberCoroutineScope()
-    DisposableEffect(Unit) {
-        onSecureScreenChanged(true)
-        onDispose { onSecureScreenChanged(false) }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 1. Cekajici zadosti R2 ke schvaleni timto telefonem
+        if (state.pendingApprovals.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Žádosti o přidání zařízení ke schválení (R2)",
+                    color = tokens.statusWarning,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(state.pendingApprovals, key = { it.pairingIdHex }) { req ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tokens.bgSurface,
+                    border = BorderStroke(1.5.dp, tokens.accent),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "${req.deviceName} (${req.deviceClass})",
+                            color = tokens.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (req.clientAddress.isNotBlank()) {
+                            Text(
+                                text = "Adresa od relay (neověřeno): ${req.clientAddress}",
+                                color = tokens.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Text(
+                            text = "Porovnejte plný 256bitový párovací kód (64 hex) s obrazovkou nového zařízení:",
+                            color = tokens.textSecondary,
+                            fontSize = 11.sp
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = tokens.bgSubtle,
+                            border = BorderStroke(1.dp, tokens.borderStrong),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = req.formattedPairingCode(),
+                                color = tokens.textPrimary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Destruktivni Odmitnout VLEVO
+                            OutlinedButton(
+                                onClick = { onReject(req.pairingIdHex) },
+                                border = BorderStroke(1.dp, tokens.danger),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = tokens.dangerBg,
+                                    contentColor = tokens.danger
+                                ),
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                            ) {
+                                Text("Odmítnout", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = { onApprove(req.pairingIdHex) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tokens.accent,
+                                    contentColor = tokens.onAccent
+                                ),
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                            ) {
+                                Text("Kód souhlasí · Schválit", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Zařízení v účtu (${state.devices.size})",
+                    color = tokens.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                OutlinedButton(
+                    onClick = onRefresh,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    Text("Obnovit", fontSize = 12.sp)
+                }
+            }
+        }
+
+        if (state.devices.isEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tokens.bgSurface,
+                    border = BorderStroke(1.dp, tokens.borderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Žádné registrované zařízení",
+                            color = tokens.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Nastavte primární relay s připnutým 64hex X25519 klíčem a zaregistrujte účet (R1) nebo připojte tento telefon k existujícímu účtu (R2).",
+                            color = tokens.textSecondary,
+                            fontSize = 12.sp
+                        )
+                        Button(
+                            onClick = onOpenSettings,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.accent,
+                                contentColor = tokens.onAccent
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                        ) {
+                            Text("Přejít do Nastavení & Párování")
+                        }
+                    }
+                }
+            }
+        } else {
+            items(state.devices, key = { it.deviceIdHex }) { dev ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tokens.bgSurface,
+                    border = BorderStroke(1.dp, tokens.borderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = (if (dev.online) "● " else "○ ") + dev.name +
+                                    if (dev.isThisDevice) " (toto zařízení)" else "",
+                                color = if (dev.online) tokens.statusOnline else tokens.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = dev.deviceClass,
+                                color = tokens.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Text(
+                            text = "device_id: ${dev.deviceIdHex}",
+                            color = tokens.accent,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
+                        )
+                        if (!dev.isThisDevice) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                // Destruktivni Odvolat VZDY VLEVO
+                                OutlinedButton(
+                                    onClick = { onRequestRevoke(dev) },
+                                    border = BorderStroke(1.dp, tokens.danger),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = tokens.dangerBg,
+                                        contentColor = tokens.danger
+                                    ),
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                ) {
+                                    Text("Odvolat", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                Button(
+                                    onClick = { onOpenTerminalForDevice(dev.deviceIdHex) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = tokens.accent,
+                                        contentColor = tokens.onAccent
+                                    ),
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                                ) {
+                                    Text("Terminál (exec)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+}
 
-    var step by remember { mutableIntStateOf(1) }
-    var isBusy by remember { mutableStateOf(false) }
-    var primaryRelay by remember { mutableStateOf("") }
-    var primaryPin by remember { mutableStateOf("") }
-    var secondaryRelay by remember { mutableStateOf("") }
-    var secondaryPin by remember { mutableStateOf("") }
-    var step1Error by remember { mutableStateOf<String?>(null) }
-    var account by remember { mutableStateOf("") }
-    var deviceName by remember { mutableStateOf("") }
-    var deviceIdHex by remember { mutableStateOf("") }
-    var hwLevel by remember { mutableStateOf("Android Keystore") }
-    var keystoreError by remember { mutableStateOf<String?>(null) }
+@Composable
+private fun ApsshTerminalTab(
+    state: ApsshUiState,
+    tokens: ApsshThemeTokens,
+    onSelectDevice: (String) -> Unit,
+    onExecCommand: (String, String, ByteArray?) -> Unit,
+    onEndAccess: (String) -> Unit
+) {
+    val remoteDevices = remember(state.devices) { state.devices.filterNot { it.isThisDevice } }
+    var commandText by remember { mutableStateOf("") }
+    var passwordField by remember { mutableStateOf("") }
 
-    BackHandler {
-        if (step > 1) step -= 1 else onDismiss()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = "Vzdálené spuštění SSH příkazu (apssh_device_exec · E2EE)",
+            color = tokens.textPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold
+        )
+
+        if (remoteDevices.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = tokens.bgSurface,
+                border = BorderStroke(1.dp, tokens.borderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "V účtu zatím není žádný vzdálený počítač pro spuštění příkazu.",
+                    color = tokens.textSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+        } else {
+            // Vyber ciloveho pocitace
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                remoteDevices.forEach { dev ->
+                    val selected = dev.deviceIdHex == state.selectedExecDeviceIdHex
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (selected) tokens.accent.copy(alpha = 0.18f) else tokens.bgSubtle,
+                        border = BorderStroke(1.dp, if (selected) tokens.accent else tokens.borderSubtle),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelectDevice(dev.deviceIdHex) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
+                            Text(
+                                text = (if (dev.online) "● " else "○ ") + dev.name,
+                                color = if (selected) tokens.accent else tokens.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = commandText,
+                onValueChange = { commandText = it },
+                label = { Text("Příkaz pro shell cíle") },
+                placeholder = { Text("uname -a && uptime") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = passwordField,
+                onValueChange = { passwordField = it },
+                label = { Text("Přístupové heslo cíle (pouze při 1. spojení, neukládá se)") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Password
+                ),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            val targetId = state.selectedExecDeviceIdHex.ifBlank { remoteDevices.first().deviceIdHex }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    enabled = !state.isBusy,
+                    onClick = { onEndAccess(targetId) },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
+                    Text("Ukončit oprávnění", fontSize = 12.sp)
+                }
+                Button(
+                    enabled = !state.isBusy && commandText.isNotBlank(),
+                    onClick = {
+                        val pwBytes = if (passwordField.isNotEmpty()) {
+                            val chars = passwordField.toCharArray()
+                            passwordField = ""
+                            encodeAndWipePasswordChars(chars)
+                        } else {
+                            null
+                        }
+                        onExecCommand(targetId, commandText, pwBytes)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.accent,
+                        contentColor = tokens.onAccent
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
+                    Text("Spustit příkaz", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // Terminalovy vystup posledniho prikazu
+        val outcome = state.lastExecOutcome
+        if (outcome != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = tokens.bgTerminal,
+                border = BorderStroke(
+                    1.dp,
+                    if (outcome.ok) tokens.borderStrong else tokens.danger
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val headerText = if (outcome.ok) {
+                        "exit_status=${outcome.exitStatus ?: "null"}" +
+                            (if (outcome.usedPassword) " · heslo ověřeno" else " · relace z paměti cíle") +
+                            (if (outcome.outputTruncated) " · [zkráceno]" else "")
+                    } else {
+                        "CHYBA: ${outcome.errorReason}"
+                    }
+                    Text(
+                        text = headerText,
+                        color = if (outcome.ok) tokens.statusOnline else tokens.danger,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (outcome.hostKeyFingerprint.isNotBlank()) {
+                        Text(
+                            text = "Klíč hostitele (Zero-TOFU): ${outcome.hostKeyFingerprint}",
+                            color = tokens.textSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
+                        )
+                    }
+                    if (outcome.stdoutText.isNotEmpty()) {
+                        Text(
+                            text = outcome.stdoutText,
+                            color = tokens.textTerminal,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (outcome.stderrText.isNotEmpty()) {
+                        Text(
+                            text = outcome.stderrText,
+                            color = tokens.danger,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
     }
+}
 
-    fun validateStep1(): String? {
+@Composable
+private fun ApsshRoutesTab(
+    state: ApsshUiState,
+    tokens: ApsshThemeTokens
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = tokens.bgSurface,
+                border = BorderStroke(1.dp, tokens.borderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Mapa cest · Telefon (${state.deviceName})",
+                        color = tokens.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Primární relay: ${state.primaryRelay.ifBlank { "nenastaveno" }} · X25519 pin: ${state.primaryPinHex.take(16).ifBlank { "—" }}…",
+                        color = tokens.textSecondary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    )
+                    if (state.secondaryRelay.isNotBlank()) {
+                        Text(
+                            text = "Sekundární failover: ${state.secondaryRelay} · X25519 pin: ${state.secondaryPinHex.take(16)}…",
+                            color = tokens.textSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.routes.isEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tokens.bgSurface,
+                    border = BorderStroke(1.dp, tokens.borderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Žádné vzdálené uzly v účtu pro zobrazení síťové trasy.",
+                        color = tokens.textSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        } else {
+            items(state.routes, key = { it.deviceIdHex }) { route ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tokens.bgSurface,
+                    border = BorderStroke(1.dp, tokens.borderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "${state.deviceName}  ⇄  ${route.deviceName}",
+                            color = tokens.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = route.transportModeLabel,
+                            color = if (route.online) tokens.statusOnline else tokens.textSecondary,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "Uzel / koncový bod: ${route.endpointDetail} (pin: ${route.pinnedKeyShortHex}…)",
+                            color = tokens.accent,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApsshSettingsTab(
+    state: ApsshUiState,
+    tokens: ApsshThemeTokens,
+    palette: ApsshPalette,
+    onSelectPalette: (ApsshPalette) -> Unit,
+    onConnectRelay: (String, String, String, String, String, String) -> Unit,
+    onDisconnectRelay: () -> Unit,
+    onStartRegistration: (String) -> Unit,
+    onCompleteRegistration: (ByteArray) -> Unit,
+    onCancelRegistration: () -> Unit,
+    onStartPairing: (String) -> Unit,
+    onConfirmPairingTotp: (ByteArray) -> Unit,
+    onConfirmPairingCode: () -> Unit,
+    onDiscardPairing: () -> Unit
+) {
+    var deviceName by remember(state.deviceName) { mutableStateOf(state.deviceName) }
+    var primaryRelay by remember(state.primaryRelay) { mutableStateOf(state.primaryRelay) }
+    var primaryPin by remember(state.primaryPinHex) { mutableStateOf(state.primaryPinHex) }
+    var secondaryRelay by remember(state.secondaryRelay) { mutableStateOf(state.secondaryRelay) }
+    var secondaryPin by remember(state.secondaryPinHex) { mutableStateOf(state.secondaryPinHex) }
+    var relayValidationError by remember { mutableStateOf<String?>(null) }
+
+    var emailInput by remember { mutableStateOf("") }
+    var totpCodeInput by remember { mutableStateOf("") }
+    var rMode by remember { mutableStateOf("R2") } // R1 | R2
+
+    fun validateRelays(): String? {
         if (!isValidApsshHostPort(primaryRelay)) {
-            return "Zadejte platný primární APSSH relay ve formátu host:port (port 1–65535)."
+            return "Zadejte platný primární relay ve formátu host:port (např. relay.example.test:443)."
         }
         if (!isValidApsshNonZeroX25519PinHex(primaryPin)) {
             return "Primární X25519 service_key musí mít 64 hex znaků a nesmí být nulový."
         }
-        val hasSecRelay = secondaryRelay.isNotBlank()
-        val hasSecPin = secondaryPin.isNotBlank()
-        if (hasSecRelay || hasSecPin) {
+        if (secondaryRelay.isNotBlank() || secondaryPin.isNotBlank()) {
             if (!isValidApsshHostPort(secondaryRelay)) {
-                return "Sekundární APSSH relay musí být ve formátu host:port (port 1–65535)."
+                return "Sekundární relay musí být ve formátu host:port."
             }
             if (!isValidApsshNonZeroX25519PinHex(secondaryPin)) {
                 return "Sekundární X25519 service_key musí mít 64 hex znaků a nesmí být nulový."
@@ -516,211 +1244,338 @@ private fun ApsshDeviceRegistrationWizard(
         return null
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            securePolicy = SecureFlagPolicy.SecureOn
-        )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 1. Klidne palety Varianty 2
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = bgSurface,
-            border = BorderStroke(1.dp, borderSubtle),
-            modifier = Modifier
-                .safeDrawingPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp)
-                .widthIn(max = 344.dp)
-                .fillMaxWidth()
+            shape = RoundedCornerShape(12.dp),
+            color = tokens.bgSurface,
+            border = BorderStroke(1.dp, tokens.borderSubtle),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (isBusy) {
-                    LinearProgressIndicator(
-                        color = accent,
-                        trackColor = borderSubtle,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
                 Text(
-                    text = "APDeviceRegistrationWizard · realm [$realm]",
-                    color = textPrimary,
-                    fontSize = 15.sp,
+                    text = "Klidné palety Varianty 2 (strop ≤ #EEEEEE)",
+                    color = tokens.textPrimary,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    for (i in 1..4) {
-                        Box(
+                    ApsshPalette.entries.forEach { p ->
+                        val selected = p == palette
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) tokens.accent.copy(alpha = 0.16f) else tokens.bgSubtle,
+                            border = BorderStroke(1.dp, if (selected) tokens.accent else tokens.borderSubtle),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(if (i <= step) accent else borderSubtle)
-                        )
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelectPalette(p) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = p.name,
+                                    color = if (selected) tokens.accent else tokens.textSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Relay & Zero-TOFU X25519 piny
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = tokens.bgSurface,
+            border = BorderStroke(1.dp, tokens.borderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Relay & Zero-TOFU X25519 piny (realm apssh)",
+                    color = tokens.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (state.selfDeviceIdHex.isNotBlank()) {
+                    Text(
+                        text = "HW klíče (${state.keyStoreName.ifBlank { "Android Keystore P-256" }}):\n${state.selfDeviceIdHex}",
+                        color = tokens.accent,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp
+                    )
+                }
+                OutlinedTextField(
+                    value = deviceName,
+                    onValueChange = { deviceName = it },
+                    label = { Text("Název tohoto telefonu") },
+                    placeholder = { Text("Android (apssh)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = primaryRelay,
+                    onValueChange = {
+                        primaryRelay = it
+                        relayValidationError = null
+                    },
+                    label = { Text("Primární relay (host:port)") },
+                    placeholder = { Text("relay.example.test:443") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = primaryPin,
+                    onValueChange = {
+                        primaryPin = it
+                        relayValidationError = null
+                    },
+                    label = { Text("Primární X25519 service_key (64 hex)") },
+                    placeholder = { Text("64 hex znaků (32 B nenulový klíč)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = secondaryRelay,
+                    onValueChange = {
+                        secondaryRelay = it
+                        relayValidationError = null
+                    },
+                    label = { Text("Sekundární failover relay (volitelné)") },
+                    placeholder = { Text("relay2.example.test:443") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = secondaryPin,
+                    onValueChange = {
+                        secondaryPin = it
+                        relayValidationError = null
+                    },
+                    label = { Text("Sekundární nezávislý X25519 pin") },
+                    placeholder = { Text("64 hex znaků (nezávislý od primárního)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (!relayValidationError.isNullOrBlank()) {
+                    Text(relayValidationError!!, color = tokens.danger, fontSize = 12.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (state.isConnected) {
+                        OutlinedButton(
+                            onClick = onDisconnectRelay,
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                        ) {
+                            Text("Odpojit")
+                        }
+                    }
+                    Button(
+                        enabled = !state.isBusy,
+                        onClick = {
+                            val err = validateRelays()
+                            if (err != null) {
+                                relayValidationError = err
+                            } else {
+                                relayValidationError = null
+                                onConnectRelay(
+                                    deviceName,
+                                    primaryRelay,
+                                    primaryPin,
+                                    secondaryRelay,
+                                    secondaryPin,
+                                    state.directMode
+                                )
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.accent,
+                            contentColor = tokens.onAccent
+                        ),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                    ) {
+                        Text("Uložit piny & Připojit")
+                    }
+                }
+            }
+        }
+
+        // 3. R1 Registrace uctu / R2 Pridani tohoto telefonu k uctu
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = tokens.bgSurface,
+            border = BorderStroke(1.dp, tokens.borderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Účet & Párování zařízení (R1 / R2)",
+                    color = tokens.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (state.safetyCodeDisplay.isNotBlank()) {
+                    Text(
+                        text = "Bezpečnostní kód účtu (256 bitů):\n${state.safetyCodeDisplay}",
+                        color = tokens.statusOnline,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { rMode = "R1" },
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                    ) {
+                        Text(if (rMode == "R1") "● R1 Nový účet" else "R1 Nový účet", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { rMode = "R2" },
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                    ) {
+                        Text(if (rMode == "R2") "● R2 Přidat telefon" else "R2 Přidat telefon", fontSize = 12.sp)
                     }
                 }
 
-                when (step) {
-                    1 -> {
-                        Text("1/4 · Primární & sekundární relay (nezávislé X25519 piny)", color = textSecondary, fontSize = 12.sp)
-                        OutlinedTextField(
-                            value = primaryRelay,
-                            onValueChange = {
-                                primaryRelay = it
-                                step1Error = null
-                            },
-                            label = { Text("Primární APSSH relay (host:port)") },
-                            placeholder = { Text("ssh-relay-primary.example.invalid:443") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = primaryPin,
-                            onValueChange = {
-                                primaryPin = it
-                                step1Error = null
-                            },
-                            label = { Text("Primární X25519 service_key (64 hex)") },
-                            placeholder = { Text("64 hex znaků (32 B nenulový klíč)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = secondaryRelay,
-                            onValueChange = {
-                                secondaryRelay = it
-                                step1Error = null
-                            },
-                            label = { Text("Sekundární failover relay (volitelné)") },
-                            placeholder = { Text("ssh-relay-secondary.example.invalid:443") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = secondaryPin,
-                            onValueChange = {
-                                secondaryPin = it
-                                step1Error = null
-                            },
-                            label = { Text("Sekundární nezávislý X25519 pin") },
-                            placeholder = { Text("64 hex znaků (nezávislý od primárního)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        if (!step1Error.isNullOrBlank()) {
-                            Text(step1Error!!, color = danger, fontSize = 12.sp)
-                        }
-                    }
-                    2 -> {
-                        Text("2/4 · Účet & TOTP (delegace do :totp enklávy)", color = textSecondary, fontSize = 12.sp)
-                        OutlinedTextField(
-                            value = account,
-                            onValueChange = { account = it },
-                            label = { Text("Účet Gateway (realm apssh)") },
-                            placeholder = { Text("ops@example.invalid") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    3 -> {
-                        Text("3/4 · HW klíč ECDSA P-256 (ap.apssh.device.ecdsa_p256.primary)", color = textSecondary, fontSize = 12.sp)
-                        OutlinedTextField(
-                            value = deviceName,
-                            onValueChange = { deviceName = it },
-                            label = { Text("Název zařízení") },
-                            placeholder = { Text("Android Terminal ($realm)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        if (!keystoreError.isNullOrBlank()) {
-                            Text(keystoreError!!, color = danger, fontSize = 12.sp)
-                        }
-                    }
-                    4 -> {
-                        Text("4/4 · Hotovo (realm apssh · $hwLevel)", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "Kanonický device_id:\n$deviceIdHex",
-                            color = textPrimary,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp
-                        )
-                    }
+                OutlinedTextField(
+                    value = emailInput,
+                    onValueChange = { emailInput = it },
+                    label = { Text("E-mail účtu (realm apssh)") },
+                    placeholder = { Text("ops@example.test") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Button(
+                    enabled = !state.isBusy && state.isConnected && emailInput.isNotBlank(),
+                    onClick = {
+                        if (rMode == "R1") onStartRegistration(emailInput) else onStartPairing(emailInput)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.accent,
+                        contentColor = tokens.onAccent
+                    ),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                ) {
+                    Text(
+                        if (!state.isConnected) {
+                            "Nejprve připojte zařízení k relay výše"
+                        } else if (rMode == "R1") {
+                            "Zahájit R1 registraci účtu"
+                        } else {
+                            "Zahájit R2 přidání tohoto telefonu"
+                        },
+                        fontSize = 12.sp
+                    )
                 }
+
+                OutlinedTextField(
+                    value = totpCodeInput,
+                    onValueChange = { totpCodeInput = it.filter(Char::isDigit).take(6) },
+                    label = { Text("6místný TOTP kód ověřovače") },
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.NumberPassword
+                    ),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { if (step == 1) onDismiss() else step -= 1 },
+                        onClick = {
+                            totpCodeInput = ""
+                            if (rMode == "R1") onCancelRegistration() else onDiscardPairing()
+                        },
                         modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                     ) {
-                        Text(if (step == 1) "Zrušit" else "‹ Zpět")
+                        Text("Zrušit krok", fontSize = 12.sp)
                     }
                     Button(
-                        enabled = !isBusy,
+                        enabled = !state.isBusy && totpCodeInput.length == 6,
                         onClick = {
-                            when (step) {
-                                1 -> {
-                                    val err = validateStep1()
-                                    if (err != null) {
-                                        step1Error = err
-                                    } else {
-                                        step1Error = null
-                                        step = 2
-                                    }
-                                }
-                                2 -> step = 3
-                                3 -> {
-                                    isBusy = true
-                                    keystoreError = null
-                                    scope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            runCatching { ApsshKeystoreAdapter.generateOrLoadCanonicalDeviceId() }
-                                        }
-                                        isBusy = false
-                                        res.onSuccess { (canonicalId, level) ->
-                                            deviceIdHex = canonicalId.joinToString("") { "%02x".format(it) }
-                                            hwLevel = level
-                                            keystoreError = null
-                                            step = 4
-                                        }.onFailure { e ->
-                                            keystoreError = when (e) {
-                                                is SecurityException -> e.message ?: "Fail-closed: hardware Keystore není dostupný."
-                                                else -> "Chyba Android Keystore: ${e.message}"
-                                            }
-                                        }
-                                    }
-                                }
-                                4 -> {
-                                    val routeSummary = if (secondaryRelay.isNotBlank()) {
-                                        "Relay: ${primaryRelay.trim()} (+ failover) · $hwLevel"
-                                    } else {
-                                        "Relay: ${primaryRelay.trim()} · $hwLevel"
-                                    }
-                                    onRegistered(
-                                        ApsshNode(
-                                            id = "n-${System.currentTimeMillis()}",
-                                            label = deviceName.trim().ifBlank { "Android Terminal ($realm)" },
-                                            route = routeSummary,
-                                            deviceIdPrefix = "apssh:${deviceIdHex.take(10)}…"
-                                        )
-                                    )
-                                }
+                            val bytes = encodeAndWipePasswordChars(totpCodeInput.toCharArray())
+                            totpCodeInput = ""
+                            if (rMode == "R1") {
+                                onCompleteRegistration(bytes)
+                            } else {
+                                onConfirmPairingTotp(bytes)
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.accent,
+                            contentColor = tokens.onAccent
+                        ),
                         modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                     ) {
-                        Text(if (step == 4) "Dokončit" else "Další")
+                        Text("Potvrdit TOTP", fontSize = 12.sp)
+                    }
+                }
+
+                if (state.pairingCodeDisplay.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = tokens.bgSubtle,
+                        border = BorderStroke(1.dp, tokens.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Párovací kód R2 (64 hex — porovnejte se schvalujícím zařízením):",
+                                color = tokens.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = state.pairingCodeDisplay,
+                                color = tokens.accent,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp
+                            )
+                            Button(
+                                enabled = !state.isBusy,
+                                onClick = onConfirmPairingCode,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tokens.accent,
+                                    contentColor = tokens.onAccent
+                                ),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                            ) {
+                                Text("Párovací kód souhlasí · Potvrdit")
+                            }
+                        }
                     }
                 }
             }

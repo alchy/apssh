@@ -257,7 +257,7 @@ public struct ContactsView: View {
                 .padding(.vertical, theme.spacing.sm)
             }
 
-            // Bottom thumb-zone dock: unhighlighted "+ Nová skupina" directly above highlighted "+ Přidat nový kontakt"
+            // Spodni dok: nezvyraznene tlacitko Nova skupina primo nad zvyraznenym Pridat novy kontakt
             APBottomActionDock(
                 primary: APBottomDockAction(title: "+ Přidat nový kontakt", systemImage: "qrcode") {
                     viewModel.startPairingSession()
@@ -276,7 +276,7 @@ public struct ContactsView: View {
         if let contact = viewModel.selectedContact {
             ScrollView {
                 VStack(alignment: .leading, spacing: theme.spacing.lg) {
-                    // Header with top-right Upravit / (Zrušit + Uložit)
+                    // Hlavicka vpravo nahore: Upravit / (Zrusit + Ulozit)
                     HStack(alignment: .top, spacing: theme.spacing.md) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(contact.displayName)
@@ -398,7 +398,7 @@ public struct ContactsView: View {
                     .padding(theme.spacing.md)
                     .apCard()
 
-                    // Local Encrypted Contact Fields (Read-Only by default with Kopírovat; Edit mode hides Kopírovat)
+                    // Lokalni sifrovana pole kontaktu (vychozi stav jen pro cteni s tlacitkem Kopirovat)
                     VStack(alignment: .leading, spacing: theme.spacing.sm) {
                         SectionHeader("Lokální adresář (nikdy nejde na relay)")
                         if isEditingContact {
@@ -487,19 +487,27 @@ public struct ContactsView: View {
                     .padding(theme.spacing.md)
                     .apCard()
 
-                    // Safety code
+                    // Safety code (plny 64-hex bez orezavani na 16 znaku)
                     VStack(alignment: .leading, spacing: theme.spacing.sm) {
-                        SectionHeader("Ověření identity · Kód bezpečnosti")
+                        SectionHeader("Ověření identity · Kód bezpečnosti (64-hex)")
                         HStack {
-                            MonospaceCodeView(contact.safetyCode, fontSize: 15, weight: .semibold)
+                            MonospaceCodeView(
+                                APSafetyCodeFormatter.formatDisplay(contact.safetyCode),
+                                fontSize: 13.5,
+                                weight: .semibold
+                            )
                             Spacer()
                             if !isEditingContact {
-                                copyButton(fieldId: "safetyCode", value: contact.safetyCode)
+                                copyButton(
+                                    fieldId: "safetyCode",
+                                    value: APSafetyCodeFormatter.canonicalHex(contact.safetyCode)
+                                )
                             }
                         }
-                        Text("Otisk klíče: \(contact.userFingerprint)")
+                        Text("Otisk klíče (64-hex): \(APSafetyCodeFormatter.canonicalHex(contact.userFingerprint))")
                             .font(APTypography.mono(11, weight: .regular))
                             .foregroundStyle(theme.textMuted)
+                            .textSelection(.enabled)
                     }
                     .padding(theme.spacing.md)
                     .apCard()
@@ -862,7 +870,7 @@ private struct PairingSheetView: View {
                     // 64-hex safetyCode + tlacitko "Kod nesouhlasi" (invite_reject)
                     VStack(alignment: .leading, spacing: theme.spacing.sm) {
                         SectionHeader("Kód bezpečnosti (64-hex) pro osobní ověření")
-                        MonospaceCodeView(formattedSafetyCode(session.safetyCode), fontSize: 13, weight: .bold, highlighted: true)
+                        MonospaceCodeView(APSafetyCodeFormatter.formatDisplay(session.safetyCode), fontSize: 13, weight: .bold, highlighted: true)
                     }
 
                     Toggle(isOn: Binding(
@@ -919,18 +927,5 @@ private struct PairingSheetView: View {
             .frame(minWidth: 460)
             .background(theme.bgSurface)
         }
-    }
-
-    private func formattedSafetyCode(_ raw: String) -> String {
-        let clean = raw.replacingOccurrences(of: " ", with: "")
-        guard clean.count >= 16 else { return raw }
-        var chunks: [String] = []
-        var idx = clean.startIndex
-        while idx < clean.endIndex {
-            let next = clean.index(idx, offsetBy: 8, limitedBy: clean.endIndex) ?? clean.endIndex
-            chunks.append(String(clean[idx..<next]))
-            idx = next
-        }
-        return chunks.joined(separator: " ")
     }
 }

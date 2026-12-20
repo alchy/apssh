@@ -14,6 +14,7 @@ from .config import RelayConfig
 from .core import Core
 from .events import EventLog
 from .mailer import Mailer
+from .push import PushService
 from .secret_box import SecretBox
 from .store import Store
 
@@ -78,6 +79,7 @@ class RelayContext:
     secret_box: SecretBox
     timing: Timing = field(default_factory=Timing)
     hub: Hub = field(default_factory=Hub)
+    push: PushService | None = None
 
     @property
     def redis(self):

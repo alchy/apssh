@@ -6,14 +6,7 @@ import Observation
 import Security
 import SwiftUI
 
-// MARK: - APSSH Persistent Device Key Store (ECDSA P-256, Fail-Closed Secure Enclave)
-
-public enum APSSHKeyStoragePolicy: Sendable, Equatable {
-    /// Fail-closed production policy: requires persistent hardware Secure Enclave P-256 key.
-    case requireSecureEnclave
-    /// Explicit fallback for unsigned CLI/test environments where Secure Enclave entitlement is absent.
-    case allowSoftwareFallback
-}
+// MARK: - Perzistentni uloziste klicu zarizeni APSSH (deleguje do APSSHSecureEnclaveKeys)
 
 public enum APSSHDeviceKeyError: Error, Sendable, Equatable {
     case keyGenerationFailed(String)
@@ -28,128 +21,38 @@ public struct APSSHDeviceKeyResult: Sendable, Equatable {
 
 public enum APSSHDeviceKeyStore {
     public static func keychainTag(forRealm realm: String) -> String {
-        "com.ithaca.apssh.realm.\(realm).device.p256"
+        APSSHSecureEnclaveKeys.defaultBaseTag(forRealm: realm)
     }
 
-    /// Computes canonical `device_id` matching `ithaca::ap::secure::deviceIdOf`:
-    /// `SHA-256("ap-device/1\0" || 65B uncompressed SEC1 0x04||X||Y)` as 64-char lowercase hex.
     public static func canonicalDeviceIdSha256(publicKeyX963: Data) throws -> String {
-        guard publicKeyX963.count == 65, publicKeyX963.first == 0x04 else {
-            throw APSSHDeviceKeyError.publicKeyExportFailed(
-                "Expected 65-byte uncompressed SEC1 public key (0x04||X||Y), got \(publicKeyX963.count) bytes"
-            )
+        do {
+            return try APSSHSecureEnclaveKeys.canonicalDeviceIdSha256(publicKeyX963: publicKeyX963)
+        } catch {
+            throw APSSHDeviceKeyError.publicKeyExportFailed(error.localizedDescription)
         }
-        var preimage = Data(capacity: 12 + 65)
-        preimage.append(contentsOf: "ap-device/1".utf8)
-        preimage.append(0x00)
-        preimage.append(publicKeyX963)
-        let digest = SHA256.hash(data: preimage)
-        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Loads an existing persistent Secure Enclave ECDSA P-256 key tagged to `realm` via `SecItemCopyMatching`,
-    /// or creates a new one ONLY on `errSecItemNotFound` (no duplicates, no ephemeral discarded keys).
     public static func loadOrCreateDeviceKey(
         realm: String = "apssh",
         storagePolicy: APSSHKeyStoragePolicy = .requireSecureEnclave
     ) throws -> APSSHDeviceKeyResult {
-        let tagString = keychainTag(forRealm: realm)
-        let tagData = Data(tagString.utf8)
-
-        let privateKey: SecKey
-        let hardwareBacked: Bool
-
-        // 1. Lookup existing persistent Secure Enclave key first.
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassKey,
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
-            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-            kSecAttrApplicationTag as String: tagData,
-            kSecReturnRef as String: true
-        ]
-        var existingItem: CFTypeRef?
-        let lookupStatus = SecItemCopyMatching(query as CFDictionary, &existingItem)
-
-        if lookupStatus == errSecSuccess,
-           let existingRef = existingItem,
-           CFGetTypeID(existingRef) == SecKeyGetTypeID() {
-            // swiftlint:disable:next force_cast
-            privateKey = existingRef as! SecKey
-            hardwareBacked = true
-        } else if lookupStatus != errSecItemNotFound && storagePolicy == .requireSecureEnclave {
-            throw APSSHDeviceKeyError.keyGenerationFailed(
-                "SecItemCopyMatching failed for tag '\(tagString)' (OSStatus \(lookupStatus)); refusing to duplicate key"
+        let baseTag = keychainTag(forRealm: realm)
+        do {
+            let pair = try APSSHSecureEnclaveKeys.loadOrCreate(
+                baseTag: baseTag,
+                storagePolicy: storagePolicy
             )
-        } else {
-            switch storagePolicy {
-            case .requireSecureEnclave:
-                guard let access = SecAccessControlCreateWithFlags(
-                    kCFAllocatorDefault,
-                    kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-                    .privateKeyUsage,
-                    nil
-                ) else {
-                    throw APSSHDeviceKeyError.keyGenerationFailed("SecAccessControlCreateWithFlags failed")
-                }
-
-                let attrs: [String: Any] = [
-                    kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-                    kSecAttrKeySizeInBits as String: 256,
-                    kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-                    kSecPrivateKeyAttrs as String: [
-                        kSecAttrIsPermanent as String: true,
-                        kSecAttrApplicationTag as String: tagData,
-                        kSecAttrAccessControl as String: access
-                    ]
-                ]
-
-                var cfErr: Unmanaged<CFError>?
-                guard let key = SecKeyCreateRandomKey(attrs as CFDictionary, &cfErr) else {
-                    let msg = (cfErr?.takeRetainedValue() as Error?)?.localizedDescription ?? "Secure Enclave unavailable"
-                    throw APSSHDeviceKeyError.keyGenerationFailed(msg)
-                }
-                privateKey = key
-                hardwareBacked = true
-
-            case .allowSoftwareFallback:
-                let attrs: [String: Any] = [
-                    kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-                    kSecAttrKeySizeInBits as String: 256,
-                    kSecPrivateKeyAttrs as String: [
-                        kSecAttrIsPermanent as String: false,
-                        kSecAttrApplicationTag as String: tagData
-                    ]
-                ]
-
-                var cfErr: Unmanaged<CFError>?
-                guard let key = SecKeyCreateRandomKey(attrs as CFDictionary, &cfErr) else {
-                    let msg = (cfErr?.takeRetainedValue() as Error?)?.localizedDescription ?? "Software P-256 key generation failed"
-                    throw APSSHDeviceKeyError.keyGenerationFailed(msg)
-                }
-                privateKey = key
-                hardwareBacked = false
-            }
+            let deviceId = try pair.canonicalDeviceIdHex()
+            return APSSHDeviceKeyResult(
+                deviceIdSha256: deviceId,
+                isHardwareBacked: pair.isHardwareBacked,
+                keychainTag: baseTag
+            )
+        } catch {
+            throw APSSHDeviceKeyError.keyGenerationFailed(error.localizedDescription)
         }
-
-        guard let pubKey = SecKeyCopyPublicKey(privateKey) else {
-            throw APSSHDeviceKeyError.publicKeyExportFailed("SecKeyCopyPublicKey failed")
-        }
-        var pubErr: Unmanaged<CFError>?
-        guard let pubData = SecKeyCopyExternalRepresentation(pubKey, &pubErr) as Data? else {
-            let msg = (pubErr?.takeRetainedValue() as Error?)?.localizedDescription ?? "SecKeyCopyExternalRepresentation failed"
-            throw APSSHDeviceKeyError.publicKeyExportFailed(msg)
-        }
-
-        let sha256Hex = try canonicalDeviceIdSha256(publicKeyX963: pubData)
-        return APSSHDeviceKeyResult(
-            deviceIdSha256: sha256Hex,
-            isHardwareBacked: hardwareBacked,
-            keychainTag: tagString
-        )
     }
 
-    /// Backwards-compatible alias delegating to `loadOrCreateDeviceKey(realm:storagePolicy:)`.
     public static func generateDeviceKey(
         realm: String = "apssh",
         storagePolicy: APSSHKeyStoragePolicy = .requireSecureEnclave
@@ -158,28 +61,45 @@ public enum APSSHDeviceKeyStore {
     }
 }
 
-// MARK: - Testable 4-Step APSSH Gateway Registration Wizard Model
+public enum APSSHWizardEnrollmentMode: String, CaseIterable, Identifiable, Sendable {
+    case registerNewAccountR1
+    case pairExistingAccountR2
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .registerNewAccountR1:
+            return "R1 · Nový účet"
+        case .pairExistingAccountR2:
+            return "R2 · Přidat zařízení"
+        }
+    }
+}
+
+// MARK: - Testovatelny 4krokovy model pruvodce registraci a parovanim APSSH
 
 @MainActor
 @Observable
 public final class APSSHGatewayWizardModel {
     public let realm: String
     public var currentStep: Int = 1
+    public var enrollmentMode: APSSHWizardEnrollmentMode = .registerNewAccountR1
 
-    // Step 1: Primary + optional Secondary Relay (NO prefilled dummy keys or addresses, zero TOFU)
+    // Krok 1: Primarni + volitelny Sekundarni Relay (zadne predvyplnene falesne klice ani adresy, Zero-TOFU)
     public var primaryRelayAddress: String = ""
     public var primaryServiceKeyX25519: String = ""
     public var secondaryRelayAddress: String = ""
     public var secondaryServiceKeyX25519: String = ""
 
-    // Step 2: Account & TOTP (NO prefilled dummy TOTP code; fail-closed enclave handoff)
+    // Krok 2: Ucet a TOTP (zadny predvyplneny TOTP kod; fail-closed predani do enklavy)
     public var accountIdentifier: String = ""
     public var totpUriOrSeed: String = ""
     public var enclavePinInput: String = ""
     public private(set) var totpProvisionedInEnclave: Bool = false
     public var totpCode: String = ""
 
-    // Step 3 & 4: Device Name + Persistent ECDSA P-256 + canonical SHA-256 device_id (NO dummy defaults)
+    // Krok 3 a 4: Nazev zarizeni + perzistentni ECDSA/ECDH P-256 + kanonicke SHA-256 device_id
     public var deviceName: String = ""
     public private(set) var deviceIdSha256: String = ""
     public private(set) var isHardwareBackedKey: Bool = false
@@ -189,14 +109,14 @@ public final class APSSHGatewayWizardModel {
         self.realm = realm
     }
 
-    /// Immediately wipes all sensitive TOTP & PIN inputs from memory.
+    /// Okamzite vymaze vsechny citlive TOTP a PIN vstupy z pameti.
     public func clearSensitiveInputs() {
         totpUriOrSeed = ""
         totpCode = ""
         enclavePinInput = ""
     }
 
-    /// Validates `host:port` (or `[ipv6]:port`) with a valid TCP/UDP port in `1...65535`.
+    /// Overi format `host:port` (nebo `[ipv6]:port`) s platnym TCP/UDP portem v rozsahu `1...65535`.
     public static func isValidHostPort(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains(where: { $0.isWhitespace }) else { return false }
@@ -226,7 +146,7 @@ public final class APSSHGatewayWizardModel {
         return true
     }
 
-    // MARK: - Strict X25519 Service Key Decoder (32 bytes, non-zero)
+    // MARK: - Prisny dekoder 32B X25519 Service Key (nenulovy)
 
     public static func decodeX25519ServiceKey(_ raw: String) -> Data? {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -239,7 +159,7 @@ public final class APSSHGatewayWizardModel {
         guard !value.isEmpty else { return nil }
 
         let decoded: Data?
-        if value.count == 64, let hexData = decodeHex(value) {
+        if value.count == 64, let hexData = APSSHCABIHelpers.decodeHex(value, expectedByteCount: 32) {
             decoded = hexData
         } else {
             var b64 = value
@@ -257,20 +177,7 @@ public final class APSSHGatewayWizardModel {
         return bytes
     }
 
-    private static func decodeHex(_ hex: String) -> Data? {
-        guard hex.count % 2 == 0 else { return nil }
-        var data = Data(capacity: hex.count / 2)
-        var idx = hex.startIndex
-        while idx < hex.endIndex {
-            let nextIdx = hex.index(idx, offsetBy: 2)
-            guard let byte = UInt8(hex[idx..<nextIdx], radix: 16) else { return nil }
-            data.append(byte)
-            idx = nextIdx
-        }
-        return data
-    }
-
-    // MARK: - Step 1 Validation
+    // MARK: - Validace Kroku 1
 
     public var canProceedFromStep1: Bool {
         let pAddr = primaryRelayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -314,10 +221,8 @@ public final class APSSHGatewayWizardModel {
         return true
     }
 
-    // MARK: - Step 2: Fail-Closed TOTP Enclave Handoff & Issuer Validation
+    // MARK: - Krok 2: Fail-Closed predani TOTP do enklavy a kontrola issueru
 
-    /// Extracts issuer from `otpauth://totp/...` URI (query `issuer` or path prefix before `:`).
-    /// Returns `nil` for raw Base32 seeds without URI.
     public static func extractOtpAuthIssuer(_ input: String) -> String? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.lowercased().hasPrefix("otpauth://"),
@@ -338,16 +243,12 @@ public final class APSSHGatewayWizardModel {
         return nil
     }
 
-    /// Delegates TOTP URI/seed directly to the isolated TOTP enclave callback.
-    /// **Fail-closed:** validates `issuer.lowercased() == realm.lowercased()`, rejects nil handler,
-    /// and ALWAYS wipes `totpUriOrSeed` on BOTH success and error.
     @discardableResult
     public func provisionTotpInEnclave(
         using enclaveHandler: ((String, String, String) -> Bool)?
     ) -> Bool {
         let cleaned = totpUriOrSeed.trimmingCharacters(in: .whitespacesAndNewlines)
         defer {
-            // Wipe sensitive TOTP input on both success AND error.
             totpUriOrSeed = ""
         }
 
@@ -383,7 +284,6 @@ public final class APSSHGatewayWizardModel {
         }
     }
 
-    /// Inline unlock or PIN creation for TOTP enclave in Step 2 (solves Catch-22).
     @discardableResult
     public func unlockOrCreateEnclavePin(
         createNewPin: Bool,
@@ -410,7 +310,7 @@ public final class APSSHGatewayWizardModel {
         }
     }
 
-    // MARK: - Step 3: Persistent ECDSA P-256 Key Generation (Fail-Closed Default)
+    // MARK: - Krok 3: Perzistentni P-256 klice v Secure Enclave (Fail-Closed vychozi politika)
 
     @discardableResult
     public func generateDeviceKeyAndFinish(
@@ -433,13 +333,13 @@ public final class APSSHGatewayWizardModel {
             currentStep = 4
             return true
         } catch {
-            stepError = "Nepodařilo se načíst nebo vygenerovat ECDSA P-256 klíč v Secure Enclave."
+            stepError = "Nepodařilo se načíst nebo vygenerovat EC P-256 klíče v Secure Enclave."
             return false
         }
     }
 }
 
-// MARK: - Layer 3: Shared 4-Step Device Registration Wizard View (realm `apssh`, DRY §2.13)
+// MARK: - Vrstva 3: Pruvodce registraci (R1) a parovanim zarizeni (R2) pro realm `apssh`
 
 public struct GatewayWizardView: View {
     @Environment(\.apsshTheme) private var theme
@@ -452,8 +352,8 @@ public struct GatewayWizardView: View {
 
     private let stepTitles: [String] = [
         "1. Relay & X25519",
-        "2. Účet & TOTP",
-        "3. Klíč P-256",
+        "2. R1 / R2 & TOTP",
+        "3. Klíče P-256",
         "4. Hotovo"
     ]
 
@@ -494,7 +394,7 @@ public struct GatewayWizardView: View {
         }
         .background(theme.bgCanvas)
         .onAppear {
-            if wizardModel.primaryRelayAddress.isEmpty {
+            if wizardModel.primaryRelayAddress.isEmpty && !viewModel.gwState.address.isEmpty {
                 wizardModel.primaryRelayAddress = viewModel.gwState.address
             }
         }
@@ -506,23 +406,32 @@ public struct GatewayWizardView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Registrace zařízení · realm \(viewModel.gwState.realm)")
+                Text("Registrace (R1) & párování zařízení (R2) · realm \(viewModel.gwState.realm)")
                     .font(APSSHTypography.title)
                     .foregroundStyle(theme.textPrimary)
-                Text("4krokový průvodce · nezávislé 32B X25519 relay piny · TOTP enkláva · ECDSA P-256")
+                Text("Zero-TOFU 32B X25519 relay piny · TOTP ověření · Apple Secure Enclave P-256")
                     .font(APSSHTypography.subheadline)
                     .foregroundStyle(theme.textMuted)
             }
             Spacer()
             StatusPill(
-                viewModel.gwState.isConnected ? "GW připojena" : "Odpojeno",
-                tone: viewModel.gwState.isConnected ? .online : .offline,
+                viewModel.gwState.gatewayStatus.label,
+                tone: pillTone(for: viewModel.gwState.gatewayStatus),
                 showDot: true
             )
         }
         .padding(.horizontal, theme.spacing.xl)
         .padding(.vertical, theme.spacing.lg)
         .background(theme.bgSurface)
+    }
+
+    private func pillTone(for status: APSSHGatewayStatus) -> StatusPillTone {
+        switch status {
+        case .connectedPrimary: return .online
+        case .connectedSecondary, .connecting: return .sleep
+        case .pinMismatchMitm: return .danger
+        case .unconfigured, .offlineRetrying: return .offline
+        }
     }
 
     private var stepBar: some View {
@@ -583,11 +492,11 @@ public struct GatewayWizardView: View {
 
     private var stepOneRelayPins: some View {
         VStack(alignment: .leading, spacing: theme.spacing.md) {
-            Text("Primární & volitelný Sekundární Relay (žádné TOFU)")
+            Text("Primární & volitelný Sekundární Relay (Zero-TOFU)")
                 .font(APSSHTypography.headline)
                 .foregroundStyle(theme.textPrimary)
 
-            Text("Každý relay vyžaduje vlastní nezávislý připnutý 32B X25519 service_key (64 znaků hex nebo Base64).")
+            Text("Každý relay vyžaduje vlastní nezávislý připnutý 32B X25519 service_key (64 znaků hex nebo Base64). Příklad testovací adresy: relay.example.test:443.")
                 .font(APSSHTypography.body)
                 .foregroundStyle(theme.textSecondary)
 
@@ -599,9 +508,30 @@ public struct GatewayWizardView: View {
             labeledField("SEKUNDÁRNÍ FAILOVER RELAY (VOLITELNÉ)", text: $wizardModel.secondaryRelayAddress, mono: true)
             labeledField("SEKUNDÁRNÍ X25519 SERVICE_KEY (NEZÁVISLÝ 32B)", text: $wizardModel.secondaryServiceKeyX25519, mono: true)
 
-            HStack {
-                primaryButton("Další · Účet & TOTP →") {
-                    wizardModel.advanceFromStep1()
+            HStack(spacing: theme.spacing.sm) {
+                primaryButton("Uložit X25519 piny & Připojit →") {
+                    guard wizardModel.advanceFromStep1(),
+                          let primaryKey = APSSHGatewayWizardModel.decodeX25519ServiceKey(wizardModel.primaryServiceKeyX25519) else {
+                        return
+                    }
+                    let secAddr = wizardModel.secondaryRelayAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let secKey = secAddr.isEmpty
+                        ? nil
+                        : APSSHGatewayWizardModel.decodeX25519ServiceKey(wizardModel.secondaryServiceKeyX25519)
+                    Task {
+                        _ = await viewModel.configureRelayPinsAndConnect(
+                            primaryRelay: wizardModel.primaryRelayAddress.trimmingCharacters(in: .whitespacesAndNewlines),
+                            primaryKey: primaryKey,
+                            secondaryRelay: secAddr.isEmpty ? nil : secAddr,
+                            secondaryKey: secKey
+                        )
+                    }
+                }
+
+                if viewModel.gwState.gatewayStatus == .pinMismatchMitm || !viewModel.gwState.serverFingerprint.isEmpty {
+                    secondaryButton("Zapomenout pin") {
+                        Task { _ = await viewModel.forgetRelayServicePin() }
+                    }
                 }
             }
         }
@@ -609,13 +539,19 @@ public struct GatewayWizardView: View {
 
     private var stepTwoAccountAndTotp: some View {
         VStack(alignment: .leading, spacing: theme.spacing.md) {
-            Text("Účet & TOTP (realm \(viewModel.gwState.realm))")
+            Picker("Režim", selection: $wizardModel.enrollmentMode) {
+                ForEach(APSSHWizardEnrollmentMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 460)
+
+            Text(wizardModel.enrollmentMode == .registerNewAccountR1
+                 ? "R1 Registrace nového účtu (realm \(viewModel.gwState.realm))"
+                 : "R2 Připojení tohoto zařízení k existujícímu účtu")
                 .font(APSSHTypography.headline)
                 .foregroundStyle(theme.textPrimary)
-
-            Text("Vložte otpauth:// URI (issuer == \(wizardModel.realm)) nebo Base32 seed pro založení prvního TOTP záznamu v izolované TOTP enklávě. Tajný seed NIKDY nevstoupí do jádra apssh.")
-                .font(APSSHTypography.body)
-                .foregroundStyle(theme.textSecondary)
 
             if onUnlockTotpEnclave != nil && !isEnclaveUnlocked {
                 VStack(alignment: .leading, spacing: theme.spacing.sm) {
@@ -640,19 +576,84 @@ public struct GatewayWizardView: View {
                 .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
             }
 
-            labeledField("ÚČET NA GATEWAY", text: $wizardModel.accountIdentifier, mono: false)
-            labeledSecureField("OTPAUTH:// URI NEBO BASE32 SEED (DO TOTP ENKLÁVY)", text: $wizardModel.totpUriOrSeed, mono: true)
+            labeledField("E-MAIL ÚČTU NA RELAY", text: $wizardModel.accountIdentifier, mono: false)
 
-            HStack(spacing: theme.spacing.sm) {
-                secondaryButton("Založit v TOTP enklávě") {
-                    wizardModel.provisionTotpInEnclave(using: onProvisionTotpInEnclave)
+            if wizardModel.enrollmentMode == .registerNewAccountR1 {
+                HStack(spacing: theme.spacing.sm) {
+                    secondaryButton("1. Zahájit registraci účtu (R1)") {
+                        let email = wizardModel.accountIdentifier
+                        Task { _ = await viewModel.startAccountRegistration(email: email) }
+                    }
+                    secondaryButton("Zrušit registraci") {
+                        Task { await viewModel.cancelAccountRegistration() }
+                    }
                 }
-                if wizardModel.totpProvisionedInEnclave {
-                    StatusPill("Založeno v TOTP enklávě", tone: .online, systemImage: "checkmark.shield.fill")
+
+                if !viewModel.gwState.registrationCode.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("KONTROLNÍ KÓD REGISTRACE")
+                            .font(APSSHTypography.kicker)
+                            .foregroundStyle(theme.textMuted)
+                        MonospaceView(viewModel.gwState.registrationCode, fontSize: 12.5, weight: .semibold, highlighted: true)
+                    }
+                }
+
+                labeledSecureField("OTPAUTH:// URI NEBO BASE32 SEED (VOLITELNĚ DO TOTP ENKLÁVY)", text: $wizardModel.totpUriOrSeed, mono: true)
+                if onProvisionTotpInEnclave != nil {
+                    HStack(spacing: theme.spacing.sm) {
+                        secondaryButton("Založit v TOTP enklávě") {
+                            wizardModel.provisionTotpInEnclave(using: onProvisionTotpInEnclave)
+                        }
+                        if wizardModel.totpProvisionedInEnclave {
+                            StatusPill("Založeno v TOTP enklávě", tone: .online, systemImage: "checkmark.shield.fill")
+                        }
+                    }
+                }
+
+                labeledField("JEDNORÁZOVÝ 6MÍSTNÝ TOTP KÓD", text: $wizardModel.totpCode, mono: true)
+
+                secondaryButton("2. Potvrdit registraci TOTP kódem") {
+                    let code = wizardModel.totpCode
+                    wizardModel.clearSensitiveInputs()
+                    Task { _ = await viewModel.completeAccountRegistration(totpCode: code) }
+                }
+            } else {
+                HStack(spacing: theme.spacing.sm) {
+                    secondaryButton("1. Požádat o přidání zařízení (R2)") {
+                        let email = wizardModel.accountIdentifier
+                        Task { _ = await viewModel.startDeviceAddPairing(email: email) }
+                    }
+                    secondaryButton("Zahodit párování") {
+                        Task { await viewModel.discardDeviceAddPairing() }
+                    }
+                }
+
+                labeledField("JEDNORÁZOVÝ 6MÍSTNÝ TOTP KÓD ÚČTU", text: $wizardModel.totpCode, mono: true)
+
+                secondaryButton("2. Potvrdit TOTP a zobrazit párovací kód") {
+                    let code = wizardModel.totpCode
+                    wizardModel.clearSensitiveInputs()
+                    Task { _ = await viewModel.confirmDeviceAddTotp(totpCode: code) }
+                }
+
+                if !viewModel.gwState.pairingCodeHex.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("PÁROVACÍ KÓD (FORMÁTOVANÝ PRO SROVNÁNÍ)")
+                            .font(APSSHTypography.kicker)
+                            .foregroundStyle(theme.textMuted)
+                        MonospaceView(viewModel.gwState.pairingCodeDisplay, fontSize: 12.5, weight: .semibold, highlighted: true)
+
+                        Text("PLNÝ 64-HEX PÁROVACÍ KÓD (32 B)")
+                            .font(APSSHTypography.kicker)
+                            .foregroundStyle(theme.textMuted)
+                        MonospaceView(viewModel.gwState.pairingCodeHex, fontSize: 11, weight: .regular)
+
+                        secondaryButton("3. Párovací kód souhlasí — potvrdit") {
+                            Task { _ = await viewModel.confirmDeviceAddPairingCode() }
+                        }
+                    }
                 }
             }
-
-            labeledField("JEDNORÁZOVÝ 6MÍSTNÝ TOTP KÓD", text: $wizardModel.totpCode, mono: true)
 
             HStack(spacing: theme.spacing.sm) {
                 secondaryButton("‹ Zpět") {
@@ -660,11 +661,13 @@ public struct GatewayWizardView: View {
                     wizardModel.stepError = nil
                     wizardModel.currentStep = 1
                 }
-                primaryButton("Další · Klíč zařízení →") {
+                primaryButton("Další · Klíče zařízení →") {
                     let code = wizardModel.totpCode
                     wizardModel.clearSensitiveInputs()
                     Task {
-                        await viewModel.configureGateway(address: wizardModel.primaryRelayAddress, totpCode: code)
+                        if !code.isEmpty {
+                            await viewModel.configureGateway(address: wizardModel.primaryRelayAddress, totpCode: code)
+                        }
                         wizardModel.stepError = nil
                         wizardModel.currentStep = 3
                     }
@@ -675,11 +678,11 @@ public struct GatewayWizardView: View {
 
     private var stepThreeDeviceKeyP256: some View {
         VStack(alignment: .leading, spacing: theme.spacing.md) {
-            Text("Název zařízení & ECDSA P-256 klíč v Secure Enclave")
+            Text("Název zařízení & oddělené P-256 klíče v Secure Enclave")
                 .font(APSSHTypography.headline)
                 .foregroundStyle(theme.textPrimary)
 
-            Text("Vygenerujeme perzistentní neexportovatelný identitní klíč ECDSA P-256 v Secure Enclave pro realm apssh a ověříme STUN/NAT cestu.")
+            Text("Ověříme dva neexportovatelné EC P-256 klíče (.signing a .agreement) v Apple Secure Enclave pro realm apssh.")
                 .font(APSSHTypography.body)
                 .foregroundStyle(theme.textSecondary)
 
@@ -690,7 +693,7 @@ public struct GatewayWizardView: View {
                     wizardModel.stepError = nil
                     wizardModel.currentStep = 2
                 }
-                primaryButton("Vygenerovat ECDSA P-256 & Dokončit →") {
+                primaryButton("Ověřit Secure Enclave P-256 & Dokončit →") {
                     if wizardModel.generateDeviceKeyAndFinish(storagePolicy: .requireSecureEnclave) {
                         Task {
                             await viewModel.runStunNatTest()
@@ -703,9 +706,9 @@ public struct GatewayWizardView: View {
 
     private var stepFourDone: some View {
         VStack(alignment: .leading, spacing: theme.spacing.md) {
-            StatusPill("Zařízení registrováno · realm \(viewModel.gwState.realm)", tone: .online, systemImage: "checkmark.shield.fill")
+            StatusPill("Klíče zařízení připraveny · realm \(viewModel.gwState.realm)", tone: .online, systemImage: "checkmark.shield.fill")
 
-            Text("\(wizardModel.deviceName) · \(viewModel.gwState.address)")
+            Text("\(wizardModel.deviceName) · \(viewModel.gwState.address.isEmpty ? wizardModel.primaryRelayAddress : viewModel.gwState.address)")
                 .font(APSSHTypography.title)
                 .foregroundStyle(theme.textPrimary)
 
@@ -716,9 +719,18 @@ public struct GatewayWizardView: View {
                 MonospaceView(wizardModel.deviceIdSha256, fontSize: 12, weight: .semibold, highlighted: true)
             }
 
+            if !viewModel.gwState.safetyCodeDisplay.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("BEZPEČNOSTNÍ KÓD ÚČTU (SAFETY CODE)")
+                        .font(APSSHTypography.kicker)
+                        .foregroundStyle(theme.textMuted)
+                    MonospaceView(viewModel.gwState.safetyCodeDisplay, fontSize: 12, weight: .medium)
+                }
+            }
+
             Text(wizardModel.isHardwareBackedKey
-                 ? "Klíč zařízení ECDSA P-256 je perzistentně uložen v Apple Secure Enclave (realm apssh)."
-                 : "Klíč zařízení ECDSA P-256 je uložen v lokálním úložišti (realm apssh).")
+                 ? "Klíče zařízení EC P-256 (.signing + .agreement) jsou uloženy v Apple Secure Enclave (realm apssh)."
+                 : "Klíče zařízení EC P-256 jsou uloženy v lokálním úložišti (realm apssh).")
                 .font(APSSHTypography.body)
                 .foregroundStyle(theme.textSecondary)
 

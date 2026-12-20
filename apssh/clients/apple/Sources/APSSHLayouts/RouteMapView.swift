@@ -2,11 +2,17 @@ import APSSHCoreBridge
 import APSSHDesignSystem
 import SwiftUI
 
-// MARK: - Layer 3: Visual Route Map (Direct P2P vs. Relay)
+// MARK: - Vrstva 3: Vizualni Mapa cest (Direct P2P vs. Relay)
 
 public struct RouteMapView: View {
     @Environment(\.apsshTheme) private var theme
     private var viewModel: APSSHAppViewModel
+
+    #if os(iOS)
+    private let localDeviceTitle = "Tento iPhone"
+    #else
+    private let localDeviceTitle = "Tento Mac"
+    #endif
 
     public init(viewModel: APSSHAppViewModel) {
         self.viewModel = viewModel
@@ -18,21 +24,47 @@ public struct RouteMapView: View {
             Divider().overlay(theme.borderSubtle)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: theme.spacing.lg) {
-                    deviceSelectorStrip
-
-                    HStack(alignment: .top, spacing: theme.spacing.lg) {
-                        routeCanvasCard
-                            .frame(minWidth: 460, maxWidth: .infinity)
-                        routeDetailsCard
-                            .frame(width: 330)
+                if viewModel.devices.isEmpty {
+                    VStack(spacing: theme.spacing.md) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 28))
+                            .foregroundStyle(theme.textMuted)
+                        Text("Mapa cest zatím nemá žádný spárovaný cíl")
+                            .font(APSSHTypography.headline)
+                            .foregroundStyle(theme.textPrimary)
+                        Text("Po spárování druhého zařízení účtu se zde zobrazí živá trasa Direct P2P a záložní trasa přes AP Relay.")
+                            .font(APSSHTypography.subheadline)
+                            .foregroundStyle(theme.textMuted)
+                            .multilineTextAlignment(.center)
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(theme.spacing.xxl)
+                    .apCard()
+                    .padding(theme.spacing.xl)
+                } else {
+                    VStack(alignment: .leading, spacing: theme.spacing.lg) {
+                        deviceSelectorStrip
 
-                    if let route = viewModel.selectedRoute {
-                        hopsBreakdownCard(route: route)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top, spacing: theme.spacing.lg) {
+                                routeCanvasCard
+                                    .frame(minWidth: 440, maxWidth: .infinity)
+                                routeDetailsCard
+                                    .frame(width: 330)
+                            }
+
+                            VStack(alignment: .leading, spacing: theme.spacing.lg) {
+                                routeCanvasCard
+                                routeDetailsCard
+                            }
+                        }
+
+                        if let route = viewModel.selectedRoute {
+                            hopsBreakdownCard(route: route)
+                        }
                     }
+                    .padding(theme.spacing.xl)
                 }
-                .padding(theme.spacing.xl)
             }
         }
         .background(theme.bgCanvas)
@@ -103,7 +135,8 @@ public struct RouteMapView: View {
         let route = viewModel.selectedRoute
         let isP2P = route?.activeMode == .directP2P
         let directRtt = route?.directRttMs
-        let relayRtt = route?.relayRttMs ?? device?.relayRttMs ?? 48
+        let relayRtt = route?.relayRttMs ?? device?.relayRttMs ?? 32
+        let relayAddr = viewModel.gwState.address.isEmpty ? "relay.example.test:443" : viewModel.gwState.address
 
         return VStack(alignment: .leading, spacing: theme.spacing.md) {
             SectionHeader("Topologie spojení") {
@@ -113,7 +146,7 @@ public struct RouteMapView: View {
             }
 
             GeometryReader { geo in
-                let width = max(geo.size.width, 420)
+                let width = max(geo.size.width, 360)
                 let height: CGFloat = 290
                 let localPos = CGPoint(x: 84, y: height * 0.62)
                 let relayPos = CGPoint(x: width * 0.50, y: 54)
@@ -121,7 +154,6 @@ public struct RouteMapView: View {
 
                 ZStack {
                     Canvas { context, _ in
-                        // 1. Relay path (curved dashed line through AP Relay)
                         var relayPath = Path()
                         relayPath.move(to: CGPoint(x: localPos.x + 56, y: localPos.y - 12))
                         relayPath.addQuadCurve(
@@ -140,13 +172,11 @@ public struct RouteMapView: View {
                             style: StrokeStyle(lineWidth: isP2P ? 1.8 : 2.8, dash: [6, 5])
                         )
 
-                        // 2. Direct P2P path (highlighted straight green line)
                         var directPath = Path()
                         directPath.move(to: CGPoint(x: localPos.x + 68, y: localPos.y))
                         directPath.addLine(to: CGPoint(x: peerPos.x - 68, y: peerPos.y))
 
                         if isP2P {
-                            // Soft glow halo for highlighted P2P path
                             context.stroke(
                                 directPath,
                                 with: .color(theme.statusOnline.opacity(0.22)),
@@ -166,10 +196,9 @@ public struct RouteMapView: View {
                         }
                     }
 
-                    // AP Relay node (top center)
                     mapNodeView(
                         title: "AP Relay",
-                        subtitle: viewModel.gwState.address,
+                        subtitle: relayAddr,
                         detail: "Relay · \(relayRtt) ms · TLS 1.3",
                         borderColor: isP2P ? theme.borderStrong : theme.accent,
                         accentTextColor: isP2P ? theme.textMuted : theme.accent,
@@ -177,20 +206,18 @@ public struct RouteMapView: View {
                     )
                     .position(relayPos)
 
-                    // Local Workstation node (left)
                     mapNodeView(
-                        title: "Tento Mac",
-                        subtitle: "192.168.1.24",
-                        detail: "Secure Enclave",
+                        title: localDeviceTitle,
+                        subtitle: "realm \(viewModel.gwState.realm)",
+                        detail: viewModel.gwState.enclaveReady ? "Secure Enclave" : "P-256 Klíč",
                         borderColor: theme.textPrimary,
                         accentTextColor: theme.textSecondary,
                         highlighted: false
                     )
                     .position(localPos)
 
-                    // Target Peer node (right)
                     mapNodeView(
-                        title: device?.name ?? "prod-eu-west-01",
+                        title: device?.name ?? "Cílové zařízení",
                         subtitle: device?.endpoint ?? "",
                         detail: isP2P
                             ? "Direct P2P · \(directRtt ?? device?.rttMs ?? 0) ms"
@@ -201,7 +228,6 @@ public struct RouteMapView: View {
                     )
                     .position(peerPos)
 
-                    // Direct P2P pill badge on the direct line
                     Group {
                         if let directRtt, isP2P {
                             StatusPill("DIRECT P2P · \(directRtt) ms", tone: .online, showDot: true, monospaced: true)
@@ -346,43 +372,54 @@ public struct RouteMapView: View {
     }
 
     private func hopsBreakdownCard(route: RouteInfo) -> some View {
-        HStack(alignment: .top, spacing: theme.spacing.lg) {
-            // Direct P2P hops
-            VStack(alignment: .leading, spacing: theme.spacing.sm) {
-                SectionHeader("Přímá cesta (Direct P2P)") {
-                    if let rtt = route.directRttMs {
-                        StatusPill("\(rtt) ms", tone: .online, monospaced: true)
-                    } else {
-                        StatusPill("N/A", tone: .offline, monospaced: true)
-                    }
-                }
-                if route.directHops.isEmpty {
-                    Text("Přímý UDP tunel není pro tento NAT k dispozici — provoz automaticky používá šifrovaný Relay.")
-                        .font(APSSHTypography.subheadline)
-                        .foregroundStyle(theme.textMuted)
-                } else {
-                    ForEach(Array(route.directHops.enumerated()), id: \.element.id) { index, hop in
-                        hopRow(index: index + 1, hop: hop, accent: theme.statusOnline)
-                    }
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: theme.spacing.lg) {
+                directHopsCard(route: route)
+                relayHopsCard(route: route)
             }
-            .padding(theme.spacing.lg)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .apCard()
-
-            // Relay hops
-            VStack(alignment: .leading, spacing: theme.spacing.sm) {
-                SectionHeader("Trasa přes Relay (skoky)") {
-                    StatusPill("\(route.relayRttMs) ms", tone: .accent, monospaced: true)
-                }
-                ForEach(Array(route.relayHops.enumerated()), id: \.element.id) { index, hop in
-                    hopRow(index: index + 1, hop: hop, accent: theme.accent)
-                }
+            VStack(alignment: .leading, spacing: theme.spacing.lg) {
+                directHopsCard(route: route)
+                relayHopsCard(route: route)
             }
-            .padding(theme.spacing.lg)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .apCard()
         }
+    }
+
+    private func directHopsCard(route: RouteInfo) -> some View {
+        VStack(alignment: .leading, spacing: theme.spacing.sm) {
+            SectionHeader("Přímá cesta (Direct P2P)") {
+                if let rtt = route.directRttMs {
+                    StatusPill("\(rtt) ms", tone: .online, monospaced: true)
+                } else {
+                    StatusPill("N/A", tone: .offline, monospaced: true)
+                }
+            }
+            if route.directHops.isEmpty {
+                Text("Přímý UDP tunel není pro tento NAT k dispozici — provoz automaticky používá šifrovaný Relay.")
+                    .font(APSSHTypography.subheadline)
+                    .foregroundStyle(theme.textMuted)
+            } else {
+                ForEach(Array(route.directHops.enumerated()), id: \.element.id) { index, hop in
+                    hopRow(index: index + 1, hop: hop, accent: theme.statusOnline)
+                }
+            }
+        }
+        .padding(theme.spacing.lg)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .apCard()
+    }
+
+    private func relayHopsCard(route: RouteInfo) -> some View {
+        VStack(alignment: .leading, spacing: theme.spacing.sm) {
+            SectionHeader("Trasa přes Relay (skoky)") {
+                StatusPill("\(route.relayRttMs) ms", tone: .accent, monospaced: true)
+            }
+            ForEach(Array(route.relayHops.enumerated()), id: \.element.id) { index, hop in
+                hopRow(index: index + 1, hop: hop, accent: theme.accent)
+            }
+        }
+        .padding(theme.spacing.lg)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .apCard()
     }
 
     private func hopRow(index: Int, hop: RouteHop, accent: Color) -> some View {

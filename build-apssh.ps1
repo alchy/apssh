@@ -57,6 +57,7 @@ switch ($Target) {
         Copy-DistFiles -Component 'apssh' -Files @(
             (Join-Path $BuildDir 'apssh.exe'),
             (Join-Path $BuildDir 'apssh.dll'),
+            (Join-Path $BuildDir 'ssh.dll'),
             (Join-Path $BuildDir 'LICENSE-libssh.txt')
         )
     }

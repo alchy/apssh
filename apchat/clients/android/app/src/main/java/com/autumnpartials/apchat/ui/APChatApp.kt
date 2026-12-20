@@ -44,7 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.autumnpartials.apchat.bridge.APChatViewModel
 import com.autumnpartials.apchat.bridge.APMainTab
-import com.autumnpartials.apchat.bridge.TotpEnclavePort
+import com.autumnpartials.apchat.bridge.TotpEnclaveStatusPort
+import com.autumnpartials.apchat.bridge.TotpEnclaveStatusSnapshot
 import com.autumnpartials.apchat.design.APGlobalVisibilityBar
 import com.autumnpartials.apchat.design.APInFrameModal
 import com.autumnpartials.apchat.design.APTheme
@@ -56,7 +57,8 @@ import kotlinx.coroutines.delay
 @Composable
 fun APChatApp(
     viewModel: APChatViewModel,
-    totpEnclave: TotpEnclavePort?,
+    totpStatusPort: TotpEnclaveStatusPort?,
+    onOpenTotpEnclave: () -> Unit,
     onSecureScreenChanged: (Boolean) -> Unit,
     onCleanupHardwareKeys: () -> Unit = {}
 ) {
@@ -131,7 +133,8 @@ fun APChatApp(
                         onDismissStorageReason = viewModel::clearStorageDiagnostic
                     )
                     FirstRunOnboardingScreen(
-                        onStartRegistration = { showOnboardingWizard = true }
+                        onStartRegistration = { showOnboardingWizard = true },
+                        onOpenTotpEnclave = onOpenTotpEnclave
                     )
                 }
             } else {
@@ -141,201 +144,207 @@ fun APChatApp(
                         .safeDrawingPadding()
                         .imePadding()
                 ) {
-                // 1. Pevna horni lista viditelnosti + chronologicky budicek
-                APGlobalVisibilityBar(
-                    isInvisible = state.visibility.isInvisible,
-                    isSleep = state.visibility.isSleep,
-                    nextActiveAlarm = state.nextActiveAlarm?.toBadgeSummary(),
-                    sectionTitle = dynamicSectionTitle,
-                    onToggleInvisible = viewModel::toggleInvisible,
-                    onOpenAlarm = { badge -> viewModel.openAlarmModal(badge.id) },
-                    onToggleSleep = viewModel::toggleSleep,
-                    reducedMotion = state.reducedMotion
-                )
+                    // 1. Pevna horni lista viditelnosti + chronologicky budicek
+                    APGlobalVisibilityBar(
+                        isInvisible = state.visibility.isInvisible,
+                        isSleep = state.visibility.isSleep,
+                        nextActiveAlarm = state.nextActiveAlarm?.toBadgeSummary(),
+                        sectionTitle = dynamicSectionTitle,
+                        onToggleInvisible = viewModel::toggleInvisible,
+                        onOpenAlarm = { badge -> viewModel.openAlarmModal(badge.id) },
+                        onToggleSleep = viewModel::toggleSleep,
+                        reducedMotion = state.reducedMotion
+                    )
 
-                // 6stavova produkcni diagnostika (vc. cerveneho MITM banneru BEZ tlacitka Ignorovat)
-                APDiagnosticsBanner(
-                    diagnostics = state.diagnostics,
-                    onRetryNetwork = viewModel::onNetworkChanged,
-                    onOpenRelaySettings = {
-                        pendingSettingsCategoryId = "relay"
-                        viewModel.selectTab(APMainTab.Settings)
-                    },
-                    onDismissKeystoreReason = viewModel::clearKeystoreDiagnostic,
-                    onDismissStorageReason = viewModel::clearStorageDiagnostic
-                )
+                    // 6stavova produkcni diagnostika (vc. nezaviratelneho cerveneho MITM banneru)
+                    APDiagnosticsBanner(
+                        diagnostics = state.diagnostics,
+                        onRetryNetwork = viewModel::onNetworkChanged,
+                        onOpenRelaySettings = {
+                            pendingSettingsCategoryId = "relay"
+                            viewModel.selectTab(APMainTab.Settings)
+                        },
+                        onDismissKeystoreReason = viewModel::clearKeystoreDiagnostic,
+                        onDismissStorageReason = viewModel::clearStorageDiagnostic
+                    )
 
-                // Aktivni E2EE hovor
-                val call = state.activeCall
-                if (call != null) {
-                    Surface(
-                        color = colors.statusOnlineBg,
-                        border = BorderStroke(1.dp, colors.statusOnlineBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                    // Aktivni E2EE hovor
+                    val call = state.activeCall
+                    if (call != null) {
+                        Surface(
+                            color = colors.statusOnlineBg,
+                            border = BorderStroke(1.dp, colors.statusOnlineBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text(
-                                text = "🎙 ${call.peerName} · ${call.statusLabel}",
-                                color = colors.statusOnline,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedButton(
-                                onClick = viewModel::hangupCall,
-                                border = BorderStroke(1.dp, colors.statusDangerBorder),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = colors.statusDangerBg,
-                                    contentColor = colors.statusDanger
-                                ),
-                                modifier = Modifier.heightIn(min = 44.dp)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Zavěsit", fontSize = 12.sp)
+                                Text(
+                                    text = "🎙 ${call.peerName} · ${call.statusLabel}",
+                                    color = colors.statusOnline,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = viewModel::hangupCall,
+                                    border = BorderStroke(1.dp, colors.statusDangerBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = colors.statusDangerBg,
+                                        contentColor = colors.statusDanger
+                                    ),
+                                    modifier = Modifier.heightIn(min = 44.dp)
+                                ) {
+                                    Text("Zavěsit", fontSize = 12.sp)
+                                }
                             }
                         }
                     }
-                }
 
-                // 2. Obsah aktualni zalozky
-                Box(modifier = Modifier.weight(1f)) {
-                    when (state.activeTab) {
-                        APMainTab.Contacts -> ContactsScreen(
-                            state = state,
-                            onUpsertContact = viewModel::upsertContact,
-                            onRemoveContact = viewModel::removeContact,
-                            onCreateGroup = viewModel::createGroup,
-                            onOpenChatWithContact = { viewModel.selectTab(APMainTab.Chats) },
-                            onCopyText = { value ->
-                                copyPlainText(context, value)
-                                viewModel.showToast("Zkopírováno do schránky")
-                            },
-                            onSecureScreenChanged = onSecureScreenChanged,
-                            onCreatePersonalInvite = viewModel::createPersonalInvite,
-                            onSubmitInviteCode = viewModel::submitScannedOrManualInvite,
-                            onConfirmInviteSafety = viewModel::confirmInviteSafetyCode,
-                            onRejectInviteSafety = viewModel::rejectInviteSafetyCode,
-                            onCancelPersonalInvite = viewModel::cancelPersonalInvite,
-                            onStartCall = { contact -> viewModel.startCall(contact) }
-                        )
+                    // 2. Obsah aktualni zalozky
+                    Box(modifier = Modifier.weight(1f)) {
+                        when (state.activeTab) {
+                            APMainTab.Contacts -> ContactsScreen(
+                                state = state,
+                                onUpsertContact = viewModel::upsertContact,
+                                onRemoveContact = viewModel::removeContact,
+                                onCreateGroup = viewModel::createGroup,
+                                onOpenChatWithContact = { viewModel.selectTab(APMainTab.Chats) },
+                                onCopyText = { value ->
+                                    copyPlainText(context, value)
+                                    viewModel.showToast("Zkopírováno do schránky")
+                                },
+                                onSecureScreenChanged = onSecureScreenChanged,
+                                onCreatePersonalInvite = viewModel::createPersonalInvite,
+                                onSubmitInviteCode = viewModel::submitScannedOrManualInvite,
+                                onConfirmInviteSafety = viewModel::confirmInviteSafetyCode,
+                                onRejectInviteSafety = viewModel::rejectInviteSafetyCode,
+                                onCancelPersonalInvite = viewModel::cancelPersonalInvite,
+                                onStartCall = { contact -> viewModel.startCall(contact) }
+                            )
 
-                        APMainTab.Chats -> ChatsScreen(
-                            state = state,
-                            onSendMessage = viewModel::sendMessage,
-                            onSetMute = viewModel::setConversationMute,
-                            onUpsertNote = viewModel::upsertNote,
-                            onDeleteNote = viewModel::deleteNote,
-                            onAddAlarm = viewModel::addAlarm,
-                            onCancelAlarm = viewModel::cancelAlarm,
-                            onAcknowledgeAlarm = viewModel::acknowledgeAlarm,
-                            onSectionTitleChange = { dynamicSectionTitle = it },
-                            onVerifyKeyInContacts = { viewModel.selectTab(APMainTab.Contacts) }
-                        )
+                            APMainTab.Chats -> ChatsScreen(
+                                state = state,
+                                onSendMessage = viewModel::sendMessage,
+                                onSetMute = viewModel::setConversationMute,
+                                onUpsertNote = viewModel::upsertNote,
+                                onDeleteNote = viewModel::deleteNote,
+                                onAddAlarm = viewModel::addAlarm,
+                                onCancelAlarm = viewModel::cancelAlarm,
+                                onAcknowledgeAlarm = viewModel::acknowledgeAlarm,
+                                onSectionTitleChange = { dynamicSectionTitle = it },
+                                onVerifyKeyInContacts = { viewModel.selectTab(APMainTab.Contacts) }
+                            )
 
-                        APMainTab.Settings -> SettingsScreen(
-                            state = state,
-                            totpEnclave = totpEnclave,
-                            onSetPalette = viewModel::setPalette,
-                            onSetThemeMode = viewModel::setThemeMode,
-                            onSetWallpaper = viewModel::setWallpaper,
-                            onSetSurfaceAlpha = viewModel::setSurfaceAlpha,
-                            onRegisterDevice = viewModel::registerDevice,
-                            onRevokeDevice = viewModel::revokeDevice,
-                            onNavigateToTotp = { viewModel.selectTab(APMainTab.Totp) },
-                            onCopyText = { value ->
-                                copyPlainText(context, value)
-                                viewModel.showToast("Zkopírováno do schránky")
-                            },
-                            onSecureScreenChanged = onSecureScreenChanged,
-                            initialCategoryId = pendingSettingsCategoryId,
-                            onKeystoreFailure = viewModel::reportKeystoreFailure,
-                            onWipeDevice = { viewModel.wipeDevice(onCleanupHardwareKeys) }
-                        )
+                            APMainTab.Settings -> SettingsScreen(
+                                state = state,
+                                totpStatusPort = totpStatusPort,
+                                onOpenTotpEnclave = onOpenTotpEnclave,
+                                onSetPalette = viewModel::setPalette,
+                                onSetThemeMode = viewModel::setThemeMode,
+                                onSetWallpaper = viewModel::setWallpaper,
+                                onSetSurfaceAlpha = viewModel::setSurfaceAlpha,
+                                onRegisterDevice = viewModel::registerDevice,
+                                onRevokeDevice = viewModel::revokeDevice,
+                                onNavigateToTotp = onOpenTotpEnclave,
+                                onCopyText = { value ->
+                                    copyPlainText(context, value)
+                                    viewModel.showToast("Zkopírováno do schránky")
+                                },
+                                onSecureScreenChanged = onSecureScreenChanged,
+                                initialCategoryId = pendingSettingsCategoryId,
+                                onKeystoreFailure = viewModel::reportKeystoreFailure,
+                                onWipeDevice = { viewModel.wipeDevice(onCleanupHardwareKeys) }
+                            )
 
-                        APMainTab.Totp -> TotpVaultScreen(
-                            totpEnclave = totpEnclave,
-                            autoLock = viewModel.totpAutoLock,
-                            reducedMotion = state.reducedMotion,
-                            onBackFromLocked = { viewModel.selectTab(APMainTab.Chats) },
-                            onSecureScreenChanged = onSecureScreenChanged,
-                            onToast = viewModel::showToast,
-                            onWipeDevice = { viewModel.wipeDevice(onCleanupHardwareKeys) },
-                            onTotpLockoutChanged = viewModel::reportTotpLockout
-                        )
-                    }
-
-                    if (!state.toastMessage.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.bgActive,
-                            border = BorderStroke(1.dp, colors.borderStrong),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(12.dp)
-                        ) {
-                            Text(
-                                text = state.toastMessage!!,
-                                color = colors.textPrimary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            APMainTab.Totp -> TotpEnclaveLauncherBridgeScreen(
+                                status = state.totpStatus,
+                                onOpenTotpEnclave = onOpenTotpEnclave,
+                                onLockVault = viewModel::lockTotpEnclave,
+                                onRefreshStatus = viewModel::refreshTotpEnclaveStatus
                             )
                         }
-                    }
-                }
 
-                // 3. Spodni navigace v zavaznem poradi: Kontakty · Chaty · Nastaveni · TOTP
-                Surface(
-                    color = colors.surfaceGlass(surfaceAlpha),
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        APMainTab.entries.forEach { tab ->
-                            val selected = state.activeTab == tab
+                        if (!state.toastMessage.isNullOrBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (selected) colors.accentSoft else colors.bgSubtle,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) colors.accentBorder else colors.borderSubtle
-                                ),
+                                color = colors.bgActive,
+                                border = BorderStroke(1.dp, colors.borderStrong),
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 44.dp)
-                                    .clickable { viewModel.selectTab(tab) }
+                                    .align(Alignment.BottomCenter)
+                                    .padding(12.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = tab.title,
-                                        color = if (selected) colors.accent else colors.textSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1
-                                    )
+                                Text(
+                                    text = state.toastMessage!!,
+                                    color = colors.textPrimary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // 3. Spodni navigace v zavaznem poradi: Kontakty · Chaty · Nastaveni · TOTP
+                    Surface(
+                        color = colors.surfaceGlass(surfaceAlpha),
+                        border = BorderStroke(1.dp, colors.borderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            APMainTab.entries.forEach { tab ->
+                                val selected = state.activeTab == tab
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) colors.accentSoft else colors.bgSubtle,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) colors.accentBorder else colors.borderSubtle
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp)
+                                        .clickable {
+                                            if (tab == APMainTab.Totp) {
+                                                // TOTP UI bezi vyhradne v samostatne TotpEnclaveActivity (:totp)!
+                                                viewModel.selectTab(APMainTab.Totp)
+                                                onOpenTotpEnclave()
+                                            } else {
+                                                viewModel.selectTab(tab)
+                                            }
+                                        }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = tab.title,
+                                            color = if (selected) colors.accent else colors.textSecondary,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            }
         }
 
         if (showOnboardingWizard && !state.isRegistered) {
             DeviceRegistrationWizard(
                 realm = "apchat",
-                totpEnclave = totpEnclave,
+                totpStatusPort = totpStatusPort,
+                onOpenTotpEnclave = onOpenTotpEnclave,
                 onSecureScreenChanged = onSecureScreenChanged,
                 onDismiss = { showOnboardingWizard = false },
                 onCompleted = { device, primary, secondary ->
@@ -398,6 +407,121 @@ fun APChatApp(
     }
 }
 
+/**
+ * Bez-tajemstvi karta v hlavnim procesu: zobrazuje pouze stav `:totp` enklavy z `ITotpEnclave.getStatusJson()`
+ * a otevira samostatnou `TotpEnclaveActivity` (`android:process=":totp"`) pres explicitni interni `Intent`.
+ */
+@Composable
+private fun TotpEnclaveLauncherBridgeScreen(
+    status: TotpEnclaveStatusSnapshot,
+    onOpenTotpEnclave: () -> Unit,
+    onLockVault: () -> Unit,
+    onRefreshStatus: () -> Unit
+) {
+    val colors = LocalAPColors.current
+    val surfaceAlpha = LocalAPSurfaceAlpha.current
+
+    LaunchedEffect(Unit) {
+        onRefreshStatus()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = colors.surfaceGlass(surfaceAlpha),
+            border = BorderStroke(1.dp, colors.borderStrong),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Izolovaná TOTP enkláva (:totp)",
+                    color = colors.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Veškeré TOTP kódy, PIN, biometrie, přidání otpauth:// i offline migrace (.aptotp / multi-QR) běží výhradně v samostatném OS procesu :totp s ochranou FLAG_SECURE a PR_SET_DUMPABLE = 0.",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp
+                )
+
+                val stateLabel = when {
+                    status.unlocked -> "Odemčeno v procesu :totp"
+                    status.vaultExists -> "Zamčeno (šifrovaný trezor připraven)"
+                    else -> "Trezor zatím nebyl inicializován"
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.bgCode,
+                    border = BorderStroke(1.dp, colors.borderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Stav enklávy: $stateLabel",
+                            color = if (status.unlocked) colors.statusOnline else colors.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        val remSec = status.remainingLockoutSec()
+                        if (remSec > 0) {
+                            Text(
+                                text = "Lockout aktivní: $remSec s",
+                                color = colors.statusSleep,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onOpenTotpEnclave,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp)
+                ) {
+                    Text(
+                        text = "Otevřít izolovanou TOTP enklávu (:totp)",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (status.unlocked) {
+                    OutlinedButton(
+                        onClick = onLockVault,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                    ) {
+                        Text("Zamknout trezor (:totp)", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun copyPlainText(context: Context, value: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText("APChat", value))
@@ -405,7 +529,8 @@ private fun copyPlainText(context: Context, value: String) {
 
 @Composable
 private fun FirstRunOnboardingScreen(
-    onStartRegistration: () -> Unit
+    onStartRegistration: () -> Unit,
+    onOpenTotpEnclave: () -> Unit
 ) {
     val colors = LocalAPColors.current
     val surfaceAlpha = LocalAPSurfaceAlpha.current
@@ -452,7 +577,7 @@ private fun FirstRunOnboardingScreen(
                 )
 
                 Text(
-                    text = "End-to-end šifrovaná komunikace s hardwarovým klíčem ECDSA P-256, nezávislými X25519 relay piny a fyzicky oddělenou TOTP enklávou.",
+                    text = "End-to-end šifrovaná komunikace s hardwarovými klíči P-256 v Android Keystore, nezávislými X25519 relay piny a fyzicky oddělenou TOTP enklávou (:totp).",
                     color = colors.textSecondary,
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
@@ -476,6 +601,19 @@ private fun FirstRunOnboardingScreen(
                         text = "Spustit registraci zařízení",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onOpenTotpEnclave,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                ) {
+                    Text(
+                        text = "Otevřít TOTP enklávu (:totp)",
+                        fontSize = 13.sp
                     )
                 }
             }

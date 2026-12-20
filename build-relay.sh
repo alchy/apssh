@@ -107,12 +107,79 @@ setup_venv_and_test() {
     run_codemap_lint "$SRC_DIR" "$LAYERS_JSON"
 }
 
+archive_git_tree_or_worktree() {
+    local repo_dir="$1"
+    local commit="$2"
+    local out_tar="$3"
+    shift 3
+    if [[ -z "$(git -C "$repo_dir" status --porcelain -- "$@")" ]]; then
+        git -C "$repo_dir" archive --format=tar.gz "$commit" "$@" > "$out_tar"
+    else
+        python3 - "$repo_dir" "$out_tar" "$@" <<'PY'
+import os, subprocess, sys, tarfile
+repo, out_tar, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
+cmd = ["git", "-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+if paths:
+    cmd += ["--"] + paths
+raw = subprocess.check_output(cmd)
+files = sorted({p.decode("utf-8") for p in raw.split(b"\0") if p})
+with tarfile.open(out_tar, "w:gz", format=tarfile.PAX_FORMAT) as tf:
+    for rel in files:
+        full = os.path.join(repo, rel)
+        if not os.path.lexists(full) or os.path.isdir(full):
+            continue
+        st = os.lstat(full)
+        ti = tarfile.TarInfo(rel)
+        ti.mtime = int(st.st_mtime)
+        ti.uid = ti.gid = 0
+        ti.uname = ti.gname = "root"
+        if os.path.islink(full):
+            ti.type = tarfile.SYMTYPE
+            ti.linkname = os.readlink(full)
+            ti.mode = 0o777
+            tf.addfile(ti)
+        elif os.path.isfile(full):
+            ti.size = st.st_size
+            ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
+            with open(full, "rb") as fh:
+                tf.addfile(ti, fh)
+PY
+    fi
+}
+
+prepare_build_sources() {
+    local build_src="$SRC_DIR/.build-src"
+    rm -rf "$build_src"
+    mkdir -p "$build_src"
+    APPS_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+    ITHACA_LIB_COMMIT="$(git -C "$REPO_ROOT/deps/ithaca-lib" rev-parse HEAD)"
+    if [[ ! "$APPS_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+        die "Neplatny APPS_COMMIT: $APPS_COMMIT"
+    fi
+    if [[ ! "$ITHACA_LIB_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+        die "Neplatny ITHACA_LIB_COMMIT: $ITHACA_LIB_COMMIT"
+    fi
+    info "Balim cisty archiv zdroju pro apssh/ + apchat/ ($APPS_COMMIT) a ithaca-lib ($ITHACA_LIB_COMMIT)..."
+    archive_git_tree_or_worktree "$REPO_ROOT" "$APPS_COMMIT" "$build_src/apps-src.tar.gz" apssh apchat
+    archive_git_tree_or_worktree "$REPO_ROOT/deps/ithaca-lib" "$ITHACA_LIB_COMMIT" "$build_src/ithaca-lib-src.tar.gz"
+}
+
+cleanup_build_sources() {
+    rm -rf "$SRC_DIR/.build-src"
+}
+
 build_container_local() {
-    info "Stavim kontejner ap-relay lokalne (tag: $IMAGE_TAG)..."
-    "$SRC_DIR/deploy/container-build-ap-relay.sh" "$IMAGE_TAG"
+    prepare_build_sources
+    trap cleanup_build_sources EXIT
+    info "Stavim kontejner ap-relay lokalne (tag: $IMAGE_TAG, apps: ${APPS_COMMIT:0:7}, lib: ${ITHACA_LIB_COMMIT:0:7})..."
+    APPS_COMMIT="$APPS_COMMIT" ITHACA_LIB_COMMIT="$ITHACA_LIB_COMMIT" \
+        "$SRC_DIR/deploy/container-build-ap-relay.sh" "$IMAGE_TAG"
+    cleanup_build_sources
+    trap - EXIT
     local out_dir="$REPO_ROOT/dist/relay"
     mkdir -p "$out_dir"
-    printf 'image=%s\nmode=local\n' "$IMAGE_TAG" > "$out_dir/build-info.txt"
+    printf 'image=%s\nmode=local\napps_commit=%s\nithaca_lib_commit=%s\n' \
+        "$IMAGE_TAG" "$APPS_COMMIT" "$ITHACA_LIB_COMMIT" > "$out_dir/build-info.txt"
     info "Kontejner $IMAGE_TAG sestaven lokalne (info v $out_dir/build-info.txt)."
 }
 
@@ -125,6 +192,9 @@ build_container_remote() {
         die "Neplatny tvar vzdaleneho hostu: $REMOTE_HOST"
     fi
 
+    prepare_build_sources
+    trap cleanup_build_sources EXIT
+
     local ssh_opts=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new)
     if [[ -n "$SSH_KEY" ]]; then
         ssh_opts+=(-i "$SSH_KEY")
@@ -133,9 +203,9 @@ build_container_remote() {
     local quoted_tag
     quoted_tag="$(printf '%q' "$IMAGE_TAG")"
 
-    info "Prenasim cisty kontext relay/ (bez tajemstvi) na $REMOTE_HOST a stavim kontejner $IMAGE_TAG..."
+    info "Prenasim cisty kontext relay/ + git archive zdroju (bez tajemstvi) na $REMOTE_HOST a stavim kontejner $IMAGE_TAG..."
     # Vytvor cisty archiv bez tajemstvi (.env, *secret*, *.key, *.pem, .venv, __pycache__, tests)
-    # a posli ho pres rouru primo do ssh, kde se rozbali do docasne slozky a po stavbe smaze.
+    # vcetne pribaleneho `.build-src/` a posli ho pres rouru primo do ssh.
     tar -C "$SRC_DIR" -czf - \
         --exclude='.venv' \
         --exclude='__pycache__' \
@@ -154,12 +224,19 @@ build_container_remote() {
          WORK=\$(mktemp -d /tmp/ap-relay-build.XXXXXX); \
          trap 'rm -rf \"\$WORK\"' EXIT; \
          tar -xzf - -C \"\$WORK\"; \
-         mkdir -p \"\$WORK/dist\"; \
-         podman build --format docker -t $quoted_tag -f \"\$WORK/deploy/Containerfile.ap-relay\" \"\$WORK\""
+         mkdir -p \"\$WORK/dist\" \"\$WORK/.build-src\"; \
+         podman build --format docker \
+             --build-arg ITHACA_LIB_COMMIT=$ITHACA_LIB_COMMIT \
+             --build-arg APPS_COMMIT=$APPS_COMMIT \
+             -t $quoted_tag -f \"\$WORK/deploy/Containerfile.ap-relay\" \"\$WORK\""
+
+    cleanup_build_sources
+    trap - EXIT
 
     local out_dir="$REPO_ROOT/dist/relay"
     mkdir -p "$out_dir"
-    printf 'image=%s\nmode=remote\nhost=%s\n' "$IMAGE_TAG" "$REMOTE_HOST" > "$out_dir/build-info.txt"
+    printf 'image=%s\nmode=remote\nhost=%s\napps_commit=%s\nithaca_lib_commit=%s\n' \
+        "$IMAGE_TAG" "$REMOTE_HOST" "$APPS_COMMIT" "$ITHACA_LIB_COMMIT" > "$out_dir/build-info.txt"
     info "Kontejner $IMAGE_TAG sestaven na $REMOTE_HOST (info v $out_dir/build-info.txt)."
 }
 

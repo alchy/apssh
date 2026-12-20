@@ -26,7 +26,7 @@ from collections import deque
 from aiohttp import WSMsgType, web
 from redis.exceptions import RedisError
 
-from . import broadcast, connect, device_add, hello, invites, registration
+from . import broadcast, connect, device_add, groups, hello, invites, registration
 from .context import CLIENT_ADDRESS, RELAY, RelayContext
 
 #: Kdyz Redis nebo jiny zdroj selze, zarizeni dostane `unavailable` s touto prodlevou.
@@ -56,10 +56,14 @@ def _require_registered(session, command: dict) -> tuple[str, str, bytes] | None
     return realm, user_id, device_id
 
 
+def _not_allowed(ctx: RelayContext) -> dict:
+    return ctx.core.result("not_allowed") if ctx.core is not None else {"status": "not_allowed"}
+
+
 async def _invite_create(ctx: RelayContext, session, command: dict) -> dict:
     auth = _require_registered(session, command)
     if auth is None:
-        return {"status": "not_allowed"}
+        return _not_allowed(ctx)
     realm, user_id, device_id = auth
     box_a = command["box_a"] if "box_a" in command else command.get("box", b"")
     return await invites.invite_create(
@@ -71,7 +75,7 @@ async def _invite_create(ctx: RelayContext, session, command: dict) -> dict:
 async def _invite_cancel(ctx: RelayContext, session, command: dict) -> dict:
     auth = _require_registered(session, command)
     if auth is None:
-        return {"status": "not_allowed"}
+        return _not_allowed(ctx)
     realm, user_id, _device_id = auth
     return await invites.invite_cancel(
         ctx, realm=realm, user_id=user_id, handle=command.get("handle", b""),
@@ -81,17 +85,18 @@ async def _invite_cancel(ctx: RelayContext, session, command: dict) -> dict:
 async def _invite_fetch(ctx: RelayContext, session, command: dict) -> dict:
     auth = _require_registered(session, command)
     if auth is None:
-        return {"status": "not_allowed"}
+        return _not_allowed(ctx)
     realm, _user_id, device_id = auth
     return await invites.invite_fetch(
         ctx, realm=realm, device_id=device_id, handle=command.get("handle", b""),
+        client_address=getattr(session, "client_address", ""),
     )
 
 
 async def _invite_accept(ctx: RelayContext, session, command: dict) -> dict:
     auth = _require_registered(session, command)
     if auth is None:
-        return {"status": "not_allowed"}
+        return _not_allowed(ctx)
     realm, user_id, device_id = auth
     box_b = command["box_b"] if "box_b" in command else command.get("box", b"")
     return await invites.invite_accept(
@@ -103,7 +108,7 @@ async def _invite_accept(ctx: RelayContext, session, command: dict) -> dict:
 async def _invite_done(ctx: RelayContext, session, command: dict) -> dict:
     auth = _require_registered(session, command)
     if auth is None:
-        return {"status": "not_allowed"}
+        return _not_allowed(ctx)
     realm, user_id, _device_id = auth
     return await invites.invite_done(
         ctx, realm=realm, user_id=user_id, handle=command.get("handle", b""),
@@ -113,7 +118,7 @@ async def _invite_done(ctx: RelayContext, session, command: dict) -> dict:
 async def _invite_reject(ctx: RelayContext, session, command: dict) -> dict:
     auth = _require_registered(session, command)
     if auth is None:
-        return {"status": "not_allowed"}
+        return _not_allowed(ctx)
     realm, user_id, _device_id = auth
     return await invites.invite_reject(
         ctx, realm=realm, user_id=user_id, handle=command.get("handle", b""),
@@ -123,7 +128,7 @@ async def _invite_reject(ctx: RelayContext, session, command: dict) -> dict:
 async def _invite_status(ctx: RelayContext, session, command: dict) -> dict:
     auth = _require_registered(session, command)
     if auth is None:
-        return {"status": "not_allowed"}
+        return _not_allowed(ctx)
     realm, user_id, _device_id = auth
     return await invites.invite_status(
         ctx, realm=realm, user_id=user_id, handle=command.get("handle", b""),
@@ -133,11 +138,46 @@ async def _invite_status(ctx: RelayContext, session, command: dict) -> dict:
 async def _contact_remove(ctx: RelayContext, session, command: dict) -> dict:
     auth = _require_registered(session, command)
     if auth is None:
-        return {"status": "not_allowed"}
+        return _not_allowed(ctx)
     realm, user_id, _device_id = auth
     return await invites.contact_remove(
         ctx, realm=realm, user_id=user_id, peer_user_id=command.get("peer_user_id", ""),
     )
+
+
+async def _group_edges_sync(ctx: RelayContext, session, command: dict) -> dict:
+    auth = _require_registered(session, command)
+    if auth is None:
+        return _not_allowed(ctx)
+    realm, user_id, _device_id = auth
+    group_id = command.get("group_id", "")
+    raw_members = command.get("member_user_ids", ())
+    remove = bool(command.get("remove", False))
+    res_fn = ctx.core.result if ctx.core is not None else (lambda s="ok", **kw: {"status": s, **kw})
+    if not isinstance(raw_members, (list, tuple)):
+        return res_fn("invalid")
+    if not remove:
+        if not raw_members:
+            return res_fn("invalid")
+        existing = await ctx.store.get_group_edges(realm, group_id)
+        if existing is None or existing["admin_user_id"] == user_id:
+            members = [user_id, *raw_members]
+        else:
+            members = list(raw_members)
+    else:
+        members = list(raw_members)
+    outcome = await groups.group_edges_sync(
+        ctx, realm=realm, actor_user_id=user_id, group_id=group_id,
+        members=members, remove=remove,
+    )
+    status = outcome["status"]
+    if status == "ok":
+        return res_fn("ok")
+    if status == "group_member_limit":
+        return res_fn("invalid")
+    if status in ("invalid", "not_allowed"):
+        return res_fn(status)
+    return res_fn("not_allowed")
 
 
 #: Prikaz jadra -> vyrizovac `async (ctx, session, command) -> vysledek | None`.
@@ -163,6 +203,7 @@ HANDLERS = {
     "invite_reject": _invite_reject,
     "invite_status": _invite_status,
     "contact_remove": _contact_remove,
+    "group_edges_sync": _group_edges_sync,
     "close_transport": _close_transport,
 }
 

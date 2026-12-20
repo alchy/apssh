@@ -7,6 +7,7 @@
   "registration.scan": "Naskenujte QR kód aplikací autentikátoru v telefonu.",
   "registration.secret_text": "Nebo opište tajemství ručně:",
   "registration.enter_code": "Potom zadejte šestimístný kód z telefonu v aplikaci (apssh nebo apchat) (do 5 minut).",
+  "registration.qr_already_shown": "E-mail je potvrzený. QR kód již byl jednorázově zobrazen při potvrzení e-mailu.",
   "registration.reset": "K této adrese už účet existuje. Účet se založí znovu: v aplikaci (apssh nebo apchat) zadejte kód ze svého stávajícího autentikátoru (do 5 minut). Nový QR kód se neukazuje.",
   "registration.reset_warning": "Dosavadní zařízení po založení účtu znovu k účtu nepatří a je třeba je přidat znovu.",
   "registration.done": "E-mail je potvrzený. Pokračujte v aplikaci (apssh nebo apchat).",

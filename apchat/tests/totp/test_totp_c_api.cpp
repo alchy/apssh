@@ -1,5 +1,5 @@
 // @component apchat_totp-tests
-// @purpose   Unit testy fyzicky oddeleneho C ABI enklavy TOTP (totp_c.h): vytvoreni PINem, odemceni, add_uri, list_codes, remove_entry, lock a NULL kontroly.
+// @purpose   Unit testy fyzicky oddeleneho C ABI enklavy TOTP (totp_c.h): key_port vtable, rollback, KDF stropy, reset_vault, *_now a verify_current_code.
 // @depends   ap_c, apchat_totp_c
 // @thread    test
 #include <apchat/totp/totp_c.h>
@@ -7,9 +7,12 @@
 #include <doctest.h>
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <thread>
@@ -43,9 +46,102 @@ Json parseBuf(const ap_buffer& buf) {
                        reinterpret_cast<const char*>(buf.data) + buf.size);
 }
 
+std::vector<uint8_t> readRawFile(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary | std::ios::ate);
+    REQUIRE(in.is_open());
+    const auto sz = in.tellg();
+    in.seekg(0);
+    std::vector<uint8_t> raw(static_cast<size_t>(sz));
+    if (sz > 0) in.read(reinterpret_cast<char*>(raw.data()), sz);
+    return raw;
+}
+
+void writeRawFile(const fs::path& p, const std::vector<uint8_t>& raw) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    REQUIRE(out.is_open());
+    out.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
+    out.close();
+}
+
+// Stav pro C callback vtable apchat_totp_key_port_callbacks (autentizovany XOR+tag + monotonni epocha + pocitadlo destroy).
+struct MockCKeyPortState {
+    std::array<uint8_t, 32> mask{};
+    uint64_t                epoch         = 0;
+    int                     destroy_count = 0;
+    int                     wrap_count    = 0;
+    int                     unwrap_count  = 0;
+
+    MockCKeyPortState() {
+        for (size_t i = 0; i < 32; ++i) mask[i] = static_cast<uint8_t>(0xA5u ^ (i * 13u));
+    }
+};
+
+int32_t mockWrapKey(void* user_data, const uint8_t* plain_key, size_t plain_len,
+                    uint8_t* out_wrapped, size_t out_capacity, size_t* out_wrapped_len) {
+    auto* st = static_cast<MockCKeyPortState*>(user_data);
+    if (st == nullptr || plain_key == nullptr || plain_len != 32 || out_wrapped == nullptr ||
+        out_wrapped_len == nullptr || out_capacity < 36) {
+        return AP_INVALID_ARGUMENT;
+    }
+    ++st->wrap_count;
+    out_wrapped[0] = 'M';
+    out_wrapped[1] = 'K';
+    out_wrapped[2] = 'P';
+    out_wrapped[3] = 1;
+    uint8_t chk = 0x7Eu;
+    for (size_t i = 0; i < 32; ++i) {
+        out_wrapped[4 + i] = static_cast<uint8_t>(plain_key[i] ^ st->mask[i]);
+        chk ^= plain_key[i];
+    }
+    out_wrapped[3] = chk;
+    *out_wrapped_len = 36;
+    return AP_OK;
+}
+
+int32_t mockUnwrapKey(void* user_data, const uint8_t* wrapped_key, size_t wrapped_len,
+                      uint8_t* out_plain, size_t out_capacity) {
+    auto* st = static_cast<MockCKeyPortState*>(user_data);
+    if (st == nullptr || wrapped_key == nullptr || wrapped_len != 36 || out_plain == nullptr || out_capacity != 32) {
+        return AP_VERIFICATION_FAILED;
+    }
+    if (wrapped_key[0] != 'M' || wrapped_key[1] != 'K' || wrapped_key[2] != 'P') {
+        return AP_VERIFICATION_FAILED;
+    }
+    ++st->unwrap_count;
+    uint8_t chk = 0x7Eu;
+    for (size_t i = 0; i < 32; ++i) {
+        out_plain[i] = static_cast<uint8_t>(wrapped_key[4 + i] ^ st->mask[i]);
+        chk ^= out_plain[i];
+    }
+    if (chk != wrapped_key[3]) {
+        std::memset(out_plain, 0, 32);
+        return AP_VERIFICATION_FAILED;
+    }
+    return AP_OK;
+}
+
+int32_t mockReadEpoch(void* user_data, uint64_t* out_epoch) {
+    auto* st = static_cast<MockCKeyPortState*>(user_data);
+    if (st == nullptr || out_epoch == nullptr) return AP_INVALID_ARGUMENT;
+    *out_epoch = st->epoch;
+    return AP_OK;
+}
+
+int32_t mockWriteEpoch(void* user_data, uint64_t epoch) {
+    auto* st = static_cast<MockCKeyPortState*>(user_data);
+    if (st == nullptr || epoch < st->epoch) return AP_VERIFICATION_FAILED;
+    st->epoch = epoch;
+    return AP_OK;
+}
+
+void mockDestroy(void* user_data) {
+    auto* st = static_cast<MockCKeyPortState*>(user_data);
+    if (st != nullptr) ++st->destroy_count;
+}
+
 }  // namespace
 
-TEST_CASE("totp_c_api: izolovany zivotni cyklus trezoru, add_uri, list_codes, remove_entry, lock a NULL kontroly") {
+TEST_CASE("totp_c_api: izolovany zivotni cyklus trezoru, KDF limity, add_uri, list_codes, remove_entry a lock") {
     CHECK(apchat_totp_api_version() == APCHAT_TOTP_API_VERSION);
     CHECK(APCHAT_TOTP_API_VERSION == 20000);
 
@@ -53,18 +149,30 @@ TEST_CASE("totp_c_api: izolovany zivotni cyklus trezoru, add_uri, list_codes, re
     const std::string vault_path = (tmp.path / "apchat.totp.vault").string();
 
     apchat_totp_vault* vault = nullptr;
-    // Pro rychlost unit testu 2000 PBKDF2 iteraci (v produkci 0 -> 600 000).
-    REQUIRE(apchat_totp_open(vault_path.c_str(), 2000, &vault) == AP_OK);
+    // Regrese REV-HIGH-10: nenulove hodnoty mimo [600000, 2000000] musi v C ABI okamzite selhat!
+    CHECK(apchat_totp_open(vault_path.c_str(), 2000, &vault) == AP_INVALID_ARGUMENT);
+    CHECK(vault == nullptr);
+    CHECK(apchat_totp_open(vault_path.c_str(), 599999, &vault) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_totp_open(vault_path.c_str(), 2000001, &vault) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_totp_open(vault_path.c_str(), 0xFFFFFFFFu, &vault) == AP_INVALID_ARGUMENT);
+
+    // kdf_iterations == 0 pouzije produkcni OWASP vychozi 600 000.
+    REQUIRE(apchat_totp_open(vault_path.c_str(), 0, &vault) == AP_OK);
     REQUIRE(vault != nullptr);
 
     // NULL kontroly (NULL, size > 0) -> AP_INVALID_ARGUMENT.
     CHECK(apchat_totp_create_pin(vault, nullptr, 6) == AP_INVALID_ARGUMENT);
     CHECK(apchat_totp_unlock_pin(vault, nullptr, 6, 1000) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_totp_unlock_pin_now(vault, nullptr, 6) == AP_INVALID_ARGUMENT);
     CHECK(apchat_totp_add_uri(vault, nullptr, 10, nullptr) == AP_INVALID_ARGUMENT);
 
-    // Vytvoreni trezoru PINem.
+    // Vytvoreni trezoru PINem (vytvori i oddeleny .keyport).
     const std::string pin = "246810";
     REQUIRE(apchat_totp_create_pin(vault, pin.data(), pin.size()) == AP_OK);
+    CHECK(fs::exists(vault_path + ".keyport"));
+
+    // Regrese REV-MED-09: druhy create_pin bez reset_vault musi selhat!
+    CHECK(apchat_totp_create_pin(vault, pin.data(), pin.size()) == AP_BUSY);
 
     int unlocked = 0;
     REQUIRE(apchat_totp_is_unlocked(vault, &unlocked) == AP_OK);
@@ -84,7 +192,7 @@ TEST_CASE("totp_c_api: izolovany zivotni cyklus trezoru, add_uri, list_codes, re
     REQUIRE(apchat_totp_is_unlocked(vault, &unlocked) == AP_OK);
     CHECK(unlocked == 1);
 
-    // Pridani RFC 6238 SHA-1 polozky (secret = "12345678901234567890" -> Base32 GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ).
+    // Pridani RFC 6238 SHA-1 polozky.
     const std::string uri =
         "otpauth://totp/Example:alice@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&digits=8&period=30";
     REQUIRE(apchat_totp_add_uri(vault, uri.data(), uri.size(), &buf) == AP_OK);
@@ -95,7 +203,6 @@ TEST_CASE("totp_c_api: izolovany zivotni cyklus trezoru, add_uri, list_codes, re
     const std::string entry_id = added["id"].get<std::string>();
     CHECK(entry_id.size() == 32);
 
-    // Vypis kodu pro cas 59 s -> RFC 6238 ocekava "94287082", remaining_sec = 1.
     REQUIRE(apchat_totp_list_codes(vault, 59, &buf) == AP_OK);
     const Json codes = parseBuf(buf);
     apchat_totp_buffer_free(&buf);
@@ -113,11 +220,130 @@ TEST_CASE("totp_c_api: izolovany zivotni cyklus trezoru, add_uri, list_codes, re
     REQUIRE(empty_codes.is_array());
     CHECK(empty_codes.empty());
 
-    // Zamceni -> list_codes musi znovu selhat.
     REQUIRE(apchat_totp_lock(vault) == AP_OK);
     CHECK(apchat_totp_list_codes(vault, 59, &buf) == AP_VERIFICATION_FAILED);
 
     apchat_totp_free(vault);
+}
+
+TEST_CASE("totp_c_api: open_with_key_port vtable, zivotnost destroy(user_data), rollback, reset_vault, *_now a verify_current_code") {
+    TempDir tmp;
+    const fs::path vault_file = tmp.path / "keyport_capi.totp";
+    const std::string vault_path = vault_file.string();
+
+    MockCKeyPortState state;
+    apchat_totp_key_port_callbacks cbs{};
+    cbs.wrap_key    = &mockWrapKey;
+    cbs.unwrap_key  = &mockUnwrapKey;
+    cbs.read_epoch  = &mockReadEpoch;
+    cbs.write_epoch = &mockWriteEpoch;
+    cbs.user_data   = &state;
+    cbs.destroy     = &mockDestroy;
+
+    // 1. Pokud apchat_totp_open_with_key_port selze (!= AP_OK), destroy(user_data) se NESMI zavolat!
+    apchat_totp_vault* v = nullptr;
+    CHECK(apchat_totp_open_with_key_port(vault_path.c_str(), 0, &cbs, nullptr) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_totp_open_with_key_port("", 0, &cbs, &v) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_totp_open_with_key_port(vault_path.c_str(), 1000, &cbs, &v) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_totp_open_with_key_port(vault_path.c_str(), 2500000, &cbs, &v) == AP_INVALID_ARGUMENT);
+
+    apchat_totp_key_port_callbacks bad_cbs = cbs;
+    bad_cbs.wrap_key = nullptr;
+    CHECK(apchat_totp_open_with_key_port(vault_path.c_str(), 0, &bad_cbs, &v) == AP_INVALID_ARGUMENT);
+
+    apchat_totp_key_port_callbacks half_epoch = cbs;
+    half_epoch.write_epoch = nullptr;
+    CHECK(apchat_totp_open_with_key_port(vault_path.c_str(), 0, &half_epoch, &v) == AP_INVALID_ARGUMENT);
+    CHECK(state.destroy_count == 0);
+
+    // 2. Uspesne otevreni s key_port.
+    REQUIRE(apchat_totp_open_with_key_port(vault_path.c_str(), 600000, &cbs, &v) == AP_OK);
+    REQUIRE(v != nullptr);
+    CHECK(state.destroy_count == 0);
+
+    const std::string pin = "314159";
+    REQUIRE(apchat_totp_create_pin(v, pin.data(), pin.size()) == AP_OK);
+    CHECK(state.wrap_count == 1);
+    CHECK(state.epoch == 1);
+
+    // Pridame 6mistny TOTP ucet (30s okno) pro verify_current_code a list_codes_now.
+    const std::string uri6 =
+        "otpauth://totp/Auth:jan@apchat.test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Auth&digits=6&period=30";
+    ap_buffer buf{nullptr, 0};
+    REQUIRE(apchat_totp_add_uri(v, uri6.data(), uri6.size(), &buf) == AP_OK);
+    const Json meta = parseBuf(buf);
+    apchat_totp_buffer_free(&buf);
+    const std::string entry_id = meta["id"].get<std::string>();
+    CHECK(state.epoch == 2);
+
+    // 3. Overeni list_codes_now a verify_current_code (konkretni entry_id i NULL/"").
+    // Pockame, pokud do konce 30s okna zbyva <= 1 s, aby test nebyl citlivy na prechod hranice sekundy.
+    for (int retry = 0; retry < 3; ++retry) {
+        REQUIRE(apchat_totp_list_codes_now(v, &buf) == AP_OK);
+        const Json codes = parseBuf(buf);
+        apchat_totp_buffer_free(&buf);
+        REQUIRE(codes.size() == 1);
+        if (codes[0]["remaining_sec"].get<uint32_t>() >= 2) {
+            const std::string cur_code = codes[0]["code"].get<std::string>();
+            REQUIRE(cur_code.size() == 6);
+
+            int matched = 0;
+            REQUIRE(apchat_totp_verify_current_code(v, entry_id.c_str(), cur_code.c_str(), &matched) == AP_OK);
+            CHECK(matched == 1);
+
+            matched = 0;
+            REQUIRE(apchat_totp_verify_current_code(v, nullptr, cur_code.c_str(), &matched) == AP_OK);
+            CHECK(matched == 1);
+
+            matched = 0;
+            REQUIRE(apchat_totp_verify_current_code(v, "", cur_code.c_str(), &matched) == AP_OK);
+            CHECK(matched == 1);
+
+            const std::string wrong_code = (cur_code == "000000") ? "999999" : "000000";
+            matched = 1;
+            REQUIRE(apchat_totp_verify_current_code(v, entry_id.c_str(), wrong_code.c_str(), &matched) == AP_OK);
+            CHECK(matched == 0);
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    }
+
+    // Neplatne vstupy pro verify_current_code.
+    int matched = 1;
+    CHECK(apchat_totp_verify_current_code(v, entry_id.c_str(), "12345", &matched) == AP_INVALID_ARGUMENT);
+    CHECK(matched == 0);
+    CHECK(apchat_totp_verify_current_code(v, entry_id.c_str(), nullptr, &matched) == AP_INVALID_ARGUMENT);
+    CHECK(apchat_totp_verify_current_code(v, "00000000000000000000000000000000", "123456", &matched) == AP_NOT_FOUND);
+
+    // 4. Ochrana proti rollbacku souboru trezoru pres C key_port epochu + unlock_pin_now.
+    const std::vector<uint8_t> backup_before_wrong = readRawFile(vault_file);
+    REQUIRE(apchat_totp_lock(v) == AP_OK);
+    CHECK(apchat_totp_verify_current_code(v, nullptr, "123456", &matched) == AP_VERIFICATION_FAILED);
+
+    const std::string bad_pin = "000000";
+    CHECK(apchat_totp_unlock_pin_now(v, bad_pin.data(), bad_pin.size()) == AP_VERIFICATION_FAILED);
+    CHECK(state.epoch == 3);
+    const std::vector<uint8_t> after_wrong = readRawFile(vault_file);
+
+    // Rollback souboru na backup_before_wrong (epocha 2 != aktualni epocha 3) -> AP_VERIFICATION_FAILED!
+    writeRawFile(vault_file, backup_before_wrong);
+    CHECK(apchat_totp_unlock_pin_now(v, pin.data(), pin.size()) == AP_VERIFICATION_FAILED);
+
+    // Vraceni platneho souboru a po 1.1s backoffu odemceni pres unlock_pin_now.
+    writeRawFile(vault_file, after_wrong);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1050));
+    REQUIRE(apchat_totp_unlock_pin_now(v, pin.data(), pin.size()) == AP_OK);
+
+    // 5. apchat_totp_reset_vault smaze trezor a dovoli novy create_pin (epocha pokracuje monotonne!).
+    REQUIRE(apchat_totp_reset_vault(v) == AP_OK);
+    CHECK(!fs::exists(vault_file));
+    const std::string new_pin = "987654";
+    REQUIRE(apchat_totp_create_pin(v, new_pin.data(), new_pin.size()) == AP_OK);
+    CHECK(state.epoch > 3);
+
+    // 6. apchat_totp_free zavola destroy(user_data) PRAVE JEDNOU!
+    apchat_totp_free(v);
+    CHECK(state.destroy_count == 1);
 }
 
 TEST_CASE("totp_c_api: Faze A3 - export/import .aptotp, export_multi_qr a backoff_status") {
@@ -126,16 +352,14 @@ TEST_CASE("totp_c_api: Faze A3 - export/import .aptotp, export_multi_qr a backof
     const std::string vault2_path = (tmp.path / "vault2.totp").string();
 
     apchat_totp_vault* v1 = nullptr;
-    REQUIRE(apchat_totp_open(vault1_path.c_str(), 2000, &v1) == AP_OK);
+    REQUIRE(apchat_totp_open(vault1_path.c_str(), 0, &v1) == AP_OK);
     const std::string pin = "654321";
     REQUIRE(apchat_totp_create_pin(v1, pin.data(), pin.size()) == AP_OK);
 
-    // Pridani polozky do vault1.
     const std::string uri =
         "otpauth://totp/Acme:bob@acme.test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Acme&digits=8&period=30";
     REQUIRE(apchat_totp_add_uri(v1, uri.data(), uri.size(), nullptr) == AP_OK);
 
-    // 1. backoff_status: po chybnem PINu musi hlasit failed_attempts >= 1 a lockout_until_ms > now_ms.
     ap_buffer buf{nullptr, 0};
     REQUIRE(apchat_totp_lock(v1) == AP_OK);
     const std::string wrong_pin = "000000";
@@ -148,7 +372,6 @@ TEST_CASE("totp_c_api: Faze A3 - export/import .aptotp, export_multi_qr a backof
         CHECK(bo["lockout_until_ms"].get<uint64_t>() > 10000);
     }
 
-    // Odemceni po uplynuti backoffu resetuje pocitadlo.
     REQUIRE(apchat_totp_unlock_pin(v1, pin.data(), pin.size(), 50000) == AP_OK);
     REQUIRE(apchat_totp_backoff_status(v1, &buf) == AP_OK);
     {
@@ -158,7 +381,6 @@ TEST_CASE("totp_c_api: Faze A3 - export/import .aptotp, export_multi_qr a backof
         CHECK(bo["lockout_until_ms"].get<uint64_t>() == 0);
     }
 
-    // 2. export_multi_qr s 6mistnym PINem.
     const std::string qr_pin = "135790";
     REQUIRE(apchat_totp_export_multi_qr(v1, qr_pin.data(), qr_pin.size(), &buf) == AP_OK);
     {
@@ -170,7 +392,6 @@ TEST_CASE("totp_c_api: Faze A3 - export/import .aptotp, export_multi_qr a backof
         CHECK(!qr["frames"].empty());
     }
 
-    // 3. export_aptotp -> import_aptotp do noveho vault2 + deduplikace pri opakovanem importu.
     const std::string pass = "SilnaFrazeProExport1234";
     ap_buffer aptotp_buf{nullptr, 0};
     REQUIRE(apchat_totp_export_aptotp(v1, pass.data(), pass.size(), &aptotp_buf) == AP_OK);
@@ -178,7 +399,7 @@ TEST_CASE("totp_c_api: Faze A3 - export/import .aptotp, export_multi_qr a backof
     REQUIRE(aptotp_buf.size > 50);
 
     apchat_totp_vault* v2 = nullptr;
-    REQUIRE(apchat_totp_open(vault2_path.c_str(), 2000, &v2) == AP_OK);
+    REQUIRE(apchat_totp_open(vault2_path.c_str(), 0, &v2) == AP_OK);
     REQUIRE(apchat_totp_create_pin(v2, pin.data(), pin.size()) == AP_OK);
 
     REQUIRE(apchat_totp_import_aptotp(v2, aptotp_buf.data, aptotp_buf.size,
@@ -190,7 +411,6 @@ TEST_CASE("totp_c_api: Faze A3 - export/import .aptotp, export_multi_qr a backof
         CHECK(st["skipped_duplicates"].get<size_t>() == 0);
     }
 
-    // Opakovany import musi polozku deduplikovat.
     REQUIRE(apchat_totp_import_aptotp(v2, aptotp_buf.data, aptotp_buf.size,
                                       pass.data(), pass.size(), &buf) == AP_OK);
     {
@@ -200,7 +420,6 @@ TEST_CASE("totp_c_api: Faze A3 - export/import .aptotp, export_multi_qr a backof
         CHECK(st["skipped_duplicates"].get<size_t>() == 1);
     }
 
-    // Overeni, ze importovana polozka generuje identicky RFC 6238 kod.
     REQUIRE(apchat_totp_list_codes(v2, 59, &buf) == AP_OK);
     {
         const Json codes = parseBuf(buf);
@@ -222,11 +441,10 @@ TEST_CASE("totp_c_api: Vlna 2a - import_multi_qr (prehazene poradi, poskozeny ch
     const std::string v3_path = (tmp.path / "mqr_v3.totp").string();
 
     apchat_totp_vault* v1 = nullptr;
-    REQUIRE(apchat_totp_open(v1_path.c_str(), 2000, &v1) == AP_OK);
+    REQUIRE(apchat_totp_open(v1_path.c_str(), 0, &v1) == AP_OK);
     const std::string pin = "246810";
     REQUIRE(apchat_totp_create_pin(v1, pin.data(), pin.size()) == AP_OK);
 
-    // Pridame 8 polozek, aby multi-QR urcite vytvorilo vice ramcu (frames.size() >= 2).
     for (int i = 0; i < 8; ++i) {
         const std::string uri =
             "otpauth://totp/Service" + std::to_string(i) + ":user" + std::to_string(i) +
@@ -251,22 +469,19 @@ TEST_CASE("totp_c_api: Vlna 2a - import_multi_qr (prehazene poradi, poskozeny ch
     frames.reserve(nframes);
     for (const auto& f : exported["frames"]) frames.push_back(f.get<std::string>());
 
-    // Prehazene poradi + duplikat prvniho ramce.
     std::vector<const char*> shuffled_ptrs;
     for (size_t i = nframes; i > 0; --i) shuffled_ptrs.push_back(frames[i - 1].c_str());
     shuffled_ptrs.push_back(frames[0].c_str());
 
     apchat_totp_vault* v2 = nullptr;
-    REQUIRE(apchat_totp_open(v2_path.c_str(), 2000, &v2) == AP_OK);
+    REQUIRE(apchat_totp_open(v2_path.c_str(), 0, &v2) == AP_OK);
     REQUIRE(apchat_totp_create_pin(v2, pin.data(), pin.size()) == AP_OK);
 
-    // 1. Zamceny trezor musi import odmitnout.
     REQUIRE(apchat_totp_lock(v2) == AP_OK);
     CHECK(apchat_totp_import_multi_qr(v2, shuffled_ptrs.data(), shuffled_ptrs.size(),
                                       qr_key_hex.c_str(), qr_pin.data(), qr_pin.size(), &buf) == AP_VERIFICATION_FAILED);
     REQUIRE(apchat_totp_unlock_pin(v2, pin.data(), pin.size(), 1000) == AP_OK);
 
-    // 2. Poskozeny chunk musi selhat (CRC-16 / Base45) a nesmi zmenit trezor.
     std::vector<std::string> corrupted = frames;
     corrupted[0][corrupted[0].size() / 2] = (corrupted[0][corrupted[0].size() / 2] == 'A') ? 'B' : 'A';
     std::vector<const char*> corrupted_ptrs;
@@ -274,12 +489,10 @@ TEST_CASE("totp_c_api: Vlna 2a - import_multi_qr (prehazene poradi, poskozeny ch
     CHECK(apchat_totp_import_multi_qr(v2, corrupted_ptrs.data(), corrupted_ptrs.size(),
                                       qr_key_hex.c_str(), qr_pin.data(), qr_pin.size(), &buf) == AP_FORMAT);
 
-    // 3. Spatny 6mistny PIN musi selhat AEAD overenim.
     const std::string bad_pin = "739105";
     CHECK(apchat_totp_import_multi_qr(v2, shuffled_ptrs.data(), shuffled_ptrs.size(),
                                       qr_key_hex.c_str(), bad_pin.data(), bad_pin.size(), &buf) == AP_VERIFICATION_FAILED);
 
-    // 4. Spravny import v prehazene poradi -> prida vsech 8 uctu.
     REQUIRE(apchat_totp_import_multi_qr(v2, shuffled_ptrs.data(), shuffled_ptrs.size(),
                                         qr_key_hex.c_str(), qr_pin.data(), qr_pin.size(), &buf) == AP_OK);
     {
@@ -289,7 +502,6 @@ TEST_CASE("totp_c_api: Vlna 2a - import_multi_qr (prehazene poradi, poskozeny ch
         CHECK(st["skipped_duplicates"].get<size_t>() == 0);
     }
 
-    // 5. Opakovany import vse deduplikuje.
     REQUIRE(apchat_totp_import_multi_qr(v2, shuffled_ptrs.data(), shuffled_ptrs.size(),
                                         qr_key_hex.c_str(), qr_pin.data(), qr_pin.size(), &buf) == AP_OK);
     {
@@ -299,16 +511,14 @@ TEST_CASE("totp_c_api: Vlna 2a - import_multi_qr (prehazene poradi, poskozeny ch
         CHECK(st["skipped_duplicates"].get<size_t>() == 8);
     }
 
-    // 6. Inkrementalni API (create / feed / finalize_import / destroy) do tretiho trezoru.
     apchat_totp_vault* v3 = nullptr;
-    REQUIRE(apchat_totp_open(v3_path.c_str(), 2000, &v3) == AP_OK);
+    REQUIRE(apchat_totp_open(v3_path.c_str(), 0, &v3) == AP_OK);
     REQUIRE(apchat_totp_create_pin(v3, pin.data(), pin.size()) == AP_OK);
 
     apchat_totp_multi_qr* mqr = nullptr;
     REQUIRE(apchat_totp_multi_qr_create(&mqr) == AP_OK);
     REQUIRE(mqr != nullptr);
 
-    // Feed v obracenem poradi.
     for (size_t i = nframes; i > 0; --i) {
         const std::string& f = frames[i - 1];
         REQUIRE(apchat_totp_multi_qr_feed(mqr, f.data(), f.size(), &buf) == AP_OK);
@@ -343,7 +553,6 @@ TEST_CASE("totp_c_api: Vlna 2a - generate_passphrase (entropie a rozdilnost)") {
         ap_buffer buf{nullptr, 0};
         REQUIRE(apchat_totp_generate_passphrase(&buf) == AP_OK);
         REQUIRE(buf.data != nullptr);
-        // 24 znaku Crockford Base32 (120 bitu entropie) + 5 pomlcek = 29 znaku.
         REQUIRE(buf.size == 29);
         const std::string phrase(reinterpret_cast<const char*>(buf.data), buf.size);
         apchat_totp_buffer_free(&buf);
@@ -367,11 +576,10 @@ TEST_CASE("totp_c_api: Vlna 2a - export_entry_uri (zamceny odmitne, odemceny vra
     const std::string v2_path = (tmp.path / "uri_v2.totp").string();
 
     apchat_totp_vault* v1 = nullptr;
-    REQUIRE(apchat_totp_open(v1_path.c_str(), 2000, &v1) == AP_OK);
+    REQUIRE(apchat_totp_open(v1_path.c_str(), 0, &v1) == AP_OK);
     const std::string pin = "112233";
     REQUIRE(apchat_totp_create_pin(v1, pin.data(), pin.size()) == AP_OK);
 
-    // Polozka se specialnimi znaky v issuer/account (mezera, &, =, @).
     const std::string orig_uri =
         "otpauth://totp/My%20Corp%20%26%20Co:alice%2Btotp@example.com"
         "?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=My%20Corp%20%26%20Co&algorithm=SHA256&digits=8&period=60";
@@ -381,12 +589,10 @@ TEST_CASE("totp_c_api: Vlna 2a - export_entry_uri (zamceny odmitne, odemceny vra
     apchat_totp_buffer_free(&buf);
     const std::string entry_id = meta["id"].get<std::string>();
 
-    // 1. Zamceny trezor musi export odmitnout.
     REQUIRE(apchat_totp_lock(v1) == AP_OK);
     CHECK(apchat_totp_export_entry_uri(v1, entry_id.c_str(), &buf) == AP_VERIFICATION_FAILED);
     CHECK(buf.data == nullptr);
 
-    // 2. Odemceny trezor vrati validni otpauth://totp/... URI.
     REQUIRE(apchat_totp_unlock_pin(v1, pin.data(), pin.size(), 1000) == AP_OK);
     CHECK(apchat_totp_export_entry_uri(v1, "00000000000000000000000000000000", &buf) == AP_NOT_FOUND);
     REQUIRE(apchat_totp_export_entry_uri(v1, entry_id.c_str(), &buf) == AP_OK);
@@ -401,9 +607,8 @@ TEST_CASE("totp_c_api: Vlna 2a - export_entry_uri (zamceny odmitne, odemceny vra
     CHECK(exported_uri.find("period=60") != std::string::npos);
     CHECK(exported_uri.find("My%20Corp%20%26%20Co") != std::string::npos);
 
-    // 3. Re-import exportovaneho URI do druheho trezoru musi generovat stejny TOTP kod.
     apchat_totp_vault* v2 = nullptr;
-    REQUIRE(apchat_totp_open(v2_path.c_str(), 2000, &v2) == AP_OK);
+    REQUIRE(apchat_totp_open(v2_path.c_str(), 0, &v2) == AP_OK);
     REQUIRE(apchat_totp_create_pin(v2, pin.data(), pin.size()) == AP_OK);
     REQUIRE(apchat_totp_add_uri(v2, exported_uri.data(), exported_uri.size(), &buf) == AP_OK);
     const Json meta2 = parseBuf(buf);

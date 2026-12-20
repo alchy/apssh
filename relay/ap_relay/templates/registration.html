@@ -15,11 +15,14 @@
 {% elif state == "waiting_code" and reset %}
   <p>{{ t("registration.reset") }}</p>
   <p class="muted">{{ t("registration.reset_warning") }}</p>
-{% elif state == "waiting_code" %}
+{% elif state == "waiting_code" and qr_svg %}
   <p>{{ t("registration.scan") }}</p>
   <div class="qr">{{ qr_svg | safe }}</div>
   <p class="muted">{{ t("registration.secret_text") }}</p>
   <p class="secret">{{ secret_text }}</p>
+  <p>{{ t("registration.enter_code") }}</p>
+{% elif state == "waiting_code" %}
+  <p>{{ t("registration.qr_already_shown") }}</p>
   <p>{{ t("registration.enter_code") }}</p>
 {% else %}
   <p>{{ t("registration.done") }}</p>

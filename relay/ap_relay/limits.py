@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from redis.exceptions import WatchError
+
 from . import keys
 
 
@@ -38,6 +40,7 @@ DOWNLOAD = Limit("download", 30, 3600)
 #: Limity pozvanek kontaktu (contacts.md kap. 4).
 INVITE_CREATE = Limit("invite_create", 20, 86400)
 INVITE_FETCH = Limit("invite_fetch", 30, 3600)
+INVITE_FETCH_ADDRESS = Limit("invite_fetch_address", 60, 3600)
 INVITE_ACCEPT = Limit("invite_accept", 10, 3600)
 
 #: Spatne kody TOTP do blokace a jeji delka (A7).
@@ -69,22 +72,37 @@ async def totp_blocked(redis, scopes: list[tuple[str, str]], now: int) -> int | 
 
 
 async def totp_failed(redis, scopes: list[tuple[str, str]], now: int) -> bool:
-    """Zapocitej spatny kod ve vsech rozsazich; True, kdyz timto zacala blokace."""
+    """Zapocitej spatny kod ve vsech rozsazich atomicky; True, kdyz timto zacala blokace."""
     blocked = False
     for scope, subject in scopes:
         key = keys.totp_failures(scope, subject)
-        since, count = await redis.hmget(key, "since", "count")
-        if since is None or int(since) + TOTP_BLOCK_SECONDS <= now:
-            since, count = now, 0
-        count = int(count) + 1
-        if count >= TOTP_ATTEMPTS:
-            until = now + TOTP_BLOCK_SECONDS
-            await redis.set(keys.totp_block(scope, subject), until, ex=TOTP_BLOCK_SECONDS + 60)
-            await redis.delete(key)
-            blocked = True
-        else:
-            await redis.hset(key, mapping={"since": int(since), "count": count})
-            await redis.expire(key, TOTP_BLOCK_SECONDS + 60)
+        block_key = keys.totp_block(scope, subject)
+        async with redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(key, block_key)
+                    since, count = await pipe.hmget(key, "since", "count")
+                    if since is None or int(since) + TOTP_BLOCK_SECONDS <= now:
+                        since_val, count_val = now, 0
+                    else:
+                        since_val, count_val = int(since), int(count or 0)
+                    count_val += 1
+                    pipe.multi()
+                    if count_val >= TOTP_ATTEMPTS:
+                        until = now + TOTP_BLOCK_SECONDS
+                        pipe.set(block_key, until, ex=TOTP_BLOCK_SECONDS + 60)
+                        pipe.delete(key)
+                        scope_blocked = True
+                    else:
+                        pipe.hset(key, mapping={"since": since_val, "count": count_val})
+                        pipe.expire(key, TOTP_BLOCK_SECONDS + 60)
+                        scope_blocked = False
+                    await pipe.execute()
+                    if scope_blocked:
+                        blocked = True
+                    break
+                except WatchError:
+                    continue
     return blocked
 
 

@@ -1,6 +1,182 @@
 import Foundation
 
-// MARK: - Domain Models (1:1 projection of apchat_c.h v2 snapshots & events)
+// MARK: - Domain Models (1:1 projection of apchat_c_v2.h snapshots & events)
+
+/// Kanonicky formatovac 64znakoveho hex safetyCode / pairingCode bez jakehokoli orezavani.
+public enum APSafetyCodeFormatter {
+    /// Odstrani mezery a pomlcky a zachova plny hex retezec.
+    public static func canonicalHex(_ raw: String) -> String {
+        raw.replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "·", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
+    /// Zformatuje plnych 64 hex znaku do 8 skupin po 8 znacich (vsech 64 nibble zachovano, zadne orezani na 16 znaku!).
+    public static func formatDisplay(_ raw: String) -> String {
+        let clean = canonicalHex(raw)
+        guard clean.count >= 16 else { return raw }
+        var chunks: [String] = []
+        var idx = clean.startIndex
+        while idx < clean.endIndex {
+            let next = clean.index(idx, offsetBy: 8, limitedBy: clean.endIndex) ?? clean.endIndex
+            chunks.append(String(clean[idx..<next]))
+            idx = next
+        }
+        return chunks.joined(separator: " ")
+    }
+}
+
+/// Rezim registrace zarizeni v protokolu AP (R1 = prvni zarizeni noveho uctu, R2 = pridani zarizeni ke stavajicimu uctu).
+public enum APRegistrationMode: String, Sendable, Equatable, CaseIterable, Identifiable {
+    case r1RegisterAccount
+    case r2PairDevice
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .r1RegisterAccount:
+            return "R1 · Nový účet (1. zařízení)"
+        case .r2PairDevice:
+            return "R2 · Připojit další zařízení"
+        }
+    }
+}
+
+/// 6stavovy kod spojeni brany ze snapshotu `"gateway"` (`gateway_state`).
+public enum APGatewayConnectionCode: String, Sendable, Equatable, CaseIterable {
+    case unconfigured = "unconfigured"
+    case connecting = "connecting"
+    case connectedPrimary = "connected_primary"
+    case connectedSecondary = "connected_secondary"
+    case offlineRetrying = "offline_retrying"
+    case pinMismatchMitm = "pin_mismatch_mitm"
+
+    public static func from(raw: String) -> APGatewayConnectionCode {
+        APGatewayConnectionCode(rawValue: raw.lowercased()) ?? .unconfigured
+    }
+}
+
+public struct APPendingDeviceRequest: Identifiable, Sendable, Equatable {
+    public var id: String { pairingIdHex }
+    public let pairingIdHex: String
+    public let deviceName: String
+    public let deviceClass: String
+    public let newDeviceIdHex: String
+    public let pairingCodeHex: String
+    public let expiresAt: Date?
+
+    public init(
+        pairingIdHex: String,
+        deviceName: String,
+        deviceClass: String = "computer",
+        newDeviceIdHex: String = "",
+        pairingCodeHex: String,
+        expiresAt: Date? = nil
+    ) {
+        self.pairingIdHex = pairingIdHex
+        self.deviceName = deviceName
+        self.deviceClass = deviceClass
+        self.newDeviceIdHex = newDeviceIdHex
+        self.pairingCodeHex = pairingCodeHex
+        self.expiresAt = expiresAt
+    }
+}
+
+/// Plny stav brany ze snapshotu `"gateway"`.
+public struct APGatewaySnapshot: Sendable, Equatable {
+    public let gatewayStateCode: APGatewayConnectionCode
+    public let hasTransport: Bool
+    public let started: Bool
+    public let connected: Bool
+    public let registered: Bool
+    public let registrationState: String
+    public let relay: String
+    public let secondaryRelay: String
+    public let activeRelay: String
+    public let invisible: Bool
+    public let userId: String
+    public let selfDeviceId: String
+    public let safetyCodeHex: String
+    public let pairingCodeHex: String
+    public let pendingOperation: String
+    public let pendingRequests: [APPendingDeviceRequest]
+
+    public init(
+        gatewayStateCode: APGatewayConnectionCode = .unconfigured,
+        hasTransport: Bool = false,
+        started: Bool = false,
+        connected: Bool = false,
+        registered: Bool = false,
+        registrationState: String = "unregistered",
+        relay: String = "",
+        secondaryRelay: String = "",
+        activeRelay: String = "primary",
+        invisible: Bool = false,
+        userId: String = "",
+        selfDeviceId: String = "",
+        safetyCodeHex: String = "",
+        pairingCodeHex: String = "",
+        pendingOperation: String = "none",
+        pendingRequests: [APPendingDeviceRequest] = []
+    ) {
+        self.gatewayStateCode = gatewayStateCode
+        self.hasTransport = hasTransport
+        self.started = started
+        self.connected = connected
+        self.registered = registered
+        self.registrationState = registrationState
+        self.relay = relay
+        self.secondaryRelay = secondaryRelay
+        self.activeRelay = activeRelay
+        self.invisible = invisible
+        self.userId = userId
+        self.selfDeviceId = selfDeviceId
+        self.safetyCodeHex = safetyCodeHex
+        self.pairingCodeHex = pairingCodeHex
+        self.pendingOperation = pendingOperation
+        self.pendingRequests = pendingRequests
+    }
+}
+
+public struct APAccountDevice: Identifiable, Sendable, Equatable {
+    public var id: String { deviceIdHex }
+    public let deviceIdHex: String
+    public let name: String
+    public let deviceClass: String
+    public let isThisDevice: Bool
+    public let isOnline: Bool
+
+    public init(
+        deviceIdHex: String,
+        name: String,
+        deviceClass: String = "computer",
+        isThisDevice: Bool = false,
+        isOnline: Bool = false
+    ) {
+        self.deviceIdHex = deviceIdHex
+        self.name = name
+        self.deviceClass = deviceClass
+        self.isThisDevice = isThisDevice
+        self.isOnline = isOnline
+    }
+}
+
+public struct APBackupImportSummary: Sendable, Equatable {
+    public let imported: Bool
+    public let blobsImported: Int
+    public let dbBytesRestored: Int
+    public let userFp: String
+
+    public init(imported: Bool, blobsImported: Int, dbBytesRestored: Int, userFp: String) {
+        self.imported = imported
+        self.blobsImported = blobsImported
+        self.dbBytesRestored = dbBytesRestored
+        self.userFp = userFp
+    }
+}
 
 public enum APGatewayState: Sendable, Equatable {
     case connected(latencyMs: Int, relayName: String)
@@ -641,6 +817,7 @@ public enum APCoreEvent: Sendable, Equatable {
 }
 
 public struct APDeviceRegistrationResult: Sendable, Equatable {
+    public let mode: APRegistrationMode
     public let deviceIdSha256: String
     public let deviceName: String
     public let primaryRelayAddress: String
@@ -651,6 +828,7 @@ public struct APDeviceRegistrationResult: Sendable, Equatable {
     public let isHardwareBackedKey: Bool
 
     public init(
+        mode: APRegistrationMode = .r1RegisterAccount,
         deviceIdSha256: String,
         deviceName: String = "",
         primaryRelayAddress: String = "",
@@ -660,6 +838,7 @@ public struct APDeviceRegistrationResult: Sendable, Equatable {
         accountIdentifier: String = "",
         isHardwareBackedKey: Bool = false
     ) {
+        self.mode = mode
         self.deviceIdSha256 = deviceIdSha256
         self.deviceName = deviceName
         self.primaryRelayAddress = primaryRelayAddress
@@ -671,11 +850,11 @@ public struct APDeviceRegistrationResult: Sendable, Equatable {
     }
 }
 
-// MARK: - Core Port Protocol (Direct bridge target for apchat_c.h v2 XCFramework)
+// MARK: - Core Port Protocol (Direct bridge target for apchat_c_v2.h)
 
-/// Clean Swift port mirroring `apchat_c.h` v2.
-/// Event delivery is strictly wake-callback driven (`apchat_set_wake_callback`) with zero polling.
-/// NOTE: TOTP secrets MUST NEVER pass through `APChatCorePort`; they live exclusively in `TotpEnclavePort`.
+/// Cisty Swift port zrcadlici `apchat_c_v2.h`.
+/// Dorucovani udalosti je rizeno vyhradne wake callbackem (`apchat_v2_set_wake_callback`) s nulovym pollingem.
+/// POZNAMKA: TOTP tajemstvi NESMI NIKDY prochazet pres `APChatCorePort`; ziji vyhradne v `TotpEnclavePort`.
 public protocol APChatCorePort: Sendable {
     var isDeviceRegistered: Bool { get }
     func setWakeCallback(_ callback: (@Sendable () -> Void)?)
@@ -686,6 +865,24 @@ public protocol APChatCorePort: Sendable {
     func onNetworkChanged()
 
     func gatewayState() -> APGatewayState
+    func fetchGatewaySnapshot() -> APGatewaySnapshot
+    func fetchDevices() -> [APAccountDevice]
+    func setRelayConfiguration(
+        primaryRelay: String,
+        primaryServiceKeyHex: String,
+        secondaryRelay: String?,
+        secondaryServiceKeyHex: String?
+    ) throws -> APGatewaySnapshot
+    func connectGateway() throws -> APGatewaySnapshot
+    func disconnectGateway() throws
+    func setInvisible(_ invisible: Bool)
+    func registerAccount(email: String?, totpCode: String?, cancel: Bool) throws -> APGatewaySnapshot
+    func pairStart(email: String?, totpCode: String?, confirmPairing: Bool, discard: Bool) throws -> APGatewaySnapshot
+    func pairApprove(pairingIdHex: String, approve: Bool) throws -> APGatewaySnapshot
+    func revokeDevice(deviceIdHex: String) throws
+    func exportBackup(path: String, passphrase: String, includeBlobs: Bool) throws
+    func importBackup(path: String, passphrase: String) throws -> APBackupImportSummary
+
     func myPresence() -> APPresenceState
     func setMyPresence(_ state: APPresenceState)
 
@@ -713,7 +910,9 @@ public protocol APChatCorePort: Sendable {
     func lastStructuredError() -> APStructuredCoreError?
     func wipeDevice() throws
 
+    func fetchActiveCall() -> APActiveCall?
     func startCall(peerName: String, kind: APCallKind) -> APActiveCall
+    func startCall(conversationId: String?, peerName: String, kind: APCallKind) -> APActiveCall
     func toggleCallMusicMode() -> APActiveCall?
     func toggleCallMute() -> APActiveCall?
     func toggleCallCamera() -> APActiveCall?
@@ -737,10 +936,54 @@ public extension APChatCorePort {
     func onForeground() {}
     func onBackground() {}
     func onNetworkChanged() {}
+    func fetchGatewaySnapshot() -> APGatewaySnapshot {
+        APGatewaySnapshot(
+            gatewayStateCode: isDeviceRegistered ? .connectedPrimary : .unconfigured,
+            connected: isDeviceRegistered,
+            registered: isDeviceRegistered,
+            registrationState: isDeviceRegistered ? "registered" : "unregistered",
+            relay: "relay.example.test:443"
+        )
+    }
+    func fetchDevices() -> [APAccountDevice] { [] }
+    func setRelayConfiguration(
+        primaryRelay: String,
+        primaryServiceKeyHex: String,
+        secondaryRelay: String? = nil,
+        secondaryServiceKeyHex: String? = nil
+    ) throws -> APGatewaySnapshot {
+        fetchGatewaySnapshot()
+    }
+    func connectGateway() throws -> APGatewaySnapshot { fetchGatewaySnapshot() }
+    func disconnectGateway() throws {}
+    func setInvisible(_ invisible: Bool) {}
+    func registerAccount(email: String? = nil, totpCode: String? = nil, cancel: Bool = false) throws -> APGatewaySnapshot {
+        fetchGatewaySnapshot()
+    }
+    func pairStart(
+        email: String? = nil,
+        totpCode: String? = nil,
+        confirmPairing: Bool = false,
+        discard: Bool = false
+    ) throws -> APGatewaySnapshot {
+        fetchGatewaySnapshot()
+    }
+    func pairApprove(pairingIdHex: String, approve: Bool) throws -> APGatewaySnapshot {
+        fetchGatewaySnapshot()
+    }
+    func revokeDevice(deviceIdHex: String) throws {}
+    func exportBackup(path: String, passphrase: String, includeBlobs: Bool = true) throws {}
+    func importBackup(path: String, passphrase: String) throws -> APBackupImportSummary {
+        APBackupImportSummary(imported: true, blobsImported: 0, dbBytesRestored: 0, userFp: "")
+    }
     func verifyInviteCode(_ code: String) -> APPairingSession? { nil }
     func rejectPairing(sessionId: String) {}
     func lastStructuredError() -> APStructuredCoreError? { nil }
     func wipeDevice() throws {}
+    func fetchActiveCall() -> APActiveCall? { nil }
+    func startCall(conversationId: String?, peerName: String, kind: APCallKind) -> APActiveCall {
+        startCall(peerName: peerName, kind: kind)
+    }
 
     func sendReminder(conversationId: String, fireAt: Date, text: String) -> APReminder {
         sendReminder(conversationId: conversationId, fireAt: fireAt, text: text, repeatWeekdaysMask: 0)
@@ -757,7 +1000,8 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
 
     public var isDeviceRegistered: Bool { deviceRegistered }
 
-    private var currentGatewayState: APGatewayState = .connected(latencyMs: 18, relayName: "ap-relay.eu-central")
+    private var currentGatewayState: APGatewayState = .connected(latencyMs: 18, relayName: "relay.example.test:443")
+    private var currentGatewaySnapshot: APGatewaySnapshot
     private var currentPresence: APPresenceState = .available
     private var conversations: [APConversation]
     private var messagesByConversation: [String: [APMessage]]
@@ -770,6 +1014,16 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
 
     public init(isRegistered: Bool = true) {
         self.deviceRegistered = isRegistered
+        self.currentGatewaySnapshot = APGatewaySnapshot(
+            gatewayStateCode: isRegistered ? .connectedPrimary : .unconfigured,
+            hasTransport: true,
+            started: isRegistered,
+            connected: isRegistered,
+            registered: isRegistered,
+            registrationState: isRegistered ? "registered" : "unregistered",
+            relay: isRegistered ? "relay.example.test:443" : "",
+            selfDeviceId: String(repeating: "a1", count: 32)
+        )
         let now = Date()
 
         self.conversations = [
@@ -1008,7 +1262,7 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
                 lastName: "Nováková",
                 company: "Nordic Audio Lab",
                 nickname: "klara.studio",
-                email: "klara@nordicaudio.example",
+                email: "klara@relay.example.test",
                 primaryPhone: "+420 602 114 890",
                 secondaryPhone: "+420 224 910 302",
                 customAttributes: [
@@ -1019,8 +1273,8 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
                 presence: .available,
                 onlineAlertEnabled: true,
                 lastSeen: now,
-                safetyCode: "4829 · 1057 · 9341 · 6204",
-                userFingerprint: "fp:9e2b4d8810a7f1c0"
+                safetyCode: "48291057934162049e2b4d8810a7f1c048291057934162049e2b4d8810a7f1c0",
+                userFingerprint: "9e2b4d8810a7f1c048291057934162049e2b4d8810a7f1c04829105793416204"
             ),
             APContact(
                 id: "contact-tomas",
@@ -1028,7 +1282,7 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
                 lastName: "Dvořák",
                 company: "Ithaca Systems",
                 nickname: "tdvorak",
-                email: "tomas@ithaca.example",
+                email: "tomas@relay.example.test",
                 primaryPhone: "+420 777 501 230",
                 secondaryPhone: "",
                 customAttributes: [
@@ -1038,8 +1292,8 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
                 presence: .sleep,
                 onlineAlertEnabled: false,
                 lastSeen: now.addingTimeInterval(-1800),
-                safetyCode: "7712 · 4490 · 3108 · 8563",
-                userFingerprint: "fp:3c14a98f2201d7e4"
+                safetyCode: "77124490310885633c14a98f2201d7e477124490310885633c14a98f2201d7e4",
+                userFingerprint: "3c14a98f2201d7e477124490310885633c14a98f2201d7e47712449031088563"
             ),
             APContact(
                 id: "contact-eva",
@@ -1047,7 +1301,7 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
                 lastName: "Svobodová",
                 company: "Ateliér Svoboda",
                 nickname: "eva.s",
-                email: "eva@svoboda.example",
+                email: "eva@relay.example.test",
                 primaryPhone: "+420 608 320 411",
                 secondaryPhone: "",
                 customAttributes: [],
@@ -1055,8 +1309,8 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
                 presence: .unavailable,
                 onlineAlertEnabled: false,
                 lastSeen: nil,
-                safetyCode: "2048 · 6619 · 5530 · 1197",
-                userFingerprint: "fp:6b07e12d449a80bc"
+                safetyCode: "20486619553011976b07e12d449a80bc20486619553011976b07e12d449a80bc",
+                userFingerprint: "6b07e12d449a80bc20486619553011976b07e12d449a80bc2048661955301197"
             )
         ]
 
@@ -1102,6 +1356,38 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return currentGatewayState
+    }
+
+    public func fetchGatewaySnapshot() -> APGatewaySnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentGatewaySnapshot
+    }
+
+    public func setPreviewGatewaySnapshot(_ snapshot: APGatewaySnapshot) {
+        lock.lock()
+        currentGatewaySnapshot = snapshot
+        switch snapshot.gatewayStateCode {
+        case .connectedPrimary:
+            currentGatewayState = .connected(latencyMs: 18, relayName: snapshot.relay.isEmpty ? "relay.example.test:443" : snapshot.relay)
+        case .connectedSecondary:
+            currentGatewayState = .failover(
+                latencyMs: 28,
+                primaryRelay: snapshot.relay.isEmpty ? "relay.example.test:443" : snapshot.relay,
+                secondaryRelay: snapshot.secondaryRelay.isEmpty ? "relay2.example.test:443" : snapshot.secondaryRelay
+            )
+        case .connecting:
+            currentGatewayState = .connecting
+        case .unconfigured, .offlineRetrying, .pinMismatchMitm:
+            currentGatewayState = .offline
+        }
+        lock.unlock()
+    }
+
+    public func fetchActiveCall() -> APActiveCall? {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentCall
     }
 
     public func myPresence() -> APPresenceState {
@@ -1402,7 +1688,7 @@ public final class PreviewCoreAdapter: APChatCorePort, @unchecked Sendable {
             onlineAlertEnabled: false,
             lastSeen: Date(),
             safetyCode: session.safetyCode,
-            userFingerprint: "fp:\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased())"
+            userFingerprint: session.safetyCode
         )
         contacts.append(newContact)
         return newContact

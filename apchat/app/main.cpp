@@ -1,13 +1,13 @@
 // @component apchat-app
-// @purpose   Program apchat: chat nad protokolem ap - okno (vychozi), registrace, pridani a schvaleni zarizeni, stav, zarizeni, chat a historie z prikazove radky.
-// @depends   apchat, ap_local_web, ap_device, ap_secure, ap_identity, ap_control, ap_codec, crypto, util, core
+// @purpose   Program apchat: chat nad protokolem ap - nativni desktopove okno nad ithaca::gui (vychozi, window, gui), registrace, pridani a schvaleni zarizeni, stav, zarizeni, chat a historie z prikazove radky.
+// @depends   apchat, ap_device, ap_secure, ap_identity, ap_control, ap_codec, crypto, util, core
 // @thread    main
 //
 // Pouziti:
 //   apchat [volby] [prikaz] [argumenty]
 //
 // Prikazy:
-//   window [--port N] [--no-browser] [--no-connect]   okno v prohlizeci na 127.0.0.1 (vychozi bez prikazu); konec Ctrl+C
+//   window | gui [--hidden] [--frames N] [--screenshot <png>] [--no-connect]   nativni desktopove okno (vychozi bez prikazu)
 //   status                         profil, ucet a stav spojeni
 //   register <e-mail>              zalozi ucet (prvni zarizeni); kod z telefonu se cte z klavesnice
 //   device-add <e-mail>            prida toto zarizeni k uctu (kod z telefonu, porovnani parovaciho kodu)
@@ -21,19 +21,20 @@
 //
 // Profil apchat je VLASTNI, oddeleny od apssh: --profile, jinak <ITHACA_CONFIG_DIR>/apchat, jinak
 // <mistni slozka konfigurace>/.ithaca-config/apchat. apchat tak bezi vedle apssh na stejnem pocitaci
-// (jiny zamek profilu, jina identita zarizeni, okno na portu, ktery vybere system). Zarizeni apchat ma
-// roli client a prijima jen relace chat (Device::Options::client_role_applications); vzdaleny pristup
-// (SSH) v programu neni. Kody z telefonu se ctou ze standardniho vstupu, nikdy z argumentu.
+// (jiny zamek profilu, jina identita zarizeni). Zarizeni apchat ma roli client a prijima jen relace
+// chat (Device::Options::client_role_applications); vzdaleny pristup (SSH) v programu neni.
+// Kody z telefonu se ctou ze standardniho vstupu, nikdy z argumentu.
 // Navratovy kod: 0 = hotovo, 1 = selhalo, 2 = spatne argumenty, 3 = spojeni, 4 = profil, 5 = vyprsel cas.
 // Jen pro testy: APSSH_TEST_ROOT_FILE = korenovy certifikat relay misto uloziste systemu.
-#include "chat_backend.h"
+#if defined(APCHAT_HAS_GUI) && APCHAT_HAS_GUI
+#  include "chat_gui_app.h"
+#endif
 
 #include <apchat/chat_frames.h>
 #include <apchat/chat_service.h>
 #include <ithaca/ap/codec/text.h>
 #include <ithaca/ap/device/device.h>
 #include <ithaca/ap/identity/device_list.h>
-#include <ithaca/ap/local_ui/local_ui.h>
 #include <ithaca/ap/secure/fingerprint.h>
 #include <ithaca/core/result.h>
 #include <ithaca/crypto/tls.h>
@@ -64,20 +65,7 @@
 
 #if defined(_WIN32)
 #  include <windows.h>
-#  include <shellapi.h>
-#else
-#  include <spawn.h>
-#  include <sys/wait.h>
-#  include <unistd.h>
-extern char** environ;
 #endif
-
-// Stranka okna (vlozena pri prekladu z apchat/ui, cmake/ApLocalUiAssets.cmake, NAMESPACE apchat::ui).
-namespace apchat::ui {
-using ithaca::ap::local_ui::Asset;
-extern const Asset kAssets[];
-extern const size_t kAssetCount;
-}  // namespace apchat::ui
 
 using namespace ithaca;
 using namespace ithaca::ap;
@@ -101,7 +89,7 @@ const char* T(const char* en) { return util::i18n::tr(en); }
 constexpr std::pair<const char*, const char*> kCzech[] = {
     {"usage: apchat [--profile <folder>] [--relay <name>] [--name <name>] [--lang en|cs] [--timeout <s>] [--wait <s>] [command]\n"
      "commands:\n"
-     "  window [--port N] [--no-browser] [--no-connect]   the chat window in the browser (default)\n"
+     "  window | gui [--hidden] [--frames N] [--screenshot <png>] [--no-connect]   native desktop window (default)\n"
      "  status                          profile, account and connection state\n"
      "  register <e-mail>               create an account (first device)\n"
      "  device-add <e-mail>             add this device to an account\n"
@@ -112,7 +100,7 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
      "  history notes [--limit N]       last messages (up to 500)\n",
      "použití: apchat [--profile <složka>] [--relay <jméno>] [--name <jméno>] [--lang en|cs] [--timeout <s>] [--wait <s>] [příkaz]\n"
      "příkazy:\n"
-     "  window [--port N] [--no-browser] [--no-connect]   okno chatu v prohlížeči (výchozí)\n"
+     "  window | gui [--hidden] [--frames N] [--screenshot <png>] [--no-connect]   nativní desktopové okno (výchozí)\n"
      "  status                          profil, účet a stav spojení\n"
      "  register <e-mail>               založí účet (první zařízení)\n"
      "  device-add <e-mail>             přidá toto zařízení k účtu\n"
@@ -248,6 +236,9 @@ struct Arguments {
     int                      port = 0;
     long long                limit = 20;
     bool                     no_browser = false, no_connect = false;
+    bool                     gui_hidden = false;
+    std::string              gui_frames;
+    std::string              gui_screenshot;
     bool                     have_text = false;
     std::string              text;
     std::string              command;
@@ -312,6 +303,9 @@ bool parseArguments(int argc, char** argv, Arguments& out) {
         else if (argument == "--port") { ok = number(parsed) && parsed <= 65535; out.port = static_cast<int>(parsed); }
         else if (argument == "--no-browser") out.no_browser = true;
         else if (argument == "--no-connect") out.no_connect = true;
+        else if (argument == "--hidden") out.gui_hidden = true;
+        else if (argument == "--frames") { ok = number(parsed) && parsed > 0 && parsed <= 1000000; out.gui_frames = std::to_string(parsed); }
+        else if (argument == "--screenshot") ok = value(out.gui_screenshot) && !out.gui_screenshot.empty();
         else if (argument.rfind("--", 0) == 0) ok = false;
         else if (out.command.empty()) out.command = argument;
         else out.positional.push_back(argument);
@@ -359,20 +353,10 @@ int report(const std::string& what, const Status& status, int exit_code) {
     return status.code == ErrorCode::Timeout ? kExitTimeout : exit_code;
 }
 
-std::atomic<bool> g_interrupted{false};
-extern "C" void onInterrupt(int) { g_interrupted.store(true); }
-std::atomic<bool> g_finished{false};   // okno uklidilo (chat zapsan, zarizeni zavreno)
+std::atomic<bool> g_finished{false};
 
 #if defined(_WIN32)
-// Zavreni okna konzole (krizek, odhlaseni): Windows proces ukonci hned po navratu z obsluhy, proto
-// obsluha pocka (nejvys 4 s), az okno radne skonci - zapis chatu, bye protejskum, uvolneni profilu.
-BOOL WINAPI onConsoleClose(DWORD type) {
-    if (type != CTRL_CLOSE_EVENT && type != CTRL_LOGOFF_EVENT && type != CTRL_SHUTDOWN_EVENT) return FALSE;
-    g_interrupted.store(true);
-    for (int waited = 0; waited < 4000 && !g_finished.load(); waited += 50) Sleep(50);
-    return TRUE;
-}
-
+std::atomic<bool> g_interrupted{false};
 // Program spusteny dvojklikem ma konzoli sam pro sebe (zadny cmd ani PowerShell): chybu by okno
 // zavrelo driv, nez si ji clovek precte.
 bool ownConsole() {
@@ -380,33 +364,6 @@ bool ownConsole() {
     return GetConsoleProcessList(processes, 2) == 1;
 }
 #endif
-
-bool openBrowser(const std::string& url) {
-#if defined(_WIN32)
-    const int size = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
-    if (size <= 0) return false;
-    std::wstring wide(static_cast<size_t>(size), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, wide.data(), size);
-    const HINSTANCE result = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    return reinterpret_cast<intptr_t>(result) > 32;
-#else
-#  if defined(__APPLE__)
-    const char* tool = "open";
-#  else
-    const char* tool = "xdg-open";
-#  endif
-    std::string tool_name = tool;
-    std::string argument = url;
-    char*       arguments[] = {tool_name.data(), argument.data(), nullptr};
-    pid_t       child = 0;
-    if (posix_spawnp(&child, tool, nullptr, nullptr, arguments, environ) != 0) return false;
-    std::thread([child] {
-        int status = 0;
-        (void)waitpid(child, &status, 0);
-    }).detach();
-    return true;
-#endif
-}
 
 std::string clockOf(uint64_t ms) {
     const auto seconds = static_cast<std::time_t>(ms / 1000);
@@ -635,7 +592,6 @@ struct Program {
     int chatSend(const apchat::ConversationId& id);
     int chatInteractive(const apchat::ConversationId& id);
     int history();
-    int window();
 };
 
 void printDevices(const std::vector<device::DeviceRecord>& devices) {
@@ -1022,73 +978,72 @@ int Program::history() {
     return kExitOk;
 }
 
-// Okno: sluzba chatu nad zarizenim, stranka na 127.0.0.1, odkaz s tokenem, prohlizec; konec Ctrl+C.
-int Program::window() {
-    if (!arguments.positional.empty()) return usage("window [--port N] [--no-browser] [--no-connect]");
-    std::unique_ptr<apchat::ChatService> chat = openChat();
-    if (chat == nullptr) return kExitProfile;
-    apchat::app::ChatBackend          backend(*device, *chat);
-    local_ui::LocalUi::Options        options;
-    options.port = static_cast<uint16_t>(arguments.port);
-    options.assets = apchat::ui::kAssets;
-    options.asset_count = apchat::ui::kAssetCount;
-    Result<std::unique_ptr<local_ui::LocalUi>> ui = local_ui::LocalUi::start(backend, options);
-    if (!ui.ok()) return report(T("the interface cannot start"), ui.error(), kExitUsage);
-
-    g_interrupted.store(false);
+std::string resolveSiblingTotpHelper(const char* argv0) {
 #if defined(_WIN32)
-    SetConsoleCtrlHandler(onConsoleClose, TRUE);
+    const char* binary_name = "apchat-totp-helper.exe";
+#else
+    const char* binary_name = "apchat-totp-helper";
 #endif
-    std::signal(SIGINT, onInterrupt);
-    std::signal(SIGTERM, onInterrupt);
-#if defined(SIGBREAK)
-    std::signal(SIGBREAK, onInterrupt);
-#endif
-    chat->start();
-    // Pripojeni bezi vedle (blokuje az mez otevreni), okno je hned.
-    std::thread connecting;
-    if (!arguments.no_connect && !device->status().settings.relay.empty()) connecting = std::thread([&backend] { backend.connect(); });
-    const std::string url = ui.value()->url();
-    std::printf(T("apchat: profile %s\n"), device->status().directory.c_str());
-    std::printf(T("apchat: window running at %s\n"), url.c_str());
-    std::printf("%s", T("apchat: the link carries the session token - do not share it. Quit: Ctrl+C.\n"));
-    // Prohlizec dostane cestu ke spousteci (soubor jen pro vlastnika), ne odkaz s tokenem: argumenty
-    // procesu (xdg-open / open / prohlizec) vidi na Linuxu a macOS i ostatni uzivatele pocitace.
-    const std::filesystem::path launcher = util::u8path(device->status().directory) / "apchat.launch.html";
-    if (!arguments.no_browser) {
-        const Status written = local_ui::writeLauncher(util::u8str(launcher), url);
-        if (!written.ok() || !openBrowser(util::u8str(launcher))) {
-            std::fprintf(stderr, "%s", T("warning: the browser could not be opened - open the link yourself\n"));
-        }
-    }
-    while (!g_interrupted.load()) {
-        for (const device::Event& event : device->waitEvents(200)) {
-            if (chat->handleDeviceEvent(event)) continue;
-            if (const auto* incoming = std::get_if<device::IncomingSession>(&event)) {
-                (void)device->rejectIncoming(incoming->session_id);   // apchat obsluhuje jen chat
-                continue;
+    if (argv0 != nullptr && argv0[0] != '\0') {
+        std::error_code ec;
+        const auto exe_dir = util::u8path(argv0).parent_path();
+        if (!exe_dir.empty()) {
+            const auto candidate = exe_dir / binary_name;
+            if (std::filesystem::is_regular_file(candidate, ec)) {
+                return util::u8str(candidate);
             }
-            backend.onDeviceEvent(event);
         }
-        const Result<std::vector<apchat::ChatEvent>> events = chat->waitEvents(0);
-        if (events.ok()) backend.onChatEvents(events.value());
-        backend.tick();
     }
-    if (connecting.joinable()) connecting.join();
-    ui.value()->stop();
-    chat->close();
-    std::error_code ignored;
-    std::filesystem::remove(launcher, ignored);
-    std::printf("%s", T("apchat: end\n"));
-    return kExitOk;
+    return binary_name;
+}
+
+int runNativeWindow(const Arguments& arguments, const char* argv0) {
+    if (!arguments.positional.empty()) {
+        return usage("window | gui [--hidden] [--frames N] [--screenshot <png>] [--no-connect]");
+    }
+#if defined(APCHAT_HAS_GUI) && APCHAT_HAS_GUI
+    apchat::app::ChatGuiConfig cfg;
+    cfg.profile_dir            = arguments.profile.empty() ? defaultProfile() : arguments.profile;
+    cfg.primary_relay          = arguments.relay;
+    cfg.device_name            = arguments.name;
+    cfg.language               = arguments.language;
+    cfg.no_connect             = arguments.no_connect;
+    cfg.totp_helper_executable = resolveSiblingTotpHelper(argv0);
+
+    std::vector<std::string> owned_args;
+    owned_args.push_back(argv0 != nullptr ? argv0 : "apchat");
+    if (arguments.gui_hidden) {
+        owned_args.emplace_back("--hidden");
+    }
+    if (!arguments.gui_frames.empty()) {
+        owned_args.emplace_back("--frames");
+        owned_args.push_back(arguments.gui_frames);
+    }
+    if (!arguments.gui_screenshot.empty()) {
+        owned_args.emplace_back("--screenshot");
+        owned_args.push_back(arguments.gui_screenshot);
+    }
+    std::vector<char*> gui_argv;
+    gui_argv.reserve(owned_args.size() + 1);
+    for (auto& s : owned_args) gui_argv.push_back(s.data());
+    gui_argv.push_back(nullptr);
+
+    return apchat::app::runChatGuiWindow(cfg, static_cast<int>(owned_args.size()), gui_argv.data());
+#else
+    (void)argv0;
+    return report(T("the interface cannot start"),
+                  makeError(ErrorCode::Unsupported, "apchat was built without desktop GUI (APCHAT_WITH_GUI=OFF)"),
+                  kExitFailed);
+#endif
 }
 
 int run(int argc, char** argv);
 
 }  // namespace
 
-// Bez argumentu (dvojklik na apchat.exe) se otevre okno; konzole ukazuje odkaz a konci Ctrl+C nebo
-// zavrenim. Kdyz program skonci chybou v konzoli, kterou ma sam pro sebe, pocka na Enter.
+// Bez argumentu (dvojklik na apchat.exe), `apchat window` nebo `apchat gui` se otevre nativni
+// desktopove okno nad ithaca::gui; prikazova radka (status, register, device-add, approve, devices,
+// chat, history) zustava plne zachovana.
 int main(int argc, char** argv) {
     const int result = run(argc, argv);
     g_finished.store(true);
@@ -1123,14 +1078,16 @@ int run(int argc, char** argv) {
     Program program;
     if (!parseArguments(argc, argv, program.arguments)) return kExitUsage;
     const std::string& command = program.arguments.command;
-    const bool known = command == "window" || command == "status" || command == "register" || command == "device-add" ||
+    if (command == "window" || command == "gui") {
+        return runNativeWindow(program.arguments, argc > 0 ? argv[0] : "apchat");
+    }
+    const bool known = command == "status" || command == "register" || command == "device-add" ||
                        command == "approve" || command == "devices" || command == "chat" || command == "history";
     if (!known) return usage(formatted(T("unknown command: %s"), command));
     const int opened = program.open();
     if (opened != kExitOk) return opened;
     int result = kExitUsage;
-    if (command == "window") result = program.window();
-    else if (command == "status") result = program.status();
+    if (command == "status") result = program.status();
     else if (command == "register") result = program.registerAccount();
     else if (command == "device-add") result = program.deviceAdd();
     else if (command == "approve") result = program.approve();

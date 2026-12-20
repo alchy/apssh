@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 
+from redis.exceptions import WatchError
+
 from . import broadcast, invites, keys
 from .context import RelayContext
 
@@ -33,8 +35,20 @@ async def discard_registration(ctx: RelayContext, registration_id: bytes, *, not
             pipe.delete(record["page_key"])
         await pipe.execute()
     email_key = keys.registration_email(record["realm"], record["email"])
-    if await ctx.redis.get(email_key) == registration_id.hex().encode():
-        await ctx.redis.delete(email_key)
+    expected = registration_id.hex().encode("utf-8")
+    async with ctx.redis.pipeline(transaction=True) as pipe:
+        while True:
+            try:
+                await pipe.watch(email_key)
+                if await pipe.get(email_key) != expected:
+                    await pipe.reset()
+                    break
+                pipe.multi()
+                pipe.delete(email_key)
+                await pipe.execute()
+                break
+            except WatchError:
+                continue
     await store.clear_pending(record["device_id"], "registration", registration_id)
     if record["state"] not in REGISTRATION_OPEN:
         return

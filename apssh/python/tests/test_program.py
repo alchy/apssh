@@ -21,7 +21,7 @@ from test_device import wait_until
 
 RELAY, ADDRESS = device_relay.start()
 REALM = device_relay.WORLD["realm"]   # zkusebni relay a podepsane seznamy fixtur jsou v tomto realmu, ne ve vychozim realmu apssh
-EMAIL = "tomas@firma.cz"
+EMAIL = "uzivatel@relay.example.test"
 
 
 PROGRAM = os.environ.get("APSSH_PROGRAM", "")

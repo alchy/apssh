@@ -720,7 +720,7 @@ public struct APGlobalVisibilityBar: View {
             : (isSleep ? theme.statusSleepBorder : theme.statusOnlineBorder)
 
         HStack(spacing: theme.spacing.sm) {
-            // Left: dedicated Online/Skrytý button + chronological alarm badge
+            // Vlevo: samostatne tlacitko Online/Skryty + chronologicky odznak budiku
             HStack(spacing: 6) {
                 Button(action: onToggleInvisible) {
                     HStack(spacing: 6) {

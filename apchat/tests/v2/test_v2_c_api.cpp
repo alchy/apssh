@@ -1,8 +1,10 @@
 // @component apchat-tests
-// @purpose   Unit testy stabilniho C ABI v2 (apchat_c_v2.h): open, wake callback, dispatch_intent, drain_events, snapshot, streamovany blob_import_fd, blob_reader_read_at a (NULL, size>0) -> AP_INVALID_ARGUMENT.
-// @depends   ap_c, apchat_c_v2
+// @purpose   Unit testy stabilniho C ABI v2 (apchat_c_v2.h): open, open_with_keys, p256_der_to_raw64, wake callback, dispatch_intent, drain_events, snapshot (vcetne gateway/devices), JSON limity a per-handle last_error_json.
+// @depends   ap_c, crypto, apchat_c_v2
 // @thread    test
 #include <apchat/v2/apchat_c_v2.h>
+#include <ithaca/crypto/p256.h>
+#include <ithaca/crypto/software_device_keys.h>
 
 #include <doctest.h>
 #include <nlohmann/json.hpp>
@@ -433,4 +435,170 @@ TEST_CASE("v2_c_api: Faze A3 - kontakty block/delete, custom_attr_defs, scratchp
     CHECK(apchat_v2_close(svc) == AP_OK);
     CHECK(apchat_v2_blob_reader_open(svc, fake_blob_hex.c_str(), &missing_reader) == AP_IO);
     apchat_v2_free(svc);
+}
+
+namespace {
+
+struct MockHwKeysCtx {
+    std::unique_ptr<ithaca::crypto::SoftwareDeviceKeys> keys;
+    std::atomic<int>                                    delete_calls{0};
+    std::atomic<int>                                    destroy_calls{0};
+};
+
+int32_t mockSigningPub(void* ud, uint8_t* out_pub, size_t out_cap) {
+    if (out_cap < 65) return AP_INVALID_ARGUMENT;
+    auto* ctx = static_cast<MockHwKeysCtx*>(ud);
+    const auto pub = ctx->keys->signingPublicKey();
+    std::memcpy(out_pub, pub.data(), 65);
+    return AP_OK;
+}
+
+int32_t mockAgreePub(void* ud, uint8_t* out_pub, size_t out_cap) {
+    if (out_cap < 65) return AP_INVALID_ARGUMENT;
+    auto* ctx = static_cast<MockHwKeysCtx*>(ud);
+    const auto pub = ctx->keys->keyAgreementPublicKey();
+    std::memcpy(out_pub, pub.data(), 65);
+    return AP_OK;
+}
+
+int32_t mockSign(void* ud, const uint8_t* msg, size_t msg_len, uint8_t* out_sig, size_t out_cap) {
+    if (out_cap < 64) return AP_INVALID_ARGUMENT;
+    auto* ctx = static_cast<MockHwKeysCtx*>(ud);
+    auto sig = ctx->keys->sign(ithaca::crypto::ByteView(msg, msg_len));
+    if (!sig.ok()) return AP_INTERNAL;
+    std::memcpy(out_sig, sig.value().data(), 64);
+    return AP_OK;
+}
+
+int32_t mockAgree(void* ud, const uint8_t* peer_pub, size_t peer_len, uint8_t* out_shared, size_t out_cap) {
+    if (peer_len != 65 || out_cap < 32) return AP_INVALID_ARGUMENT;
+    auto* ctx = static_cast<MockHwKeysCtx*>(ud);
+    auto sh = ctx->keys->agree(ithaca::crypto::ByteView(peer_pub, peer_len));
+    if (!sh.ok()) return AP_INTERNAL;
+    std::memcpy(out_shared, sh.value().data(), 32);
+    return AP_OK;
+}
+
+int32_t mockDeleteKeys(void* ud) {
+    auto* ctx = static_cast<MockHwKeysCtx*>(ud);
+    ctx->delete_calls.fetch_add(1, std::memory_order_relaxed);
+    return AP_OK;
+}
+
+void mockDestroy(void* ud) {
+    auto* ctx = static_cast<MockHwKeysCtx*>(ud);
+    ctx->destroy_calls.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::vector<uint8_t> raw64ToDer(const ithaca::crypto::P256Signature& sig) {
+    auto encodeInt = [](std::span<const uint8_t> s) {
+        size_t start = 0;
+        while (start + 1 < s.size() && s[start] == 0) ++start;
+        std::vector<uint8_t> v;
+        v.push_back(0x02);
+        const bool need_pad = (s[start] & 0x80u) != 0;
+        const size_t len = (s.size() - start) + (need_pad ? 1 : 0);
+        v.push_back(static_cast<uint8_t>(len));
+        if (need_pad) v.push_back(0x00);
+        v.insert(v.end(), s.begin() + static_cast<std::ptrdiff_t>(start), s.end());
+        return v;
+    };
+    const auto r_der = encodeInt(std::span<const uint8_t>(sig.data(), 32));
+    const auto s_der = encodeInt(std::span<const uint8_t>(sig.data() + 32, 32));
+    std::vector<uint8_t> seq;
+    seq.push_back(0x30);
+    seq.push_back(static_cast<uint8_t>(r_der.size() + s_der.size()));
+    seq.insert(seq.end(), r_der.begin(), r_der.end());
+    seq.insert(seq.end(), s_der.begin(), s_der.end());
+    return seq;
+}
+
+}  // namespace
+
+TEST_CASE("v2_c_api: REV-CRIT-09 apchat_v2_open_with_keys, apchat_v2_p256_der_to_raw64, gateway/devices snapshot a JSON limity") {
+    // 1. apchat_v2_p256_der_to_raw64
+    auto kp = ithaca::crypto::p256GenerateKeyPair();
+    REQUIRE(kp.ok());
+    const uint8_t msg[] = {'t', 'e', 's', 't'};
+    auto raw_sig = ithaca::crypto::p256Sign(kp.value().private_key.view(), msg);
+    REQUIRE(raw_sig.ok());
+    const auto der = raw64ToDer(raw_sig.value());
+
+    ap_buffer raw_out{nullptr, 0};
+    REQUIRE(apchat_v2_p256_der_to_raw64(der.data(), der.size(), &raw_out) == AP_OK);
+    REQUIRE(raw_out.size == 64);
+    ithaca::crypto::P256Signature conv_sig{};
+    std::memcpy(conv_sig.data(), raw_out.data, 64);
+    apchat_v2_buffer_free(&raw_out);
+    CHECK(ithaca::crypto::p256Verify(kp.value().public_key, msg, conv_sig).ok());
+    CHECK(apchat_v2_p256_der_to_raw64(nullptr, 10, &raw_out) == AP_INVALID_ARGUMENT);
+
+    // 2. apchat_v2_open_with_keys: pri selhani open NESMI zavolat destroy(user_data)!
+    MockHwKeysCtx hw;
+    hw.keys = ithaca::crypto::SoftwareDeviceKeys::generate().take();
+
+    ap_device_keys_callbacks cbs{};
+    cbs.user_data            = &hw;
+    cbs.signing_public_key   = &mockSigningPub;
+    cbs.agreement_public_key = &mockAgreePub;
+    cbs.sign                 = &mockSign;
+    cbs.agree                = &mockAgree;
+    cbs.delete_keys          = &mockDeleteKeys;
+    cbs.destroy              = &mockDestroy;
+
+    apchat_v2_service* failed_svc = nullptr;
+    const std::string bad_cfg = "{invalid-json";
+    CHECK(apchat_v2_open_with_keys(bad_cfg.data(), bad_cfg.size(), &cbs, &failed_svc) == AP_INVALID_ARGUMENT);
+    CHECK(failed_svc == nullptr);
+    CHECK(hw.destroy_calls.load() == 0);  // NIKDY nevolat destroy pri chybe open!
+
+    // Chybny master_key_hex (selhani uvnitr open po validaci callbacku) -> take NESMI zavolat destroy!
+    const std::string bad_mk_cfg = Json{{"store_dir", "/tmp"}, {"master_key_hex", "1234"}}.dump();
+    CHECK(apchat_v2_open_with_keys(bad_mk_cfg.data(), bad_mk_cfg.size(), &cbs, &failed_svc) == AP_INVALID_ARGUMENT);
+    CHECK(hw.destroy_calls.load() == 0);
+
+    // 3. Uspesny apchat_v2_open_with_keys + zivy IthacaTransportAdapter (profile_dir) + gateway/devices snapshot + wipe + destroy pri free.
+    TempDir store_dir;
+    TempDir prof_dir;
+    const std::string ok_cfg = Json{
+        {"store_dir", store_dir.path.string()},
+        {"profile_dir", prof_dir.path.string()},
+        {"primary_relay", "relay.example.test:443"},
+        {"master_key_hex", std::string(64, 'a')},
+    }.dump();
+
+    apchat_v2_service* svc = nullptr;
+    REQUIRE(apchat_v2_open_with_keys(ok_cfg.data(), ok_cfg.size(), &cbs, &svc) == AP_OK);
+    REQUIRE(svc != nullptr);
+    CHECK(hw.destroy_calls.load() == 0);
+
+    ap_buffer buf{nullptr, 0};
+    REQUIRE(apchat_v2_snapshot(svc, "gateway", nullptr, 0, &buf) == AP_OK);
+    const Json gw = parseBuf(buf);
+    apchat_v2_buffer_free(&buf);
+    CHECK(gw["has_transport"].get<bool>() == true);
+    CHECK(gw["relay"].get<std::string>() == "relay.example.test:443");
+    CHECK(gw["self_device_id"].get<std::string>().size() == 64);
+
+    REQUIRE(apchat_v2_snapshot(svc, "devices", nullptr, 0, &buf) == AP_OK);
+    const Json devs = parseBuf(buf);
+    apchat_v2_buffer_free(&buf);
+    CHECK(devs.is_array());
+
+    // JSON limity: velikost > 262144 B a hloubka > 32 musi selhat PRED Json::parse!
+    const std::string huge_json(262145, ' ');
+    CHECK(apchat_v2_dispatch_intent(svc, "send_text", huge_json.data(), huge_json.size(), &buf) == AP_INVALID_ARGUMENT);
+
+    std::string deep_json;
+    for (int i = 0; i < 40; ++i) deep_json += "{\"a\":";
+    deep_json += "1";
+    for (int i = 0; i < 40; ++i) deep_json += "}";
+    CHECK(apchat_v2_dispatch_intent(svc, "send_text", deep_json.data(), deep_json.size(), &buf) == AP_INVALID_ARGUMENT);
+
+    // wipe_device zavola hw_keys->delete_keys, a apchat_v2_free zavola hw_keys->destroy presne jednou!
+    REQUIRE(apchat_v2_wipe_device(svc) == AP_OK);
+    CHECK(hw.delete_calls.load() == 1);
+    CHECK(hw.destroy_calls.load() == 0);
+    apchat_v2_free(svc);
+    CHECK(hw.destroy_calls.load() == 1);
 }

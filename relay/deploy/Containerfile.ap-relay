@@ -1,23 +1,15 @@
 # @component relay_deploy
-# @purpose Obraz relay: stage 1 prelozi jadro protokolu (libap z ithaca-lib, bez SSH), programy apssh (s SSH) a apchat ke stazeni (jeden balik) z repozitare aplikaci nad stejnym commitem ithaca-lib, stage 2 = Python 3.12 + relay.
+# @purpose Obraz relay: stage 1 prelozi jadro protokolu (libap z ithaca-lib, bez SSH), programy apssh (s SSH) a apchat ke stazeni (jeden balik) z pribaleneho cisteho git archivu aplikaci nad stejnym commitem ithaca-lib, stage 2 = Python 3.12 + relay.
 # @depends -
 #
-# Stavi se z adresare relay/:
+# Stavi se pres `./build-relay.sh build-all prod` nebo z adresare relay/:
 #     deploy/container-build-ap-relay.sh [tag]
-# Commit knihovny (build argument; vychozi = commit ithaca-lib, se kterym relay prosla testy - drzet
-# stejny jako podmodul deps/ithaca-lib):
-#     podman build --build-arg ITHACA_LIB_COMMIT=<commit> ...
-# Programy apssh a apchat jsou v repozitari aplikaci apssh (slozky apssh/ a apchat/): APPS_COMMIT =
-# PUSHNUTY commit toho repozitare (ne pracovni kopie - stavba nezavisi na necommitnutych souborech,
-# kontext zustava relay/). Podmodul deps/ithaca-lib v nem musi ukazovat na ITHACA_LIB_COMMIT, jinak
-# stavba skonci chybou.
+# Wrapper zabali cisty `git archive HEAD` zdroju aplikaci (`apssh/` + `apchat/`) do `.build-src/apps-src.tar.gz`
+# (zadne neautentizovane stahovani proprietarniho repozitare z verejneho internetu!) a preda presne
+# `APPS_COMMIT` a `ITHACA_LIB_COMMIT` pres `--build-arg`. Verejnou knihovnu `ithaca-lib` vezme obraz
+# bud z pribaleneho `.build-src/ithaca-lib-src.tar.gz`, nebo z verejneho repozitare s kontrolou hashe.
 # Sestaveni pro Windows (relay/dist/, deploy/build-windows-client.ps1) musi byt ze STEJNYCH commitu,
 # jinak stavba skonci chybou. Bez nej obraz nabidne ke stazeni jen Linux.
-#
-# Integrita (relay/README.md, "Integrita kontejneru"): zakladni obraz pripnuty digestem (tag jen pro
-# citelnost), knihovna pripnuta commitem, zavislosti Pythonu ze zamceneho seznamu s kontrolnimi
-# soucty. Balicky apt ve stage 1 (prekladac, git) pripnute NEJSOU - do vysledneho obrazu nejdou,
-# ale ovlivnuji, co se prelozi.
 #
 # V obrazu NENI konfigurace ani tajemstvi: conf.d se montuje jen pro cteni,
 # tajemstvi prijdou v promennych prostredi (--env-file ve wrapperu).
@@ -26,31 +18,41 @@
 # Tri slozky sestaveni nad STEJNOU knihovnou (jeden commit ithaca-lib):
 #   build/        jadro pro relay z ithaca-lib: sdileny cil `ithaca_ap_shared` (libap.so)
 #                 a komponenta `ap` (libap.so + include/ithaca/ap/ap_c.h) - knihovna
-#                 SSH ani PAM nema (vzdaleny pristup je jen v aplikaci apssh). Relay ho nepotrebuje;
-#                 libssh a libpam by do obrazu relay jen pridaly plochu utoku.
+#                 SSH ani PAM nema.
 #   build-client/ program `apssh` ke stazeni z apssh/ repozitare aplikaci: APSSH_WITH_SSH=ON (exec,
-#                 listen --allow-exec), libssh zakompilovana v programu, libstdc++ a libgcc staticky;
-#                 ze systemu potrebuje jen glibc a libpam.so.0 (overeni hesla uctu OS).
+#                 listen --allow-exec), podpora dynamicke `libssh.so*` s `$ORIGIN` RUNPATH (LGPL-2.1 §6b)
+#                 i zpetne kompatibilni staticke varianty, libstdc++ a libgcc staticky.
 #   build-apchat/ program `apchat` z apchat/ repozitare aplikaci (bez SSH).
-# Cizi knihovny jsou v repozitarich (mbedTLS, nlohmann_json, KCP v ithaca-lib/3rd-party, libssh
-# v apssh/3rd-party repozitare aplikaci) - sit jen pro git.
 FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217 AS core
 
 ARG ITHACA_LIB_REPOSITORY=https://github.com/alchy/ithaca-lib.git
-ARG ITHACA_LIB_COMMIT=ebe028c8508d36e0eb3fff1a1fe67cb02a0148f0
-ARG APPS_REPOSITORY=https://github.com/alchy/apssh.git
-ARG APPS_COMMIT=42b4f14deb5b23c55ca288e527372004d5d52218
+ARG ITHACA_LIB_COMMIT=39b1ee2308651e69de9963c844fd6ffbbb6ceccb
+ARG APPS_COMMIT=5ec70ffec1949b2d5f00a878597516e2f91a6b3c
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates libpam0g-dev libsqlite3-dev \
+ && apt-get install -y --no-install-recommends \
+        build-essential cmake ninja-build git ca-certificates pkg-config \
+        libpam0g-dev libsqlite3-dev \
+        libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+        libxi-dev libxss-dev libxkbcommon-dev libgl1-mesa-dev libegl1-mesa-dev \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-RUN git init ithaca-lib \
- && git -C ithaca-lib remote add origin "$ITHACA_LIB_REPOSITORY" \
- && git -C ithaca-lib fetch --depth 1 origin "$ITHACA_LIB_COMMIT" \
- && git -C ithaca-lib checkout --detach FETCH_HEAD \
- && test "$(git -C ithaca-lib rev-parse HEAD)" = "$ITHACA_LIB_COMMIT"
+COPY .build-src/ /src/archives/
+
+RUN set -eu; \
+    case "$ITHACA_LIB_COMMIT" in [0-9a-f][0-9a-f]*) ;; *) echo "CHYBA: neplatny ITHACA_LIB_COMMIT" >&2; exit 1 ;; esac; \
+    test "${#ITHACA_LIB_COMMIT}" -eq 40; \
+    if [ -s /src/archives/ithaca-lib-src.tar.gz ]; then \
+        mkdir -p /src/ithaca-lib; \
+        tar -xzf /src/archives/ithaca-lib-src.tar.gz -C /src/ithaca-lib; \
+    else \
+        git init /src/ithaca-lib; \
+        git -C /src/ithaca-lib remote add origin "$ITHACA_LIB_REPOSITORY"; \
+        git -C /src/ithaca-lib fetch --depth 1 origin "$ITHACA_LIB_COMMIT"; \
+        git -C /src/ithaca-lib checkout --detach FETCH_HEAD; \
+        test "$(git -C /src/ithaca-lib rev-parse HEAD)" = "$ITHACA_LIB_COMMIT"; \
+    fi
 
 RUN cmake -S ithaca-lib -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
@@ -70,60 +72,83 @@ RUN cmake -S ithaca-lib -B build -G Ninja \
  && if readelf -d /opt/ap/lib/libap.so | grep -E 'NEEDED.*(libpam|libssh)'; then \
         echo "CHYBA: jadro relay nema zaviset na PAM ani libssh" >&2; exit 1; fi
 
-# Repozitar aplikaci na APPS_COMMIT (programy apssh a apchat); knihovna = uz stazena ithaca-lib
-# (podmodul deps/ithaca-lib musi ukazovat na ITHACA_LIB_COMMIT).
-RUN git init apps \
- && git -C apps remote add origin "$APPS_REPOSITORY" \
- && git -C apps fetch --depth 1 origin "$APPS_COMMIT" \
- && git -C apps checkout --detach FETCH_HEAD \
- && test "$(git -C apps rev-parse HEAD)" = "$APPS_COMMIT" \
- && pinned=$(git -C apps ls-tree HEAD deps/ithaca-lib | awk '$2 == "commit" { print $3 }') \
- && if [ "$pinned" != "$ITHACA_LIB_COMMIT" ]; then \
-        echo "CHYBA: aplikace na $APPS_COMMIT stavi na ithaca-lib $pinned, obraz na $ITHACA_LIB_COMMIT" >&2; exit 1; fi \
- && rmdir apps/deps/ithaca-lib \
- && ln -s /src/ithaca-lib apps/deps/ithaca-lib
+# Zdroje aplikaci (apssh a apchat) vyhradne z cisteho pribaleneho archivu `.build-src/apps-src.tar.gz`
+# vytvoreneho pres `git archive HEAD` (zadny neautentizovany git fetch proprietarniho repozitare!).
+RUN set -eu; \
+    case "$APPS_COMMIT" in [0-9a-f][0-9a-f]*) ;; *) echo "CHYBA: neplatny APPS_COMMIT" >&2; exit 1 ;; esac; \
+    test "${#APPS_COMMIT}" -eq 40; \
+    if [ ! -s /src/archives/apps-src.tar.gz ]; then \
+        echo "CHYBA: chybi .build-src/apps-src.tar.gz (spust ./build-relay.sh nebo deploy/container-build-ap-relay.sh)" >&2; \
+        exit 1; \
+    fi; \
+    mkdir -p /src/apps/deps; \
+    tar -xzf /src/archives/apps-src.tar.gz -C /src/apps; \
+    rm -rf /src/apps/deps/ithaca-lib; \
+    ln -s /src/ithaca-lib /src/apps/deps/ithaca-lib; \
+    rm -rf /src/archives
 
-# Program apssh (s SSH: libssh staticky v programu). libstdc++ a libgcc staticky; ze systemu potrebuje
-# jen glibc a libpam.so.0.
+# Program apssh (s SSH; ciste $ORIGIN RUNPATH bez cest ze stromu sestaveni pro dynamickou libssh.so* dle LGPL-2.1 §6b).
 RUN cmake -S apps/apssh -B build-client -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+        "-DCMAKE_INSTALL_RPATH=\$ORIGIN" \
         "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
+        -DSDL_X11_XTEST=OFF \
         -DAPSSH_WITH_SSH=ON \
         -DAPSSH_BUILD_TESTS=OFF \
  && cmake --build build-client --target apssh
 
-# Program apchat (chat; bez SSH). libstdc++, libgcc a libsqlite3 staticky; ze systemu potrebuje jen glibc.
+# Program apchat a izolovana enklava apchat-totp-helper (bez SSH). libstdc++, libgcc a libsqlite3 staticky.
 RUN SQLITE_STATIC="$(dpkg -L libsqlite3-dev | grep '/libsqlite3\.a$' | head -n 1)" \
  && test -n "$SQLITE_STATIC" \
  && cmake -S apps/apchat -B build-apchat -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
         "-DSQLite3_LIBRARY=$SQLITE_STATIC" \
+        -DSDL_X11_XTEST=OFF \
         -DAPCHAT_BUILD_TESTS=OFF \
- && cmake --build build-apchat --target apchat
+ && cmake --build build-apchat --target apchat apchat-totp-helper
 
-# Programy ke stazeni (/opt/ap/download + manifest.json). dist/ se kopiruje az tady, aby zmena
-# v nem neprekladala knihovnu znovu; wrapper sestaveni dist/ zalozi, kdyz chybi.
-# downloads.py cte verzi knihovny a licence Mbed TLS, nlohmann/json a KCP z ithaca-lib
-# (--library-source), licenci libssh a verzi apchat z repozitare aplikaci (--apps-source).
-# Kontroly: jediny soubor (zadna sdilena libssh vedle), ze systemu jen glibc a libpam, program jde
-# spustit a umi exec (neni "sestaven bez SSH").
+# Programy ke stazeni (/opt/ap/download + manifest.json). Podporuje jak dynamickou libssh.so*
+# (pribalenou vedle apssh s $ORIGIN RUNPATH), tak zpetne kompatibilni staticky rezim.
 COPY ap_relay/downloads.py deploy/client-readme.txt /src/package/
 COPY dist/ /src/dist/
 RUN set -eu; \
     program=build-client/apssh; \
     strip "$program"; \
     readelf -d "$program" | grep NEEDED; \
+    allowed_gui='libX11|libXext|libXrandr|libXcursor|libXfixes|libXi|libXss|libxkbcommon|libGL|libGLX|libOpenGL|libEGL|libxcb'; \
     unexpected=$(readelf -d "$program" | sed -n 's/.*NEEDED.*\[\(.*\)\].*/\1/p' \
-        | grep -v -E '^(libc|libm|libpthread|libdl|librt|libpam|ld-linux[-a-z0-9_]*)\.so' || true); \
+        | grep -v -E "^(libc|libm|libpthread|libdl|librt|libpam|lib(ithaca_3p_)?ssh|${allowed_gui}|ld-linux[-a-z0-9_]*)\.so" || true); \
     if [ -n "$unexpected" ]; then \
-        echo "CHYBA: program apssh zavisi na: $unexpected (ma potrebovat jen glibc a libpam)" >&2; exit 1; fi; \
+        echo "CHYBA: program apssh zavisi na neocekavanych knihovnach: $unexpected" >&2; exit 1; fi; \
     readelf -d "$program" | grep -q 'NEEDED.*libpam\.so' \
         || { echo "CHYBA: program apssh je bez PAM (chybi libpam0g-dev?) - exec by heslo neoveril" >&2; exit 1; }; \
-    glibc=$(objdump -T "$program" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1); \
+    set --; \
+    mkdir -p /tmp/apssh-smoke; cp "$program" /tmp/apssh-smoke/apssh; \
+    ssh_sonames=$(readelf -d "$program" | sed -n 's/.*NEEDED.*\[\(lib.*ssh.*\.so[^]]*\)\].*/\1/p' || true); \
+    if [ -n "$ssh_sonames" ]; then \
+        readelf -d "$program" | grep -E '(RUNPATH|RPATH).*\$ORIGIN' >/dev/null \
+            || { echo "CHYBA: dynamicka libssh vyzaduje \$ORIGIN RUNPATH v apssh" >&2; exit 1; }; \
+        for soname in $ssh_sonames; do \
+            so_file=$(find build-client -name "$soname" | head -n 1); \
+            if [ -z "$so_file" ]; then \
+                echo "CHYBA: nenalezena sdilena knihovna $soname v build-client/" >&2; exit 1; fi; \
+            real_so=$(readlink -f "$so_file"); \
+            strip "$real_so"; \
+            so_unexpected=$(readelf -d "$real_so" | sed -n 's/.*NEEDED.*\[\(.*\)\].*/\1/p' \
+                | grep -v -E '^(libc|libm|libpthread|libdl|librt|ld-linux[-a-z0-9_]*)\.so' || true); \
+            if [ -n "$so_unexpected" ]; then \
+                echo "CHYBA: $soname zavisi na: $so_unexpected" >&2; exit 1; fi; \
+            cp -L "$so_file" "/tmp/apssh-smoke/$soname"; \
+            mkdir -p /tmp/apssh-shared; \
+            cp -L "$so_file" "/tmp/apssh-shared/$soname"; \
+            set -- "$@" --shared-lib "/tmp/apssh-shared/$soname"; \
+        done; \
+    fi; \
+    glibc=$(objdump -T "$program" /tmp/apssh-smoke/*.so* 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1); \
     test -n "$glibc"; \
     echo "apssh: nejnovejsi pozadovana verze glibc $glibc"; \
-    mkdir -p /tmp/apssh-smoke; cp "$program" /tmp/apssh-smoke/apssh; \
     /tmp/apssh-smoke/apssh --profile /tmp/apssh-smoke/profil status; \
     /tmp/apssh-smoke/apssh --lang en --profile /tmp/apssh-smoke/profil exec nekdo -- hostname 2>/tmp/apssh-smoke/exec.txt || true; \
     cat /tmp/apssh-smoke/exec.txt; \
@@ -131,13 +156,20 @@ RUN set -eu; \
         echo "CHYBA: program apssh neumi exec (sestaven bez SSH)" >&2; exit 1; fi; \
     rm -rf /tmp/apssh-smoke; \
     chat=build-apchat/apchat; \
-    strip "$chat"; \
+    helper=build-apchat/apchat-totp-helper; \
+    strip "$chat" "$helper"; \
     readelf -d "$chat" | grep NEEDED; \
     unexpected=$(readelf -d "$chat" | sed -n 's/.*NEEDED.*\[\(.*\)\].*/\1/p' \
-        | grep -v -E '^(libc|libm|libpthread|libdl|librt|ld-linux[-a-z0-9_]*)\.so' || true); \
+        | grep -v -E "^(libc|libm|libpthread|libdl|librt|${allowed_gui}|ld-linux[-a-z0-9_]*)\.so" || true); \
     if [ -n "$unexpected" ]; then \
-        echo "CHYBA: program apchat zavisi na: $unexpected (ma potrebovat jen glibc)" >&2; exit 1; fi; \
-    chat_glibc=$(objdump -T "$chat" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1); \
+        echo "CHYBA: program apchat zavisi na: $unexpected" >&2; exit 1; fi; \
+    helper_unexpected=$(readelf -d "$helper" | sed -n 's/.*NEEDED.*\[\(.*\)\].*/\1/p' \
+        | grep -v -E "^(libc|libm|libpthread|libdl|librt|${allowed_gui}|ld-linux[-a-z0-9_]*)\.so" || true); \
+    if [ -n "$helper_unexpected" ]; then \
+        echo "CHYBA: program apchat-totp-helper zavisi na: $helper_unexpected" >&2; exit 1; fi; \
+    if nm -D "$helper" 2>/dev/null | grep -iE '(sqlite3|apchat_v2|getaddrinfo)'; then \
+        echo "CHYBA: apchat-totp-helper nesmi obsahovat SQLite ani sitove symboly" >&2; exit 1; fi; \
+    chat_glibc=$(objdump -T "$chat" "$helper" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1); \
     glibc=$(printf '%s\n%s\n' "$glibc" "$chat_glibc" | sort -V | tail -n 1); \
     echo "apssh + apchat: nejnovejsi pozadovana verze glibc $glibc"; \
     mkdir -p /tmp/apchat-smoke; cp "$chat" /tmp/apchat-smoke/apchat; \
@@ -147,7 +179,9 @@ RUN set -eu; \
         --readme /src/package/client-readme.txt \
         --library-source /src/ithaca-lib --library-commit "$ITHACA_LIB_COMMIT" \
         --apps-source /src/apps --apps-commit "$APPS_COMMIT" \
-        --apssh-program "$program" --apchat-program "$chat" --glibc "$glibc" --dist /src/dist
+        --apssh-program "$program" --apchat-program "$chat" --apchat-helper "$helper" \
+        "$@" --glibc "$glibc" --dist /src/dist; \
+    rm -rf /tmp/apssh-shared
 
 # == Stage 2: relay ============================================================
 FROM docker.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217

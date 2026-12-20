@@ -36,6 +36,12 @@ _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _LOCAL_PATH = re.compile(r"/(?![/\\])[\x21-\x5b\x5d-\x7e]*")
 #: Kolik radku provozniho logu konzole ukaze.
 LOG_LINES = 500
+#: Nejvetsi pocet zaznamu denniho auditu nacitanych do pohledu konzole (ochrana pred OOM).
+AUDIT_LINES = 1000
+CONSOLE_CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
+    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
 #: Spolecna pole, ktera ma tabulka auditu ve vlastnich sloupcich.
 _COMMON = ("time", "level", "component", "event", "realm", "node", "device_id", "user_id",
            "client_address", "outcome")
@@ -48,6 +54,9 @@ class ConsoleSessions:
         self._sessions: dict[str, dict] = {}
 
     def create(self, admin: str, language: str, now: int, lifetime: int) -> str:
+        expired = [key for key, item in self._sessions.items() if item["expires_at"] <= now]
+        for key in expired:
+            del self._sessions[key]
         token = secrets.token_urlsafe(32)
         self._sessions[token] = {"admin": admin, "csrf": secrets.token_urlsafe(16),
                                  "lang": language, "expires_at": now + lifetime}
@@ -78,12 +87,19 @@ def _language(request: web.Request, session: dict | None) -> str:
     return pages.language_from_header(request.headers.get("Accept-Language"))
 
 
+def _security_headers(response: web.StreamResponse) -> None:
+    response.headers.setdefault("Cache-Control", "no-store")
+    response.headers.setdefault("Content-Security-Policy", CONSOLE_CSP)
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+
+
 def _page(request: web.Request, template: str, session: dict | None, **values) -> web.Response:
     language = _language(request, session)
     body = pages.render(template, language, session=session, path=request.path_qs, **values)
     response = web.Response(text=body, content_type="text/html")
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Frame-Options"] = "DENY"
+    _security_headers(response)
     return response
 
 
@@ -111,7 +127,23 @@ def _row(line: str) -> dict | None:
 
 
 def create_console_app(ctx: RelayContext) -> web.Application:
-    app = web.Application()
+    @web.middleware
+    async def console_guard(request: web.Request, handler):
+        if request.method == "POST":
+            fetch_site = request.headers.get("Sec-Fetch-Site")
+            if fetch_site is not None and fetch_site != "same-origin":
+                forbidden = web.HTTPForbidden(text="cross-site")
+                _security_headers(forbidden)
+                raise forbidden
+        try:
+            response = await handler(request)
+        except web.HTTPException as exc:
+            _security_headers(exc)
+            raise
+        _security_headers(response)
+        return response
+
+    app = web.Application(middlewares=[console_guard])
     sessions = ConsoleSessions()
     app[RELAY] = ctx
     app[CONSOLE_SESSIONS] = sessions
@@ -148,16 +180,16 @@ def create_console_app(ctx: RelayContext) -> web.Application:
         name = str(form.get("name", "")).strip()
         first, second = str(form.get("code1", "")).strip(), str(form.get("code2", "")).strip()
         now = ctx.clock.now()
-        if name != ctx.config["admin.name"]:
-            # Jine jmeno nez spravce relay: stejna hlaska jako spatny kod.
-            await audit_admin("admin_login", request, "", outcome="bad_code")
-            return _page(request, "console_login.html", None, error=True)
-        outcome, _retry = await admin_accounts.authenticate(ctx.redis, ctx.secret_box, name, first, second,
-                                                            _address(request), now)
-        await audit_admin("admin_login", request, name, outcome=outcome)
+        configured_admin = str(ctx.config["admin.name"])
+        outcome, _retry = await admin_accounts.authenticate(
+            ctx.redis, ctx.secret_box, name, first, second, _address(request), now,
+            expected_name=configured_admin,
+        )
+        name_matches = secrets.compare_digest(name.encode("utf-8"), configured_admin.encode("utf-8"))
+        await audit_admin("admin_login", request, configured_admin if name_matches else "", outcome=outcome)
         if outcome != "ok":
             return _page(request, "console_login.html", None, error=True)
-        token = sessions.create(name, _language(request, None), now, lifetime)
+        token = sessions.create(configured_admin, _language(request, None), now, lifetime)
         response = web.HTTPFound("/audit")
         response.set_cookie(COOKIE, token, httponly=True, samesite="Strict", secure=secure_cookie,
                             max_age=lifetime, path="/")
@@ -195,11 +227,10 @@ def create_console_app(ctx: RelayContext) -> web.Application:
         if not _DAY.fullmatch(day):
             day = utc_day(ctx.clock.now())
         rows = []
-        for _id, entry in await ctx.redis.xrange(keys.audit(realm, day)):
+        for _id, entry in await ctx.redis.xrevrange(keys.audit(realm, day), count=AUDIT_LINES):
             row = _row(entry[b"line"].decode("utf-8"))
             if row is not None and (events is None or row["event"] in events):
                 rows.append(row)
-        rows.reverse()                    # nejnovejsi nahore
         return _page(request, "console_audit.html", session, rows=rows, view=view, views=list(VIEWS),
                      realm=realm, realms=[r.name for r in ctx.config.realms], day=day)
 
@@ -224,12 +255,14 @@ def create_console_app(ctx: RelayContext) -> web.Application:
         name = request.match_info["name"]
         if ctx.config.realm(name) is None:
             raise web.HTTPNotFound()
-        total, locked, _used = await ctx.store.realm_state(name)
+        total, locked, used = await ctx.store.realm_state(name)
         slots_text = str(form.get("slots_total", total)).strip()
         new_locked = form.get("locked") == "1"
         if not slots_text.isascii() or not slots_text.isdigit() or int(slots_text) > 1_000_000:
             raise web.HTTPFound("/realms?failed=1")
         new_total = int(slots_text)
+        if new_total < used:
+            raise web.HTTPFound("/realms?failed=1")
         if new_total != total:
             await ctx.store.set_realm_value(name, "slots_total", new_total)
             await audit_admin("write", request, session["admin"], target_realm=name,

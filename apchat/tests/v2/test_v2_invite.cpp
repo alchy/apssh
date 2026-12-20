@@ -153,6 +153,22 @@ TEST_CASE("invite: kompletni tok sealBoxA -> openBoxA -> sealBoxB -> openBoxB a 
     auto wrong_k = openInviteBoxA(code.value().handle, other_code.value().secret_k.view(), box_a.value());
     CHECK(!wrong_k.ok());
     CHECK(wrong_k.error().code == ErrorCode::VerificationFailed);
+
+    // 7. Strop velikosti: signed_device_list <= 12288 B, box_a/box_b <= 16384 B (REV-HIGH-07).
+    CHECK(kMaxInviteDeviceListBytes == 12288);
+    CHECK(kMaxControlInviteBoxBytes == 16384);
+    InviteBundle max_b = bundle_a;
+    max_b.signed_device_list.assign(kMaxInviteDeviceListBytes, 0x42);
+    auto max_box_a = sealInviteBoxA(code.value().handle, code.value().secret_k.view(), max_b);
+    REQUIRE(max_box_a.ok());
+    CHECK(max_box_a.value().size() <= kMaxControlInviteBoxBytes);
+
+    InviteBundle over_b = bundle_a;
+    over_b.signed_device_list.assign(kMaxInviteDeviceListBytes + 1, 0x42);
+    CHECK(!sealInviteBoxA(code.value().handle, code.value().secret_k.view(), over_b).ok());
+
+    std::vector<uint8_t> oversized_wire(kMaxControlInviteBoxBytes + 1, 0xAA);
+    CHECK(!openInviteBoxA(code.value().handle, code.value().secret_k.view(), oversized_wire).ok());
 }
 
 TEST_CASE("invite: symetrie a formatovani kodu bezpecnosti") {

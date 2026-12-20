@@ -108,6 +108,7 @@ struct CallStateSnapshot {
     CallState             state                  = CallState::Idle;
     std::optional<CallId> call_id;
     ConversationId        conv_id{};
+    std::optional<UserFp> expected_peer_fp;
     AudioProfile          audio_profile          = AudioProfile::VoiceOpus;
     bool                  video_enabled          = false;
     bool                  relay_fallback_allowed = true;
@@ -220,7 +221,9 @@ public:
 
     // Callbacky pro propojeni transportni vrstvy (IthacaTransportAdapter) bez cyklicke zavislosti.
     void setContactPeersSyncCallback(std::function<void()> cb);
+    void setGroupEdgesSyncCallback(std::function<void(const ConversationId&)> cb);
     void setTransportDisconnectCallback(std::function<void()> cb);
+    void setTransportWipeCallback(std::function<void()> cb);
 
     // Nastaveni skutecne identity uctu (user_public_key + SignedDeviceList) z Device/profilu.
     Status setSelfIdentity(const crypto::P256PublicKey& user_public_key,
@@ -346,7 +349,8 @@ public:
                                               AudioProfile profile = AudioProfile::VoiceOpus,
                                               bool video_enabled = false, bool relay_fallback_allowed = true,
                                               uint8_t music_channels = 1,
-                                              std::optional<CallId> call_id = std::nullopt);
+                                              std::optional<CallId> call_id = std::nullopt,
+                                              std::optional<UserFp> expected_peer_fp = std::nullopt);
     Result<CallSignalPayload>       acceptCall(const CallId& call_id,
                                                AudioProfile accepted_profile = AudioProfile::VoiceOpus,
                                                bool video_enabled = false, uint8_t music_channels = 1);

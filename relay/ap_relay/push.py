@@ -96,5 +96,13 @@ class PushService:
         if not allowed:
             return {"status": "coalesced"}
         payload = {"ap_wake": 1, "urgency": urgency}
-        delivered = await self.gateway.send(record["platform"], record["token"], payload)
+        try:
+            delivered = await self.gateway.send(record["platform"], record["token"], payload)
+        except Exception:  # noqa: BLE001 - selhani push brany nesmi shodit ridici operaci
+            delivered = False
         return {"status": "sent" if delivered else "failed"}
+
+    async def notify_wake(self, realm: str, target_device_id: bytes,
+                          urgency: str = "normal") -> dict:
+        """Probuzeni offline zarizeni pri prichozim spojeni (nulovy znalostni wake-up ping)."""
+        return await self.send_wake_ping(realm, target_device_id, urgency=urgency)

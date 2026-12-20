@@ -16,7 +16,7 @@ from ap_relay.config import Secrets, build_config
 from ap_relay.context import Hub, RelayContext
 from ap_relay.store import Store
 
-from conftest import FakeClock, START
+from conftest import CORE, FakeClock, START
 
 
 @dataclass
@@ -26,6 +26,7 @@ class DummySession:
     user_id: str
     realm: str
     device_id: bytes
+    client_address: str = "203.0.113.7"
     closed: bool = False
     inbox: list[dict] = field(default_factory=list)
 
@@ -50,7 +51,7 @@ def _make_ctx(*, max_edges: int = 512, extra_realms: dict | None = None) -> tupl
     clock = FakeClock(START)
     ctx = RelayContext(
         config=cfg,
-        core=None,          # type: ignore[arg-type]
+        core=CORE,
         store=Store(redis),
         events=None,        # type: ignore[arg-type]
         mailer=None,        # type: ignore[arg-type]
@@ -314,24 +315,44 @@ async def test_contact_limit_512_and_contact_remove_disconnects_routing():
 
 
 async def test_rate_limits_for_invite_operations():
-    """Limity: invite_create 20/den/ucet, invite_fetch 30/h/zarizeni, invite_accept 10/h/zarizeni."""
+    """Limity: invite_create 20/den/ucet, invite_fetch 30/h/zarizeni + 60/h/IP, invite_accept 10/h/zarizeni + self-accept."""
     ctx, _clock = _make_ctx()
     dev_a, dev_b = b"\x01" * 32, b"\x02" * 32
+    await _online(ctx, "u_alice", dev_a)
     for index in range(20):
         h = index.to_bytes(8, "big")
         assert (await invites.invite_create(
             ctx, realm="apchat", user_id="u_alice", device_id=dev_a, handle=h, box_a=b"a",
         ))["status"] == "ok"
+    # Self-accept (tvurce prijima vlastni pozvanku) -> not_allowed
+    last_handle = (19).to_bytes(8, "big")
+    assert await invites.invite_accept(
+        ctx, realm="apchat", user_id="u_alice", device_id=dev_a, handle=last_handle, box_b=b"b",
+    ) == {"status": "not_allowed"}
+
     limited = await invites.invite_create(
         ctx, realm="apchat", user_id="u_alice", device_id=dev_a, handle=b"\xff" * 8, box_a=b"a",
     )
-    assert limited["status"] == "rate_limited" and limited["retry_after"] >= 1
+    assert limited["status"] == "throttled" and limited["retry_after"] >= 1
 
     for _ in range(30):
         await invites.invite_fetch(ctx, realm="apchat", device_id=dev_b, handle=b"\xee" * 8)
     assert (await invites.invite_fetch(
         ctx, realm="apchat", device_id=dev_b, handle=b"\xee" * 8,
-    ))["status"] == "rate_limited"
+    ))["status"] == "throttled"
+
+    # IP limit na invite_fetch: rotujici device_id ze stejne IP /64 narazi po 60 pokusech
+    for index in range(60):
+        rot_dev = (1000 + index).to_bytes(32, "big")
+        res = await invites.invite_fetch(
+            ctx, realm="apchat", device_id=rot_dev, handle=b"\xee" * 8, client_address="198.51.100.77",
+        )
+        assert res["status"] == "invite_invalid"
+    ip_limited = await invites.invite_fetch(
+        ctx, realm="apchat", device_id=(2000).to_bytes(32, "big"),
+        handle=b"\xee" * 8, client_address="198.51.100.77",
+    )
+    assert ip_limited["status"] == "throttled" and ip_limited["retry_after"] >= 1
 
     for _ in range(10):
         await invites.invite_accept(
@@ -339,7 +360,7 @@ async def test_rate_limits_for_invite_operations():
         )
     assert (await invites.invite_accept(
         ctx, realm="apchat", user_id="u_bob", device_id=dev_b, handle=b"\xee" * 8, box_b=b"b",
-    ))["status"] == "rate_limited"
+    ))["status"] == "throttled"
 
 
 async def test_max_box_bytes_is_16kib():

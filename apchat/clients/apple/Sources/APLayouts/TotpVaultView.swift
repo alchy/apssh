@@ -15,6 +15,7 @@ public struct TotpVaultView: View {
     @Environment(\.apTheme) private var theme
     @Bindable private var viewModel: TotpVaultViewModel
     @State private var entryPendingDeletion: APTotpAccount?
+    @State private var isShowingMultiQrSheet: Bool = false
 
     public init(viewModel: TotpVaultViewModel) {
         self.viewModel = viewModel
@@ -32,7 +33,16 @@ public struct TotpVaultView: View {
         .background(theme.bgCanvas)
         .onDisappear {
             entryPendingDeletion = nil
+            isShowingMultiQrSheet = false
             viewModel.lockImmediately()
+        }
+        .sheet(isPresented: $isShowingMultiQrSheet, onDismiss: {
+            viewModel.clearExportSecrets()
+        }) {
+            TotpMultiQrSheetView(viewModel: viewModel) {
+                isShowingMultiQrSheet = false
+            }
+            .environment(\.apTheme, theme)
         }
         .alert(
             "Odstranit TOTP klíč?",
@@ -83,7 +93,9 @@ public struct TotpVaultView: View {
             }
 
             Button {
-                viewModel.unlockWithBiometrics()
+                Task {
+                    await viewModel.unlockWithBiometricsAsync()
+                }
             } label: {
                 Label("Odemknout biometrikou (Touch ID / Face ID)", systemImage: "touchid")
                     .font(.system(size: 13.5, weight: .semibold))
@@ -207,6 +219,23 @@ public struct TotpVaultView: View {
                     }
 
                     Spacer()
+
+                    Button {
+                        viewModel.recordActivity()
+                        isShowingMultiQrSheet = true
+                    } label: {
+                        Label("Multi-QR přenos", systemImage: "qrcode.viewfinder")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .background(theme.accentSoft, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                    .strokeBorder(theme.accentBorder, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
 
                     StatusPill("Enkláva odemčena", tone: .online, systemImage: "lock.open.fill")
 
@@ -334,5 +363,259 @@ public struct TotpVaultView: View {
             ]
         )
         #endif
+    }
+}
+
+// MARK: - Multi-QR Export Carousel & Import Sheet (100% Isolated TOTP Enclave UI)
+
+private enum TotpMultiQrMode: String, CaseIterable, Identifiable {
+    case exportCarousel
+    case importFrames
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .exportCarousel: return "Exportovat Multi-QR karusel"
+        case .importFrames: return "Importovat Multi-QR"
+        }
+    }
+}
+
+private struct TotpMultiQrSheetView: View {
+    @Environment(\.apTheme) private var theme
+    @Bindable var viewModel: TotpVaultViewModel
+    let onClose: () -> Void
+
+    @State private var mode: TotpMultiQrMode = .exportCarousel
+    @State private var exportPin6: String = ""
+    @State private var importPin6: String = ""
+    @State private var importKeyHex: String = ""
+    @State private var collectedFrames: [String] = []
+    @State private var manualFrameInput: String = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: theme.spacing.lg) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Offline Multi-QR přenos TOTP")
+                            .font(APTypography.title)
+                            .foregroundStyle(theme.textPrimary)
+                        Text("Air-gapped přenos 1–50 účtů (Base45 + AES-GCM) uvnitř izolované TOTP enklávy.")
+                            .font(APTypography.caption)
+                            .foregroundStyle(theme.textMuted)
+                    }
+                    Spacer()
+                    Button("Zavřít") {
+                        clearLocalSecrets()
+                        viewModel.clearExportSecrets()
+                        onClose()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(theme.textSecondary)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                }
+
+                HStack(spacing: 4) {
+                    ForEach(TotpMultiQrMode.allCases) { item in
+                        let selected = mode == item
+                        Button {
+                            mode = item
+                            viewModel.errorMessage = nil
+                        } label: {
+                            Text(item.title)
+                                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? theme.bubbleOutText : theme.textSecondary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(
+                                    selected ? theme.accent : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+
+                if let err = viewModel.errorMessage {
+                    Text(err)
+                        .font(APTypography.caption)
+                        .foregroundStyle(theme.statusDanger)
+                }
+
+                switch mode {
+                case .exportCarousel:
+                    exportPane
+                case .importFrames:
+                    importPane
+                }
+            }
+            .padding(theme.spacing.xl)
+            .frame(minWidth: 480)
+        }
+        .background(theme.bgSurface)
+        .onDisappear {
+            clearLocalSecrets()
+        }
+    }
+
+    private var exportPane: some View {
+        VStack(alignment: .leading, spacing: theme.spacing.md) {
+            SectionHeader("Generovat šifrovaný Multi-QR karusel")
+            HStack(spacing: theme.spacing.sm) {
+                SecureField("6místný přenosový PIN", text: $exportPin6)
+                    .textFieldStyle(.plain)
+                    .font(APTypography.mono(13, weight: .medium))
+                    .foregroundStyle(theme.textPrimary)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 44)
+                    .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                            .strokeBorder(theme.borderSubtle, lineWidth: 1)
+                    )
+
+                Button {
+                    let pin = exportPin6
+                    exportPin6 = ""
+                    _ = viewModel.prepareMultiQrExport(pin6: pin)
+                } label: {
+                    Text("Vytvořit karusel")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.bubbleOutText)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let exported = viewModel.activeMultiQrExport {
+                APMultiQrCarouselView(
+                    frames: exported.frames,
+                    qrKeyHex: exported.qrKeyHex,
+                    size: 184
+                )
+                .frame(maxWidth: .infinity)
+                .padding(theme.spacing.md)
+                .apCard(subtle: true)
+            }
+        }
+    }
+
+    private var importPane: some View {
+        VStack(alignment: .leading, spacing: theme.spacing.md) {
+            SectionHeader("Skenovat nebo vložit Multi-QR rámce (\(collectedFrames.count))")
+
+            APQRScannerView(
+                onScanned: { frame in
+                    if !collectedFrames.contains(frame) {
+                        collectedFrames.append(frame)
+                    }
+                },
+                onSwitchToManual: {}
+            )
+
+            HStack(spacing: theme.spacing.sm) {
+                TextField("Vložit Base45 QR rámec (AQ1...)", text: $manualFrameInput)
+                    .textFieldStyle(.plain)
+                    .font(APTypography.mono(12, weight: .regular))
+                    .foregroundStyle(theme.textPrimary)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 44)
+                    .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                            .strokeBorder(theme.borderSubtle, lineWidth: 1)
+                    )
+
+                Button("Přidat rámec") {
+                    let trimmed = manualFrameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    if !collectedFrames.contains(trimmed) {
+                        collectedFrames.append(trimmed)
+                    }
+                    manualFrameInput = ""
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(theme.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+            }
+
+            TextField("64zn. hex přenosový klíč K_qr", text: $importKeyHex)
+                .textFieldStyle(.plain)
+                .font(APTypography.mono(12.5, weight: .medium))
+                .foregroundStyle(theme.textPrimary)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                        .strokeBorder(theme.borderSubtle, lineWidth: 1)
+                )
+
+            SecureField("6místný přenosový PIN", text: $importPin6)
+                .textFieldStyle(.plain)
+                .font(APTypography.mono(13, weight: .medium))
+                .foregroundStyle(theme.textPrimary)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .background(theme.bgCanvas, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                        .strokeBorder(theme.borderSubtle, lineWidth: 1)
+                )
+
+            HStack(spacing: theme.spacing.sm) {
+                Button("Vymazat rámce") {
+                    collectedFrames.removeAll()
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(theme.statusDanger)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+
+                Spacer()
+
+                Button("Importovat do TOTP trezoru") {
+                    let pin = importPin6
+                    let key = importKeyHex.replacingOccurrences(of: " ", with: "")
+                    importPin6 = ""
+                    if viewModel.importMultiQrFrames(frames: collectedFrames, qrKeyHex: key, pin6: pin) != nil {
+                        collectedFrames.removeAll()
+                        importKeyHex = ""
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(theme.bubbleOutText)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+            }
+
+            if let summary = viewModel.lastMultiQrImportSummary {
+                StatusPill(
+                    "Importováno účtů: \(summary.added) · přeskočeno duplicit: \(summary.skippedDuplicates)",
+                    tone: .online,
+                    systemImage: "checkmark.seal.fill"
+                )
+            }
+        }
+    }
+
+    private func clearLocalSecrets() {
+        exportPin6 = ""
+        importPin6 = ""
+        importKeyHex = ""
+        manualFrameInput = ""
+        collectedFrames.removeAll()
     }
 }

@@ -237,6 +237,16 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
 
     if not _NODE.fullmatch(str(values["node"])):
         raise ConfigError("node musi odpovidat [a-z0-9]{1,16}")
+    if int(values["audit.retention_days"]) < 1:
+        raise ConfigError("audit.retention_days musi byt >= 1")
+    if int(values["log.stream_lines"]) < 1:
+        raise ConfigError("log.stream_lines musi byt >= 1")
+    if int(values["console.session_minutes"]) < 1:
+        raise ConfigError("console.session_minutes musi byt >= 1")
+    if not 1 <= int(values["smtp.port"]) <= 65535:
+        raise ConfigError("smtp.port musi byt 1 ... 65535")
+    if int(values["smtp.timeout_seconds"]) < 1:
+        raise ConfigError("smtp.timeout_seconds musi byt >= 1")
     if not 0 <= int(values["contacts.max_edges"]) <= 100_000:
         raise ConfigError("contacts.max_edges musi byt 0 ... 100 000")
     minimum = str(values["minimum_client_version"])
@@ -272,10 +282,8 @@ def build_config(raw: Mapping[str, object], secrets: Secrets) -> RelayConfig:
                     raise ConfigError(f"realm.{name}.client_role_applications: {DIRECT_HELPER!r} je vyhrazene jmeno "
                                       "(relay ho pridava sam)")
             applications = tuple(applications)
-        contacts_enabled = entry.get("contacts_enabled")
-        if contacts_enabled is None:
-            contacts_enabled = (name == "apchat")
-        elif not isinstance(contacts_enabled, bool):
+        contacts_enabled = entry.get("contacts_enabled", False)
+        if not isinstance(contacts_enabled, bool):
             raise ConfigError(f"realm.{name}.contacts_enabled musi byt true/false")
         max_devices = entry.get("max_devices", DEFAULT_MAX_DEVICES)
         if isinstance(max_devices, bool) or not isinstance(max_devices, int) or not 1 <= max_devices <= DEFAULT_MAX_DEVICES:

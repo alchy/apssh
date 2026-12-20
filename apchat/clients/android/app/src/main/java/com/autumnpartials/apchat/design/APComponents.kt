@@ -1076,7 +1076,7 @@ fun APEnclaveCard(
 }
 
 // ---------------------------------------------------------------------------
-// 9. APChatBubble — vč. undeliveredBreathe animace, prilohy <= 8 MB / > 8 MB, key_changed
+// 9. APChatBubble — vc. undeliveredBreathe animace, prilohy <= 8 MB / > 8 MB, key_changed
 // ---------------------------------------------------------------------------
 data class APAttachmentPreview(
     val filename: String,

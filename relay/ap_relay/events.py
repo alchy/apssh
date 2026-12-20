@@ -35,6 +35,7 @@ from . import keys
 
 RELAY_CHANNEL = "ap.relay"
 AUDIT_CHANNEL = "ap.audit"
+AUDIT_STREAM_MAXLEN = 200_000
 _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
 
 
@@ -100,7 +101,7 @@ class EventLog:
         key = keys.audit(realm, utc_day(timestamp_us // 1_000_000))
         try:
             async with self.redis.pipeline(transaction=True) as pipe:
-                pipe.xadd(key, {"line": line})
+                pipe.xadd(key, {"line": line}, maxlen=AUDIT_STREAM_MAXLEN, approximate=True)
                 pipe.expire(key, self.retention_seconds + 86400)
                 await pipe.execute()
         except Exception:  # noqa: BLE001

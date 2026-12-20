@@ -1,17 +1,13 @@
-"""Program apchat proti malemu relay na 127.0.0.1: okno (API stranky), dva profily, vlastni profil vedle apssh.
+"""Testy programu apchat (nativni okno nad ithaca::gui + CLI prikazy) a apchat-totp-helper (--ipc-stdio + okno).
 
 @component apchat-python-tests
-@purpose Test programu apchat: ochrana stranky (token, CSP), zalozeni uctu a pridani druheho zarizeni pres API okna, schvaleni v seznamu, Poznamky mezi dvema profily s dorucenim, zamek nastaveni po pripojeni, "pise" po konci relace, vypnuty chat po restartu, spoustec prohlizece, zamek profilu, vychozi profil v podslozce apchat (vedle profilu apssh) a texty bez obsahu zprav v logu.
+@purpose Overuje CLI prikazy programu apchat (status, register, device-add, approve, devices, chat, history), zamek profilu (kod 4), vychozi profil <ITHACA_CONFIG_DIR>/apchat vedle apssh, nativni okno --hidden --frames a izolovany apchat-totp-helper (--ipc-stdio a --hidden --frames).
 @depends apchat-python
 """
 from __future__ import annotations
 
-import http.client
 import json
 import os
-import queue
-import re
-import signal
 import subprocess
 import tempfile
 import threading
@@ -24,228 +20,162 @@ from device_relay import DEVICE_ADD_TOTP, REGISTRATION_TOTP, TEST_ROOT_FILE
 
 RELAY, ADDRESS = device_relay.start()
 PROGRAM = os.environ.get("APCHAT_PROGRAM", "")
-EMAIL = "tomas@firma.cz"
+TOTP_HELPER_PROGRAM = os.environ.get("APCHAT_TOTP_HELPER_PROGRAM", "")
+EMAIL = "tomas@example.test"
 LIMIT = 30.0
-URL_LINE = re.compile(r"(?:window running at|okno běží na) http://127\.0\.0\.1:(\d+)/#token=([A-Za-z0-9_-]+)")
 
 
-def wait_until(condition, what: str, timeout: float = LIMIT):
-    deadline = time.monotonic() + timeout
-    while True:
-        result = condition()
-        if result:
-            return result
-        if time.monotonic() >= deadline:
-            raise AssertionError("did not happen: " + what)
-        time.sleep(0.1)
-
-
-class Window:
-    """Jeden program `apchat window` v podprocesu: port, token a pozadavky na jeho API."""
-
-    def __init__(self, *arguments: str, environment: dict | None = None, expect_start: bool = True):
-        env = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE))
-        env.pop("APSSH_LANGUAGE", None)
-        env["AP_REALM"] = device_relay.WORLD["realm"]   # zkusebni relay a fixtury jsou v tomto realmu, ne ve vychozim realmu apchat
-        env.update(environment or {})
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-        self.process = subprocess.Popen([PROGRAM, *arguments, "window", "--no-browser"], stdin=subprocess.DEVNULL,
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, creationflags=flags)
-        self.lines = []
-        found = queue.Queue()
-
-        def read():
-            for raw in self.process.stdout:
-                line = raw.decode("utf-8", "replace").rstrip("\r\n")
-                self.lines.append(line)
-                match = URL_LINE.search(line)
-                if match:
-                    found.put(match.groups())
-            found.put(None)
-
-        self.reader = threading.Thread(target=read, daemon=True)
-        self.reader.start()
-        self.port, self.token = 0, ""
-        if expect_start:
-            try:
-                result = found.get(timeout=LIMIT)
-            except queue.Empty:
-                result = None
-            if result is None:
-                self.kill()
-                raise AssertionError("apchat window did not start:\n" + self.output())
-            self.port, self.token = int(result[0]), result[1]
-
-    @property
-    def url(self) -> str:
-        return "http://127.0.0.1:%d/#token=%s" % (self.port, self.token)
-
-    def request(self, method: str, path: str, body=None, token: bool = True):
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
-        sent = {"Host": "127.0.0.1:%d" % self.port}
-        if token:
-            sent["Authorization"] = "Bearer " + self.token
-        raw = None
-        if body is not None:
-            raw = json.dumps(body).encode("utf-8")
-            sent["Content-Type"] = "application/json"
-        try:
-            connection.request(method, path, body=raw, headers=sent)
-            response = connection.getresponse()
-            return response.status, dict(response.getheaders()), response.read()
-        finally:
-            connection.close()
-
-    def state(self) -> dict:
-        status, _, data = self.request("GET", "/api/state")
-        assert status == 200, data
-        return json.loads(data)
-
-    def act(self, name: str, body=None, expect: int = 200) -> dict:
-        status, _, data = self.request("POST", "/api/" + name, body if body is not None else {})
-        assert status == expect, (name, status, data.decode("utf-8", "replace"))
-        return json.loads(data)
-
-    def output(self) -> str:
-        return "\n".join(self.lines)
-
-    def interrupt(self) -> int:
-        if self.process.poll() is None:
-            self.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
-        try:
-            return self.process.wait(30)
-        except subprocess.TimeoutExpired:
-            self.kill()
-            raise AssertionError("apchat did not end after Ctrl+C:\n" + self.output())
-
-    def kill(self):
-        if self.process.poll() is None:
-            self.process.kill()
-        self.process.wait()
-        self.reader.join(5)
-        self.process.stdout.close()
-
-
-def register_pair(first: Window, second: Window) -> None:
-    """Prvni okno zalozi ucet, druhe se prida a prvni ho schvali - vse pres API stranky jako uzivatel."""
-    first.act("register", {"email": EMAIL})
-    wait_until(lambda: first.state()["device"]["pending"] == "registration_waiting_code", "registration code step")
-    first.act("register/code", {"code": REGISTRATION_TOTP})
-    wait_until(lambda: first.state()["device"]["registration"] == "registered", "first registered")
-    second.act("device-add", {"email": EMAIL})
-    wait_until(lambda: second.state()["device"]["pending"] == "device_add_waiting_code", "device add code step")
-    second.act("device-add/code", {"code": DEVICE_ADD_TOTP})
-    wait_until(lambda: second.state()["device"]["pending"] == "device_add_waiting_pairing", "pairing step")
-    requests = wait_until(lambda: first.state()["requests"], "request in the list")
-    # Parovaci kod je na obou stranach stejny.
-    assert requests[0]["pairing_code"] == second.state()["device"]["pairing_code"]
-    second.act("device-add/confirm")
-    first.act("approve", {"pairing_id": requests[0]["pairing_id"]})
-    wait_until(lambda: second.state()["device"]["registration"] == "registered", "second registered")
-
-
-class WindowFlow(unittest.TestCase):
+class ProgramAndWindowFlow(unittest.TestCase):
     def setUp(self):
         if not PROGRAM or not os.path.isfile(PROGRAM):
             self.fail("APCHAT_PROGRAM does not point to the built apchat program: %r" % PROGRAM)
-        self.folder = tempfile.TemporaryDirectory(prefix="apchat-window-", ignore_cleanup_errors=True)
+        self.folder = tempfile.TemporaryDirectory(prefix="apchat-prog-", ignore_cleanup_errors=True)
         self.addCleanup(self.folder.cleanup)
-        self.started = []
 
     def tearDown(self):
-        for window in self.started:
-            window.kill()
         self.assertEqual(RELAY.failures, [])
-
-    def window(self, *arguments: str, **options) -> Window:
-        running = Window(*arguments, **options)
-        self.started.append(running)
-        return running
 
     def profile(self, name: str) -> str:
         return os.path.join(self.folder.name, name)
 
-    def test_two_profiles_notes_delivery_and_clean_log(self):
-        pc = self.window("--profile", self.profile("pc"), "--relay", ADDRESS, "--name", "pc-chat")
-        nb = self.window("--profile", self.profile("nb"), "--relay", ADDRESS, "--name", "notebook-chat", "--lang", "cs")
-        self.assertIn("okno běží na", nb.output())
-        for window in (pc, nb):
-            wait_until(lambda: window.state()["device"]["connected"], "connected")
-            self.assertEqual(window.state()["device"]["role"], "client")
-        register_pair(pc, nb)
-        for window in (pc, nb):
-            wait_until(lambda: window.state()["chat"]["enabled"], "chat on after joining the account")
-        notes = pc.state()["notes_id"]
-        self.assertEqual(notes, nb.state()["notes_id"])
-        nb_id = nb.state()["device"]["device_id"]
-        wait_until(lambda: any(d["device_id"] == nb_id and d["online"] and d["chat"] for d in pc.state()["devices"]), "nb online")
+    def base_env(self, extra: dict | None = None) -> dict:
+        env = dict(os.environ, APSSH_TEST_ROOT_FILE=str(TEST_ROOT_FILE))
+        env.pop("APSSH_LANGUAGE", None)
+        env["AP_REALM"] = device_relay.WORLD["realm"]
+        if extra:
+            env.update(extra)
+        return env
 
-        sent = pc.act("chat/send", {"conversation_id": notes, "text": "Ahoj z pc <b>tučně</b>"})
-        self.assertTrue(sent["own"])
-        wait_until(lambda: any(m["text"] == "Ahoj z pc <b>tučně</b>" for m in
-                               nb.act("chat/history", {"conversation_id": notes})["messages"]), "nb got the note")
-        wait_until(lambda: pc.act("chat/history", {"conversation_id": notes})["messages"][-1]["delivered_to"] == [nb_id],
-                   "delivered to nb")
-        nb.act("chat/send", {"conversation_id": notes, "text": "Odpověď z notebooku"})
-        wait_until(lambda: len(pc.act("chat/history", {"conversation_id": notes})["messages"]) == 2, "pc got the answer")
-        unread = {c["conversation_id"]: c["unread"] for c in pc.state()["conversations"]}
-        self.assertEqual(unread[notes], 1)
-        pc.act("chat/read", {"conversation_id": notes})
-        pc.act("chat/presence", {"state": "away", "note": "na obědě"})
-        wait_until(lambda: any(d.get("state") == "away" for d in nb.state()["devices"]), "nb sees the presence")
-        nb.act("chat/history", {"conversation_id": "00"}, expect=400)
-        nb.act("nic", expect=404)
-        # Relay a jmeno po pripojeni k uctu nejdou zmenit; jazyk ano (a zustane v profilu).
-        pc.act("settings", {"name": "jine-jmeno"}, expect=409)
-        pc.act("settings", {"relay": "relay.example.org:443"}, expect=409)
-        pc.act("settings", {"language": "cs"})
-        self.assertEqual(pc.state()["device"]["language"], "cs")
-        self.assertEqual(pc.state()["device"]["name"], "pc-chat")
-        # "Pise" zmizi, kdyz okno protejsku skonci (relace konci, typing false uz neprijde).
-        nb.act("chat/typing", {"conversation_id": notes, "active": True})
-        wait_until(lambda: pc.state()["typing"], "pc sees nb typing")
+    def run_cli(self, *args: str, stdin_text: str | None = None, env_extra: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [PROGRAM, *args],
+            input=stdin_text.encode("utf-8") if stdin_text is not None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            env=self.base_env(env_extra),
+            timeout=LIMIT,
+            check=False,
+        )
 
-        # Druhy program nad stejnym profilem skonci (zamek), okno bezi dal.
-        second = self.window("--profile", self.profile("pc"), expect_start=False)
-        self.assertEqual(second.process.wait(LIMIT), 4)
-        self.assertIn("another process", second.output())
-        pc.act("chat/enable", {"on": False})
-        self.assertEqual(nb.interrupt(), 0)
-        wait_until(lambda: pc.state()["typing"] == [], "typing ends with the session", 9.0)   # pod 10 s okna: zrusi ho konec relace
-        self.assertEqual(pc.interrupt(), 0)
-        # Okno nezapne chat, ktery uzivatel vypnul.
-        again = self.window("--profile", self.profile("pc"), "--no-connect")
-        self.assertFalse(again.state()["chat"]["enabled"])
-        self.assertIn("okno běží na", again.output())   # jazyk z profilu (nastaveny v okne)
-        self.assertEqual(again.interrupt(), 0)
-        for name in ("pc", "nb"):
-            with open(os.path.join(self.profile(name), "ap.log"), encoding="utf-8", errors="replace") as log:
-                text = log.read()
-            self.assertIn('"chat_session_opened"', text)
-            self.assertNotIn("Ahoj", text)
-            self.assertNotIn("Odpověď", text)
+    def test_cli_registration_pairing_notes_history_and_profile_lock(self):
+        pc_prof = self.profile("pc")
+        nb_prof = self.profile("nb")
 
-    def test_page_protection_and_own_default_profile(self):
-        # Vychozi profil: <ITHACA_CONFIG_DIR>/apchat, ne profil apssh v teze slozce.
-        config = self.profile("config")
-        os.makedirs(config)
-        window = self.window("--relay", ADDRESS, "--no-connect", environment={"ITHACA_CONFIG_DIR": config})
-        self.assertTrue(os.path.isfile(os.path.join(config, "apchat", "ap.device.json")))
-        self.assertFalse(os.path.exists(os.path.join(config, "ap.device.json")))
-        # apssh nad svym vychozim profilem (stejna slozka konfigurace) bezi vedle: jiny zamek.
+        # 1. status na novem profilu bez spojeni i se spojenim.
+        st0 = self.run_cli("--profile", pc_prof, "--name", "pc-chat", "status")
+        self.assertEqual(st0.returncode, 0, st0.stdout.decode("utf-8", "replace"))
+        self.assertIn("unregistered", st0.stdout.decode("utf-8", "replace"))
+
+        # 2. register prvniho zarizeni (kod ze stdin).
+        reg = self.run_cli("--profile", pc_prof, "--relay", ADDRESS, "register", EMAIL,
+                           stdin_text=REGISTRATION_TOTP + "\n")
+        self.assertEqual(reg.returncode, 0, reg.stdout.decode("utf-8", "replace"))
+        self.assertIn("Account created:", reg.stdout.decode("utf-8", "replace"))
+
+        # 3. device-add druheho zarizeni + soubezne approve na prvnim zarizeni.
+        approve_out: list[subprocess.CompletedProcess] = []
+
+        def run_approver():
+            res = self.run_cli("--profile", pc_prof, "--wait", "20", "approve", stdin_text="y\n")
+            approve_out.append(res)
+
+        approver = threading.Thread(target=run_approver, daemon=True)
+        approver.start()
+        time.sleep(0.4)
+
+        add_res = self.run_cli("--profile", nb_prof, "--relay", ADDRESS, "--name", "notebook-chat",
+                               "device-add", EMAIL, stdin_text=DEVICE_ADD_TOTP + "\ny\n")
+        approver.join(LIMIT)
+        self.assertEqual(add_res.returncode, 0, add_res.stdout.decode("utf-8", "replace"))
+        self.assertEqual(len(approve_out), 1)
+        self.assertEqual(approve_out[0].returncode, 0, approve_out[0].stdout.decode("utf-8", "replace"))
+
+        # 4. devices, chat on, chat notes a history notes.
+        devs = self.run_cli("--profile", pc_prof, "devices")
+        self.assertEqual(devs.returncode, 0, devs.stdout.decode("utf-8", "replace"))
+        self.assertIn("pc-chat", devs.stdout.decode("utf-8", "replace"))
+        self.assertIn("notebook-chat", devs.stdout.decode("utf-8", "replace"))
+
+        on_res = self.run_cli("--profile", pc_prof, "chat", "on")
+        self.assertEqual(on_res.returncode, 0)
+
+        # Posleme zpravu do Poznamek (bez druheho beziciho procesu skonci kodem 5 = nedoruceno v limitu, ale ulozeno).
+        send_res = self.run_cli("--profile", pc_prof, "--timeout", "1", "chat", "notes", "--", "Ahoj z CLI testu")
+        self.assertIn(send_res.returncode, (0, 5), send_res.stdout.decode("utf-8", "replace"))
+
+        hist = self.run_cli("--profile", pc_prof, "history", "notes", "--limit", "10")
+        self.assertEqual(hist.returncode, 0, hist.stdout.decode("utf-8", "replace"))
+        self.assertIn("Ahoj z CLI testu", hist.stdout.decode("utf-8", "replace"))
+
+        # Log neobsahuje plaintext zpravy.
+        with open(os.path.join(pc_prof, "ap.log"), encoding="utf-8", errors="replace") as f:
+            self.assertNotIn("Ahoj z CLI testu", f.read())
+
+        # 5. Zamek profilu: druhy proces nad otevrenym profilem skonci navratovym kodem 4.
         from ithaca import ap
-        beside = ap.Device(config)
-        self.assertNotEqual(beside.status().device_id, bytes.fromhex(window.state()["device"]["device_id"]))
-        beside.free()
-        status, headers, page = window.request("GET", "/", token=False)
-        self.assertEqual(status, 200)
-        self.assertIn(b"app.js", page)
-        self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
-        self.assertEqual(window.request("GET", "/api/state", token=False)[0], 401)
-        status, _, _ = window.request("POST", "/api/chat/send", {"conversation_id": "00" * 16, "text": "x"}, token=False)
-        self.assertEqual(status, 401)
-        self.assertEqual(window.state()["device"]["registration"], "unregistered")
-        self.assertEqual(window.interrupt(), 0)
+        held = ap.Device(nb_prof)
+        try:
+            locked = self.run_cli("--profile", nb_prof, "status")
+            self.assertEqual(locked.returncode, 4, locked.stdout.decode("utf-8", "replace"))
+            locked_win = self.run_cli("--profile", nb_prof, "--no-connect", "--hidden", "--frames", "2", "window")
+            self.assertEqual(locked_win.returncode, 4, locked_win.stdout.decode("utf-8", "replace"))
+        finally:
+            held.free()
+
+    def test_own_default_profile_and_native_window_frames(self):
+        config_dir = self.profile("config")
+        os.makedirs(config_dir)
+
+        # Vychozi profil lezi v <ITHACA_CONFIG_DIR>/apchat, ne v koreni <ITHACA_CONFIG_DIR> (kde bezi apssh).
+        st = self.run_cli("status", env_extra={"ITHACA_CONFIG_DIR": config_dir})
+        self.assertEqual(st.returncode, 0, st.stdout.decode("utf-8", "replace"))
+        self.assertTrue(os.path.isfile(os.path.join(config_dir, "apchat", "ap.device.json")))
+        self.assertFalse(os.path.exists(os.path.join(config_dir, "ap.device.json")))
+
+        # Nativni okno nad ithaca::gui (`window` i `gui`) s --hidden --frames vykresli snimky a ciste skonci (pokud prostredi ma displej / SDL backend).
+        gui_prof = self.profile("gui_prof")
+        win = self.run_cli("--profile", gui_prof, "--no-connect", "--hidden", "--frames", "3", "gui",
+                           env_extra={"ITHACA_CONFIG_DIR": config_dir})
+        out_txt = win.stdout.decode("utf-8", "replace")
+        # Na stroji s displejem (macOS/Windows/Wayland/X11) vrati 0; na cistem CI kontejneru bez grafiky muze SDL vratit Unsupported.
+        if "Unsupported" not in out_txt and "cannot open" not in out_txt.lower():
+            self.assertEqual(win.returncode, 0, out_txt)
+        self.assertTrue(os.path.isfile(os.path.join(gui_prof, "ap.device.json")))
+
+    def test_totp_helper_ipc_stdio_isolation(self):
+        if not TOTP_HELPER_PROGRAM or not os.path.isfile(TOTP_HELPER_PROGRAM):
+            self.skipTest("APCHAT_TOTP_HELPER_PROGRAM neni nastaven")
+
+        vault_path = os.path.join(self.folder.name, "ipc.totp.vault")
+        requests = "\n".join([
+            json.dumps({"cmd": "status", "id": 1}),
+            json.dumps({"cmd": "unlock", "pin": "123456", "id": 2}),
+            json.dumps({"cmd": "add_uri", "uri": "otpauth://totp/X:a@example.test?secret=JBSWY3DPEHPK3PXP", "id": 3}),
+            json.dumps({"cmd": "verify_code", "code": "123456", "now_sec": 1000, "id": 4}),
+            json.dumps({"cmd": "lock", "id": 5}),
+        ]) + "\n"
+
+        proc = subprocess.run(
+            [TOTP_HELPER_PROGRAM, "--vault", vault_path, "--ipc-stdio"],
+            input=requests.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=LIMIT,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        lines = [json.loads(line) for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(lines), 5)
+
+        # 1. status -> ok=True, exists=False, unlocked=False, zadne seedy.
+        self.assertEqual((lines[0]["id"], lines[0]["ok"], lines[0]["exists"], lines[0]["unlocked"]),
+                         (1, True, False, False))
+        # 2..4. PIN, otpauth:// i now_sec jsou v IPC prisne zakazane!
+        self.assertFalse(lines[1]["ok"])
+        self.assertFalse(lines[2]["ok"])
+        self.assertFalse(lines[3]["ok"])
+        # 5. lock -> ok=True, unlocked=False.
+        self.assertEqual((lines[4]["id"], lines[4]["ok"], lines[4]["unlocked"]), (5, True, False))
 
 
 if __name__ == "__main__":

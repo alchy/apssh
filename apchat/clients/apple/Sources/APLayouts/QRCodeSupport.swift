@@ -63,6 +63,135 @@ public struct APQRCodeImage: View {
     }
 }
 
+// MARK: - Multi-QR Carousel View (Offline Air-Gapped TOTP Transfer)
+
+public struct APMultiQrCarouselView: View {
+    @Environment(\.apTheme) private var theme
+    public let frames: [String]
+    public let qrKeyHex: String?
+    public let size: CGFloat
+
+    @State private var currentIndex: Int = 0
+    @State private var isAutoPlaying: Bool = true
+
+    public init(frames: [String], qrKeyHex: String? = nil, size: CGFloat = 176) {
+        self.frames = frames
+        self.qrKeyHex = qrKeyHex
+        self.size = size
+    }
+
+    public var body: some View {
+        if frames.isEmpty {
+            Text("Žádné multi-QR rámce k zobrazení.")
+                .font(APTypography.caption)
+                .foregroundStyle(theme.textMuted)
+        } else {
+            let safeIndex = min(max(0, currentIndex), frames.count - 1)
+            VStack(spacing: theme.spacing.sm) {
+                TimelineView(.periodic(from: .now, by: 1.5)) { context in
+                    VStack(spacing: theme.spacing.sm) {
+                        APQRCodeImage(payload: frames[safeIndex], size: size)
+
+                        HStack(spacing: theme.spacing.sm) {
+                            StatusPill(
+                                "Rámec \(safeIndex + 1) / \(frames.count)",
+                                tone: .accent,
+                                systemImage: "qrcode.viewfinder"
+                            )
+
+                            if frames.count > 1 {
+                                Button {
+                                    isAutoPlaying.toggle()
+                                } label: {
+                                    Label(
+                                        isAutoPlaying ? "Pozastavit" : "Přehrávat",
+                                        systemImage: isAutoPlaying ? "pause.fill" : "play.fill"
+                                    )
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(theme.textPrimary)
+                                    .padding(.horizontal, 10)
+                                    .frame(minHeight: 36)
+                                    .background(theme.bgSubtle, in: Capsule())
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(theme.borderStrong, lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .onChange(of: context.date) { _, _ in
+                        guard isAutoPlaying, frames.count > 1 else { return }
+                        currentIndex = (safeIndex + 1) % frames.count
+                    }
+                }
+
+                if frames.count > 1 {
+                    HStack(spacing: theme.spacing.sm) {
+                        Button {
+                            isAutoPlaying = false
+                            currentIndex = (safeIndex - 1 + frames.count) % frames.count
+                        } label: {
+                            Label("Předchozí", systemImage: "chevron.left")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 40)
+                                .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                        .strokeBorder(theme.borderStrong, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            isAutoPlaying = false
+                            currentIndex = (safeIndex + 1) % frames.count
+                        } label: {
+                            Label("Další", systemImage: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 40)
+                                .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                        .strokeBorder(theme.borderStrong, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if let qrKeyHex, !qrKeyHex.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Přenosový klíč K_qr (64-hex):")
+                            .font(APTypography.caption)
+                            .foregroundStyle(theme.textMuted)
+                        MonospaceCodeView(Self.formatHex64(qrKeyHex), fontSize: 11.5, weight: .semibold, highlighted: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    private static func formatHex64(_ raw: String) -> String {
+        let clean = raw.replacingOccurrences(of: " ", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 16 else { return raw }
+        var chunks: [String] = []
+        var idx = clean.startIndex
+        while idx < clean.endIndex {
+            let next = clean.index(idx, offsetBy: 8, limitedBy: clean.endIndex) ?? clean.endIndex
+            chunks.append(String(clean[idx..<next]))
+            idx = next
+        }
+        return chunks.joined(separator: " ")
+    }
+}
+
 // MARK: - AVFoundation QR Scanner with macOS / No-Camera Fallback
 
 public struct APQRScannerView: View {

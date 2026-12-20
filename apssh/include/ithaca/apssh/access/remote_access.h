@@ -1,5 +1,5 @@
 // @component apssh_access
-// @purpose   Vzdaleny pristup nad fasadou zarizeni: AccessService (cil - prijima relace SSH, klic hostitele a pokusy drzi v profilu) a RemoteConnection / exec (volajici).
+// @purpose   Vzdaleny pristup nad fasadou zarizeni: AccessService (cil - prijima relace SSH, klic hostitele a pokusy drzi v profilu, pri odvolani zarizeni z uctu okamzite ukonci relace i povoleni) a RemoteConnection / exec (volajici).
 // @depends   core, osauth, apssh_ssh, ap_device
 // @thread    any
 //
@@ -20,7 +20,8 @@
 // Co sluzba drzi v profilu (soukrome soubory, jen ucet vlastnika):
 //   apssh.ssh_host_key       soukromy klic hostitele SSH (Ed25519); vznikne pri prvnim otevreni
 //   apssh.ssh_attempts.json  pocitadla spatnych hesel a blokace (prezije restart)
-// Povoleni pristupu (kdo uz heslo zadal) je JEN V PAMETI sluzby - konci odvolanim nebo koncem sluzby.
+// Povoleni pristupu (kdo uz heslo zadal) je JEN V PAMETI sluzby - konci odvolanim, odebranim
+// zarizeni z uctu nebo koncem sluzby.
 //
 // Vychozi stav je ZAKAZANO: bez `allow_exec` cil kazdou relaci vzdaleneho pristupu odmitne.
 // Vlakna: sluzba ma jedno vlakno na prichozi relaci; metody smi volat libovolne vlakno.
@@ -29,6 +30,7 @@
 
 #include <ithaca/ap/device/device.h>
 #include <ithaca/apssh/ssh/access_control.h>
+#include <ithaca/apssh/ssh/byte_stream.h>
 #include <ithaca/apssh/ssh/command_runner.h>
 #include <ithaca/apssh/ssh/ssh_client.h>
 #include <ithaca/core/result.h>
@@ -37,6 +39,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -102,9 +105,9 @@ public:
         uint64_t         granted_at_ms = 0;
     };
 
-    // Otevre sluzbu nad profilem zarizeni: nacte nebo vytvori klic hostitele, nacte stav pokusu.
-    // `device` musi sluzbu prezit. Chyba: Io (soubory profilu), Format (poskozeny klic hostitele),
-    // Internal (ucet procesu nejde zjistit).
+    // Otevre sluzbu nad profilem zarizeni: nacte nebo vytvori klic hostitele, nacte stav pokusu a
+    // zaregistruje callback odvolani zarizeni na `device`. `device` musi sluzbu prezit.
+    // Chyba: Io (soubory profilu), Format (poskozeny klic hostitele), Internal (ucet procesu).
     static Result<std::unique_ptr<AccessService>> open(ap::device::Device& device, Options options);
     ~AccessService();
     AccessService(const AccessService&) = delete;
@@ -121,13 +124,24 @@ public:
     // v seznamu zarizeni vlastniho uctu), Busy (prilis mnoho relaci; relace se zavre), Io (vlakno).
     Status serve(std::unique_ptr<ap::device::Session> session);
 
+    // Obslouzi jiz overeny proud bajtu (napr. pametovy proud v C++ testech) ve vlastnim vlakne
+    // sluzby se stejnou spravou povoleni, limitu i okamziteho odvolani.
+    Status serveStream(std::unique_ptr<ssh::ByteStream> stream, const ap::secure::DeviceId& peer_device_id,
+                       const ap::control::Id16& session_id = {});
+
     // Zarizeni, ktera maji povoleni (uz zadala heslo).
     std::vector<Grant> grants() const;
     // Odvola povoleni zarizeni a zavre jeho bezici relace. true = povoleni existovalo.
     bool   revoke(const ap::secure::DeviceId& device_id);
     size_t revokeAll();
+    // Oreze povoleni a bezici spojeni na zarizeni, ktera zustala v uctu (`remaining`).
+    // Pokud je `remaining` prazdne (AccountLost), zrusi vsechna povoleni a zavre vsechna spojeni.
+    // Jinak odvola povoleni a zavre ziva spojeni zarizeni, ktera v `remaining` chybi
+    // (zaloguje AccessEnded s duvodem "account_revoked"). Vraci pocet dotcenych zarizeni / povoleni.
+    size_t pruneToAccountDevices(std::span<const ap::secure::DeviceId> remaining);
 
-    // Zavre vsechny relace a pocka na jejich vlakna. Dalsi serve() vraci Busy.
+    // Odregistruje callback na `device`, zavre vsechny relace a pocka na jejich vlakna.
+    // Dalsi serve() vraci Busy.
     void shutdown();
 
 private:

@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - StatusPill
+// MARK: - StatusPill (Stavovy odznak)
 
 public enum StatusPillTone: Sendable, Equatable {
     case online
@@ -77,7 +77,7 @@ public struct StatusPill: View {
     }
 }
 
-// MARK: - PathBadge (Direct P2P green vs. Relay copper/neutral)
+// MARK: - PathBadge (Direct P2P zelena vs. Relay medena/neutralni)
 
 public enum PathBadgeKind: Sendable, Equatable {
     case directP2P
@@ -112,7 +112,7 @@ public struct PathBadge: View {
     }
 }
 
-// MARK: - MonospaceView
+// MARK: - MonospaceView (Neproporcionalni kodovy blok)
 
 public struct MonospaceView: View {
     @Environment(\.apsshTheme) private var theme
@@ -161,7 +161,7 @@ public struct MonospaceView: View {
     }
 }
 
-// MARK: - SectionHeader
+// MARK: - SectionHeader (Nadpis sekce)
 
 public struct SectionHeader<Trailing: View>: View {
     @Environment(\.apsshTheme) private var theme
@@ -192,7 +192,7 @@ public struct SectionHeader<Trailing: View>: View {
     }
 }
 
-// MARK: - Card Modifier
+// MARK: - Modifikator karty
 
 public struct APCardModifier: ViewModifier {
     @Environment(\.apsshTheme) private var theme
@@ -221,7 +221,7 @@ public extension View {
     }
 }
 
-// MARK: - APSSHWallpaperLayer (DRY Component #1)
+// MARK: - APSSHWallpaperLayer (DRY komponenta tapety)
 
 public struct APSSHWallpaperLayer<Content: View>: View {
     @Environment(\.apsshTheme) private var theme

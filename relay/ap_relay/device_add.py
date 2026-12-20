@@ -169,12 +169,15 @@ async def approve_device_add(ctx: RelayContext, session, command) -> dict:
         list_change=(command["realm"], next_list, command["held_list_hash"]))
     if outcome != "ok":
         return ctx.core.result(outcome, email=email)
+    all_removed = removed | set(command.get("removed_device_ids") or ())
+    if all_removed:
+        await ctx.store.delete_push_tokens(command["realm"], all_removed)
 
     async def afterwards() -> None:
         await _decided(ctx, record, "approved", session.device_id,
                        signed_device_list=command["signed_device_list"], wrapped_user_key=wrapped)
         await broadcast.send_device_list_update(ctx, user_id, exclude=(session.device_id,))
-        broadcast.revoke(ctx, removed | set(command.get("removed_device_ids") or ()))
+        broadcast.revoke(ctx, all_removed)
         await broadcast.send_devices_status(ctx, user_id)
         subject, body = mailer.device_added_email(record["device_name"], record["device_class"],
                                                   ctx.clock.now(), record["client_address"])

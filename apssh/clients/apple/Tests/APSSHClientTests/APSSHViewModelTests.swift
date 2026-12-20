@@ -4,7 +4,7 @@ import APSSHLayouts
 import SwiftUI
 import Testing
 
-@Suite("APSSH Apple Client Tests")
+@Suite("APSSH Apple Client UI & ViewModel Tests")
 struct APSSHViewModelTests {
 
     @Test("Default theme is Deep Graphite Dark (#121316) with Terracotta (#B8643B)")
@@ -49,7 +49,7 @@ struct APSSHViewModelTests {
             }
         }
 
-        // surfaceAlpha clamping: Dark 0.72...1.0, Light 0.80...1.0
+        // Omezeni rozsahu surfaceAlpha: Tmava 0.72...1.0, Svetla 0.80...1.0
         #expect(APSSHTheme(palette: .nocturno, isDark: true, surfaceAlpha: 0.4).surfaceAlpha == 0.72)
         #expect(APSSHTheme(palette: .niceday, isDark: false, surfaceAlpha: 0.4).surfaceAlpha == 0.80)
         #expect(APSSHTheme(palette: .slate, isDark: true).hexPalette.accent == 0x5C8A8E)
@@ -76,12 +76,12 @@ struct APSSHViewModelTests {
         #expect(vm.selectedRoute?.directAvailable == false)
         #expect((vm.selectedRoute?.relayHops.count ?? 0) == 3)
 
-        // Enforcing Relay-only policy switches all devices to Relay
+        // Vynuceni Relay-only politiky prepne vsechna zarizeni na Relay
         await vm.setDirectPolicy(false)
         #expect(vm.directP2PCount == 0)
         #expect(vm.relayCount == 5)
 
-        // Re-enabling Direct P2P restores direct-capable peers
+        // Znovupovoleni Direct P2P obnovi prime cesty
         await vm.setDirectPolicy(true)
         #expect(vm.directP2PCount == 3)
     }
@@ -112,12 +112,12 @@ struct APSSHViewModelTests {
         let vm = APSSHAppViewModel()
         await vm.loadInitialState()
 
-        // Current device cannot be revoked
+        // Aktualni zarizeni nelze odvolat
         let revokedCurrent = await vm.revokeDevice("dev-macbook-pro")
         #expect(revokedCurrent == false)
         #expect(vm.authorizedDevices.first(where: { $0.id == "dev-macbook-pro" })?.isRevoked == false)
 
-        // Secondary device can be revoked
+        // Druhe zarizeni odvolat lze
         let revokedSecondary = await vm.revokeDevice("dev-workstation-win11")
         #expect(revokedSecondary == true)
         #expect(vm.authorizedDevices.first(where: { $0.id == "dev-workstation-win11" })?.isRevoked == true)
@@ -128,7 +128,7 @@ struct APSSHViewModelTests {
     func gatewayWizardSecurityInvariants() {
         let wizard = APSSHGatewayWizardModel(realm: "apssh")
 
-        // No prefilled dummy addresses, device name, service_key or TOTP code
+        // Zadne predvyplnene adresy, jmena zarizeni, service_key ani TOTP kod
         #expect(wizard.primaryRelayAddress.isEmpty)
         #expect(wizard.deviceName.isEmpty)
         #expect(wizard.primaryServiceKeyX25519.isEmpty)
@@ -141,51 +141,51 @@ struct APSSHViewModelTests {
         let keyBH = "x25519:" + keyB.map { String(format: "%02x", $0) }.joined()
         let zeroHex = String(repeating: "00", count: 32)
 
-        // Rejects invalid host:port (missing port, port 0, port 65536)
+        // Odmitne neplatne host:port (chybejici port, port 0, port 65536)
         wizard.primaryServiceKeyX25519 = keyAHex
-        wizard.primaryRelayAddress = "eu-central.ap.local"
+        wizard.primaryRelayAddress = "relay.example.test"
         #expect(!wizard.advanceFromStep1())
-        wizard.primaryRelayAddress = "eu-central.ap.local:0"
+        wizard.primaryRelayAddress = "relay.example.test:0"
         #expect(!wizard.advanceFromStep1())
-        wizard.primaryRelayAddress = "eu-central.ap.local:65536"
+        wizard.primaryRelayAddress = "relay.example.test:65536"
         #expect(!wizard.advanceFromStep1())
 
-        // Rejects missing, short, and all-zero keys
-        wizard.primaryRelayAddress = "eu-central.ap.local:443"
+        // Odmitne prazdny, kratky a nulovy klic
+        wizard.primaryRelayAddress = "relay.example.test:443"
         wizard.primaryServiceKeyX25519 = ""
         #expect(!wizard.advanceFromStep1())
-        wizard.primaryServiceKeyX25519 = "x25519:8f9c22a14d0e77b319c0aa41" // too short (< 32 bytes)
+        wizard.primaryServiceKeyX25519 = "x25519:8f9c22a14d0e77b319c0aa41"
         #expect(!wizard.advanceFromStep1())
         wizard.primaryServiceKeyX25519 = zeroHex
         #expect(!wizard.advanceFromStep1())
 
-        // Rejects secondary key equal to primary across hex vs Base64 encoding
+        // Odmitne sekundarni klic shodny s primarnim (i mezi hex a Base64)
         wizard.primaryServiceKeyX25519 = keyAHex
-        wizard.secondaryRelayAddress = "eu-backup.ap.local:443"
+        wizard.secondaryRelayAddress = "relay-backup.example.test:443"
         wizard.secondaryServiceKeyX25519 = keyAB64
         #expect(!wizard.advanceFromStep1())
 
-        // Accepts valid independent 32B secondary key
+        // Prijme platny nezavisly 32B sekundarni klic
         wizard.secondaryServiceKeyX25519 = keyBH
         #expect(wizard.advanceFromStep1())
         #expect(wizard.currentStep == 2)
 
-        // Rejects mismatched issuer (apchat != apssh) and wipes sensitive input even on error
-        wizard.accountIdentifier = "ops@apssh.local"
-        wizard.totpUriOrSeed = "otpauth://totp/APChat:ops@apssh.local?secret=JBSWY3DPEHPK3PXP&issuer=APChat"
+        // Odmitne neshodny issuer (apchat != apssh) a vymaze citlivy vstup i pri chybe
+        wizard.accountIdentifier = "ops@example.test"
+        wizard.totpUriOrSeed = "otpauth://totp/APChat:ops@example.test?secret=JBSWY3DPEHPK3PXP&issuer=APChat"
         #expect(!wizard.provisionTotpInEnclave { _, _, _ in true })
         #expect(!wizard.totpProvisionedInEnclave)
         #expect(wizard.totpUriOrSeed.isEmpty)
 
-        // Fail-closed TOTP enclave handoff when callback is nil: must NOT pretend success and MUST wipe seed
-        let seedUri = "otpauth://totp/APSSH:ops@apssh.local?secret=JBSWY3DPEHPK3PXP&issuer=APSSH"
+        // Fail-closed TOTP handoff pri nil callbacku: nesmi predstirat uspech a MUSI vymazat seed
+        let seedUri = "otpauth://totp/APSSH:ops@example.test?secret=JBSWY3DPEHPK3PXP&issuer=APSSH"
         wizard.totpUriOrSeed = seedUri
         #expect(!wizard.provisionTotpInEnclave(using: nil))
         #expect(!wizard.totpProvisionedInEnclave)
-        #expect(wizard.totpUriOrSeed.isEmpty) // Wiped even on error
+        #expect(wizard.totpUriOrSeed.isEmpty)
         #expect(wizard.stepError != nil)
 
-        // Confirmed handoff succeeds and wipes seed input
+        // Potvrzene predani uspeje a vymaze seed
         wizard.totpUriOrSeed = seedUri
         var capturedIssuer = ""
         let ok = wizard.provisionTotpInEnclave { issuer, _, _ in
@@ -197,7 +197,7 @@ struct APSSHViewModelTests {
         #expect(wizard.totpProvisionedInEnclave)
         #expect(wizard.totpUriOrSeed.isEmpty)
 
-        // Step 3: Realm-isolated Keychain tag + canonical device_id + fail-closed default Secure Enclave policy
+        // Krok 3: Izolovany tag pro realm + kanonicke device_id + fail-closed vychozi Secure Enclave politika
         #expect(APSSHDeviceKeyStore.keychainTag(forRealm: "apssh") == "com.ithaca.apssh.realm.apssh.device.p256")
         wizard.deviceName = "MacBook Pro 16\""
         wizard.currentStep = 3
@@ -215,23 +215,33 @@ struct APSSHViewModelTests {
         }
     }
 
-    @Test("APSSH 6-state R1/R2 diagnostics: MITM pin mismatch cannot be dismissed, TOTP lockout countdown works")
+    @Test("APSSH 6-state R1/R2 diagnostics: sticky MITM pin mismatch cannot be dismissed or overwritten")
     @MainActor
     func apsshSixStateDiagnostics() {
         let vm = APSSHAppViewModel()
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
-        vm.applyDiagnosticState(.mitmPinMismatch(relayAddress: "eu-central.ap.local:443", detail: "pin mismatch"), now: t0)
+        vm.applyDiagnosticState(.mitmPinMismatch(relayAddress: "relay.example.test:443", detail: "pin mismatch"), now: t0)
         #expect(vm.diagnosticState?.canDismissOrIgnore == false)
         #expect(vm.dismissDiagnosticBanner() == false)
+        #expect(vm.gwState.gatewayStatus == .pinMismatchMitm)
+
+        // Sticky MITM nesmi byt prepsan mene zavaznou diagnostikou ani nil bez explicitniho resetu pinu
+        vm.applyDiagnosticState(.dnsOffline(detail: "offline"), now: t0)
+        #expect(vm.diagnosticState == .mitmPinMismatch(relayAddress: "relay.example.test:443", detail: "pin mismatch"))
+        vm.applyDiagnosticState(nil, now: t0)
         #expect(vm.diagnosticState != nil)
+
+        // Az explicitni reset pinu uvolni sticky MITM
+        vm.clearStickyMitmDiagnosticForPinReset()
+        #expect(vm.diagnosticState == nil)
 
         vm.applyDiagnosticState(.totpLockout(retryAfterSeconds: 30, detail: "backoff"), now: t0)
         #expect(vm.diagnosticLockoutRemainingSeconds(at: t0.addingTimeInterval(12)) == 18)
         #expect(vm.dismissDiagnosticBanner() == true)
         #expect(vm.diagnosticState == nil)
 
-        vm.applyDiagnosticState(.secondaryRelayFailover(primaryRelay: "r1:443", secondaryRelay: "r2:443"), now: t0)
+        vm.applyDiagnosticState(.secondaryRelayFailover(primaryRelay: "relay.example.test:443", secondaryRelay: "relay-backup.example.test:443"), now: t0)
         #expect(vm.diagnosticState?.canDismissOrIgnore == true)
         #expect(vm.dismissDiagnosticBanner() == true)
     }

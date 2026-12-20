@@ -12,7 +12,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -20,7 +19,7 @@ data class TotpEntryCode(
     val id: String,
     val issuer: String,
     val account: String,
-    val algorithm: String = "sha1",
+    val algorithm: String = "SHA1",
     val digits: Int = 6,
     val period: Int = 30,
     val code: String,
@@ -55,20 +54,71 @@ data class TotpBackoffStatus(
 }
 
 /**
- * Kontrakt izolovane TOTP enklavy.
- * Hlavni proces komunikuje s enklavou VYHRADNE pres uzke AIDL IPC (`IpcTotpEnclaveClient`)
- * do samostatneho procesu `:totp` (`TotpEnclaveService`).
+ * Bez-tajemstvi snimek stavu TOTP enklavy cteny hlavnim procesem pres ITotpEnclave.getStatusJson().
+ */
+data class TotpEnclaveStatusSnapshot(
+    val apiVersion: Int = 0,
+    val vaultOpen: Boolean = false,
+    val vaultExists: Boolean = false,
+    val unlocked: Boolean = false,
+    val failedAttempts: Int = 0,
+    val lockoutUntilMs: Long = 0L,
+    val lastError: String = ""
+) {
+    fun remainingLockoutSec(nowMs: Long = System.currentTimeMillis()): Int {
+        val diff = lockoutUntilMs - nowMs
+        return if (diff > 0L) ((diff + 999L) / 1000L).toInt() else 0
+    }
+
+    companion object {
+        fun parseJson(json: String): TotpEnclaveStatusSnapshot {
+            if (json.isBlank()) return TotpEnclaveStatusSnapshot()
+            return try {
+                val obj = JSONObject(json)
+                TotpEnclaveStatusSnapshot(
+                    apiVersion = obj.optInt("api_version", 0),
+                    vaultOpen = obj.optBoolean("vault_open", false),
+                    vaultExists = obj.optBoolean("vault_exists", false),
+                    unlocked = obj.optBoolean("unlocked", false),
+                    failedAttempts = obj.optInt("failed_attempts", 0),
+                    lockoutUntilMs = obj.optLong("lockout_until_ms", 0L),
+                    lastError = obj.optString("last_error", "")
+                )
+            } catch (_: Exception) {
+                TotpEnclaveStatusSnapshot()
+            }
+        }
+    }
+}
+
+/**
+ * Uzky bez-tajemstvi kontrakt TOTP enklavy pro hlavni proces APChat.
+ * Hlavni proces smi pouze cist stav, zamknout trezor nebo overit 6mistny TOTP kod
+ * v konstantnim case uvnitr procesu `:totp` bez uniku jakehokoli seedu.
+ */
+interface TotpEnclaveStatusPort {
+    fun getStatusJson(): String
+    fun getStatus(): TotpEnclaveStatusSnapshot = TotpEnclaveStatusSnapshot.parseJson(getStatusJson())
+    fun lockVault(): Int
+    fun verifyCurrentCode(entryIdHex: String = "", code6: String): Boolean
+}
+
+/**
+ * In-process kontrakt TOTP enklavy POUZE pro `TotpEnclaveActivity` bezici primo v procesu `:totp`.
+ * Zadna metoda neprijima `nowMs` ani `nowSec` z vnejsku — cas cte primo C++ enklava ze `system_clock`.
  */
 interface TotpEnclavePort {
     fun apiVersion(): Int
     fun openVault(vaultPath: String, kdfIterations: Int = 0): Int
+    fun resetVault(): Int = -1
     fun createPin(pinUtf8: ByteArray): Int
-    fun unlockPin(pinUtf8: ByteArray, nowMs: Long = System.currentTimeMillis()): Int
+    fun unlockPin(pinUtf8: ByteArray): Int
     fun lock(): Int
     fun isUnlocked(): Boolean
     fun addUri(otpauthUriUtf8: ByteArray): String?
     fun removeEntry(entryIdHex: String): Int
-    fun listCodes(nowSec: Long = System.currentTimeMillis() / 1000L): List<TotpEntryCode>
+    fun listCodes(): List<TotpEntryCode>
+    fun verifyCurrentCode(entryIdHex: String = "", code6: String): Boolean = false
     fun exportAptotp(passphraseUtf8: ByteArray): ByteArray? = null
     fun importAptotp(data: ByteArray, passphraseUtf8: ByteArray): TotpImportSummary? = null
     fun exportMultiQr(pin6Utf8: ByteArray): TotpMultiQrExport? = null
@@ -89,9 +139,9 @@ interface TotpEnclavePort {
 /**
  * Deterministicky ridic automatickeho zamykani TOTP enklavy:
  * - 90 s idle timeout (`DEFAULT_IDLE_TIMEOUT_MS = 90_000L`)
- * - okamzite zamknuti pri odchodu ze zalozky TOTP (`onLeaveTotpTab`)
- * - okamzite zamknuti pri prechodu aplikace na pozadi (`onAppBackground` / `ON_STOP`)
- * - H4: Exponuje `isUnlockedFlow: StateFlow<Boolean>`, aby UI pri ON_STOP okamzite vratilo PIN obrazovku.
+ * - okamzite zamknuti pri zavreni / odchodu z TOTP obrazovky (`onLeaveTotpTab`)
+ * - okamzite zamknuti pri prechodu na pozadi (`onAppBackground` / `ON_STOP`)
+ * - Exponuje `isUnlockedFlow: StateFlow<Boolean>`, aby UI pri ON_STOP okamzite vratilo PIN obrazovku.
  */
 class TotpAutoLockController(
     private val idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS,
@@ -152,19 +202,19 @@ class TotpAutoLockController(
 
 /**
  * IPC klient v hlavnim procesu: propojuje se s `TotpEnclaveService` v procesu `:totp`
- * pres `ITotpEnclave.aidl`. Hlavni proces NIKDY nenacita `libapchat_totp.so`!
- * M6: Vsechna AIDL volani jsou chranena proti `RemoteException` a po pripojeni spousti `onConnected`.
+ * pres bez-tajemstvi `ITotpEnclave.aidl`. Hlavni proces NIKDY nenacita `libapchat_totp.so`
+ * a nema zadnou IPC metodu pro PIN, seed, `otpauth://` ani seznam TOTP kodu!
  */
 class IpcTotpEnclaveClient(
     private val context: Context,
     private val onConnected: ((IpcTotpEnclaveClient) -> Unit)? = null
-) : TotpEnclavePort {
+) : TotpEnclaveStatusPort {
 
     @Volatile
     private var binder: ITotpEnclave? = null
 
     @Volatile
-    private var lastIpcError: String = "TOTP enkláva není připojena"
+    private var lastIpcError: String = "TOTP enklava neni pripojena"
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -175,7 +225,7 @@ class IpcTotpEnclaveClient(
 
         override fun onServiceDisconnected(name: ComponentName?) {
             binder = null
-            lastIpcError = "Spojení s :totp enklávou bylo přerušeno"
+            lastIpcError = "Spojeni s :totp enklavou bylo preruseno"
         }
     }
 
@@ -197,195 +247,33 @@ class IpcTotpEnclaveClient(
         binder = null
     }
 
-    override fun apiVersion(): Int = try {
-        binder?.apiVersion() ?: 0
+    override fun getStatusJson(): String = try {
+        binder?.statusJson ?: JSONObject().apply {
+            put("vault_open", false)
+            put("unlocked", false)
+            put("last_error", lastIpcError)
+        }.toString()
     } catch (e: RemoteException) {
         lastIpcError = "IPC chyba: ${e.message}"
-        0
+        JSONObject().apply {
+            put("vault_open", false)
+            put("unlocked", false)
+            put("last_error", lastIpcError)
+        }.toString()
     }
 
-    override fun openVault(vaultPath: String, kdfIterations: Int): Int = try {
-        binder?.openVault(vaultPath, kdfIterations) ?: -1
-    } catch (e: RemoteException) {
-        lastIpcError = "IPC chyba při otevírání trezoru: ${e.message}"
-        -1
-    }
-
-    override fun createPin(pinUtf8: ByteArray): Int {
-        return try {
-            binder?.createPin(pinUtf8) ?: -1
-        } catch (e: RemoteException) {
-            lastIpcError = "IPC chyba při vytváření PINu: ${e.message}"
-            -1
-        } finally {
-            Arrays.fill(pinUtf8, 0.toByte())
-        }
-    }
-
-    override fun unlockPin(pinUtf8: ByteArray, nowMs: Long): Int {
-        return try {
-            binder?.unlockPin(pinUtf8, nowMs) ?: -1
-        } catch (e: RemoteException) {
-            lastIpcError = "IPC chyba při odemykání: ${e.message}"
-            -1
-        } finally {
-            Arrays.fill(pinUtf8, 0.toByte())
-        }
-    }
-
-    override fun lock(): Int = try {
+    override fun lockVault(): Int = try {
         binder?.lockVault() ?: 0
     } catch (e: RemoteException) {
-        lastIpcError = "IPC chyba při zamykání: ${e.message}"
+        lastIpcError = "IPC chyba pri zamykani: ${e.message}"
         -1
     }
 
-    override fun isUnlocked(): Boolean = try {
-        binder?.isUnlocked() ?: false
-    } catch (_: RemoteException) {
+    override fun verifyCurrentCode(entryIdHex: String, code6: String): Boolean = try {
+        binder?.verifyCurrentCode(entryIdHex, code6) ?: false
+    } catch (e: RemoteException) {
+        lastIpcError = "IPC chyba pri overovani kodu: ${e.message}"
         false
-    }
-
-    override fun addUri(otpauthUriUtf8: ByteArray): String? {
-        return try {
-            binder?.addUri(otpauthUriUtf8)
-        } catch (e: RemoteException) {
-            lastIpcError = "IPC chyba při přidání TOTP: ${e.message}"
-            null
-        } finally {
-            Arrays.fill(otpauthUriUtf8, 0.toByte())
-        }
-    }
-
-    override fun removeEntry(entryIdHex: String): Int = try {
-        binder?.removeEntry(entryIdHex) ?: -1
-    } catch (e: RemoteException) {
-        lastIpcError = "IPC chyba při mazání TOTP: ${e.message}"
-        -1
-    }
-
-    override fun listCodes(nowSec: Long): List<TotpEntryCode> {
-        val raw = try {
-            binder?.listCodes(nowSec)
-        } catch (e: RemoteException) {
-            lastIpcError = "IPC chyba při čtení TOTP kódů: ${e.message}"
-            null
-        } ?: return emptyList()
-        return parseCodesJson(raw)
-    }
-
-    override fun exportAptotp(passphraseUtf8: ByteArray): ByteArray? {
-        return try {
-            binder?.exportAptotp(passphraseUtf8)
-        } catch (e: RemoteException) {
-            lastIpcError = "IPC chyba při exportu .aptotp: ${e.message}"
-            null
-        } finally {
-            Arrays.fill(passphraseUtf8, 0.toByte())
-        }
-    }
-
-    override fun importAptotp(data: ByteArray, passphraseUtf8: ByteArray): TotpImportSummary? {
-        val raw = try {
-            binder?.importAptotp(data, passphraseUtf8)
-        } catch (e: RemoteException) {
-            lastIpcError = "IPC chyba při importu .aptotp: ${e.message}"
-            null
-        } finally {
-            Arrays.fill(passphraseUtf8, 0.toByte())
-        } ?: return null
-        return parseImportSummary(raw)
-    }
-
-    override fun exportMultiQr(pin6Utf8: ByteArray): TotpMultiQrExport? {
-        val raw = try {
-            binder?.exportMultiQr(pin6Utf8)
-        } catch (e: RemoteException) {
-            lastIpcError = "IPC chyba při exportu multi-QR: ${e.message}"
-            null
-        } finally {
-            Arrays.fill(pin6Utf8, 0.toByte())
-        } ?: return null
-        return parseMultiQrExport(raw)
-    }
-
-    override fun importMultiQr(
-        frames: List<String>,
-        qrKeyHexUtf8: ByteArray,
-        pin6Utf8: ByteArray
-    ): TotpImportSummary? {
-        val raw = try {
-            binder?.importMultiQr(frames.toTypedArray(), qrKeyHexUtf8, pin6Utf8)
-        } catch (e: RemoteException) {
-            lastIpcError = "IPC chyba při importu multi-QR: ${e.message}"
-            null
-        } finally {
-            Arrays.fill(qrKeyHexUtf8, 0.toByte())
-            Arrays.fill(pin6Utf8, 0.toByte())
-        } ?: return null
-        return parseImportSummary(raw)
-    }
-
-    override fun multiQrReset(): Int = try {
-        binder?.multiQrReset() ?: -1
-    } catch (e: RemoteException) {
-        lastIpcError = "IPC chyba při resetu multi-QR: ${e.message}"
-        -1
-    }
-
-    override fun multiQrFeed(frame: String): TotpMultiQrProgress? {
-        val raw = try {
-            binder?.multiQrFeed(frame)
-        } catch (e: RemoteException) {
-            lastIpcError = "IPC chyba při načítání multi-QR rámce: ${e.message}"
-            null
-        } ?: return null
-        return parseMultiQrProgress(raw)
-    }
-
-    override fun multiQrFinalizeImport(
-        qrKeyHexUtf8: ByteArray,
-        pin6Utf8: ByteArray
-    ): TotpImportSummary? {
-        val raw = try {
-            binder?.multiQrFinalizeImport(qrKeyHexUtf8, pin6Utf8)
-        } catch (e: RemoteException) {
-            lastIpcError = "IPC chyba při dokončení multi-QR importu: ${e.message}"
-            null
-        } finally {
-            Arrays.fill(qrKeyHexUtf8, 0.toByte())
-            Arrays.fill(pin6Utf8, 0.toByte())
-        } ?: return null
-        return parseImportSummary(raw)
-    }
-
-    override fun generatePassphrase(): ByteArray? = try {
-        binder?.generatePassphrase()
-    } catch (e: RemoteException) {
-        lastIpcError = "IPC chyba při generování fráze: ${e.message}"
-        null
-    }
-
-    override fun exportEntryUri(entryIdHex: String): ByteArray? = try {
-        binder?.exportEntryUri(entryIdHex)
-    } catch (e: RemoteException) {
-        lastIpcError = "IPC chyba při exportu položky: ${e.message}"
-        null
-    }
-
-    override fun backoffStatus(): TotpBackoffStatus {
-        val raw = try {
-            binder?.backoffStatus()
-        } catch (_: RemoteException) {
-            null
-        } ?: return TotpBackoffStatus()
-        return parseBackoffStatus(raw)
-    }
-
-    override fun lastError(): String = try {
-        binder?.lastError()?.takeIf { it.isNotBlank() } ?: lastIpcError
-    } catch (_: RemoteException) {
-        lastIpcError
     }
 
     companion object {
@@ -447,7 +335,7 @@ class IpcTotpEnclaveClient(
                         id = obj.optString("id"),
                         issuer = obj.optString("issuer"),
                         account = obj.optString("account"),
-                        algorithm = obj.optString("algorithm", "sha1"),
+                        algorithm = obj.optString("algorithm", "SHA1"),
                         digits = obj.optInt("digits", 6),
                         period = obj.optInt("period", 30),
                         code = obj.optString("code"),

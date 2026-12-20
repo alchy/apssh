@@ -1,6 +1,6 @@
 // @component apchat_service_v2
-// @purpose   Migrace Telefon A -> Telefon B (.apbackup 64 KiB streamovane AES-256-GCM chunky + P2P Wi-Fi Noise PSK ramcovani) s re-sifrovanim pod novym master_key a SHA-256 overenim integrity.
-// @depends   core, crypto, ap_codec, apchat_store_v2, apchat_service_v2
+// @purpose   Migrace Telefon A -> Telefon B (.apbackup Argon2id + 64 KiB streamovane AES-256-GCM chunky + P2P Wi-Fi Noise PSK ramcovani) s re-sifrovanim pod novym master_key a staging overenim.
+// @depends   core, crypto, apchat_store_v2
 // @thread    worker
 #pragma once
 
@@ -21,11 +21,22 @@
 
 namespace apchat::v2 {
 
-inline constexpr size_t   kMigrationChunkPlainBytes   = 65536;   // 64 KiB
-inline constexpr size_t   kMigrationHeaderBytes       = 51;
-inline constexpr size_t   kMigrationPskBytes          = 32;
-inline constexpr uint32_t kDefaultBackupKdfIterations = 210000;
-inline constexpr size_t   kMinBackupPassphraseBytes   = 12;
+inline constexpr size_t   kMigrationChunkPlainBytes      = 65536;   // 64 KiB
+inline constexpr size_t   kMigrationHeaderBytes          = 51;
+inline constexpr size_t   kMigrationPskBytes             = 32;
+inline constexpr uint32_t kDefaultBackupKdfMemKib        = 65536;   // 64 MiB Argon2id
+inline constexpr uint32_t kDefaultBackupKdfIterations    = 3;       // t = 3 Argon2id
+inline constexpr uint32_t kDefaultBackupKdfParallelism   = 1;       // p = 1 Argon2id
+inline constexpr uint32_t kMinArgon2idMemKib             = 16384;   // 16 MiB
+inline constexpr uint32_t kMaxArgon2idMemKib             = 262144;  // 256 MiB
+inline constexpr uint32_t kMinArgon2idIterations         = 1;
+inline constexpr uint32_t kMaxArgon2idIterations         = 16;
+inline constexpr uint32_t kMinArgon2idParallelism        = 1;
+inline constexpr uint32_t kMaxArgon2idParallelism        = 4;
+inline constexpr uint32_t kMinLegacyPbkdf2Iterations     = 200000;
+inline constexpr uint32_t kMaxLegacyPbkdf2Iterations     = 2000000;
+inline constexpr uint64_t kMaxBackupDbSizeBytes          = 256ull * 1024ull * 1024ull;  // 256 MiB
+inline constexpr size_t   kMinBackupPassphraseBytes      = 12;
 
 // Prenasena data uctu, relay pinu a nastaveni (nikdy HW DeviceKeys ani TOTP!).
 struct MigrationAccountData {
@@ -37,6 +48,35 @@ struct MigrationAccountData {
     std::vector<uint8_t>                   signed_device_list;
     AppSettingsRecord                      app_settings;
 
+    ~MigrationAccountData() {
+        secureWipe();
+    }
+
+    MigrationAccountData() = default;
+    MigrationAccountData(MigrationAccountData&&) noexcept = default;
+    MigrationAccountData& operator=(MigrationAccountData&&) noexcept = default;
+    MigrationAccountData(const MigrationAccountData& other)
+        : user_private_key(other.user_private_key.clone()),
+          user_fp(other.user_fp),
+          primary_relay(other.primary_relay),
+          primary_service_key(other.primary_service_key),
+          secondary_relay(other.secondary_relay),
+          signed_device_list(other.signed_device_list),
+          app_settings(other.app_settings) {}
+    MigrationAccountData& operator=(const MigrationAccountData& other) {
+        if (this != &other) {
+            secureWipe();
+            user_private_key    = other.user_private_key.clone();
+            user_fp             = other.user_fp;
+            primary_relay       = other.primary_relay;
+            primary_service_key = other.primary_service_key;
+            secondary_relay     = other.secondary_relay;
+            signed_device_list  = other.signed_device_list;
+            app_settings        = other.app_settings;
+        }
+        return *this;
+    }
+
     void secureWipe() noexcept {
         if (!user_private_key.empty()) {
             crypto::secureZero(user_private_key.data(), user_private_key.size());
@@ -46,10 +86,11 @@ struct MigrationAccountData {
 };
 
 struct BackupExportOptions {
-    bool     include_blobs   = true;
-    uint32_t kdf_iterations  = kDefaultBackupKdfIterations;
-    uint32_t kdf_mem_kib     = 65536;
-    uint32_t kdf_parallelism = 1;
+    bool     include_blobs     = true;
+    uint32_t kdf_iterations    = kDefaultBackupKdfIterations;
+    uint32_t kdf_mem_kib       = kDefaultBackupKdfMemKib;
+    uint32_t kdf_parallelism   = kDefaultBackupKdfParallelism;
+    bool     use_legacy_pbkdf2 = false;
 };
 
 struct BackupImportResult {
@@ -59,13 +100,13 @@ struct BackupImportResult {
 };
 
 // Exportuje atomicky snapshot apchat_v2.db + ucet/relay piny/nastaveni + volitelne bloby
-// do sifrovaneho souboru `.apbackup` (64 KiB AES-256-GCM chunky + SHA-256 integrity kazdeho chunku i manifestu).
+// do sifrovaneho souboru `.apbackup` (Argon2id 64 MiB/t=3/p=1 + streamovane 64 KiB AES-256-GCM chunky).
 Status exportApBackup(ChatStoreV2& store, BlobStoreV2* blob_store, const MigrationAccountData& account,
                       std::string_view passphrase, const std::string& out_file_path,
                       BackupExportOptions options = {});
 
-// Overi a importuje `.apbackup` do ciloveho ChatStoreV2 a BlobStoreV2 Telefonu B
-// (automaticke re-sifrovani DB i blobu pod novym master_key Telefonu B).
+// Striktne overi meze KDF pred vypoctem, rozbali a zkontroluje vse vcetne verifyEof()
+// do sifrovaneho staging adresare PRED prepsanim zive DB a re-sifruje pod novym master_key.
 Result<BackupImportResult> importApBackup(const std::string& in_file_path, std::string_view passphrase,
                                           ChatStoreV2& dest_store, BlobStoreV2* dest_blob_store);
 
@@ -102,15 +143,15 @@ private:
     MigrationPskChannel() = default;
     void wipeKeys() noexcept;
 
-    crypto::SecretBytes         tx_key_;
-    crypto::SecretBytes         rx_key_;
-    std::array<uint8_t, 12>     tx_base_nonce_{};
-    std::array<uint8_t, 12>     rx_base_nonce_{};
-    crypto::Sha256Digest        transcript_hash_{};
-    uint64_t                    tx_seq_ = 0;
-    uint64_t                    rx_seq_ = 0;
-    bool                        tx_finished_ = false;
-    bool                        rx_finished_ = false;
+    crypto::SecretBytes     tx_key_;
+    crypto::SecretBytes     rx_key_;
+    std::array<uint8_t, 12> tx_base_nonce_{};
+    std::array<uint8_t, 12> rx_base_nonce_{};
+    crypto::Sha256Digest    transcript_hash_{};
+    uint64_t                tx_seq_      = 0;
+    uint64_t                rx_seq_      = 0;
+    bool                    tx_finished_ = false;
+    bool                    rx_finished_ = false;
 };
 
 }  // namespace apchat::v2

@@ -1,6 +1,6 @@
 // @component apchat-tests
-// @purpose   Testy Faze B1: InboundDispatcher (Alice <-> Bob podepsane MessageFrameV2 text/reminder.1/call.1/scratchpad.1, Presence, Ack), zamitnuti podvrzeneho podpisu a sender_user_fp, ContactDirectoryBridge (contact_devices -> Device::setContactPeers), anti-HoL watermark, Session::sendBacklogBytes() a createCallDatagramLink().
-// @depends   core, crypto, ap_codec, ap_device, ap_connection, apchat_transport_v2
+// @purpose   Testy Faze B1: InboundDispatcher (Alice <-> Bob podepsane MessageFrameV2 text/reminder.1/call.1/scratchpad.1, Presence, Ack), REV-HIGH-05 autorizace skupin a ochrana proti Conversation Squatting, ContactDirectoryBridge, anti-HoL watermark a CallDatagramLink.
+// @depends   core, crypto, ap_codec, ap_connection, apchat_transport_v2
 // @thread    test
 #include <apchat/v2/ithaca_transport.h>
 
@@ -264,6 +264,96 @@ TEST_CASE("v2_inbound: zamitnuti podvrzeneho podpisu a ciziho sender_user_fp != 
                                                 FrameV2{self_attack}, mallory.pub);
     CHECK_FALSE(self_st.ok());
     CHECK(self_st.code == ErrorCode::VerificationFailed);
+
+    // 5. REV-HIGH-05 Conversation Squatting: Mallory nesmi vkladat Message/Ack/Read do 1:1 konverzace Alice<->Bob!
+    ithaca::ap::codec::CborValue squat_payload = ithaca::ap::codec::CborValue::map();
+    squat_payload.set("text", ithaca::ap::codec::CborValue::text("Squatting into Alice-Bob conv"));
+    MessageFrameV2 squat_msg;
+    squat_msg.conversation_id  = conv_id;
+    squat_msg.origin_device_id = mallory.svc->deviceId();
+    squat_msg.stream           = {1, 2, 3, 4, 5, 6, 7, 8};
+    squat_msg.seq              = 3;
+    squat_msg.sent_at_ms       = 1700000003000ull;
+    squat_msg.kind             = "text.1";
+    squat_msg.payload_cbor     = ithaca::ap::codec::encodeCbor(squat_payload);
+    REQUIRE(signEnvelope(squat_msg, *mallory.keys).ok());
+    CHECK_FALSE(bob.svc->onPeerFrame(mallory.svc->deviceId(), mallory.user_fp,
+                                     FrameV2{squat_msg}, mallory.pub).ok());
+
+    AckFrameV2 squat_ack;
+    squat_ack.conversation_id  = conv_id;
+    squat_ack.origin_device_id = bob.svc->deviceId();
+    squat_ack.stream           = {1, 2, 3, 4, 5, 6, 7, 8};
+    squat_ack.received         = 1;
+    squat_ack.have             = 1;
+    CHECK_FALSE(bob.svc->onPeerFrame(mallory.svc->deviceId(), mallory.user_fp,
+                                     FrameV2{squat_ack}, mallory.pub).ok());
+
+    ReadFrameV2 squat_read;
+    squat_read.conversation_id = conv_id;
+    squat_read.read_at_ms      = 1700000004000ull;
+    CHECK_FALSE(bob.svc->onPeerFrame(mallory.svc->deviceId(), mallory.user_fp,
+                                     FrameV2{squat_read}, mallory.pub).ok());
+
+    // 6. REV-HIGH-05 Zablokovany kontakt musi byt odmitnut i na Presence, Ack a Read!
+    ContactRecord blocked_alice;
+    blocked_alice.user_fp      = alice.user_fp;
+    blocked_alice.display_name = "Alice";
+    blocked_alice.blocked      = true;
+    REQUIRE(bob.svc->upsertContact(blocked_alice).ok());
+
+    PresenceFrameV2 pres{PresenceStateV2::Available, "hi", 1700000005ull};
+    CHECK_FALSE(bob.svc->onPeerFrame(alice.svc->deviceId(), alice.user_fp, FrameV2{pres}, alice.pub).ok());
+    AckFrameV2 alice_ack = squat_ack;
+    CHECK_FALSE(bob.svc->onPeerFrame(alice.svc->deviceId(), alice.user_fp, FrameV2{alice_ack}, alice.pub).ok());
+    ReadFrameV2 alice_read = squat_read;
+    CHECK_FALSE(bob.svc->onPeerFrame(alice.svc->deviceId(), alice.user_fp, FrameV2{alice_read}, alice.pub).ok());
+
+    // 7. REV-HIGH-05 Autorizace skupin: neclen skupiny (Mallory) nesmi posilat do skupinove konverzace!
+    REQUIRE(bob.svc->blockContact(alice.user_fp, false).ok());
+    PeerNode grp_admin(0x51);
+    PeerNode grp_member(0x52);
+    // U skupinovych clenu musi user_fp odpovidat userKeyFingerprint(signing_public_key).
+    ChatServiceV2Config g_adm_cfg;
+    TempDir g_adm_dir;
+    g_adm_cfg.store_dir          = g_adm_dir.path.string();
+    g_adm_cfg.master_key         = makeMasterKey(0x61);
+    g_adm_cfg.shared_device_keys = grp_admin.keys;
+    auto g_adm_svc = ChatServiceV2::open(std::move(g_adm_cfg)).take();
+
+    ChatServiceV2Config g_mem_cfg;
+    TempDir g_mem_dir;
+    g_mem_cfg.store_dir          = g_mem_dir.path.string();
+    g_mem_cfg.master_key         = makeMasterKey(0x62);
+    g_mem_cfg.shared_device_keys = grp_member.keys;
+    auto g_mem_svc = ChatServiceV2::open(std::move(g_mem_cfg)).take();
+
+    GroupMember gm_mem;
+    gm_mem.user_fp             = g_mem_svc->selfUserFp();
+    gm_mem.signing_public_key  = grp_member.pub;
+    gm_mem.role                = GroupRole::Member;
+    auto roster = g_adm_svc->createGroup("Bezpecna skupina", {gm_mem});
+    REQUIRE(roster.ok());
+    auto out_roster = g_adm_svc->takeNextOutboundFrame(5000);
+    REQUIRE(out_roster.has_value());
+
+    // Member prijme group_roster.1 od Admina -> OK.
+    REQUIRE(g_mem_svc->onPeerFrame(g_adm_svc->deviceId(), g_adm_svc->selfUserFp(),
+                                   out_roster->frame, grp_admin.pub).ok());
+
+    // Mallory (neni clenem skupiny) zkusi poslat zpravu do roster->group_id -> VerificationFailed!
+    MessageFrameV2 mallory_grp_msg;
+    mallory_grp_msg.conversation_id  = roster.value().group_id;
+    mallory_grp_msg.origin_device_id = mallory.svc->deviceId();
+    mallory_grp_msg.stream           = {9, 9, 9, 9, 9, 9, 9, 9};
+    mallory_grp_msg.seq              = 1;
+    mallory_grp_msg.sent_at_ms       = 1700000006000ull;
+    mallory_grp_msg.kind             = "text.1";
+    mallory_grp_msg.roster_ver       = 1;
+    mallory_grp_msg.payload_cbor     = ithaca::ap::codec::encodeCbor(squat_payload);
+    REQUIRE(signEnvelope(mallory_grp_msg, *mallory.keys).ok());
+    CHECK_FALSE(g_mem_svc->onPeerFrame(mallory.svc->deviceId(), mallory.user_fp,
+                                       FrameV2{mallory_grp_msg}, mallory.pub).ok());
 }
 
 TEST_CASE("v2_transport: contact_devices + ContactDirectoryBridge -> Device::setContactPeers + anti-HoL + Session::sendBacklogBytes + CallDatagramLink") {
@@ -301,7 +391,8 @@ TEST_CASE("v2_transport: contact_devices + ContactDirectoryBridge -> Device::set
     tcfg.profile_dir = profile_dir.path.string();
     const auto opts = IthacaTransportAdapter::buildDeviceOptions(*alice.svc, tcfg);
     REQUIRE(opts.contact_applications.size() == 1);
-    CHECK(opts.contact_applications[0] == "apchat");
+    CHECK(opts.contact_applications[0] == "chat");
+    CHECK(opts.default_realm == "apchat");
     CHECK(opts.secondary_relay.has_value());
     CHECK(opts.secondary_relay->host == "relay-secondary.example:443");
     CHECK(opts.failover.failover_after_failures == 2);

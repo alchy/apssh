@@ -1,9 +1,10 @@
 // @component apchat-tests
-// @purpose   Unit testy GroupRosterKeeper: vznik skupiny, pridani/odebrani clena, prev_hash, strop 32 clenu, ne-admin podpis a gossip.
-// @depends   core, crypto, ap_codec, apchat_modules
+// @purpose   Unit testy GroupRosterKeeper: vznik skupiny, pridani/odebrani clena, prev_hash, strop 32 clenu, ne-admin podpis, gossip a userKeyFingerprint.
+// @depends   core, crypto, ap_codec, ap_secure, apchat_modules
 // @thread    test
 #include <apchat/v2/group_roster.h>
 
+#include <ithaca/ap/secure/fingerprint.h>
 #include <ithaca/crypto/hash.h>
 #include <ithaca/crypto/p256.h>
 
@@ -22,7 +23,7 @@ struct TestUser {
     static TestUser create() {
         auto kp = ithaca::crypto::p256GenerateKeyPair();
         REQUIRE(kp.ok());
-        auto h = ithaca::crypto::sha256(kp.value().public_key);
+        auto h = ithaca::ap::secure::userKeyFingerprint(kp.value().public_key);
         REQUIRE(h.ok());
         return TestUser{h.value(), std::move(kp.value())};
     }
@@ -117,13 +118,23 @@ TEST_CASE("group_roster: vznik, pridani/odebrani clena, prev_hash, zamitnuti ne-
     CHECK(!keeper.isSenderAuthorized(gid, 3, admin.fp));
 }
 
-TEST_CASE("group_roster: vazba user_fp == sha256(pub) a onEnvelope roster_ver kontrola") {
+TEST_CASE("group_roster: vazba user_fp == userKeyFingerprint(pub), odmitnuti suroveho sha256(pub) a onEnvelope roster_ver kontrola") {
     const TestUser admin = TestUser::create();
     const TestUser bob   = TestUser::create();
     ConversationId gid{};
     gid.fill(0x77);
 
-    // 1. Spatny user_fp (neodpovida sha256(pub)) musi selhat.
+    // 1. Spatny user_fp (vcetne suroveho sha256(pub) misto domene oddeleneho userKeyFingerprint(pub)) musi selhat.
+    GroupRosterPayload raw_sha_fp;
+    raw_sha_fp.group_id = gid;
+    raw_sha_fp.version = 1;
+    raw_sha_fp.name = "RawShaFp";
+    GroupMember raw_m = admin.asMember(GroupRole::Admin);
+    raw_m.user_fp = ithaca::crypto::sha256(admin.kp.public_key).take();
+    raw_sha_fp.members = {raw_m};
+    raw_sha_fp.admin_user_fp = raw_m.user_fp;
+    CHECK(!rosterHash(raw_sha_fp).ok());
+
     GroupRosterPayload bad_fp;
     bad_fp.group_id = gid;
     bad_fp.version = 1;

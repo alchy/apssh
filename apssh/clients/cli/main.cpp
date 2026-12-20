@@ -1,6 +1,6 @@
 // @component apssh_cli
-// @purpose   Radkovy program apssh: cely prubeh zarizeni proti skutecnemu relay nad fasadou ap_device - stav, registrace, pridani a schvaleni zarizeni, seznam, prejmenovani, odvolani, spojeni s merenim, naslouchani (echo), prikaz na jinem zarizeni (exec) a webove rozhrani (gui).
-// @depends   core, util, crypto, ap_secure, ap_device, ap_identity, apssh_access, ap_local_web, apssh_local_ui, net, ap_transport
+// @purpose   Radkovy program apssh: cely prubeh zarizeni proti skutecnemu relay nad fasadou ap_device - stav, registrace, pridani a schvaleni zarizeni, seznam, prejmenovani, odvolani, spojeni s merenim, naslouchani (echo), prikaz na jinem zarizeni (exec) a nativni desktopove okno (gui).
+// @depends   core, util, crypto, net, gui, view, ap_secure, ap_identity, ap_transport, ap_device, apssh_access, apssh_gui
 // @thread    main
 //
 // Pouziti:
@@ -23,9 +23,8 @@
 //   shell <zarizeni>               interaktivni terminal na zarizeni uctu jako ssh (protejsek: listen --allow-exec nebo gui)
 //   exec <zarizeni> -- <prikaz>    vykona prikaz na zarizeni uctu (protejsek: apssh listen --allow-exec);
 //                                  vystup prikazu jde na stdout / stderr, navratovy kod je kod prikazu
-//   gui [--port N] [--no-browser] [--no-connect]
-//                                  webove rozhrani: mistni sluzba na 127.0.0.1, vypise odkaz s tokenem
-//                                  sezeni a otevre vychozi prohlizec; konec Ctrl+C
+//   gui [--no-connect] [--hidden] [--frames N] [--screenshot <soubor>]
+//                                  nativni desktopove okno nad ithaca::gui
 //   reset-account                  smaze ucet z profilu (identita zarizeni zustava; pta se na potvrzeni)
 //   forget-service-key             zapomene pripnuty klic sluzby relay (jen profil bez uctu)
 //
@@ -33,7 +32,7 @@
 //   --profile <slozka>   slozka profilu (jinak <ITHACA_CONFIG_DIR>/apssh, jinak <vychozi slozka uzivatele>/apssh)
 //   --direct auto|off    prima cesta mezi zarizenimi (UDP); vychozi auto; ulozi se
 //   --proxy <p>          HTTP proxy k relay: auto (vychozi), none, http://[uzivatel@]host:port; ulozi se
-//   --relay <jmeno>      adresa relay, napr. relay.example.org nebo relay.example.org:8443; ulozi se do profilu
+//   --relay <jmeno>      adresa relay, napr. relay.example.test nebo relay.example.test:8443; ulozi se do profilu
 //   --realm <realm>      realm (vychozi "apssh"); ulozi se do profilu
 //   --name <jmeno>       jmeno tohoto zarizeni (jen dokud nema ucet); ulozi se do profilu
 //   --lang <en|cs>       jazyk textu programu i rozhrani gui; ulozi se do profilu
@@ -43,9 +42,10 @@
 //   --yes                revoke / reset-account: neptat se na potvrzeni
 //   --allow-exec         listen: povoli vzdalene prikazy (vychozi: zakazano)
 //   --end-access         exec: po prikazu zrusi na cili povoleni tohoto zarizeni (priste znovu heslo)
-//   --port <N>           gui: port rozhrani (vychozi 0 = vybere system); naslouchani je vzdy jen 127.0.0.1
-//   --no-browser         gui: neotevirat prohlizec
 //   --no-connect         gui: po startu se nepripojovat k relay
+//   --hidden             gui: spustit okno skryte (testy a beh bez obsluhy)
+//   --frames <N>         gui: vykreslit N snimku a skoncit
+//   --screenshot <cesta> gui: ulozit PNG snimek okna a skoncit
 //
 // Jazyk: texty programu jsou anglicky; cestina volbou. Plati prvni, co je zadano: --lang (a ulozi
 // se do profilu), promenna prostredi APSSH_LANGUAGE, nastaveni profilu "language", jinak anglictina.
@@ -53,43 +53,40 @@
 //
 // <zarizeni> = jmeno zarizeni ze seznamu, nebo zacatek jeho device_id (aspon 6 znaku hex).
 // Kody z telefonu a potvrzeni se ctou ze standardniho vstupu - nikdy z argumentu - a nikam se
-// nezapisuji. Log protokolu: <profil>/apssh.log.
+// nezapisuji. Log protokolu: <profil>/ap.log.
 // Navratovy kod: 0 = hotovo, 1 = operace selhala nebo byla odmitnuta, 2 = spatne argumenty,
 // 3 = spojeni s relay, 4 = profil, 5 = vyprsel cas.
 //
 // exec: prikaz vykona shell uctu, pod kterym na cili bezi `apssh listen` (Windows PowerShell, jinde
-// shell uctu). Cil chce pri prvnim prikazu HESLO TOHO UCTU; pak ma toto zarizeni povoleni, dokud na
+// shell uctu). Cil chce pri prvnim prikazu pristupove heslo; pak ma toto zarizeni povoleni, dokud na
 // cili bezi `apssh listen` (nebo do --end-access). Heslo se cte z klavesnice bez zobrazeni (neni-li
 // vstup klavesnice, jako prvni radek standardniho vstupu) - nikdy z argumentu ani z promenne
 // prostredi - a nikam se neuklada. Tri spatna hesla = 15 minut blokace. Navratovy kod exec:
 // kod prikazu na cili; 255 = prikaz se nevykonal (spojeni, heslo, zakaz na cili); 2 = spatne argumenty.
-// gui: rozhrani ovlada zarizeni - odkaz nese token sezeni (jen ve fragmentu #token=, prohlizec ho
-// serveru neposila); bez tokenu API nic nevykona. Spousteni prikazu z mych zarizeni je po startu
-// vypnute a zapina se v rozhrani (jen v pameti, restart ho vypne).
+// gui: nativni desktopove okno nad ithaca::gui (pruvodce R1/R2, zarizeni, mapa cest, terminal, sluzba).
 // Jen pro testy: promenna APSSH_TEST_ROOT_FILE = soubor s korenovym certifikatem, kteremu se veri
 // misto uloziste systemu; APSSH_TEST_ACCESS_PASSWORD (jen gui) = hesla prikazu z mych zarizeni
 // overuje testovaci overovac knihovny, ne system. Program na obe upozorni na chybovem vystupu.
 #include <ithaca/ap/device/device.h>
+#include <ithaca/ap/device/punch.h>
+#include <ithaca/ap/device/route_share.h>
 #include <ithaca/ap/identity/device_list.h>
-#include <ithaca/apssh/local_ui/apssh_page.h>
-#include <ithaca/apssh/local_ui/local_service.h>
-#include <ithaca/ap/local_ui/local_ui.h>
 #include <ithaca/ap/secure/fingerprint.h>
+#include <ithaca/ap/transport/relay_address.h>
 #include <ithaca/core/result.h>
 #include <ithaca/crypto/secret_bytes.h>
 #include <ithaca/crypto/tls.h>
+#include <ithaca/net/route.h>
 #include <ithaca/util/config_dir.h>
 #include <ithaca/util/i18n.h>
 #include <ithaca/util/utf8_path.h>
-#include <ithaca/net/route.h>
-#include <ithaca/ap/device/punch.h>
-#include <ithaca/ap/device/route_share.h>
-#include <ithaca/ap/transport/relay_address.h>
 
-#if defined(APSSH_WITH_SSH)
-#  include "console.h"
+#if defined(APSSH_WITH_GUI)
+#  include <ithaca/apssh/gui/gui_app.h>
+#  include <ithaca/gui/app.h>
 #endif
 #if defined(APSSH_WITH_SSH)
+#  include "console.h"
 #  include <ithaca/apssh/access/remote_access.h>
 #endif
 
@@ -123,13 +120,9 @@
 #  include <fcntl.h>
 #  include <io.h>
 #  include <windows.h>
-#  include <shellapi.h>
 #else
-#  include <spawn.h>
-#  include <sys/wait.h>
 #  include <termios.h>
 #  include <unistd.h>
-extern char** environ;
 #endif
 
 using namespace ithaca;
@@ -175,7 +168,7 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
      "  listen [--once] [--allow-exec]  accept sessions and send data back (echo); with --allow-exec also commands (asks for an access password)\n"
      "  exec <device> [--end-access] -- <command>   run a command on a device of the account\n"
      "  shell <device>                  interactive terminal on a device of the account (end with exit or ~.)\n"
-     "  gui [--port N] [--no-browser] [--no-connect]   web interface on 127.0.0.1 (opens the browser)\n"
+     "  gui [--no-connect] [--hidden] [--frames N] [--screenshot <file>]   native desktop window\n"
      "  reset-account [--yes]           delete the account from the profile\n"
      "  route [host]                    routers on the way to the relay (or to the given host)\n"
      "  route --device <device>         relay route and direct (P2P) path to a device of the account\n"
@@ -195,7 +188,7 @@ constexpr std::pair<const char*, const char*> kCzech[] = {
      "  listen [--once] [--allow-exec]  přijímá relace a vrací data (echo); s --allow-exec i příkazy (zeptá se na přístupové heslo)\n"
      "  exec <zařízení> [--end-access] -- <příkaz>   vykoná příkaz na zařízení účtu\n"
      "  shell <zařízení>                interaktivní terminál na zařízení účtu (konec: exit nebo ~.)\n"
-     "  gui [--port N] [--no-browser] [--no-connect]   webové rozhraní na 127.0.0.1 (otevře prohlížeč)\n"
+     "  gui [--no-connect] [--hidden] [--frames N] [--screenshot <soubor>]   nativní desktopové okno\n"
      "  reset-account [--yes]           smaže účet z profilu\n"
      "  route [počítač]                 routery na cestě k relay (nebo k zadanému počítači)\n"
      "  route --device <zařízení>       cesta přes relay i přímá (P2P) cesta k zařízení účtu\n"
@@ -477,13 +470,14 @@ struct Arguments {
     std::string              language;         // --lang; prazdne = nezadano
     int                      timeout_s = 30;
     int                      wait_s = -1;      // -1 = vychozi podle prikazu
-    int                      port = 0;         // gui
+    int                      frames = 0;       // gui --frames N
+    bool                     hidden = false;   // gui --hidden
+    std::string              screenshot;       // gui --screenshot <soubor>
     bool                     once = false;
     bool                     yes = false;
     bool                     echo = false;
     bool                     allow_exec = false;
     bool                     end_access = false;
-    bool                     no_browser = false;
     bool                     no_connect = false;
     std::string              remote_command;   // exec: vse za "--"
     std::string              send_file;
@@ -510,11 +504,11 @@ int usage(const std::string& problem = std::string()) {
                    "  listen [--once] [--allow-exec]  accept sessions and send data back (echo); with --allow-exec also commands (asks for an access password)\n"
                    "  exec <device> [--end-access] -- <command>   run a command on a device of the account\n"
                    "  shell <device>                  interactive terminal on a device of the account (end with exit or ~.)\n"
-                   "  gui [--port N] [--no-browser] [--no-connect]   web interface on 127.0.0.1 (opens the browser)\n"
+                   "  gui [--no-connect] [--hidden] [--frames N] [--screenshot <file>]   native desktop window\n"
                    "  reset-account [--yes]           delete the account from the profile\n"
                    "  route [host]                    routers on the way to the relay (or to the given host)\n"
                    "  route --device <device>         relay route and direct (P2P) path to a device of the account\n"
-     "  punch <device>                  test whether a direct path (UDP through NAT) to the device works\n"
+                   "  punch <device>                  test whether a direct path (UDP through NAT) to the device works\n"
                    "  forget-service-key              forget the pinned service key of the relay\n"));
     return kExitUsage;
 }
@@ -575,13 +569,14 @@ bool parseArguments(int argc, char** argv, Arguments& out) {
         else if (argument == "--timeout") { ok = number(parsed) && parsed > 0 && parsed <= 86400; out.timeout_s = static_cast<int>(parsed); }
         else if (argument == "--wait") { ok = number(parsed) && parsed <= 86400 * 30; out.wait_s = static_cast<int>(parsed); }
         else if (argument == "--size") { ok = number(parsed) && parsed > 0; out.size = parsed; }
-        else if (argument == "--port") { ok = number(parsed) && parsed <= 65535; out.port = static_cast<int>(parsed); }
+        else if (argument == "--frames") { ok = number(parsed) && parsed > 0 && parsed <= 1000000; out.frames = static_cast<int>(parsed); }
+        else if (argument == "--screenshot") { ok = value(out.screenshot) && !out.screenshot.empty(); }
+        else if (argument == "--hidden") out.hidden = true;
         else if (argument == "--once") out.once = true;
         else if (argument == "--yes") out.yes = true;
         else if (argument == "--echo") out.echo = true;
         else if (argument == "--allow-exec") out.allow_exec = true;
         else if (argument == "--end-access") out.end_access = true;
-        else if (argument == "--no-browser") out.no_browser = true;
         else if (argument == "--no-connect") out.no_connect = true;
         else if (argument.rfind("--", 0) == 0) ok = false;
         else if (out.command.empty()) out.command = argument;
@@ -731,41 +726,6 @@ const char* linkText(ap::connection::ControlConnection::LinkPhase phase) {
     return T("stopped");
 }
 
-// ---- Prohlizec a Ctrl+C (gui) ------------------------------------------------------------------------
-
-std::atomic<bool> g_interrupted{false};
-
-extern "C" void onInterrupt(int) { g_interrupted.store(true); }
-
-// Otevre odkaz ve vychozim prohlizeci; false = nejde. Na Linuxu a macOS se nastroj (xdg-open / open)
-// spusti bez cekani; na jeho konec ceka odpojene vlakno (zadny zombie proces).
-bool openBrowser(const std::string& url) {
-#if defined(_WIN32)
-    const int size = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
-    if (size <= 0) return false;
-    std::wstring wide(static_cast<size_t>(size), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, wide.data(), size);
-    const HINSTANCE result = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    return reinterpret_cast<intptr_t>(result) > 32;
-#else
-#  if defined(__APPLE__)
-    const char* tool = "open";
-#  else
-    const char* tool = "xdg-open";
-#  endif
-    std::string tool_name = tool;
-    std::string argument = url;
-    char*       arguments[] = {tool_name.data(), argument.data(), nullptr};
-    pid_t       child = 0;
-    if (posix_spawnp(&child, tool, nullptr, nullptr, arguments, environ) != 0) return false;
-    std::thread([child] {
-        int status = 0;
-        (void)waitpid(child, &status, 0);
-    }).detach();
-    return true;
-#endif
-}
-
 // ---- Spolecne kroky ----------------------------------------------------------------------------------
 
 struct Program {
@@ -779,7 +739,7 @@ struct Program {
         ap::device::Device::Options options;
         options.directory = arguments.profile.empty() ? defaultProfile() : arguments.profile;
         options.log_to_profile = true;
-        options.default_realm = access::kRealm;
+        options.default_realm = "apssh";
 #if defined(APSSH_ENABLE_TEST_HOOKS)
         const std::string test_root = environmentValue("APSSH_TEST_ROOT_FILE");
         if (!test_root.empty()) {
@@ -941,7 +901,7 @@ struct Program {
     // Spojeni SSH s cilem pro exec a shell; chybu vypise a vrati nullptr.
     std::unique_ptr<access::RemoteConnection> openRemote(const ap::device::DeviceRecord& target);
 #endif
-    int gui();
+    int gui(int argc, char** argv);
     int resetAccount();
     int forgetServiceKey();
 };
@@ -1695,86 +1655,56 @@ int Program::route() {
     return printRoute(relay.value().host);
 }
 
-// Webove rozhrani: sluzba nad zarizenim, server na 127.0.0.1, odkaz s tokenem, prohlizec; konec Ctrl+C.
-int Program::gui() {
-    if (!arguments.positional.empty()) return usage("gui [--port N] [--no-browser] [--no-connect]");
-    local_ui::LocalService::Options service_options;
-#if defined(APSSH_ENABLE_TEST_HOOKS)
-    // Jen pro testy: hesla prikazu z mych zarizeni overuje testovaci overovac knihovny (prijme presne
-    // tuto hodnotu), ne operacni system. Hodnota se nikam nevypisuje a z prostredi procesu se smaze
-    // (prikazy cile ji nezdedi).
+// Nativni desktopove rozhrani apssh gui nad ithaca::gui.
+int Program::gui(int argc, char** argv) {
+    if (!arguments.positional.empty()) {
+        return usage("gui [--no-connect] [--hidden] [--frames N] [--screenshot <file>]");
+    }
+#if !defined(APSSH_WITH_GUI)
+    (void)argc;
+    (void)argv;
+    std::fprintf(stderr, "error: this program is built without desktop GUI (APSSH_WITH_GUI=OFF)\n");
+    return kExitUsage;
+#else
+    gui_app::GuiController::Options ctrl_opts;
+    ctrl_opts.auto_connect = !arguments.no_connect;
+#  if defined(APSSH_ENABLE_TEST_HOOKS)
     std::string test_password = environmentValue("APSSH_TEST_ACCESS_PASSWORD");
-    const bool service_options_test = std::getenv("APSSH_TEST_ACCESS_PASSWORD") != nullptr;   // NOLINT(concurrency-mt-unsafe)
-    if (service_options_test) {
-        service_options.access_test_password = test_password;
+    const bool has_test_pw = std::getenv("APSSH_TEST_ACCESS_PASSWORD") != nullptr;   // NOLINT(concurrency-mt-unsafe)
+    if (has_test_pw) {
+        ctrl_opts.test_access_password = test_password;
         crypto::secureZero(test_password.data(), test_password.size());
-#if defined(_WIN32)
+#    if defined(_WIN32)
         (void)_putenv_s("APSSH_TEST_ACCESS_PASSWORD", "");
         SetEnvironmentVariableW(L"APSSH_TEST_ACCESS_PASSWORD", nullptr);
-#else
+#    else
         (void)unsetenv("APSSH_TEST_ACCESS_PASSWORD");
-#endif
+#    endif
         std::fprintf(stderr, "%s",
                      T("WARNING: APSSH_TEST_ACCESS_PASSWORD - passwords of commands from my devices are verified by a TEST verifier, not the system (tests only)\n"));
     }
-#else
-    const bool service_options_test = false;
-#endif
-    Result<std::unique_ptr<local_ui::LocalService>> service = local_ui::LocalService::open(*device, std::move(service_options));
-    if (!service.ok()) return report(T("the interface service"), service.error(), kExitUsage);
-    const std::filesystem::path launcher = util::u8path(device->status().directory) / "apssh.launch.html";
-    local_ui::LocalUi::Options ui_options;
-    ui_options.port = static_cast<uint16_t>(arguments.port);
-    ui_options.assets = local_ui::apsshPage().data();
-    ui_options.asset_count = local_ui::apsshPage().size();
-    // Jakmile prohlizec nacte "/", spousteci soubor s #token= uz neni potreba - hned ho smazat.
-    ui_options.on_first_visit = [launcher] {
-        std::error_code ignored;
-        std::filesystem::remove(launcher, ignored);
-    };
-    // Pristupove heslo: zada se v terminalu po kazdem startu a chce ho stranka i ostatni zarizeni.
-    if (!service_options_test && local_ui::LocalService::accessAvailable()) {
-        std::optional<crypto::SecretBytes> first = readPassword(
-            T("Access password for this computer (the web page and your other devices will ask for it; not the system password, at least 6 characters): "));
-        const std::optional<crypto::SecretBytes> second = readPassword(T("Repeat the access password: "));
-        if (!first.has_value() || !second.has_value() || !crypto::constantTimeEqual(first->view(), second->view()) ||
-            !service.value()->setAccessPassword(std::string_view(reinterpret_cast<const char*>(first->data()), first->size()))) {
-            std::fprintf(stderr, "%s", T("error: the two passwords differ or are shorter than 6 characters\n"));
-            return kExitUsage;
-        }
-        local_ui::LocalService* const checked = service.value().get();
-        ui_options.password_check = [checked](std::string_view password) { return checked->accessPasswordMatches(password); };
+#  endif
+    if (!arguments.hidden && arguments.frames == 0 && arguments.screenshot.empty()) {
+        askProxyPassword();
     }
-    Result<std::unique_ptr<local_ui::LocalUi>> ui = local_ui::LocalUi::start(*service.value(), ui_options);
-    if (!ui.ok()) return report(T("the interface cannot start"), ui.error(), kExitUsage);
+    Result<std::unique_ptr<gui_app::GuiController>> controller =
+        gui_app::GuiController::open(*device, std::move(ctrl_opts));
+    if (!controller.ok()) {
+        return report(T("the interface service"), controller.error(), kExitUsage);
+    }
 
-    g_interrupted.store(false);
-    std::signal(SIGINT, onInterrupt);
-    std::signal(SIGTERM, onInterrupt);
-#if defined(SIGBREAK)
-    std::signal(SIGBREAK, onInterrupt);
+    ithaca::gui::AppSpec spec = gui_app::defaultGuiAppSpec(device->status().directory);
+    spec.hidden = arguments.hidden;
+    gui_app::GuiController* raw_ctrl = controller.value().get();
+    const int exit_code = ithaca::gui::runApp(
+        spec,
+        [raw_ctrl](ithaca::gui::AppServices& services) {
+            return std::make_unique<gui_app::ApsshGuiApp>(services, *raw_ctrl);
+        },
+        argc, argv);
+    controller.value()->shutdown();
+    return exit_code;
 #endif
-    askProxyPassword();
-    service.value()->start(!arguments.no_connect);
-    const std::string url = ui.value()->url();
-    std::printf(T("apssh: profile %s\n"), device->status().directory.c_str());
-    std::printf(T("apssh: interface running at %s\n"), url.c_str());
-    std::printf("%s", T("apssh: the link carries the session token - do not share it. Quit: Ctrl+C.\n"));
-    // Prohlizec dostane cestu ke spousteci (soubor jen pro vlastnika), ne odkaz s tokenem: argumenty
-    // procesu (xdg-open / open / prohlizec) vidi na Linuxu a macOS i ostatni uzivatele pocitace.
-    if (!arguments.no_browser) {
-        const Status written = local_ui::writeLauncher(util::u8str(launcher), url);
-        if (!written.ok() || !openBrowser(util::u8str(launcher))) {
-            std::fprintf(stderr, "%s", T("warning: the browser could not be opened - open the link yourself\n"));
-        }
-    }
-    while (!g_interrupted.load()) std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    ui.value()->stop();
-    service.value()->close();
-    std::error_code ignored;
-    std::filesystem::remove(launcher, ignored);
-    std::printf("%s", T("apssh: end\n"));
-    return kExitOk;
 }
 
 int Program::resetAccount() {
@@ -1854,7 +1784,7 @@ int main(int argc, char** argv) {
     else if (command == "shell") result = program.shell();
     else if (command == "route") result = program.route();
     else if (command == "punch") result = program.punch();
-    else if (command == "gui") result = program.gui();
+    else if (command == "gui") result = program.gui(argc, argv);
     else if (command == "reset-account") result = program.resetAccount();
     else if (command == "forget-service-key") result = program.forgetServiceKey();
     program.device.reset();   // radne bye a zapis logu pred koncem

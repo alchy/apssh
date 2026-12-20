@@ -2,7 +2,7 @@ import APSSHCoreBridge
 import APSSHDesignSystem
 import SwiftUI
 
-// MARK: - Layer 3: Root NavigationSplitView
+// MARK: - Vrstva 3: Korenovy NavigationSplitView
 
 public struct APSSHRootView: View {
     @Bindable private var viewModel: APSSHAppViewModel
@@ -25,16 +25,14 @@ public struct APSSHRootView: View {
         .environment(\.apsshTheme, theme)
         .preferredColorScheme(viewModel.colorScheme)
         .task {
-            if viewModel.devices.isEmpty {
-                await viewModel.loadInitialState()
-            }
+            await viewModel.loadInitialState()
         }
     }
 
     @ViewBuilder
     private func sidebar(theme: APSSHTheme) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Brand header
+            // Hlavicka aplikace
             HStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
@@ -64,7 +62,7 @@ public struct APSSHRootView: View {
 
             Divider().overlay(theme.borderSubtle)
 
-            // Navigation items
+            // Navigacni polozky
             VStack(spacing: 4) {
                 ForEach(APSSHSection.allCases) { section in
                     let isSelected = viewModel.selectedSection == section
@@ -80,6 +78,9 @@ public struct APSSHRootView: View {
                                 .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                                 .foregroundStyle(isSelected ? theme.textPrimary : theme.textSecondary)
                             Spacer()
+                            if section == .security && !viewModel.pendingDeviceAddRequests.isEmpty {
+                                StatusPill("\(viewModel.pendingDeviceAddRequests.count)", tone: .accent, monospaced: true)
+                            }
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
@@ -99,7 +100,7 @@ public struct APSSHRootView: View {
 
             Spacer()
 
-            // Theme Switcher (Default Dark / Optional Soft Stone Light)
+            // Prepinac motivu (vychozi Tmavy / volitelny Svetly se stropem #EEEEEE)
             VStack(alignment: .leading, spacing: 6) {
                 Text("MOTIV")
                     .font(APSSHTypography.kicker)
@@ -131,7 +132,7 @@ public struct APSSHRootView: View {
                         .strokeBorder(theme.borderSubtle, lineWidth: 1)
                 )
 
-                // 4 Calm Palettes
+                // 4 klidne palety
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 4) {
                     ForEach(APSSHColorPalette.allCases) { pal in
                         let selected = viewModel.colorPalette == pal
@@ -156,20 +157,25 @@ public struct APSSHRootView: View {
             .padding(.horizontal, theme.spacing.md)
             .padding(.bottom, theme.spacing.md)
 
-            // Gateway status footer
+            // 6stavova paticka brany
             VStack(alignment: .leading, spacing: 4) {
+                let gwLabel = viewModel.gwState.address.isEmpty
+                    ? "GW nenastavena"
+                    : "GW \(viewModel.gwState.address.split(separator: ":").first.map(String.init) ?? viewModel.gwState.address)"
                 HStack {
-                    Text("GW \(viewModel.gwState.address.split(separator: ".").first.map(String.init) ?? "eu-central")")
+                    Text(gwLabel)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(theme.textPrimary)
+                        .lineLimit(1)
                     Spacer()
                     Circle()
-                        .fill(viewModel.gwState.isConnected ? theme.statusOnline : theme.statusOffline)
+                        .fill(gatewayDotColor(for: viewModel.gwState.gatewayStatus, theme: theme))
                         .frame(width: 7, height: 7)
                 }
-                Text("Noise IK · \(viewModel.gwState.tlsVersion)")
-                    .font(APSSHTypography.mono(11, weight: .regular))
-                    .foregroundStyle(theme.textMuted)
+                Text(viewModel.gwState.gatewayStatus.label)
+                    .font(APSSHTypography.mono(10.5, weight: .medium))
+                    .foregroundStyle(gatewayDotColor(for: viewModel.gwState.gatewayStatus, theme: theme))
+                    .lineLimit(1)
                 Text(viewModel.gwState.enclaveReady ? "Secure Enclave OK" : "Software Keystore")
                     .font(APSSHTypography.mono(11, weight: .regular))
                     .foregroundStyle(theme.textMuted)
@@ -180,6 +186,19 @@ public struct APSSHRootView: View {
             .padding(.bottom, theme.spacing.md)
         }
         .background(theme.bgCanvas)
+    }
+
+    private func gatewayDotColor(for status: APSSHGatewayStatus, theme: APSSHTheme) -> Color {
+        switch status {
+        case .connectedPrimary:
+            return theme.statusOnline
+        case .connectedSecondary, .connecting:
+            return theme.statusSleep
+        case .pinMismatchMitm:
+            return theme.statusDanger
+        case .unconfigured, .offlineRetrying:
+            return theme.statusOffline
+        }
     }
 
     @ViewBuilder
@@ -208,11 +227,50 @@ public struct APSSHRootView: View {
         .buttonStyle(.plain)
     }
 
+    private var activeDiagnostic: APSSHDiagnosticState? {
+        if let diag = viewModel.diagnosticState {
+            return diag
+        }
+        if viewModel.gwState.gatewayStatus == .pinMismatchMitm {
+            return .mitmPinMismatch(
+                relayAddress: viewModel.gwState.address.isEmpty ? "relay.example.test:443" : viewModel.gwState.address,
+                detail: "X25519 service_key nesouhlasí s připnutým pinem"
+            )
+        }
+        return nil
+    }
+
     @ViewBuilder
     private func detailContent(theme: APSSHTheme) -> some View {
         VStack(spacing: 0) {
-            if let diag = viewModel.diagnosticState {
+            if let diag = activeDiagnostic {
                 diagnosticBanner(diag, theme: theme)
+            }
+
+            if let errBanner = viewModel.errorBanner {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.statusDanger)
+                    Text(errBanner)
+                        .font(APSSHTypography.caption)
+                        .foregroundStyle(theme.statusDanger)
+                    Spacer()
+                    Button {
+                        viewModel.errorBanner = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(theme.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, theme.spacing.lg)
+                .padding(.vertical, 7)
+                .background(theme.statusDangerBg)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(theme.statusDangerBorder).frame(height: 1)
+                }
             }
 
             if let banner = viewModel.statusBanner {
@@ -290,7 +348,7 @@ public struct APSSHRootView: View {
                 Spacer()
 
                 if case .mitmPinMismatch = diag {
-                    // MITM banner NIKDY nema tlacitko "Ignorovat"
+                    // Nezaviratelny cerveny MITM banner — NIKDY nema tlacitko Ignorovat ani zavreni!
                     Button("Zkontrolovat GW piny") {
                         viewModel.selectedSection = .gatewayWizard
                     }
@@ -324,11 +382,11 @@ public struct APSSHRootView: View {
     private func diagnosticTitle(_ diag: APSSHDiagnosticState) -> String {
         switch diag {
         case .dnsOffline: return "Offline · DNS / síť nedostupná"
-        case .mitmPinMismatch: return "Detekován možný MITM útok (X25519 pin mismatch)"
+        case .mitmPinMismatch: return "Detekován možný MITM útok (neshoda X25519 pinu)"
         case .totpLockout: return "TOTP ochranný zámek"
         case .secondaryRelayFailover: return "Aktivní sekundární relay (Failover)"
         case .secureEnclaveError: return "Chyba Secure Enclave"
-        case .storageCorruptOrFull: return "Poškozená databáze nebo plný disk"
+        case .storageCorruptOrFull: return "Poškozený profil nebo plný disk"
         }
     }
 
@@ -337,16 +395,16 @@ public struct APSSHRootView: View {
         case .dnsOffline(let detail):
             return "Síťové spojení selhalo (\(detail))."
         case .mitmPinMismatch(let relay, let detail):
-            return "X25519 service_key pro \(relay) nesouhlasí (\(detail)). Spojení zablokováno, nelze ignorovat."
+            return "X25519 service_key pro \(relay) nesouhlasí (\(detail)). Spojení je trvale zablokováno a nelze je ignorovat."
         case .totpLockout(_, let detail):
             let rem = viewModel.diagnosticLockoutRemainingSeconds(at: now)
-            return "TOTP lockout (\(detail)) · další pokus za \(rem) s."
+            return "Ochranná prodleva (\(detail)) · další pokus za \(rem) s."
         case .secondaryRelayFailover(let primary, let secondary):
-            return "Aktivní záložní relay \(secondary), primární (\(primary)) je testován."
+            return "Aktivní záložní relay \(secondary), primární (\(primary)) je nedostupný."
         case .secureEnclaveError(let detail):
             return "Hardwarový klíč v Secure Enclave selhal (\(detail))."
         case .storageCorruptOrFull(let detail):
-            return "Chyba lokálního úložiště (\(detail))."
+            return "Chyba lokálního profilu (\(detail))."
         }
     }
 }

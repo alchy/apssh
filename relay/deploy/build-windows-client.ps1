@@ -6,9 +6,9 @@
 #     relay\deploy\build-windows-client.ps1
 #
 # Co dela:
-#   1. z deploy\Containerfile.ap-relay vezme ITHACA_LIB_REPOSITORY, ITHACA_LIB_COMMIT,
-#      APPS_REPOSITORY a APPS_COMMIT (pushnuty commit repozitare aplikaci apssh se slozkami apssh\
-#      a apchat\),
+#   1. z lokalniho klonu repozitare (nebo z deploy\Containerfile.ap-relay) vezme commity
+#      ITHACA_LIB_COMMIT a APPS_COMMIT (HEAD repozitare aplikaci se slozkami apssh\ a apchat\
+#      a podmodulem deps\ithaca-lib),
 #   2. zdroje stahne z repozitaru (git fetch --depth 1 <commit>) do docasne slozky MIMO pracovni
 #      kopii (%TEMP%\apssh-client-build\<lib7>-<apps7>): repozitar aplikaci na APPS_COMMIT a do
 #      jeho deps\ithaca-lib knihovnu na ITHACA_LIB_COMMIT; podmodul deps/ithaca-lib v APPS_COMMIT
@@ -94,7 +94,7 @@ function Get-Source($folder, $repository, $commit) {
         if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
         Write-Host "stahuji $repository @ $commit do $folder ..."
         Invoke-Tool "git init -q `"$folder`"" | Out-Null
-        Invoke-Tool "git -C `"$folder`" remote add origin $repository" | Out-Null
+        Invoke-Tool "git -C `"$folder`" remote add origin `"$repository`"" | Out-Null
         $out = Invoke-Tool "git -C `"$folder`" fetch -q --depth 1 origin $commit"
         if ($LASTEXITCODE -ne 0) { $out | ForEach-Object { [Console]::Error.WriteLine($_) }; Fail "commit $commit nejde stahnout z $repository (je pushnuty?)" }
         $out = Invoke-Tool "git -C `"$folder`" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD"
@@ -104,8 +104,9 @@ function Get-Source($folder, $repository, $commit) {
     if ($have -ne $commit) { Fail "zdroje v $folder maji commit $have, cekan $commit" }
 }
 
-# Overi, ze program nezavisi na runtime C++ ani na DLL mimo system; vrati seznam zavislosti.
-function Test-Dependencies($exe) {
+# Overi, ze program nezavisi na runtime C++ ani na neocekavane DLL mimo system (povolena je jen
+# sdilena `ssh.dll` vedle `apssh.exe` dle LGPL-2.1 cl. 6b); vrati seznam zavislosti.
+function Test-Dependencies($exe, $allowSshDll = $false) {
     $deps = @()
     foreach ($line in (Invoke-Tool "dumpbin /nologo /dependents `"$exe`"")) {
         if ($line -match '^\s+(\S+\.dll)\s*$') { $deps += $Matches[1] }
@@ -113,19 +114,33 @@ function Test-Dependencies($exe) {
     if ($deps.Count -eq 0) { Fail "dumpbin nevypsal zadne zavislosti $exe (vystup se nepodarilo precist)" }
     $runtime = $deps | Where-Object { $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-|concrt|vcomp)' }
     if ($runtime) { Fail "$exe zavisi na runtime C++: $($runtime -join ', ') (CRT neni staticky)" }
-    # Jen DLL systemu: zadna knihovna, ktera by musela lezet vedle programu (apssh-libssh.dll, apchat.dll).
     $system32 = Join-Path $env:SystemRoot 'System32'
-    $foreign = $deps | Where-Object { -not (Test-Path (Join-Path $system32 $_)) }
+    $foreign = $deps | Where-Object {
+        (-not (Test-Path (Join-Path $system32 $_))) -and (-not ($allowSshDll -and ($_ -ieq 'ssh.dll')))
+    }
     if ($foreign) { Fail "$exe potrebuje DLL mimo system: $($foreign -join ', ')" }
     Write-Host "zavislosti $(Split-Path -Leaf $exe): $($deps -join ', ')"
     return $deps
 }
 
-# --- 1. commity z Containerfile ---------------------------------------------------------------
+# --- 1. commity z lokalniho klonu repozitare (shodne s container-build-ap-relay.sh) -----------
+$RepoRoot = Split-Path -Parent $RelayRoot
 $Repository = Get-ContainerArg 'ITHACA_LIB_REPOSITORY'
-$Commit = Get-ContainerArg 'ITHACA_LIB_COMMIT'
-$AppsRepository = Get-ContainerArg 'APPS_REPOSITORY'
-$AppsCommit = Get-ContainerArg 'APPS_COMMIT'
+if (Test-Path (Join-Path $RepoRoot '.git')) {
+    $AppsRepository = $RepoRoot
+    $AppsCommit = ((Invoke-Tool "git -C `"$RepoRoot`" rev-parse HEAD") | Select-Object -Last 1)
+    $LibGit = Join-Path $RepoRoot 'deps\ithaca-lib'
+    if (Test-Path $LibGit) {
+        $Commit = ((Invoke-Tool "git -C `"$LibGit`" rev-parse HEAD") | Select-Object -Last 1)
+        $Repository = $LibGit
+    } else {
+        $Commit = Get-ContainerArg 'ITHACA_LIB_COMMIT'
+    }
+} else {
+    $Commit = Get-ContainerArg 'ITHACA_LIB_COMMIT'
+    $AppsCommit = Get-ContainerArg 'APPS_COMMIT'
+    Fail "spust skript z klonu repozitare apssh ($RepoRoot nema .git)"
+}
 if ($Commit -notmatch '^[0-9a-f]{40}$') { Fail "ITHACA_LIB_COMMIT neni plny commit (40 hex): $Commit" }
 if ($AppsCommit -notmatch '^[0-9a-f]{40}$') { Fail "APPS_COMMIT neni plny commit (40 hex): $AppsCommit" }
 $Short = $Commit.Substring(0, 7)
@@ -189,15 +204,21 @@ if (-not (Test-Path (Join-Path $ChatBuild 'CMakeCache.txt'))) {
         '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DAPCHAT_BUILD_TESTS=OFF')
     if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 30 | ForEach-Object { [Console]::Error.WriteLine($_) }; Fail 'konfigurace CMake (apchat) selhala' }
 }
-Write-Host 'prekladam cil apchat ...'
-$out = Invoke-Tool "cmake --build `"$ChatBuild`" --target apchat"
+Write-Host 'prekladam cil apchat a apchat-totp-helper ...'
+$out = Invoke-Tool "cmake --build `"$ChatBuild`" --target apchat apchat-totp-helper"
 if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 40 | ForEach-Object { [Console]::Error.WriteLine($_) }; Fail 'preklad apchat selhal' }
 $ChatExe = Join-Path $ChatBuild 'apchat.exe'
+$HelperExe = Join-Path $ChatBuild 'apchat-totp-helper.exe'
 if (-not (Test-Path $ChatExe)) { Fail "program nevznikl: $ChatExe" }
+if (-not (Test-Path $HelperExe)) { Fail "program nevznikl: $HelperExe" }
 
-# --- 4. zavislosti: jen DLL systemu, zadny VC++ runtime ----------------------------------------
-$deps = Test-Dependencies $Exe
-$chatDeps = Test-Dependencies $ChatExe
+# --- 4. zavislosti: jen DLL systemu (a volitelne ssh.dll u apssh.exe), zadny VC++ runtime ------
+$SshDll = Join-Path $Build 'ssh.dll'
+$hasSshDll = Test-Path $SshDll
+$deps = Test-Dependencies $Exe $hasSshDll
+if ($hasSshDll) { $null = Test-Dependencies $SshDll $false }
+$chatDeps = Test-Dependencies $ChatExe $false
+$null = Test-Dependencies $HelperExe $false
 
 # --- 5. zkouska: status s prazdnym profilem ---------------------------------------------------
 $SmokeProfile = Join-Path $Work 'profile-smoke'
@@ -221,7 +242,9 @@ Remove-Item -Recurse -Force $SmokeProfile
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force $Stage | Out-Null
 Copy-Item $Exe (Join-Path $Stage 'apssh.exe')
+if ($hasSshDll) { Copy-Item $SshDll (Join-Path $Stage 'ssh.dll') }
 Copy-Item $ChatExe (Join-Path $Stage 'apchat.exe')
+Copy-Item $HelperExe (Join-Path $Stage 'apchat-totp-helper.exe')
 # Licence zakompilovanych knihoven - stejny seznam jako LICENSE_FILES v ap_relay/downloads.py.
 # libssh je v aplikaci apssh (apssh\3rd-party repozitare aplikaci), ostatni v knihovne (3rd-party).
 $licenses = @(
@@ -230,7 +253,12 @@ $licenses = @(
     @($AppsRoot, 'apssh\3rd-party\libssh\AUTHORS', 'licenses\libssh\AUTHORS'),
     @($Source, '3rd-party\mbedtls\LICENSE', 'licenses\mbedtls\LICENSE'),
     @($Source, '3rd-party\nlohmann_json\LICENSE.MIT', 'licenses\nlohmann_json\LICENSE.MIT'),
-    @($Source, '3rd-party\kcp\LICENSE', 'licenses\kcp\LICENSE'))
+    @($Source, '3rd-party\kcp\LICENSE', 'licenses\kcp\LICENSE'),
+    @($Source, '3rd-party\sdl3\LICENSE.txt', 'licenses\sdl3\LICENSE.txt'),
+    @($Source, '3rd-party\imgui\LICENSE.txt', 'licenses\imgui\LICENSE.txt'),
+    @($Source, '3rd-party\fonts\OFL-Inter.txt', 'licenses\fonts\OFL-Inter.txt'),
+    @($Source, '3rd-party\fonts\OFL-JetBrainsMono.txt', 'licenses\fonts\OFL-JetBrainsMono.txt'),
+    @($Source, '3rd-party\fonts\OFL-BarlowCondensed.txt', 'licenses\fonts\OFL-BarlowCondensed.txt'))
 foreach ($entry in $licenses) {
     $pair = $entry[1], $entry[2]
     $from = Join-Path $entry[0] $pair[0]
@@ -241,8 +269,9 @@ foreach ($entry in $licenses) {
 }
 # Pozadavky v README.txt (u Linuxu je doplnuje ap_relay/downloads.py).
 # (Soubor je UTF-8 s BOM, aby Windows PowerShell 5.1 cetl text s diakritikou spravne.)
-$requirements = "Windows 10 or 11, x64. Nothing else is needed: the C++ runtime (and libssh in`n" +
-                "apssh.exe) are compiled into the two programs. The apchat window opens in your browser."
+$libsshNote = if ($hasSshDll) { 'the C++ runtime is compiled in and ssh.dll is bundled next to apssh.exe (LGPL-2.1)' } else { 'the C++ runtime (and libssh in apssh.exe) are compiled into the two programs' }
+$requirements = "Windows 10 or 11, x64. Nothing else is needed: $libsshNote.`n" +
+                "Both apchat and apssh open native desktop windows directly."
 # Hodnoty podle systemu - stejne klice jako LINUX_README v ap_relay/downloads.py.
 $values = [ordered]@{
     'program'         = '.\apssh.exe'

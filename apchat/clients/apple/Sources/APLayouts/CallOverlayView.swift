@@ -62,7 +62,7 @@ public struct CallOverlayView: View {
                         Text("Hudební režim · PCM 48 kHz")
                             .font(.system(size: 12.5, weight: .semibold))
                     }
-                    .foregroundStyle(call.isMusicModeEnabled ? .white : theme.textPrimary)
+                    .foregroundStyle(call.isMusicModeEnabled ? theme.bubbleOutText : theme.textPrimary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(
@@ -98,7 +98,7 @@ public struct CallOverlayView: View {
                 Button(action: onEndCall) {
                     Label("Zavěsit", systemImage: "phone.down.fill")
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(theme.bubbleOutText)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 7)
                         .background(theme.statusDanger, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))

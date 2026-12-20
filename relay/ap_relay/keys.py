@@ -150,8 +150,27 @@ def contact_edges(realm_name: str, user_id: str) -> str:
     return f"contact_edges:{realm_name}:{user_id}"
 
 
-def group_edges(realm_name: str, group_id: bytes) -> str:
-    return f"group_edges:{realm_name}:{group_id.hex()}"
+def normalize_group_id(group_id: bytes | str) -> str | None:
+    """Preved 16B identifikator skupiny nebo textovy `group_id` (1..64 ASCII bez mezer) na token klice."""
+    if isinstance(group_id, (bytes, bytearray)):
+        raw = bytes(group_id)
+        return raw.hex() if len(raw) == 16 else None
+    if isinstance(group_id, str) and 1 <= len(group_id) <= 64 and all(0x21 <= ord(ch) <= 0x7E for ch in group_id):
+        if len(group_id) == 32 and all(ch in "0123456789abcdef" for ch in group_id):
+            return group_id
+        return "s_" + group_id.encode("utf-8").hex()
+    return None
+
+
+def group_edges_token(realm_name: str, group_token: str) -> str:
+    return f"group_edges:{realm_name}:{group_token}"
+
+
+def group_edges(realm_name: str, group_id: bytes | str) -> str:
+    token = normalize_group_id(group_id)
+    if token is None:
+        raise ValueError(f"neplatne group_id: {group_id!r}")
+    return group_edges_token(realm_name, token)
 
 
 def user_groups(realm_name: str, user_id: str) -> str:

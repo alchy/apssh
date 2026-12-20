@@ -27,7 +27,7 @@ from .store import Store
 
 
 def build_context(config: RelayConfig, core: Core, redis, mailer: Mailer, *, clock=None,
-                  timing: Timing | None = None, stdout=None, stderr=None) -> RelayContext:
+                  timing: Timing | None = None, stdout=None, stderr=None, push=None) -> RelayContext:
     clock = clock or Clock()
     events = EventLog(core, clock, redis, node=config.node,
                       retention_days=int(config["audit.retention_days"]),
@@ -35,7 +35,7 @@ def build_context(config: RelayConfig, core: Core, redis, mailer: Mailer, *, clo
                       stdout=stdout, stderr=stderr)
     return RelayContext(config=config, core=core, store=Store(redis), events=events, mailer=mailer,
                         clock=clock, secret_box=SecretBox(config.secrets.totp_key),
-                        timing=timing or Timing())
+                        timing=timing or Timing(), push=push)
 
 
 def create_relay_app(ctx: RelayContext) -> web.Application:

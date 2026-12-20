@@ -1,11 +1,12 @@
 // @component apchat-tests
-// @purpose   Unit testy uloziste apchat_store_v2: zero-plaintext na disku, detekce manipulace (DB i blob), strankovani historyPage, atributy kontaktu + viditelnost, navazovatelny BlobStoreV2 a readAt.
-// @depends   core, crypto, ap_codec, apchat_store_v2
+// @purpose   Unit testy uloziste apchat_store_v2: zero-plaintext na disku, detekce manipulace (DB i blob), strankovani historyPage, atributy kontaktu + viditelnost, navazovatelny BlobStoreV2, readAt, reminders PK, 3 LWW scratchpad citace a VFS journal header.
+// @depends   core, crypto, ap_codec, ap_secure, apchat_store_v2
 // @thread    test
 #include <apchat/v2/store.h>
 #include <apchat/v2/vfs_aead.h>
 
 #include <ithaca/ap/codec/cbor.h>
+#include <ithaca/ap/secure/fingerprint.h>
 #include <ithaca/crypto/hash.h>
 #include <ithaca/crypto/random.h>
 #include <ithaca/crypto/software_device_keys.h>
@@ -454,7 +455,7 @@ TEST_CASE("v2 store: kvoty, scratchpad kruhovy buffer 32 revizi a group_roster_h
     auto admin_keys_res = ithaca::crypto::SoftwareDeviceKeys::generate();
     REQUIRE(admin_keys_res.ok());
     auto& admin_keys = *admin_keys_res.value();
-    auto admin_fp_res = ithaca::crypto::sha256(admin_keys.signingPublicKey());
+    auto admin_fp_res = ithaca::ap::secure::userKeyFingerprint(admin_keys.signingPublicKey());
     REQUIRE(admin_fp_res.ok());
 
     GroupRosterPayload roster;
@@ -476,4 +477,89 @@ TEST_CASE("v2 store: kvoty, scratchpad kruhovy buffer 32 revizi a group_roster_h
     REQUIRE(loaded_roster.ok());
     REQUIRE(loaded_roster.value().has_value());
     CHECK(*loaded_roster.value() == roster);
+}
+
+TEST_CASE("v2 store: REV-CRIT-10 reminders PK (conversation_id, id), 3 LWW scratchpad citace, limit historyPage<=1000 a sanitizovana chyba") {
+    TempDir tmp;
+    const std::string db_path = (tmp.path / "rev_crit_10.db").string();
+    const auto key = makeMasterKey(0x78);
+
+    const ConversationId conv_a = filled<16>(0xA1);
+    const ConversationId conv_b = filled<16>(0xB2);
+    const ReminderId shared_rem_id = filled<16>(0x99);
+    const PadId pad_id = filled<16>(0x55);
+
+    {
+        auto store_res = ChatStoreV2::open(db_path, key.clone());
+        REQUIRE(store_res.ok());
+        auto& store = *store_res.value();
+
+        // 1. Stejne reminder_id ve dvou ruznych konverzacich NESMI kolidovat ani se prepsat!
+        StoredReminderRecord r_a;
+        r_a.conv_id              = conv_a;
+        r_a.reminder.reminder_id = shared_rem_id;
+        r_a.reminder.text        = "Pripominka v konverzaci A";
+        r_a.reminder.fire_at_ms  = 1700001000000ull;
+        r_a.reminder.state       = ReminderState::Pending;
+        REQUIRE(store.upsertReminder(r_a).ok());
+
+        StoredReminderRecord r_b;
+        r_b.conv_id              = conv_b;
+        r_b.reminder.reminder_id = shared_rem_id;
+        r_b.reminder.text        = "Pripominka v konverzaci B";
+        r_b.reminder.fire_at_ms  = 1700002000000ull;
+        r_b.reminder.state       = ReminderState::Accepted;
+        REQUIRE(store.upsertReminder(r_b).ok());
+
+        // 2. Scratchpad: vsechny 3 nezavisle LWW LamportVersion citace (title, body/text, checklist/deleted) se ulozi bez zplosteni!
+        ScratchpadRecord pad;
+        pad.conv_id                          = conv_a;
+        pad.pad_id                           = pad_id;
+        pad.title                            = "Titulek v3";
+        pad.text                             = "Telo v7";
+        pad.deleted                          = false;
+        pad.updated_at_ms                    = 1700003000000ull;
+        pad.version                          = LamportVersion{7, 6, filled<32>(0x07)};
+        pad.title_version                    = LamportVersion{3, 2, filled<32>(0x03)};
+        pad.text_version                     = LamportVersion{7, 6, filled<32>(0x07)};
+        pad.deleted_version                  = LamportVersion{1, 0, filled<32>(0x01)};
+        REQUIRE(store.upsertScratchpad(pad).ok());
+
+        // 3. historyPage limit > 1000 se bezpecne zastropuje pred alokaci.
+        auto capped = store.historyPage(conv_a, 1000000);
+        REQUIRE(capped.ok());
+        CHECK(capped.value().messages.empty());
+    }
+
+    // Znovuotevreni DB a kontrola nactenych hodnot.
+    {
+        auto store_res = ChatStoreV2::open(db_path, key.clone());
+        REQUIRE(store_res.ok());
+        auto& store = *store_res.value();
+
+        auto all_rems = store.listReminders();
+        REQUIRE(all_rems.ok());
+        REQUIRE(all_rems.value().size() == 2);
+
+        auto rems_a = store.listReminders(conv_a);
+        auto rems_b = store.listReminders(conv_b);
+        REQUIRE(rems_a.ok());
+        REQUIRE(rems_b.ok());
+        REQUIRE(rems_a.value().size() == 1);
+        REQUIRE(rems_b.value().size() == 1);
+        CHECK(rems_a.value()[0].reminder.text == "Pripominka v konverzaci A");
+        CHECK(rems_b.value()[0].reminder.text == "Pripominka v konverzaci B");
+
+        auto got_pad = store.getScratchpad(conv_a, pad_id);
+        REQUIRE(got_pad.ok());
+        REQUIRE(got_pad.value().has_value());
+        CHECK(got_pad.value()->title_version == (LamportVersion{3, 2, filled<32>(0x03)}));
+        CHECK(got_pad.value()->text_version == (LamportVersion{7, 6, filled<32>(0x07)}));
+        CHECK(got_pad.value()->deleted_version == (LamportVersion{1, 0, filled<32>(0x01)}));
+    }
+
+    // 4. Sanitizace SQLite chyby: zadna cesta k souboru ve zpravach pri selhani otevreni!
+    auto bad_open = ChatStoreV2::open(tmp.path.string(), key.clone());
+    CHECK_FALSE(bad_open.ok());
+    CHECK(bad_open.error().message.find(tmp.path.filename().string()) == std::string::npos);
 }

@@ -1,10 +1,10 @@
 import SwiftUI
 
-// MARK: - APSSH Design System (Variant 2: Nordic Minimal & High-Contrast Studio)
-// Layer 2 of the 3-layer GUI abstraction: semantic tokens, 4 calm palettes,
-// surfaceAlpha, spacing, radii & typography.
-// Default mode is Deep Graphite Dark (#121316) with Terracotta (#B8643B).
-// Optional Light mode is Soft Stone (hard ceiling #EEEEEE, zero pure #FFFFFF surfaces).
+// MARK: - APSSH Design System (Varianta 2: Nordic Minimal a studiovy kontrast)
+// Vrstva 2 trivrstve GUI abstrakce: semanticke tokeny, 4 klidne palety,
+// surfaceAlpha, rozestupy, polomery a typografie.
+// Vychozi rezim je Deep Graphite Dark (#121316) s Terakotou (#B8643B).
+// Volitelny Svetly rezim je Soft Stone (tvrdy strop #EEEEEE, nula cistych #FFFFFF ploch).
 
 public enum APSSHColorPalette: String, CaseIterable, Identifiable, Sendable, Equatable {
     case terracotta
@@ -74,7 +74,7 @@ public struct APSSHTheme: Sendable {
     public let surfaceAlpha: Double
     public let hexPalette: APSSHThemeHexPalette
 
-    // Surfaces & Canvas
+    // Plochy a platno
     public let bgCanvas: Color
     public let bgSurface: Color
     public let bgSurfaceGlass: Color
@@ -84,12 +84,12 @@ public struct APSSHTheme: Sendable {
     public let bgCode: Color
     public let bgTerminal: Color
 
-    // Borders (1px Scandinavian hairlines)
+    // Ohraniceni (1px skandinavske vlasove linky)
     public let borderSubtle: Color
     public let borderStrong: Color
     public let borderFocus: Color
 
-    // Text
+    // Texty
     public let textPrimary: Color
     public let textSecondary: Color
     public let textMuted: Color
@@ -97,13 +97,13 @@ public struct APSSHTheme: Sendable {
     public let onAccent: Color
     public let textTerminal: Color
 
-    // Accent
+    // Akcent
     public let accent: Color
     public let accentHover: Color
     public let accentSoft: Color
     public let accentBorder: Color
 
-    // Functional Status
+    // Funkcni stavove barvy
     public let statusOnline: Color
     public let statusOnlineBg: Color
     public let statusOnlineBorder: Color
@@ -120,7 +120,7 @@ public struct APSSHTheme: Sendable {
     public let statusDangerBg: Color
     public let statusDangerBorder: Color
 
-    // Spacing (4pt grid)
+    // Rozestupy (4pt mrizka)
     public struct Spacing: Sendable {
         public let xs: CGFloat = 4
         public let sm: CGFloat = 8
@@ -131,7 +131,7 @@ public struct APSSHTheme: Sendable {
         public let xxxl: CGFloat = 32
     }
 
-    // Radii — Crisp Scandinavian geometry
+    // Polomery zaobleni
     public struct Radii: Sendable {
         public let xs: CGFloat = 4
         public let sm: CGFloat = 6
@@ -152,7 +152,7 @@ public struct APSSHTheme: Sendable {
         return min(max(alpha, range.lowerBound), range.upperBound)
     }
 
-    // MARK: - 4 Calm Palettes (Dark & Light <= #EEEEEE, Zero #FFFFFF)
+    // MARK: - 4 klidne palety (Tmava i Svetla <= #EEEEEE, Nula #FFFFFF)
 
     public static func hexPalette(for palette: APSSHColorPalette, isDark: Bool) -> APSSHThemeHexPalette {
         switch (palette, isDark) {
@@ -417,7 +417,7 @@ public struct APSSHTheme: Sendable {
         self.statusDangerBorder = Color(hex: hex.statusDanger, opacity: isDark ? 0.34 : 0.32)
     }
 
-    // MARK: - Default Dark & Light Presets (Terracotta)
+    // MARK: - Vychozi Tmava a Svetla predvolba (Terakota)
 
     public static let darkHex = hexPalette(for: .terracotta, isDark: true)
     public static let lightHex = hexPalette(for: .terracotta, isDark: false)
@@ -434,7 +434,7 @@ public struct APSSHTheme: Sendable {
     }
 }
 
-// MARK: - Typography Helpers
+// MARK: - Typograficke konstanty
 
 public enum APSSHTypography {
     public static let title: Font = .system(size: 18, weight: .semibold, design: .default)
@@ -449,7 +449,7 @@ public enum APSSHTypography {
     }
 }
 
-// MARK: - SwiftUI Environment Integration
+// MARK: - Integrace do SwiftUI Environment
 
 private struct APSSHThemeKey: EnvironmentKey {
     static let defaultValue: APSSHTheme = .dark
@@ -462,7 +462,7 @@ public extension EnvironmentValues {
     }
 }
 
-// MARK: - Color Hex Helper
+// MARK: - Pomocny konstruktor Color z Hex
 
 public extension Color {
     init(hex: UInt32, opacity: Double = 1.0) {

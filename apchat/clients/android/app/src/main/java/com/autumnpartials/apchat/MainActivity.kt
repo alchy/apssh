@@ -1,10 +1,10 @@
 package com.autumnpartials.apchat
 
+import android.app.Activity
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,9 +12,10 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import android.view.WindowManager
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.fragment.app.FragmentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import com.autumnpartials.apchat.bridge.APChatCorePort
 import com.autumnpartials.apchat.bridge.APChatViewModel
@@ -22,6 +23,7 @@ import com.autumnpartials.apchat.bridge.AndroidKeystoreAdapter
 import com.autumnpartials.apchat.bridge.IpcTotpEnclaveClient
 import com.autumnpartials.apchat.bridge.LiveAPChatCoreAdapter
 import com.autumnpartials.apchat.ui.APChatApp
+import com.autumnpartials.apchat.ui.TotpEnclaveActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
@@ -35,39 +37,51 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Hlavni aktivita APChat (bezi v hlavnim procesu aplikace).
- * - Dedi z `FragmentActivity` kvuli hardwarovemu `BiometricPrompt` pro TOTP trezor.
- * - Komunikuje s TOTP enklavou VYHRADNE pres `IpcTotpEnclaveClient` (AIDL do procesu `:totp`).
- * - Po pripojeni sluzby `:totp` automaticky otevre trezor v `filesDir/totp/vault.aptotp`.
- * - Pri startu asynchronne na `Dispatchers.IO` otevre a spusti jadro (`corePort.open` + `corePort.start`)
- *   bez blokovani Main threadu; master klic DB je chranen v Android Keystore (AES-256-GCM).
- * - Pri otevrenem TOTP trezoru, QR parovani i DeviceRegistrationWizard nastavuje `FLAG_SECURE`.
- * - Pri `onStop()` okamzite zamyka TOTP enklavu a vola `onBackground()` na jadru chatu.
+ * - Komunikuje s TOTP enklavou VYHRADNE pres bez-tajemstvi `IpcTotpEnclaveClient`
+ *   (`getStatusJson()`, `lockVault()`, `verifyCurrentCode()`).
+ * - Veskere TOTP UI otevira v samostatne `TotpEnclaveActivity` (`android:process=":totp"`)
+ *   pres explicitni interni `Intent`.
+ * - Pri startu asynchronne na `Dispatchers.IO` otevre a spusti jadro (`openWithHardwareKeys` + `start`)
+ *   bez blokovani Main threadu; master klic DB je chranen v Android Keystore (AES-256-GCM)
+ *   a identita zarizeni vyuziva dva oddelene EC P-256 HW klice v Android Keystore.
+ * - Pri `onStop()` okamzite zamyka TOTP enklavu pres `lockVault()` a vola `onBackground()` na jadru chatu.
  */
-class MainActivity : FragmentActivity() {
+class MainActivity : ComponentActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var totpClient: IpcTotpEnclaveClient
     private lateinit var viewModel: APChatViewModel
+    private val keystoreAdapter = AndroidKeystoreAdapter("apchat")
     private var corePort: APChatCorePort? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val totpEnclaveLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.refreshTotpEnclaveStatus()
+        if (result.resultCode == Activity.RESULT_OK &&
+            result.data?.getBooleanExtra(TotpEnclaveActivity.EXTRA_WIPE_DEVICE_REQUESTED, false) == true
+        ) {
+            viewModel.wipeDevice(onCleanupHardwareKeys = ::cleanupAllHardwareAndVaultFiles)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        val vaultFile = File(File(filesDir, "totp"), "vault.aptotp")
         totpClient = IpcTotpEnclaveClient(
             context = applicationContext,
-            onConnected = { client ->
-                lifecycleScope.launch(Dispatchers.IO) {
-                    client.openVault(vaultFile.absolutePath, kdfIterations = 0)
+            onConnected = {
+                if (::viewModel.isInitialized) {
+                    viewModel.refreshTotpEnclaveStatus()
                 }
             }
         ).apply { bind() }
 
         corePort = try {
-            LiveAPChatCoreAdapter()
+            LiveAPChatCoreAdapter(keystoreAdapter)
         } catch (_: UnsatisfiedLinkError) {
             // Fallback pouze pri chybejici nativni knihovne (napr. preview/host prostredi).
             null
@@ -77,8 +91,9 @@ class MainActivity : FragmentActivity() {
 
         viewModel = APChatViewModel(
             corePort = corePort,
-            totpPort = totpClient,
-            usePreviewData = false
+            totpStatusPort = totpClient,
+            usePreviewData = false,
+            keystoreAdapter = keystoreAdapter
         )
 
         corePort?.setWakeCallback {
@@ -109,16 +124,37 @@ class MainActivity : FragmentActivity() {
         setContent {
             APChatApp(
                 viewModel = viewModel,
-                totpEnclave = totpClient,
+                totpStatusPort = totpClient,
+                onOpenTotpEnclave = ::launchTotpEnclaveActivity,
                 onSecureScreenChanged = ::setSecureFlag,
-                onCleanupHardwareKeys = {
-                    try {
-                        AndroidKeystoreAdapter("apchat").deleteAllRealmKeys()
-                        deleteCoreMasterKey(File(filesDir, "apchat_store"))
-                    } catch (_: Throwable) {
-                    }
-                }
+                onCleanupHardwareKeys = ::cleanupAllHardwareAndVaultFiles
             )
+        }
+    }
+
+    private fun launchTotpEnclaveActivity() {
+        val current = viewModel.state.value
+        val intent = TotpEnclaveActivity.createIntent(
+            context = this,
+            palette = current.palette,
+            themeMode = current.themeMode,
+            wallpaperKind = current.wallpaperKind,
+            surfaceAlpha = current.surfaceAlpha,
+            reducedMotion = current.reducedMotion
+        )
+        totpEnclaveLauncher.launch(intent)
+    }
+
+    private fun cleanupAllHardwareAndVaultFiles() {
+        try {
+            totpClient.lockVault()
+        } catch (_: Throwable) {
+        }
+        try {
+            keystoreAdapter.deleteKeys()
+            deleteCoreMasterKey(File(filesDir, "apchat_store"))
+            File(filesDir, "totp").deleteRecursively()
+        } catch (_: Throwable) {
         }
     }
 
@@ -164,9 +200,7 @@ class MainActivity : FragmentActivity() {
             connectivityManager = cm
             networkCallback = callback
         } catch (_: SecurityException) {
-            // Chybejici ACCESS_NETWORK_STATE v omezenem prostredi.
         } catch (_: RuntimeException) {
-            // Limit registraci NetworkCallback v OS.
         }
     }
 
@@ -179,7 +213,6 @@ class MainActivity : FragmentActivity() {
             try {
                 cm.unregisterNetworkCallback(cb)
             } catch (_: IllegalArgumentException) {
-                // Jiz odregistrovano.
             }
         }
     }
@@ -216,7 +249,7 @@ class MainActivity : FragmentActivity() {
                 cipher.init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(128, iv))
                 val plain = cipher.doFinal(ct)
                 try {
-                    require(plain.size == 32) { "Neplatná délka master klíče databáze" }
+                    require(plain.size == 32) { "Neplatna delka master klice databaze" }
                     System.arraycopy(plain, 0, rawKey, 0, 32)
                 } finally {
                     Arrays.fill(plain, 0.toByte())
@@ -239,18 +272,15 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun generateCoreMasterKek(): SecretKey {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                return generateCoreMasterKekWithSpec(useStrongBox = true)
-            } catch (_: StrongBoxUnavailableException) {
-                // Fallback na TEE
-            }
+        return try {
+            generateCoreMasterKekWithSpec(useStrongBox = true)
+        } catch (_: StrongBoxUnavailableException) {
+            generateCoreMasterKekWithSpec(useStrongBox = false)
         }
-        return generateCoreMasterKekWithSpec(useStrongBox = false)
     }
 
     private fun generateCoreMasterKekWithSpec(useStrongBox: Boolean): SecretKey {
-        val builder = KeyGenParameterSpec.Builder(
+        val spec = KeyGenParameterSpec.Builder(
             CORE_MASTER_KEK_ALIAS,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         )
@@ -258,11 +288,10 @@ class MainActivity : FragmentActivity() {
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
             .setRandomizedEncryptionRequired(true)
-        if (useStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setIsStrongBoxBacked(true)
-        }
+            .setIsStrongBoxBacked(useStrongBox)
+            .build()
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        gen.init(builder.build())
+        gen.init(spec)
         return gen.generateKey()
     }
 

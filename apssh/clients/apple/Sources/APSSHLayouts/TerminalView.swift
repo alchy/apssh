@@ -2,7 +2,7 @@ import APSSHCoreBridge
 import APSSHDesignSystem
 import SwiftUI
 
-// MARK: - Layer 3: Interactive Terminal & One-Shot Exec
+// MARK: - Vrstva 3: Interaktivni Terminal a jednorazovy apssh_device_exec
 
 public struct TerminalView: View {
     @Environment(\.apsshTheme) private var theme
@@ -10,11 +10,12 @@ public struct TerminalView: View {
 
     @State private var commandInput: String = ""
     @State private var customExecInput: String = ""
+    @State private var osPasswordInput: String = ""
 
     private let execPresets: [String] = [
-        "systemctl is-active ap-relay",
+        "uname -a",
         "df -h /",
-        "apssh-route --inspect"
+        "uptime"
     ]
 
     public init(viewModel: APSSHAppViewModel) {
@@ -26,14 +27,28 @@ public struct TerminalView: View {
             header
             Divider().overlay(theme.borderSubtle)
 
-            HStack(alignment: .top, spacing: theme.spacing.lg) {
-                terminalPane
-                execSidebar
-                    .frame(width: 320)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: theme.spacing.lg) {
+                    terminalPane
+                    execSidebar
+                        .frame(width: 330)
+                }
+                .padding(theme.spacing.xl)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: theme.spacing.lg) {
+                        terminalPane
+                            .frame(minHeight: 340)
+                        execSidebar
+                    }
+                    .padding(theme.spacing.lg)
+                }
             }
-            .padding(theme.spacing.xl)
         }
         .background(theme.bgCanvas)
+        .onDisappear {
+            osPasswordInput = ""
+        }
     }
 
     private var header: some View {
@@ -47,22 +62,44 @@ public struct TerminalView: View {
                     Text("Aktivní relace: \(host.name) · \(host.routeMode.label) (\(host.rttMs) ms)")
                         .font(APSSHTypography.subheadline)
                         .foregroundStyle(theme.textMuted)
+                } else {
+                    Text("Žádné spárované zařízení není vybráno")
+                        .font(APSSHTypography.subheadline)
+                        .foregroundStyle(theme.textMuted)
                 }
             }
             Spacer()
 
             HStack(spacing: theme.spacing.sm) {
-                Picker("Zařízení", selection: Binding(
-                    get: { viewModel.selectedDevice?.id ?? "" },
-                    set: { viewModel.openTerminal(for: $0) }
-                )) {
-                    ForEach(viewModel.devices) { device in
-                        Text("\(device.name) (\(device.routeMode.label))")
-                            .tag(device.id)
+                if !viewModel.devices.isEmpty {
+                    Picker("Zařízení", selection: Binding(
+                        get: { viewModel.selectedDevice?.id ?? "" },
+                        set: { viewModel.openTerminal(for: $0) }
+                    )) {
+                        ForEach(viewModel.devices) { device in
+                            Text("\(device.name) (\(device.routeMode.label))")
+                                .tag(device.id)
+                        }
                     }
+                    .labelsHidden()
+                    .frame(maxWidth: 230)
+
+                    Button {
+                        Task { await viewModel.endRemoteAccess() }
+                    } label: {
+                        Text("Ukončit přístup")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .foregroundStyle(theme.statusDanger)
+                            .background(theme.statusDangerBg, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                                    .strokeBorder(theme.statusDangerBorder, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
                 }
-                .labelsHidden()
-                .frame(width: 230)
 
                 Button {
                     viewModel.clearTerminal()
@@ -89,9 +126,8 @@ public struct TerminalView: View {
     private var terminalPane: some View {
         let host = viewModel.selectedDevice
         return VStack(spacing: 0) {
-            // Terminal top bar
             HStack {
-                Text("j@\(host?.name ?? "apssh"):~ · Noise IK + KCP")
+                Text("apssh@\(host?.name ?? "nepřipojeno"):~ · E2EE SSH over AP")
                     .font(APSSHTypography.mono(12, weight: .medium))
                     .foregroundStyle(Color(hex: 0xA1A1AA))
                 Spacer()
@@ -106,7 +142,6 @@ public struct TerminalView: View {
                 Rectangle().fill(Color(hex: 0x2A2D36)).frame(height: 1)
             }
 
-            // Terminal output stream
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 5) {
@@ -131,14 +166,13 @@ public struct TerminalView: View {
             }
             .background(theme.bgTerminal)
 
-            // Prompt input
             HStack(spacing: 8) {
                 Text("$")
                     .font(APSSHTypography.mono(13, weight: .bold))
                     .foregroundStyle(theme.accent)
 
                 TextField(
-                    "Zadej příkaz (help, status, route, uname -a, uptime, ls, clear)...",
+                    "Zadej vzdálený SSH příkaz (uname -a, uptime, ls, clear)…",
                     text: $commandInput
                 )
                 .textFieldStyle(.plain)
@@ -176,14 +210,35 @@ public struct TerminalView: View {
         VStack(alignment: .leading, spacing: theme.spacing.md) {
             SectionHeader("Jednorázový apssh exec")
 
-            Text("Spustí příkaz bez alokace PTY a vrátí čistý stdout + exit code.")
+            Text("Spustí příkaz přes E2EE relaci (apssh_device_exec). Heslo OS se po odeslání okamžitě vynuluje v paměti.")
                 .font(APSSHTypography.subheadline)
                 .foregroundStyle(theme.textSecondary)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(viewModel.requiresPasswordPrompt ? "HESLO ÚČTU OS (VYŽADOVÁNO CÍLEM)" : "HESLO ÚČTU OS (JEN PŘI PRVNÍM SPOJENÍ)")
+                    .font(APSSHTypography.kicker)
+                    .foregroundStyle(viewModel.requiresPasswordPrompt ? theme.statusDanger : theme.textMuted)
+
+                SecureField("Jednorázové heslo OS na cíli…", text: $osPasswordInput)
+                    .textFieldStyle(.plain)
+                    .font(APSSHTypography.mono(11.5, weight: .regular))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(theme.bgSubtle, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous)
+                            .strokeBorder(
+                                viewModel.requiresPasswordPrompt ? theme.statusDanger : theme.borderSubtle,
+                                lineWidth: 1
+                            )
+                    )
+            }
 
             VStack(spacing: 6) {
                 ForEach(execPresets, id: \.self) { preset in
                     Button {
-                        Task { await viewModel.runExec(preset) }
+                        let pw = consumePasswordInput()
+                        Task { await viewModel.runExec(preset, password: pw) }
                     } label: {
                         HStack {
                             Text(preset)
@@ -208,7 +263,7 @@ public struct TerminalView: View {
             }
 
             HStack(spacing: 6) {
-                TextField("Vlastní exec příkaz...", text: $customExecInput)
+                TextField("Vlastní exec příkaz…", text: $customExecInput)
                     .textFieldStyle(.plain)
                     .font(APSSHTypography.mono(11.5, weight: .regular))
                     .padding(.horizontal, 9)
@@ -249,10 +304,16 @@ public struct TerminalView: View {
                         )
                     }
 
-                    MonospaceView(result.stdout, fontSize: 11.5, weight: .regular)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !result.stdout.isEmpty {
+                        MonospaceView(result.stdout, fontSize: 11.5, weight: .regular)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if !result.stderr.isEmpty {
+                        MonospaceView(result.stderr, fontSize: 11.5, weight: .regular, highlighted: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
 
-                    Text("Uzel: \(result.deviceId) · \(result.durationMs) ms")
+                    Text("Uzel: \(result.deviceId.prefix(16)) · \(result.durationMs) ms")
                         .font(APSSHTypography.mono(10.5, weight: .regular))
                         .foregroundStyle(theme.textMuted)
                 }
@@ -273,15 +334,23 @@ public struct TerminalView: View {
         }
     }
 
+    private func consumePasswordInput() -> String? {
+        let current = osPasswordInput
+        osPasswordInput = ""
+        return current.isEmpty ? nil : current
+    }
+
     private func submitCommand() {
         let cmd = commandInput
         commandInput = ""
-        Task { await viewModel.runCommand(cmd) }
+        let pw = consumePasswordInput()
+        Task { await viewModel.runCommand(cmd, password: pw) }
     }
 
     private func submitExec() {
         let cmd = customExecInput
         customExecInput = ""
-        Task { await viewModel.runExec(cmd) }
+        let pw = consumePasswordInput()
+        Task { await viewModel.runExec(cmd, password: pw) }
     }
 }

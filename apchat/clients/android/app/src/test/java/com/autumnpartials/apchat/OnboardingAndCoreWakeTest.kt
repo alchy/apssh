@@ -93,7 +93,7 @@ class OnboardingAndCoreWakeTest {
         )
         val primary = APRelayEndpoint(
             roleLabel = "Primární",
-            hostPort = "relay1.example.invalid:443",
+            hostPort = "relay.example.test:443",
             pinnedServiceKeyX25519Hex = "1".repeat(64)
         )
         vm.registerDevice(device, primary, null)
@@ -102,7 +102,7 @@ class OnboardingAndCoreWakeTest {
         assertTrue(updated.isRegistered)
         assertEquals(APMainTab.Chats, updated.activeTab)
         assertEquals(1, updated.devices.size)
-        assertEquals("relay1.example.invalid:443", updated.primaryRelay.hostPort)
+        assertEquals("relay.example.test:443", updated.primaryRelay.hostPort)
         vm.close()
     }
 

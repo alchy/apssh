@@ -17,7 +17,7 @@ constexpr const char* kRequests[] = {"none", "keyboard_interactive"};
 constexpr const char* kMethods[] = {"password", "grant"};
 constexpr const char* kFailures[] = {"bad_password", "blocked", "policy_denied", "cancelled",
                                      "account_locked", "password_expired", "account_restricted"};
-constexpr const char* kAccessEnds[] = {"caller_request", "local_revoke"};
+constexpr const char* kAccessEnds[] = {"caller_request", "local_revoke", "account_revoked"};
 
 constexpr FieldInfo kSession{"session_id", FieldType::Id16};
 constexpr FieldInfo kPeer{"peer_device_id", FieldType::Id32};
@@ -29,7 +29,7 @@ constexpr FieldInfo kAuthenticated[] = {kSession, kPeer, {"method", FieldType::E
 constexpr FieldInfo kFailed[] = {kSession, kPeer, {"reason", FieldType::Enum, "ssh_failure", kFailures, 7},
                                  {"attempts_left", FieldType::Integer}};
 constexpr FieldInfo kGranted[] = {kPeer};
-constexpr FieldInfo kEnded[] = {kPeer, {"reason", FieldType::Enum, "access_end", kAccessEnds, 2}};
+constexpr FieldInfo kEnded[] = {kPeer, {"reason", FieldType::Enum, "access_end", kAccessEnds, 3}};
 constexpr FieldInfo kBlocked[] = {kPeer, {"blocked_until", FieldType::Seconds}};
 constexpr FieldInfo kOpened[] = {kSession, kChannel, {"channel_type", FieldType::Text}};
 constexpr FieldInfo kExec[] = {kSession, kChannel};

@@ -244,3 +244,45 @@ async def test_reset_notice_email_failure(relay):
     await device.wait("registration_completed")
     await relay.settle()
     assert "email_failed ok email_kind=account_reset" in relay.events(mark)
+
+
+async def test_one_time_qr_headers_and_confirmed_registration_hijack_protection(relay):
+    """QR a tajemstvi se vykresli jen v prime odpovedi na prvni POST; cizi zarizeni nesmi smazat potvrzenou registraci."""
+    victim_dev, created = await _started(relay, _pc())
+    token = relay.registration_token()
+
+    # 1. Prvni POST potvrdi e-mail a jednorazove ukaze QR + secret_text + bezpecnostni hlavicky
+    first_post = await relay.client.post(f"/reg/{token}", headers=proxy_headers("198.51.100.20"))
+    first_html = await first_post.text()
+    assert first_post.status == 200
+    csp = first_post.headers["Content-Security-Policy"]
+    assert "form-action 'self'" in csp and "frame-ancestors 'none'" in csp and "img-src 'self' data:" in csp
+    assert first_post.headers["X-Frame-Options"] == "DENY"
+    assert first_post.headers["X-Content-Type-Options"] == "nosniff"
+    assert first_post.headers["Referrer-Policy"] == "no-referrer"
+    assert '<div class="qr"><svg' in first_html
+    import re
+    secret = re.search(r'<p class="secret">([A-Z2-7]+)</p>', first_html).group(1)
+    await victim_dev.wait("registration_email_confirmed")
+
+    # 2. Nasledny GET ani opakovany POST uz QR ani secret_text NEvykresli (AM-05)
+    for method in (relay.client.get, relay.client.post):
+        again = await method(f"/reg/{token}", headers=proxy_headers("198.51.100.20"))
+        body = await again.text()
+        assert again.status == 200
+        assert secret not in body
+        assert '<div class="qr">' not in body
+        assert "jednorázově zobrazen" in body
+
+    # 3. Cizi zarizeni zkusi `start_registration` na stejny e-mail -> `throttled` (`registration_email`),
+    # registrace obeti zustava ziva a dokoncitelna (AM-06)!
+    attacker = await relay.device(Identity("attacker", "PC-utocnik"), address="198.51.100.99")
+    await attacker.do("start_registration", EMAIL)
+    failed = await attacker.wait("operation_failed")
+    assert (failed["operation"], failed["error_code"]) == ("register", "throttled")
+    assert failed["retry_after"] >= 1
+    assert (await relay.ctx.store.load_registration(created["registration_id"]))["state"] == "waiting_code"
+
+    await victim_dev.do("confirm_registration", relay.code(secret))
+    completed = await victim_dev.wait("registration_completed")
+    assert completed["user_id"].startswith("u_")

@@ -16,7 +16,6 @@ from __future__ import annotations
 import secrets
 
 from .context import RelayContext
-from .groups import can_connect_group
 from .store import Store
 
 #: Aplikace povolene pro spojeni mezi dvema ruznymi ucty (nikdy `apssh` ani `direct`).
@@ -36,9 +35,7 @@ async def accounts_may_connect(store: Store, realm: str, user_a: str, user_b: st
         return True
     if application not in CROSS_ACCOUNT_APPLICATIONS:
         return False
-    if await store.has_contact_edge(realm, user_a, user_b):
-        return True
-    return await can_connect_group(store, realm, user_a, user_b)
+    return await store.accounts_may_connect(realm, user_a, user_b)
 
 
 async def open_session(ctx: RelayContext, session, command) -> dict:
@@ -46,20 +43,37 @@ async def open_session(ctx: RelayContext, session, command) -> dict:
     user_id = command["user_id"]
     realm = command["realm"]
     now = ctx.clock.now()
+    if target_id == session.device_id:
+        return ctx.core.result("not_allowed")
+
+    own_list = await ctx.store.get_account_list(user_id)
+    is_own_device = own_list is not None and own_list.entry(target_id) is not None
     target_record = await ctx.store.get_device(target_id)
     target_user_id = target_record.get("user_id", "")
     target_realm = target_record.get("realm", "")
-    if target_realm and target_realm != realm:
-        return ctx.core.result("not_allowed")
-    if target_user_id and not await accounts_may_connect(ctx.store, realm, user_id, target_user_id, application):
-        return ctx.core.result("not_allowed")
+
+    if is_own_device:
+        if (target_realm and target_realm != realm) or (target_user_id and target_user_id != user_id):
+            return ctx.core.result("not_allowed")
+        expected_user = user_id
+    else:
+        if not (ctx.config.contacts_enabled_for(realm)
+                and bool(target_user_id)
+                and target_user_id != user_id
+                and target_realm == realm
+                and application in CROSS_ACCOUNT_APPLICATIONS
+                and await ctx.store.accounts_may_connect(realm, user_id, target_user_id)):
+            return ctx.core.result("not_allowed")
+        expected_user = target_user_id
+
     allowed = ctx.config.client_role_applications_for(realm)
     if target_record.get("device_info", {}).get("role") == "client" and application not in allowed:
         return ctx.core.result("not_allowed")
     target = ctx.hub.get(target_id)
-    expected_user = target_user_id or user_id
     if (target is None or target.closed or target.user_id != expected_user
             or target.realm != realm or not await ctx.store.is_online(target_id, now)):
+        if ctx.push is not None:
+            await ctx.push.notify_wake(realm, target_id)
         return ctx.core.result("peer_offline")
 
     session_id = secrets.token_bytes(16)

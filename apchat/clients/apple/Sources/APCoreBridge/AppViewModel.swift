@@ -97,6 +97,9 @@ public final class AppViewModel {
     @ObservationIgnored private var wakeScheduled: Bool = false
 
     public var gatewayState: APGatewayState
+    public var gatewaySnapshot: APGatewaySnapshot
+    public var accountDevices: [APAccountDevice]
+    public var backupStatusMessage: String?
     /// Effective presence reported to core (`.unavailable` whenever `isInvisible == true`).
     public var myPresence: APPresenceState
     /// Separated global visibility state (DRY §2.2): toggling Sleep NEVER exposes an invisible user.
@@ -150,16 +153,27 @@ public final class AppViewModel {
 
     public init(core: APChatCorePort, isRegistered: Bool? = nil) {
         self.core = core
+        let initialGatewaySnapshot = core.fetchGatewaySnapshot()
+        self.gatewaySnapshot = initialGatewaySnapshot
+        self.accountDevices = core.fetchDevices()
         self.isRegistered = isRegistered ?? core.isDeviceRegistered
         self.gatewayState = core.gatewayState()
         let initialPresence = core.myPresence()
         self.myPresence = initialPresence
-        self.isInvisible = (initialPresence == .unavailable)
+        self.isInvisible = initialGatewaySnapshot.invisible || (initialPresence == .unavailable)
         self.isSleep = (initialPresence == .sleep)
         self.conversations = core.fetchConversations()
         self.contacts = core.fetchContacts()
         self.notificationPreferences = core.fetchNotificationPreferences()
         self.allReminders = core.fetchAllReminders()
+        self.activeCall = core.fetchActiveCall()
+
+        if initialGatewaySnapshot.gatewayStateCode == .pinMismatchMitm {
+            self.diagnosticState = .mitmPinMismatch(
+                relayAddress: initialGatewaySnapshot.relay.isEmpty ? "relay.example.test:443" : initialGatewaySnapshot.relay,
+                detail: "pin_mismatch_mitm"
+            )
+        }
 
         let initialConversation = conversations.first(where: { $0.id == "conv-klara" }) ?? conversations.first
         self.selectedConversationId = initialConversation?.id
@@ -224,10 +238,22 @@ public final class AppViewModel {
             .first
     }
 
-    /// Own alarms belonging to "Píšu sám sobě" (`conv-self`), ordered chronologically.
+    /// Port jadra (nikdy nenese TOTP tajemstvi).
+    public var corePort: APChatCorePort {
+        core
+    }
+
+    /// Vlastni budiky patrici do konverzace Pisu sam sobe (`conv-self` nebo `.selfNotes`), serazene chronologicky.
     public var selfReminders: [APReminder] {
-        allReminders
-            .filter { $0.conversationId == "conv-self" && $0.state != .declined && $0.state != .acknowledged }
+        let selfConvIds: Set<String> = {
+            var ids: Set<String> = ["conv-self"]
+            for conv in conversations where conv.kind == .selfNotes {
+                ids.insert(conv.id)
+            }
+            return ids
+        }()
+        return allReminders
+            .filter { selfConvIds.contains($0.conversationId) && $0.state != .declined && $0.state != .acknowledged }
             .sorted { lhs, rhs in
                 if (lhs.state == .ringing) != (rhs.state == .ringing) {
                     return lhs.state == .ringing
@@ -295,9 +321,12 @@ public final class AppViewModel {
     }
 
     /// Zavre diagnosticky banner pouze pokud to stav dovoluje.
-    /// MITM pin mismatch banner (`mitmPinMismatch`) NIKDY nelze ignorovat ani zavrit.
+    /// MITM pin mismatch banner (`mitmPinMismatch` / `pin_mismatch_mitm`) NIKDY nelze ignorovat ani zavrit.
     @discardableResult
     public func dismissDiagnosticBanner() -> Bool {
+        if gatewaySnapshot.gatewayStateCode == .pinMismatchMitm {
+            return false
+        }
         guard let current = diagnosticState, current.canDismissOrIgnore else {
             return false
         }
@@ -317,13 +346,47 @@ public final class AppViewModel {
     }
 
     public func syncDiagnosticsFromCore(now: Date = Date()) {
+        gatewaySnapshot = core.fetchGatewaySnapshot()
+        accountDevices = core.fetchDevices()
         gatewayState = core.gatewayState()
+
+        if gatewaySnapshot.gatewayStateCode == .pinMismatchMitm {
+            applyDiagnosticState(
+                .mitmPinMismatch(
+                    relayAddress: gatewaySnapshot.relay.isEmpty ? "relay.example.test:443" : gatewaySnapshot.relay,
+                    detail: "pin_mismatch_mitm"
+                ),
+                now: now
+            )
+            return
+        }
+
+        if gatewaySnapshot.gatewayStateCode == .connectedSecondary {
+            applyDiagnosticState(
+                .secondaryRelayFailover(
+                    primaryRelay: gatewaySnapshot.relay.isEmpty ? "relay.example.test:443" : gatewaySnapshot.relay,
+                    secondaryRelay: gatewaySnapshot.secondaryRelay.isEmpty ? "relay2.example.test:443" : gatewaySnapshot.secondaryRelay
+                ),
+                now: now
+            )
+            return
+        }
+
         if case .failover(_, let primary, let secondary) = gatewayState {
             applyDiagnosticState(.secondaryRelayFailover(primaryRelay: primary, secondaryRelay: secondary), now: now)
             return
         }
+
+        if gatewaySnapshot.gatewayStateCode == .offlineRetrying {
+            if case .mitmPinMismatch = diagnosticState {
+                return
+            }
+            applyDiagnosticState(.dnsOffline(detail: "offline_retrying"), now: now)
+            return
+        }
+
         if let err = core.lastStructuredError() {
-            applyStructuredError(err, now: now)
+            applyStructuredError(err, relayAddress: gatewaySnapshot.relay, now: now)
         }
     }
 
@@ -341,14 +404,15 @@ public final class AppViewModel {
         }
     }
 
-    // MARK: - Device Registration / First-Run Onboarding
+    // MARK: - Device Registration (R1 / R2), Relay Configuration & Encrypted Backup
 
-    /// Stores the completed 4-step registration result, unlocks the first-run onboarding gate,
-    /// and navigates directly to the main Chats view.
+    /// Ulozi dokonceny vysledek registrace (R1 nebo R2), odemkne First-Run branu a prepne na Chaty.
     public func completeRegistration(_ result: APDeviceRegistrationResult) {
         let trimmedId = result.deviceIdSha256.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedId.isEmpty else { return }
         registrationResult = result
+        gatewaySnapshot = core.fetchGatewaySnapshot()
+        accountDevices = core.fetchDevices()
         isRegistered = true
         selectedTab = .chats
     }
@@ -357,19 +421,136 @@ public final class AppViewModel {
         completeRegistration(APDeviceRegistrationResult(deviceIdSha256: deviceIdSha256))
     }
 
+    @discardableResult
+    public func configureRelaysAndConnect(
+        primaryRelay: String,
+        primaryServiceKeyHex: String,
+        secondaryRelay: String? = nil,
+        secondaryServiceKeyHex: String? = nil,
+        connectImmediately: Bool = true
+    ) throws -> APGatewaySnapshot {
+        var snap = try core.setRelayConfiguration(
+            primaryRelay: primaryRelay,
+            primaryServiceKeyHex: primaryServiceKeyHex,
+            secondaryRelay: secondaryRelay,
+            secondaryServiceKeyHex: secondaryServiceKeyHex
+        )
+        if connectImmediately && snap.hasTransport {
+            snap = try core.connectGateway()
+        }
+        gatewaySnapshot = snap
+        syncDiagnosticsFromCore()
+        return snap
+    }
+
+    @discardableResult
+    public func registerAccountR1(email: String? = nil, totpCode: String? = nil, cancel: Bool = false) throws -> APGatewaySnapshot {
+        let snap = try core.registerAccount(email: email, totpCode: totpCode, cancel: cancel)
+        gatewaySnapshot = snap
+        if snap.registered {
+            isRegistered = true
+        }
+        syncDiagnosticsFromCore()
+        return snap
+    }
+
+    @discardableResult
+    public func pairDeviceR2(
+        email: String? = nil,
+        totpCode: String? = nil,
+        confirmPairing: Bool = false,
+        discard: Bool = false
+    ) throws -> APGatewaySnapshot {
+        let snap = try core.pairStart(
+            email: email,
+            totpCode: totpCode,
+            confirmPairing: confirmPairing,
+            discard: discard
+        )
+        gatewaySnapshot = snap
+        if snap.registered {
+            isRegistered = true
+        }
+        syncDiagnosticsFromCore()
+        return snap
+    }
+
+    @discardableResult
+    public func approvePendingDeviceRequest(pairingIdHex: String, approve: Bool) -> Bool {
+        do {
+            gatewaySnapshot = try core.pairApprove(pairingIdHex: pairingIdHex, approve: approve)
+            accountDevices = core.fetchDevices()
+            return true
+        } catch {
+            syncDiagnosticsFromCore()
+            return false
+        }
+    }
+
+    @discardableResult
+    public func revokeAccountDevice(deviceIdHex: String) -> Bool {
+        do {
+            try core.revokeDevice(deviceIdHex: deviceIdHex)
+            accountDevices = core.fetchDevices()
+            return true
+        } catch {
+            syncDiagnosticsFromCore()
+            return false
+        }
+    }
+
+    @discardableResult
+    public func exportEncryptedBackup(path: String, passphrase: String, includeBlobs: Bool = true) -> Bool {
+        do {
+            try core.exportBackup(path: path, passphrase: passphrase, includeBlobs: includeBlobs)
+            backupStatusMessage = "Šifrovaná záloha úspěšně exportována."
+            return true
+        } catch {
+            backupStatusMessage = "Export zálohy selhal: \(error.localizedDescription)"
+            syncDiagnosticsFromCore()
+            return false
+        }
+    }
+
+    @discardableResult
+    public func importEncryptedBackup(path: String, passphrase: String) -> APBackupImportSummary? {
+        do {
+            let summary = try core.importBackup(path: path, passphrase: passphrase)
+            conversations = core.fetchConversations()
+            contacts = core.fetchContacts()
+            allReminders = core.fetchAllReminders()
+            if let convId = selectedConversationId {
+                messages = core.fetchMessages(conversationId: convId)
+                reminders = core.fetchReminders(conversationId: convId)
+                scratchpads = core.fetchScratchpads(conversationId: convId)
+            }
+            backupStatusMessage = "Záloha obnovena (\(summary.dbBytesRestored) B DB, \(summary.blobsImported) příloh)."
+            return summary
+        } catch {
+            backupStatusMessage = "Import zálohy selhal: \(error.localizedDescription)"
+            syncDiagnosticsFromCore()
+            return nil
+        }
+    }
+
     // MARK: - Core Event Wake & Lifecycle
 
     public func handleCoreWake() {
-        // Reset coalescing flag BEFORE draining so any wake arriving during drain schedules a follow-up pass.
         wakeScheduled = false
         wakeCoalescer.reset()
 
         let events = core.drainEvents()
         guard !events.isEmpty else { return }
+        for event in events {
+            if case .callUpdated(let updatedCall) = event {
+                activeCall = updatedCall
+            }
+        }
         conversations = core.fetchConversations()
         contacts = core.fetchContacts()
         allReminders = core.fetchAllReminders()
-        gatewayState = core.gatewayState()
+        activeCall = core.fetchActiveCall() ?? activeCall
+        syncDiagnosticsFromCore()
         if let convId = selectedConversationId {
             messages = core.fetchMessages(conversationId: convId)
             reminders = core.fetchReminders(conversationId: convId)
@@ -379,7 +560,7 @@ public final class AppViewModel {
 
     public func onForeground() {
         core.onForeground()
-        gatewayState = core.gatewayState()
+        syncDiagnosticsFromCore()
     }
 
     public func onBackground() {
@@ -400,6 +581,7 @@ public final class AppViewModel {
     private func syncEffectivePresenceToCore() {
         let next = effectivePresence
         myPresence = next
+        core.setInvisible(isInvisible)
         core.setMyPresence(next)
     }
 
@@ -417,7 +599,7 @@ public final class AppViewModel {
         syncEffectivePresenceToCore()
     }
 
-    /// Global visibility toggle for the top bar: Online (`isInvisible = false`) <-> Skrytý (`isInvisible = true`).
+    /// Prepinac globalni viditelnosti v horni liste: Online (`isInvisible = false`) <-> Skryty (`isInvisible = true`).
     /// Never alters `isSleep`.
     public func toggleGlobalVisibility() {
         isInvisible.toggle()
@@ -442,7 +624,7 @@ public final class AppViewModel {
     // MARK: - Messaging & Big Transfer
 
     /// Executes the contextual composer button:
-    /// - Empty draft -> sends quick acknowledgement `"Mám to ✓"` (`isQuickAck: true`)
+    /// - Empty draft -> sends quick acknowledgement (`isQuickAck: true`)
     /// - Non-empty draft -> sends the trimmed message (`isQuickAck: false`)
     @discardableResult
     public func submitComposer() -> APMessage? {
@@ -619,7 +801,7 @@ public final class AppViewModel {
     // MARK: - Calls
 
     public func startCall(peerName: String, kind: APCallKind) {
-        activeCall = core.startCall(peerName: peerName, kind: kind)
+        activeCall = core.startCall(conversationId: selectedConversationId, peerName: peerName, kind: kind)
     }
 
     public func toggleMusicMode() {

@@ -291,7 +291,7 @@ fun ContactsScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = safetyHex.chunked(4).joinToString(" "),
+                    text = selectedContact.displaySafetyCode(),
                     color = colors.textPrimary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
@@ -368,8 +368,10 @@ private fun PersonalQrPairingModal(
         title = "Osobní QR párování (+ Přidat kontakt)",
         onDismiss = onDismiss
     ) {
-        // Pokud mame 64-hex safetyCode ke schvaleni, zobrazime povinne porovnani kodu
-        if (invite != null && invite.awaitSafetyConfirm && invite.safetyCode64Hex.isNotBlank()) {
+        // Pokud mame 64-hex nebo formatovany safetyCode ke schvaleni, zobrazime povinne porovnani kodu
+        if (invite != null && invite.awaitSafetyConfirm &&
+            (invite.safetyCode64Hex.isNotBlank() || invite.safetyCodeFormatted.isNotBlank())
+        ) {
             Text(
                 text = "Porovnejte 64hex bezpečnostní kód (256 bitů) osobně s protějškem:",
                 color = colors.textPrimary,
@@ -383,7 +385,7 @@ private fun PersonalQrPairingModal(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = invite.safetyCode64Hex.chunked(4).joinToString(" "),
+                    text = invite.displaySafetyCode(),
                     color = colors.textPrimary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,

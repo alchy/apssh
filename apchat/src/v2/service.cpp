@@ -1,18 +1,17 @@
 // @component apchat_service_v2
 // @purpose   Implementace Single-Actor ChatServiceV2: Core Worker vlakno, 5stupnova QoS fronta P0..P4, token-bucket, EWMA ETA, wake callback mimo zamky a streamovany import priloh.
-// @depends   core, crypto, ap_codec, apchat_protocol_v2
+// @depends   core, crypto, ap_codec, ap_identity, ap_secure, apchat_protocol_v2
 // @thread    any
 #include <apchat/v2/service.h>
 
 #include <apchat/v2/media_guard.h>
 #include <ithaca/ap/codec/cbor.h>
 #include <ithaca/ap/identity/device_list.h>
+#include <ithaca/ap/secure/fingerprint.h>
 #include <ithaca/ap/secure/signatures.h>
 #include <ithaca/crypto/hash.h>
 #include <ithaca/crypto/p256.h>
 #include <ithaca/crypto/random.h>
-
-#include <mbedtls/sha256.h>
 
 #include <algorithm>
 #include <array>
@@ -117,42 +116,350 @@ Result<size_t> readFdChunk(int fd, std::span<uint8_t> dst) {
     return total;
 }
 
-struct ScopedSha256 {
-    mbedtls_sha256_context ctx{};
-    bool                   active = false;
-
-    ScopedSha256() noexcept {
-        mbedtls_sha256_init(&ctx);
-    }
-    ~ScopedSha256() noexcept {
-        mbedtls_sha256_free(&ctx);
-    }
-
-    Status start() noexcept {
-        if (mbedtls_sha256_starts(&ctx, 0) != 0) {
-            return makeError(ErrorCode::Internal, "ChatServiceV2: sha256_starts failed");
+bool hasForbiddenStreamedIsoBmffTag(ByteView window) noexcept {
+    if (window.size() < 4) return false;
+    static constexpr std::array<uint8_t, 4> kForbiddenTags[] = {
+        {'E', 'x', 'i', 'f'},
+        {'X', 'M', 'P', ' '},
+        {'X', 'M', 'P', '_'},
+        {0xA9u, 'x', 'y', 'z'},
+        {'l', 'o', 'c', 'i'},
+        {'g', 'p', 's', ' '},
+    };
+    for (const auto& tag : kForbiddenTags) {
+        if (std::search(window.begin(), window.end(), tag.begin(), tag.end()) != window.end()) {
+            return true;
         }
-        active = true;
-        return okStatus();
     }
+    return false;
+}
 
-    Status update(ByteView data) noexcept {
-        if (data.empty()) return okStatus();
-        if (mbedtls_sha256_update(&ctx, data.data(), data.size()) != 0) {
-            return makeError(ErrorCode::Internal, "ChatServiceV2: sha256_update failed");
-        }
-        return okStatus();
-    }
-
-    Result<crypto::Sha256Digest> finish() noexcept {
-        crypto::Sha256Digest out{};
-        if (mbedtls_sha256_finish(&ctx, out.data()) != 0) {
-            return makeError(ErrorCode::Internal, "ChatServiceV2: sha256_finish failed");
-        }
-        active = false;
-        return out;
-    }
+struct StagedAttachmentInfo {
+    BlobId               blob_id{};
+    crypto::Sha256Digest sha256{};
+    uint64_t             total_size = 0;
+    MediaKind            media_kind = MediaKind::File;
+    std::string          resolved_mime;
+    double               ewma_bps = 0.0;
 };
+
+Result<std::vector<uint8_t>> sanitizeMediaBuffer(MediaKind kind, ByteView raw) {
+    switch (kind) {
+        case MediaKind::Jpeg:
+            return stripJpegMetadata(raw);
+        case MediaKind::Png:
+            return stripPngMetadata(raw);
+        case MediaKind::WebP:
+            return stripWebpMetadata(raw);
+        case MediaKind::Heic:
+        case MediaKind::Mp4:
+            return stripIsoBmffMetadata(raw);
+        case MediaKind::File:
+            break;
+    }
+    return std::vector<uint8_t>(raw.begin(), raw.end());
+}
+
+Result<StagedAttachmentInfo> writeBufferToBlobStoreUnlocked(BlobStoreV2& bs,
+                                                            ByteView clean_bytes,
+                                                            MediaKind media_kind,
+                                                            std::string resolved_mime) {
+    if (clean_bytes.empty() || clean_bytes.size() > kMaxBlobSizeBytes) {
+        return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid attachment size");
+    }
+
+    BlobId blob_id{};
+    if (const Status st = crypto::randomBytes(blob_id); !st.ok()) return st;
+
+    Sha256Stream sha;
+    const uint64_t total_size = clean_bytes.size();
+    uint64_t offset = 0;
+    double ewma_bps = 0.0;
+
+    while (offset < total_size) {
+        const uint64_t t0 = nowSteadyMs();
+        const size_t chunk_len = static_cast<size_t>(
+            std::min<uint64_t>(kBlobChunkPlainBytes, total_size - offset));
+        const bool is_final = (offset + chunk_len) == total_size;
+        const ByteView chunk = clean_bytes.subspan(static_cast<size_t>(offset), chunk_len);
+
+        sha.update(chunk);
+        if (const Status st = bs.writeChunk(blob_id, offset, chunk, is_final); !st.ok()) {
+            (void)bs.removePart(blob_id);
+            return st;
+        }
+        offset += chunk_len;
+        const double dt_sec = std::max(0.001, static_cast<double>(nowSteadyMs() - t0) / 1000.0);
+        const double inst_bps = static_cast<double>(chunk_len) / dt_sec;
+        ewma_bps = (ewma_bps <= 0.0) ? inst_bps : (0.25 * inst_bps + 0.75 * ewma_bps);
+    }
+
+    const crypto::Sha256Digest digest = sha.finish();
+    if (const Status st = bs.finalizeBlob(blob_id, digest); !st.ok()) {
+        (void)bs.removePart(blob_id);
+        return st;
+    }
+
+    StagedAttachmentInfo info;
+    info.blob_id       = blob_id;
+    info.sha256        = digest;
+    info.total_size    = total_size;
+    info.media_kind    = media_kind;
+    info.resolved_mime = std::move(resolved_mime);
+    info.ewma_bps      = ewma_bps;
+    return info;
+}
+
+template <typename ReadChunkFn>
+Result<StagedAttachmentInfo> streamToBlobStoreUnlocked(BlobStoreV2& bs,
+                                                       ReadChunkFn&& read_chunk,
+                                                       std::string_view mime_hint) {
+    std::vector<uint8_t> cur_buf(kBlobChunkPlainBytes);
+    ScopedZeroVec zero_cur{cur_buf};
+    auto first_n = read_chunk(std::span<uint8_t>(cur_buf));
+    if (!first_n.ok()) return first_n.error();
+    if (first_n.value() == 0) {
+        return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: empty attachment stream");
+    }
+    cur_buf.resize(first_n.value());
+
+    const MediaKind kind = classifyMedia(cur_buf);
+    auto mime_res = normalizeAndValidateMime(kind, mime_hint);
+    if (!mime_res.ok()) return mime_res.error();
+    std::string resolved_mime = std::move(mime_res.value());
+
+    // Pro obrazky (JPEG/PNG/WebP/HEIC) je vzdy nutny EXIF/XMP/GPS strip v RAM (limit 8 MiB).
+    // U MP4: pokud je <= 8 MiB, provedeme stripIsoBmffMetadata v RAM; pokud > 8 MiB, prepneme
+    // na 48 KiB streamovani s detekci/odmitnutim EXIF/XMP/GPS tagu, aby GPS nikdy neproslo.
+    if (kind == MediaKind::Jpeg || kind == MediaKind::Png ||
+        kind == MediaKind::WebP || kind == MediaKind::Heic) {
+        std::vector<uint8_t> all = std::move(cur_buf);
+        ScopedZeroVec zero_all{all};
+        std::vector<uint8_t> tmp(kBlobChunkPlainBytes);
+        ScopedZeroVec zero_tmp{tmp};
+        for (;;) {
+            auto n = read_chunk(std::span<uint8_t>(tmp));
+            if (!n.ok()) return n.error();
+            if (n.value() == 0) break;
+            if (all.size() + n.value() > kDirectBlobThresholdBytes) {
+                return makeError(ErrorCode::InvalidArgument,
+                                 "ChatServiceV2: image exceeds 8 MiB in-memory metadata strip limit");
+            }
+            all.insert(all.end(), tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(n.value()));
+        }
+        auto stripped = sanitizeMediaBuffer(kind, all);
+        if (!all.empty()) crypto::secureZero(all.data(), all.size());
+        all.clear();
+        all.shrink_to_fit();
+        if (!stripped.ok()) return stripped.error();
+        std::vector<uint8_t> clean = stripped.take();
+        ScopedZeroVec zero_clean{clean};
+        return writeBufferToBlobStoreUnlocked(bs, clean, kind, std::move(resolved_mime));
+    }
+
+    if (kind == MediaKind::Mp4) {
+        std::vector<uint8_t> all = std::move(cur_buf);
+        ScopedZeroVec zero_all{all};
+        std::vector<uint8_t> tmp(kBlobChunkPlainBytes);
+        ScopedZeroVec zero_tmp{tmp};
+        bool exceeded_direct = false;
+        while (!exceeded_direct) {
+            auto n = read_chunk(std::span<uint8_t>(tmp));
+            if (!n.ok()) return n.error();
+            if (n.value() == 0) break;
+            if (all.size() + n.value() > kDirectBlobThresholdBytes) {
+                // Prechod na prime 48 KiB streamovani pro velka MP4 (> 8 MiB).
+                tmp.resize(n.value());
+                exceeded_direct = true;
+                break;
+            }
+            all.insert(all.end(), tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(n.value()));
+        }
+        if (!exceeded_direct) {
+            auto stripped = stripIsoBmffMetadata(all);
+            if (!all.empty()) crypto::secureZero(all.data(), all.size());
+            all.clear();
+            all.shrink_to_fit();
+            if (!stripped.ok()) return stripped.error();
+            std::vector<uint8_t> clean = stripped.take();
+            ScopedZeroVec zero_clean{clean};
+            return writeBufferToBlobStoreUnlocked(bs, clean, kind, std::move(resolved_mime));
+        }
+
+        // MP4 > 8 MiB: streamujeme z `all` + `tmp` + dalsich `read_chunk` a odmitneme jakykoli EXIF/XMP/GPS tag.
+        if (hasForbiddenStreamedIsoBmffTag(all) || hasForbiddenStreamedIsoBmffTag(tmp)) {
+            return makeError(ErrorCode::InvalidArgument,
+                             "ChatServiceV2: large streamed MP4 contains forbidden EXIF/XMP/GPS metadata");
+        }
+        BlobId blob_id{};
+        if (const Status st = crypto::randomBytes(blob_id); !st.ok()) return st;
+        Sha256Stream sha;
+        uint64_t offset = 0;
+        double ewma_bps = 0.0;
+        std::array<uint8_t, 3> tail_bytes{};
+        bool has_tail = false;
+
+        auto checkBoundaryAndTag = [&](ByteView chunk) -> bool {
+            if (has_tail && !chunk.empty()) {
+                std::array<uint8_t, 6> bridge{};
+                std::memcpy(bridge.data(), tail_bytes.data(), 3);
+                const size_t copy_n = std::min<size_t>(3, chunk.size());
+                std::memcpy(bridge.data() + 3, chunk.data(), copy_n);
+                if (hasForbiddenStreamedIsoBmffTag(ByteView(bridge.data(), 3 + copy_n))) return true;
+            }
+            if (hasForbiddenStreamedIsoBmffTag(chunk)) return true;
+            if (chunk.size() >= 3) {
+                std::memcpy(tail_bytes.data(), chunk.data() + chunk.size() - 3, 3);
+                has_tail = true;
+            }
+            return false;
+        };
+
+        // Zapiseme jiz nactene 48 KiB bloky z `all`, zbytek spojime s `tmp`.
+        size_t all_pos = 0;
+        while (all_pos + kBlobChunkPlainBytes <= all.size()) {
+            const uint64_t t0 = nowSteadyMs();
+            const ByteView blk(all.data() + all_pos, kBlobChunkPlainBytes);
+            if (checkBoundaryAndTag(blk)) {
+                (void)bs.removePart(blob_id);
+                return makeError(ErrorCode::InvalidArgument,
+                                 "ChatServiceV2: large streamed MP4 contains forbidden EXIF/XMP/GPS metadata");
+            }
+            sha.update(blk);
+            if (const Status st = bs.writeChunk(blob_id, offset, blk, false); !st.ok()) {
+                (void)bs.removePart(blob_id);
+                return st;
+            }
+            offset += kBlobChunkPlainBytes;
+            all_pos += kBlobChunkPlainBytes;
+            const double dt_sec = std::max(0.001, static_cast<double>(nowSteadyMs() - t0) / 1000.0);
+            ewma_bps = (ewma_bps <= 0.0) ? (kBlobChunkPlainBytes / dt_sec)
+                                         : (0.25 * (kBlobChunkPlainBytes / dt_sec) + 0.75 * ewma_bps);
+        }
+
+        cur_buf.assign(all.begin() + static_cast<std::ptrdiff_t>(all_pos), all.end());
+        cur_buf.insert(cur_buf.end(), tmp.begin(), tmp.end());
+        if (!all.empty()) crypto::secureZero(all.data(), all.size());
+        all.clear();
+        all.shrink_to_fit();
+
+        std::vector<uint8_t> read_buf(kBlobChunkPlainBytes);
+        ScopedZeroVec zero_rb{read_buf};
+        bool stream_eof = false;
+        for (;;) {
+            while (!stream_eof && cur_buf.size() < 2 * kBlobChunkPlainBytes) {
+                auto n = read_chunk(std::span<uint8_t>(read_buf));
+                if (!n.ok()) {
+                    (void)bs.removePart(blob_id);
+                    return n.error();
+                }
+                if (n.value() == 0) {
+                    stream_eof = true;
+                    break;
+                }
+                cur_buf.insert(cur_buf.end(), read_buf.begin(),
+                               read_buf.begin() + static_cast<std::ptrdiff_t>(n.value()));
+            }
+            const size_t take = std::min<size_t>(kBlobChunkPlainBytes, cur_buf.size());
+            const bool is_final = stream_eof && (take == cur_buf.size());
+            if (offset + take > kMaxBlobSizeBytes) {
+                (void)bs.removePart(blob_id);
+                return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: attachment exceeds 100 MiB");
+            }
+            const ByteView blk(cur_buf.data(), take);
+            if (checkBoundaryAndTag(blk)) {
+                (void)bs.removePart(blob_id);
+                return makeError(ErrorCode::InvalidArgument,
+                                 "ChatServiceV2: large streamed MP4 contains forbidden EXIF/XMP/GPS metadata");
+            }
+            const uint64_t t0 = nowSteadyMs();
+            sha.update(blk);
+            if (const Status st = bs.writeChunk(blob_id, offset, blk, is_final); !st.ok()) {
+                (void)bs.removePart(blob_id);
+                return st;
+            }
+            offset += take;
+            cur_buf.erase(cur_buf.begin(), cur_buf.begin() + static_cast<std::ptrdiff_t>(take));
+            const double dt_sec = std::max(0.001, static_cast<double>(nowSteadyMs() - t0) / 1000.0);
+            ewma_bps = (ewma_bps <= 0.0) ? (static_cast<double>(take) / dt_sec)
+                                         : (0.25 * (static_cast<double>(take) / dt_sec) + 0.75 * ewma_bps);
+            if (is_final) break;
+        }
+        const crypto::Sha256Digest digest = sha.finish();
+        if (const Status st = bs.finalizeBlob(blob_id, digest); !st.ok()) {
+            (void)bs.removePart(blob_id);
+            return st;
+        }
+        StagedAttachmentInfo info;
+        info.blob_id       = blob_id;
+        info.sha256        = digest;
+        info.total_size    = offset;
+        info.media_kind    = kind;
+        info.resolved_mime = std::move(resolved_mime);
+        info.ewma_bps      = ewma_bps;
+        return info;
+    }
+
+    // MediaKind::File: prime streamovani po 48 KiB blocich MIMO Core Worker vlakno.
+    BlobId blob_id{};
+    if (const Status st = crypto::randomBytes(blob_id); !st.ok()) return st;
+
+    Sha256Stream sha;
+    std::vector<uint8_t> next_buf(kBlobChunkPlainBytes);
+    ScopedZeroVec zero_next{next_buf};
+    uint64_t offset = 0;
+    double ewma_bps = 0.0;
+
+    for (;;) {
+        const uint64_t t0 = nowSteadyMs();
+        next_buf.resize(kBlobChunkPlainBytes);
+        auto next_n = read_chunk(std::span<uint8_t>(next_buf));
+        if (!next_n.ok()) {
+            (void)bs.removePart(blob_id);
+            return next_n.error();
+        }
+        next_buf.resize(next_n.value());
+
+        const bool is_final = next_buf.empty();
+        if (offset + cur_buf.size() > kMaxBlobSizeBytes) {
+            (void)bs.removePart(blob_id);
+            return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: attachment exceeds 100 MiB");
+        }
+        if (!is_final && cur_buf.size() != kBlobChunkPlainBytes) {
+            (void)bs.removePart(blob_id);
+            return makeError(ErrorCode::Io, "ChatServiceV2: short non-final chunk");
+        }
+
+        sha.update(cur_buf);
+        if (const Status st = bs.writeChunk(blob_id, offset, cur_buf, is_final); !st.ok()) {
+            (void)bs.removePart(blob_id);
+            return st;
+        }
+
+        offset += cur_buf.size();
+        const double dt_sec = std::max(0.001, static_cast<double>(nowSteadyMs() - t0) / 1000.0);
+        const double inst_bps = static_cast<double>(cur_buf.size()) / dt_sec;
+        ewma_bps = (ewma_bps <= 0.0) ? inst_bps : (0.25 * inst_bps + 0.75 * ewma_bps);
+
+        if (is_final) break;
+        cur_buf.swap(next_buf);
+    }
+
+    const crypto::Sha256Digest digest = sha.finish();
+    if (const Status st = bs.finalizeBlob(blob_id, digest); !st.ok()) {
+        (void)bs.removePart(blob_id);
+        return st;
+    }
+
+    StagedAttachmentInfo info;
+    info.blob_id       = blob_id;
+    info.sha256        = digest;
+    info.total_size    = offset;
+    info.media_kind    = kind;
+    info.resolved_mime = std::move(resolved_mime);
+    info.ewma_bps      = ewma_bps;
+    return info;
+}
 
 }  // namespace
 
@@ -200,9 +507,10 @@ struct ChatServiceV2::Impl {
     crypto::SecretBytes                 self_user_private_key;
     std::vector<uint8_t>                self_signed_device_list;
 
-    // Stav vlastneny VYHRADNE Core Worker vlaknem:
+    // Stav vlastneny VYHRADNE Core Worker vlaknem (blob_store je sdileny thread-safe objekt pro streamovani MIMO worker):
     std::unique_ptr<ChatStoreV2>        store;
-    std::unique_ptr<BlobStoreV2>        blob_store;
+    mutable std::mutex                  blob_store_mutex;
+    std::shared_ptr<BlobStoreV2>        blob_store;
     ScratchpadEngine                    scratchpads;
     GroupRosterKeeper                   groups;
     std::set<ConversationId>            known_groups;
@@ -218,7 +526,14 @@ struct ChatServiceV2::Impl {
     bool                                in_background = false;
     std::mutex                          hooks_mutex;
     std::function<void()>               contact_peers_sync_cb;
+    std::function<void(const ConversationId&)> group_edges_sync_cb;
     std::function<void()>               transport_disconnect_cb;
+    std::function<void()>               transport_wipe_cb;
+
+    std::shared_ptr<BlobStoreV2> acquireBlobStore() const {
+        std::lock_guard<std::mutex> lk(blob_store_mutex);
+        return blob_store;
+    }
 
     // 5stupnova QoS fronta (P0..P4) + token-bucket pro big prilohy + EWMA ETA:
     std::array<std::deque<OutboundFrameItem>, 5> qos_queues;
@@ -540,51 +855,45 @@ struct ChatServiceV2::Impl {
     }
 
     Result<AttachmentResult> finalizeAttachmentMessageLocked(const ConversationId& conv_id,
-                                                             const BlobId& blob_id,
-                                                             const crypto::Sha256Digest& sha256,
-                                                             uint64_t total_size,
-                                                             MediaKind media_kind,
-                                                             std::string_view mime_hint,
+                                                             const StagedAttachmentInfo& staged,
                                                              std::string_view raw_filename,
                                                              std::string_view caption) {
+        if (const Status st = requireStoreOpen(); !st.ok()) return st;
+
         const std::string safe_filename = sanitizeExportFilename(raw_filename);
-        const bool is_big = total_size > kDirectBlobThresholdBytes;
+        const bool is_big = staged.total_size > kDirectBlobThresholdBytes;
         const std::string mode = is_big ? "big" : "direct";
 
-        std::string resolved_mime;
-        if (isNativeMedia(media_kind)) {
-            resolved_mime = mediaKindMime(media_kind);
-        } else if (!mime_hint.empty() && mime_hint.size() <= 128 &&
-                   mime_hint.find("svg") == std::string_view::npos &&
-                   mime_hint.find("SVG") == std::string_view::npos &&
-                   isAllowedTextV2(mime_hint, true)) {
-            resolved_mime = std::string(mime_hint);
-        } else {
-            resolved_mime = mediaKindMime(MediaKind::File);
-        }
+        auto& prog = blob_progress[staged.blob_id];
+        prog.blob_id            = staged.blob_id;
+        prog.bytes_done         = staged.total_size;
+        prog.total_bytes        = staged.total_size;
+        prog.ewma_bytes_per_sec = staged.ewma_bps;
+        prog.eta_ms             = 0;
+        prog.is_big             = is_big;
 
         BlobMetaRecord meta;
-        meta.blob_id    = blob_id;
-        meta.sha256     = sha256;
-        meta.size_bytes = total_size;
-        meta.media_kind = mediaKindName(media_kind);
-        meta.mime       = resolved_mime;
+        meta.blob_id    = staged.blob_id;
+        meta.sha256     = staged.sha256;
+        meta.size_bytes = staged.total_size;
+        meta.media_kind = mediaKindName(staged.media_kind);
+        meta.mime       = staged.resolved_mime;
         meta.filename   = safe_filename;
         meta.mode       = mode;
         meta.state      = "ready";
-        meta.bytes_done = total_size;
+        meta.bytes_done = staged.total_size;
         meta.ref_count  = 1;
 
         if (const Status st = store->upsertBlobMeta(meta); !st.ok()) return st;
 
         CborValue att = CborValue::map();
-        att.set("blob_id", CborValue::bytes(std::vector<uint8_t>(blob_id.begin(), blob_id.end())));
+        att.set("blob_id", CborValue::bytes(std::vector<uint8_t>(staged.blob_id.begin(), staged.blob_id.end())));
         att.set("filename", CborValue::text(safe_filename));
         att.set("media_kind", CborValue::text(meta.media_kind));
-        att.set("mime", CborValue::text(resolved_mime));
+        att.set("mime", CborValue::text(staged.resolved_mime));
         att.set("mode", CborValue::text(mode));
-        att.set("sha256", CborValue::bytes(std::vector<uint8_t>(sha256.begin(), sha256.end())));
-        att.set("size_bytes", CborValue::unsignedInteger(total_size));
+        att.set("sha256", CborValue::bytes(std::vector<uint8_t>(staged.sha256.begin(), staged.sha256.end())));
+        att.set("size_bytes", CborValue::unsignedInteger(staged.total_size));
 
         CborValue payload = CborValue::map();
         payload.set("attachment", std::move(att));
@@ -615,184 +924,79 @@ struct ChatServiceV2::Impl {
         if (const Status st = enqueueOutboundLocked(msg, false); !st.ok()) return st;
 
         StoredMessage stored{std::move(msg), now_ms};
-        auto prog_it = blob_progress.find(blob_id);
-        if (prog_it != blob_progress.end()) {
-            emitEvent(BlobProgressEvent{prog_it->second});
-        }
+        emitEvent(BlobProgressEvent{prog});
         emitEvent(MessageAddedEvent{stored, true});
         emitEvent(ConversationUpdatedEvent{conv_id});
 
         return AttachmentResult{std::move(stored), std::move(meta)};
     }
 
-    Result<AttachmentResult> storeSanitizedAttachmentLocked(const ConversationId& conv_id,
-                                                            ByteView clean_bytes,
-                                                            MediaKind media_kind,
-                                                            std::string_view mime_hint,
-                                                            std::string_view raw_filename,
-                                                            std::string_view caption) {
-        if (clean_bytes.empty() || clean_bytes.size() > kMaxBlobSizeBytes) {
-            return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid attachment size");
-        }
-
-        BlobId blob_id{};
-        if (const Status st = crypto::randomBytes(blob_id); !st.ok()) return st;
-
-        ScopedSha256 sha;
-        if (const Status st = sha.start(); !st.ok()) return st;
-
-        const uint64_t total_size = clean_bytes.size();
-        const bool is_big = total_size > kDirectBlobThresholdBytes;
-        uint64_t offset = 0;
-
-        while (offset < total_size) {
-            const uint64_t t0 = nowSteadyMs();
-            const size_t chunk_len = static_cast<size_t>(
-                std::min<uint64_t>(kBlobChunkPlainBytes, total_size - offset));
-            const bool is_final = (offset + chunk_len) == total_size;
-            const ByteView chunk = clean_bytes.subspan(static_cast<size_t>(offset), chunk_len);
-
-            if (const Status st = sha.update(chunk); !st.ok()) {
-                (void)blob_store->removePart(blob_id);
-                return st;
-            }
-            if (const Status st = blob_store->writeChunk(blob_id, offset, chunk, is_final); !st.ok()) {
-                (void)blob_store->removePart(blob_id);
-                return st;
-            }
-            offset += chunk_len;
-            const uint64_t elapsed = nowSteadyMs() - t0;
-            updateEwmaProgressLocked(blob_id, offset, total_size, chunk_len, elapsed, is_big);
-        }
-
-        auto digest = sha.finish();
-        if (!digest.ok()) {
-            (void)blob_store->removePart(blob_id);
-            return digest.error();
-        }
-        if (const Status st = blob_store->finalizeBlob(blob_id, digest.value()); !st.ok()) {
-            (void)blob_store->removePart(blob_id);
-            return st;
-        }
-
-        return finalizeAttachmentMessageLocked(conv_id, blob_id, digest.value(), total_size,
-                                               media_kind, mime_hint, raw_filename, caption);
-    }
-
-    template <typename ReadChunkFn>
-    Result<AttachmentResult> importAndSendAttachmentStreamLocked(const ConversationId& conv_id,
-                                                                 ReadChunkFn&& read_chunk,
-                                                                 std::string_view mime_hint,
-                                                                 std::string_view filename,
-                                                                 std::string_view caption) {
-        if (const Status st = requireStoreOpen(); !st.ok()) return st;
-
-        std::vector<uint8_t> cur_buf(kBlobChunkPlainBytes);
-        ScopedZeroVec zero_cur{cur_buf};
-        auto first_n = read_chunk(std::span<uint8_t>(cur_buf));
-        if (!first_n.ok()) return first_n.error();
-        if (first_n.value() == 0) {
-            return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: empty attachment stream");
-        }
-        cur_buf.resize(first_n.value());
-
-        const MediaKind kind = classifyMedia(cur_buf);
-
-        // Pro JPEG/PNG je nutny EXIF/GPS strip pres media_guard (omezeno na 8 MiB v RAM proti OOM).
-        if (kind == MediaKind::Jpeg || kind == MediaKind::Png) {
-            std::vector<uint8_t> all = std::move(cur_buf);
-            ScopedZeroVec zero_all{all};
-            std::vector<uint8_t> tmp(kBlobChunkPlainBytes);
-            ScopedZeroVec zero_tmp{tmp};
-            for (;;) {
-                auto n = read_chunk(std::span<uint8_t>(tmp));
-                if (!n.ok()) return n.error();
-                if (n.value() == 0) break;
-                if (all.size() + n.value() > kDirectBlobThresholdBytes) {
-                    return makeError(ErrorCode::InvalidArgument,
-                                     "ChatServiceV2: JPEG/PNG exceeds 8 MiB in-memory EXIF strip limit");
-                }
-                all.insert(all.end(), tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(n.value()));
-            }
-            std::vector<uint8_t> clean;
-            ScopedZeroVec zero_clean{clean};
-            if (kind == MediaKind::Jpeg) {
-                auto stripped = stripJpegMetadata(all);
-                if (!stripped.ok()) return stripped.error();
-                clean = stripped.take();
+    void rehydrateFromOpenStoreLocked() {
+        // Nacteni app_settings (is_invisible / is_sleep).
+        if (auto settings_res = store->loadAppSettings(); settings_res.ok()) {
+            app_settings = settings_res.take();
+            if (app_settings.is_invisible) {
+                my_presence.state = PresenceStateV2::Unavailable;
+            } else if (app_settings.is_sleep) {
+                my_presence.state = PresenceStateV2::Sleep;
             } else {
-                auto stripped = stripPngMetadata(all);
-                if (!stripped.ok()) return stripped.error();
-                clean = stripped.take();
+                my_presence.state = PresenceStateV2::Available;
             }
-            // Bezpecne vynulovani a uvolneni vstupniho bufferu pred zapisem do BlobStoreV2.
-            if (!all.empty()) crypto::secureZero(all.data(), all.size());
-            all.clear();
-            all.shrink_to_fit();
-            return storeSanitizedAttachmentLocked(conv_id, clean, kind, mime_hint, filename, caption);
         }
 
-        // Ostatni soubory a velka media: prime streamovani po 48 KiB blocich bez nacteni celeho souboru do RAM.
-        BlobId blob_id{};
-        if (const Status st = crypto::randomBytes(blob_id); !st.ok()) return st;
-
-        ScopedSha256 sha;
-        if (const Status st = sha.start(); !st.ok()) return st;
-
-        std::vector<uint8_t> next_buf(kBlobChunkPlainBytes);
-        ScopedZeroVec zero_next{next_buf};
-        uint64_t offset = 0;
-
-        for (;;) {
-            const uint64_t t0 = nowSteadyMs();
-            next_buf.resize(kBlobChunkPlainBytes);
-            auto next_n = read_chunk(std::span<uint8_t>(next_buf));
-            if (!next_n.ok()) {
-                (void)blob_store->removePart(blob_id);
-                return next_n.error();
+        // Rehydratace ReminderEngine z DB.
+        if (auto rem_res = store->listReminders(); rem_res.ok()) {
+            for (const auto& stored : rem_res.value()) {
+                reminders.restoreReminder(stored.conv_id, stored.reminder);
+                known_reminder_convs.insert(stored.conv_id);
             }
-            next_buf.resize(next_n.value());
-
-            const bool is_final = next_buf.empty();
-            if (offset + cur_buf.size() > kMaxBlobSizeBytes) {
-                (void)blob_store->removePart(blob_id);
-                return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: attachment exceeds 100 MiB");
-            }
-            if (!is_final && cur_buf.size() != kBlobChunkPlainBytes) {
-                (void)blob_store->removePart(blob_id);
-                return makeError(ErrorCode::Io, "ChatServiceV2: short non-final chunk");
-            }
-
-            if (const Status st = sha.update(cur_buf); !st.ok()) {
-                (void)blob_store->removePart(blob_id);
-                return st;
-            }
-            if (const Status st = blob_store->writeChunk(blob_id, offset, cur_buf, is_final); !st.ok()) {
-                (void)blob_store->removePart(blob_id);
-                return st;
-            }
-
-            offset += cur_buf.size();
-            const uint64_t elapsed = nowSteadyMs() - t0;
-            updateEwmaProgressLocked(blob_id, offset, is_final ? offset : offset + next_buf.size(),
-                                     cur_buf.size(), elapsed, offset > kDirectBlobThresholdBytes);
-
-            if (is_final) break;
-            cur_buf.swap(next_buf);
         }
 
-        auto digest = sha.finish();
-        if (!digest.ok()) {
-            (void)blob_store->removePart(blob_id);
-            return digest.error();
-        }
-        if (const Status st = blob_store->finalizeBlob(blob_id, digest.value()); !st.ok()) {
-            (void)blob_store->removePart(blob_id);
-            return st;
+        // Rehydratace ScratchpadEngine se vsemi 3 per-field LWW LamportVersion registry + revizemi.
+        if (auto pads_res = store->listAllScratchpads(); pads_res.ok()) {
+            for (const auto& pad : pads_res.value()) {
+                ScratchpadState state;
+                state.pad_id          = pad.pad_id;
+                state.title           = pad.title;
+                state.text            = pad.text;
+                state.version         = pad.version;
+                state.title_version   = pad.title_version;
+                state.text_version    = pad.text_version;
+                state.deleted_version = pad.deleted_version;
+                state.updated_at_ms   = pad.updated_at_ms;
+                state.deleted         = pad.deleted;
+                if (auto revs = store->listScratchpadRevisions(pad.conv_id, pad.pad_id); revs.ok()) {
+                    for (auto it = revs.value().rbegin(); it != revs.value().rend(); ++it) {
+                        PadRevision pr;
+                        pr.version              = it->version;
+                        pr.title                = it->title;
+                        pr.text                 = it->text;
+                        pr.updated_at_ms        = it->updated_at_ms;
+                        pr.conflict_overwritten = it->is_conflict_backup;
+                        state.revisions.push_back(std::move(pr));
+                    }
+                }
+                scratchpads.restorePad(pad.conv_id, std::move(state));
+            }
         }
 
-        return finalizeAttachmentMessageLocked(conv_id, blob_id, digest.value(), offset,
-                                               kind, mime_hint, filename, caption);
+        // Rehydratace vsech ulozenych skupin z tabulky groups + group_roster_history.
+        if (auto grps = store->listAllGroups(); grps.ok()) {
+            for (const auto& g : grps.value()) {
+                if (g.latest_version == 0) continue;
+                bool restored = true;
+                for (uint64_t v = 1; v <= g.latest_version; ++v) {
+                    auto r = store->getGroupRoster(g.group_id, v);
+                    if (!r.ok() || !r.value().has_value() || !groups.applyRoster(*r.value()).ok()) {
+                        restored = false;
+                        break;
+                    }
+                }
+                if (restored) {
+                    known_groups.insert(g.group_id);
+                }
+            }
+        }
     }
 
     Status emitModuleMessageLocked(const ConversationId& conv_id, std::string_view kind,
@@ -824,6 +1028,7 @@ struct ChatServiceV2::Impl {
         snap.state                  = calls.state();
         snap.call_id                = calls.activeCallId();
         snap.conv_id                = calls.activeConversationId();
+        snap.expected_peer_fp       = calls.expectedPeerFp();
         snap.audio_profile          = calls.activeAudioProfile();
         snap.video_enabled          = calls.videoEnabled();
         snap.relay_fallback_allowed = calls.relayFallbackAllowed();
@@ -880,14 +1085,16 @@ Result<std::unique_ptr<ChatServiceV2>> ChatServiceV2::open(ChatServiceV2Config c
     auto blob_store = BlobStoreV2::open(config.store_dir, std::move(blob_key));
     if (!blob_store.ok()) return blob_store.error();
 
-    auto dev_hash = crypto::sha256(resolved_keys->signingPublicKey());
-    if (!dev_hash.ok()) return dev_hash.error();
+    auto dev_id_res = ithaca::ap::secure::deviceIdOf(resolved_keys->signingPublicKey());
+    if (!dev_id_res.ok()) return dev_id_res.error();
+    auto default_ufp_res = ithaca::ap::secure::userKeyFingerprint(resolved_keys->signingPublicKey());
+    if (!default_ufp_res.ok()) return default_ufp_res.error();
 
     auto impl = std::make_unique<Impl>();
     impl->device_keys = std::move(resolved_keys);
-    impl->device_id   = dev_hash.value();
+    impl->device_id   = dev_id_res.value();
     if (isAllZero(config.self_user_fp)) {
-        impl->self_user_fp = dev_hash.value();
+        impl->self_user_fp = default_ufp_res.value();
     } else {
         impl->self_user_fp = config.self_user_fp;
     }
@@ -901,7 +1108,7 @@ Result<std::unique_ptr<ChatServiceV2>> ChatServiceV2::open(ChatServiceV2Config c
         impl->self_user_public_key     = *impl->config.self_user_public_key;
         impl->has_self_user_public_key = true;
         if (isAllZero(impl->config.self_user_fp)) {
-            if (auto ufp = crypto::sha256(impl->self_user_public_key); ufp.ok()) {
+            if (auto ufp = ithaca::ap::secure::userKeyFingerprint(impl->self_user_public_key); ufp.ok()) {
                 impl->self_user_fp = ufp.value();
             }
         }
@@ -914,79 +1121,13 @@ Result<std::unique_ptr<ChatServiceV2>> ChatServiceV2::open(ChatServiceV2Config c
         impl->self_signed_device_list = std::move(impl->config.self_signed_device_list);
     }
     impl->store      = store.take();
-    impl->blob_store = blob_store.take();
+    impl->blob_store = std::shared_ptr<BlobStoreV2>(blob_store.take());
     impl->big_tokens = static_cast<double>(impl->config.big_blob_burst_bytes);
     impl->my_presence.state      = PresenceStateV2::Available;
     impl->my_presence.changed_at = nowUnixMs() / 1000;
 
-    // KRITICKE: Nacteni a aplikace app_settings (is_invisible / is_sleep) PRED prvnim pripojenim k relayi!
-    if (auto settings_res = impl->store->loadAppSettings(); settings_res.ok()) {
-        impl->app_settings = settings_res.take();
-        if (impl->app_settings.is_invisible) {
-            impl->my_presence.state = PresenceStateV2::Unavailable;
-        } else if (impl->app_settings.is_sleep) {
-            impl->my_presence.state = PresenceStateV2::Sleep;
-        }
-    }
-
-    // Rehydratace ReminderEngine z DB.
-    if (auto rem_res = impl->store->listReminders(); rem_res.ok()) {
-        for (const auto& stored : rem_res.value()) {
-            impl->reminders.restoreReminder(stored.conv_id, stored.reminder);
-            impl->known_reminder_convs.insert(stored.conv_id);
-        }
-    }
-
-    // Rehydratace ScratchpadEngine (vcetne revizi) z DB.
-    if (auto pads_res = impl->store->listAllScratchpads(); pads_res.ok()) {
-        for (const auto& pad : pads_res.value()) {
-            ScratchpadState state;
-            state.pad_id          = pad.pad_id;
-            state.title           = pad.title;
-            state.text            = pad.text;
-            state.version         = pad.version;
-            state.title_version   = pad.version;
-            state.text_version    = pad.version;
-            state.deleted_version = pad.version;
-            state.updated_at_ms   = pad.updated_at_ms;
-            state.deleted         = pad.deleted;
-            if (auto revs = impl->store->listScratchpadRevisions(pad.conv_id, pad.pad_id); revs.ok()) {
-                // listScratchpadRevisions vraci ORDER BY rev_id DESC -> obratime do chronologickeho poradi.
-                for (auto it = revs.value().rbegin(); it != revs.value().rend(); ++it) {
-                    PadRevision pr;
-                    pr.version              = it->version;
-                    pr.title                = it->title;
-                    pr.text                 = it->text;
-                    pr.updated_at_ms        = it->updated_at_ms;
-                    pr.conflict_overwritten = it->is_conflict_backup;
-                    state.revisions.push_back(std::move(pr));
-                }
-            }
-            impl->scratchpads.restorePad(pad.conv_id, std::move(state));
-        }
-    }
-
-    // Obnova znamych skupin z ChatStoreV2 do GroupRosterKeeper.
-    if (auto convs = impl->store->listConversations(true); convs.ok()) {
-        for (const auto& c : convs.value()) {
-            if (c.kind == ConversationKindV2::Group) {
-                auto grp = impl->store->getGroup(c.conv_id);
-                if (grp.ok() && grp.value().has_value() && grp.value()->latest_version > 0) {
-                    bool restored = true;
-                    for (uint64_t v = 1; v <= grp.value()->latest_version; ++v) {
-                        auto r = impl->store->getGroupRoster(c.conv_id, v);
-                        if (!r.ok() || !r.value().has_value() || !impl->groups.applyRoster(*r.value()).ok()) {
-                            restored = false;
-                            break;
-                        }
-                    }
-                    if (restored) {
-                        impl->known_groups.insert(c.conv_id);
-                    }
-                }
-            }
-        }
-    }
+    // KRITICKE: Nacteni app_settings (is_invisible / is_sleep) a rehydratace modulu PRED prvnim pripojenim!
+    impl->rehydrateFromOpenStoreLocked();
 
     impl->startWorker();
     return std::unique_ptr<ChatServiceV2>(new ChatServiceV2(std::move(impl)));
@@ -1012,19 +1153,42 @@ Status ChatServiceV2::close() {
 }
 
 Status ChatServiceV2::wipeDevice() {
-    // 1. Odpojeni transportu (mimo zamky).
+    // 1. Odpojeni transportu a smazani profilu (mimo zamky).
+    std::function<void()> wipe_cb;
     std::function<void()> disc_cb;
     {
         std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+        wipe_cb = impl_->transport_wipe_cb;
         disc_cb = impl_->transport_disconnect_cb;
     }
-    if (disc_cb) {
+    if (wipe_cb) {
+        wipe_cb();
+    } else if (disc_cb) {
         disc_cb();
     }
 
-    // 2. Emitovani signalu pro odhlaseni push tokenu a crypto-shred ulozist na Core Worker vlakne.
+    // 2. Emitovani signalu pro odhlaseni push tokenu, vymazani QoS front, HW klicu a crypto-shred ulozist.
     Status st = impl_->invokeStatus([this]() -> Status {
         impl_->emitEvent(LifecycleChangedEvent{"push_unregister", 0});
+
+        for (auto& q : impl_->qos_queues) {
+            for (auto& item : q) {
+                if (!item.encoded_wire.empty()) {
+                    crypto::secureZero(item.encoded_wire.data(), item.encoded_wire.size());
+                }
+            }
+            q.clear();
+        }
+        impl_->blob_progress.clear();
+        impl_->next_seq.clear();
+        impl_->connected_peers.clear();
+        impl_->scratchpads = ScratchpadEngine{};
+        impl_->groups      = GroupRosterKeeper{};
+        impl_->known_groups.clear();
+        impl_->reminders   = ReminderEngine{};
+        impl_->known_reminder_convs.clear();
+        (void)impl_->calls.resetToIdle();
+
         for (auto& [_, inv] : impl_->pending_invites) {
             if (!inv.secret_k.empty()) {
                 crypto::secureZero(inv.secret_k.data(), inv.secret_k.size());
@@ -1035,13 +1199,33 @@ Status ChatServiceV2::wipeDevice() {
             crypto::secureZero(impl_->self_user_private_key.data(), impl_->self_user_private_key.size());
             impl_->self_user_private_key = crypto::SecretBytes{};
         }
+        if (!impl_->self_signed_device_list.empty()) {
+            crypto::secureZero(impl_->self_signed_device_list.data(), impl_->self_signed_device_list.size());
+            impl_->self_signed_device_list.clear();
+        }
+
+        if (impl_->device_keys) {
+            const Status dk_st = impl_->device_keys->deleteStoredKeys();
+            if (!dk_st.ok() && dk_st.code != ErrorCode::Unsupported) {
+                return dk_st;
+            }
+        }
+
         if (impl_->store) {
             if (const Status s = impl_->store->cryptoShredAndClose(); !s.ok()) return s;
             impl_->store.reset();
         }
-        if (impl_->blob_store) {
-            if (const Status s = impl_->blob_store->cryptoShredAll(); !s.ok()) return s;
-            impl_->blob_store.reset();
+        std::shared_ptr<BlobStoreV2> bs;
+        {
+            std::lock_guard<std::mutex> lk(impl_->blob_store_mutex);
+            bs = std::move(impl_->blob_store);
+        }
+        if (bs) {
+            if (const Status s = bs->cryptoShredAll(); !s.ok()) return s;
+            bs.reset();
+        }
+        if (!impl_->config.store_dir.empty()) {
+            ChatStoreV2::cryptoShredPath(impl_->config.store_dir);
         }
         impl_->emitEvent(LifecycleChangedEvent{"device_wiped", 0});
         return okStatus();
@@ -1056,9 +1240,19 @@ void ChatServiceV2::setContactPeersSyncCallback(std::function<void()> cb) {
     impl_->contact_peers_sync_cb = std::move(cb);
 }
 
+void ChatServiceV2::setGroupEdgesSyncCallback(std::function<void(const ConversationId&)> cb) {
+    std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+    impl_->group_edges_sync_cb = std::move(cb);
+}
+
 void ChatServiceV2::setTransportDisconnectCallback(std::function<void()> cb) {
     std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
     impl_->transport_disconnect_cb = std::move(cb);
+}
+
+void ChatServiceV2::setTransportWipeCallback(std::function<void()> cb) {
+    std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+    impl_->transport_wipe_cb = std::move(cb);
 }
 
 Status ChatServiceV2::setSelfIdentity(const crypto::P256PublicKey& user_public_key,
@@ -1080,7 +1274,7 @@ Status ChatServiceV2::setSelfIdentity(const crypto::P256PublicKey& user_public_k
         impl_->self_user_public_key     = user_public_key;
         impl_->has_self_user_public_key = true;
         impl_->self_signed_device_list  = std::move(sdl);
-        if (auto fp = crypto::sha256(user_public_key); fp.ok()) {
+        if (auto fp = ithaca::ap::secure::userKeyFingerprint(user_public_key); fp.ok()) {
             impl_->self_user_fp = fp.value();
         }
         return okStatus();
@@ -1252,33 +1446,47 @@ Result<AttachmentResult> ChatServiceV2::importAndSendAttachment(const Conversati
     if (!caption.empty() && (caption.size() > kMaxTextMessageBytesV2 || !isAllowedTextV2(caption, false))) {
         return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid attachment caption");
     }
-
-    const MediaKind kind = classifyMedia(data);
-    std::vector<uint8_t> clean_bytes;
-    if (kind == MediaKind::Jpeg) {
-        auto stripped = stripJpegMetadata(data);
-        if (!stripped.ok()) return stripped.error();
-        clean_bytes = stripped.take();
-    } else if (kind == MediaKind::Png) {
-        auto stripped = stripPngMetadata(data);
-        if (!stripped.ok()) return stripped.error();
-        clean_bytes = stripped.take();
-    } else {
-        clean_bytes.assign(data.begin(), data.end());
+    if (isClosed()) {
+        return makeError(ErrorCode::Io, "ChatServiceV2: service is closed");
+    }
+    auto bs = impl_->acquireBlobStore();
+    if (!bs) {
+        return makeError(ErrorCode::Io, "ChatServiceV2: blob store unavailable");
     }
 
-    std::string mime_copy(mime_hint);
+    const MediaKind kind = classifyMedia(data);
+    auto mime_res = normalizeAndValidateMime(kind, mime_hint);
+    if (!mime_res.ok()) return mime_res.error();
+
+    std::vector<uint8_t> clean_bytes;
+    ScopedZeroVec zero_clean{clean_bytes};
+    if (kind == MediaKind::Mp4 && data.size() > kDirectBlobThresholdBytes) {
+        if (hasForbiddenStreamedIsoBmffTag(data)) {
+            return makeError(ErrorCode::InvalidArgument,
+                             "ChatServiceV2: large MP4 contains forbidden EXIF/XMP/GPS metadata");
+        }
+    } else if (kind != MediaKind::File) {
+        auto stripped = sanitizeMediaBuffer(kind, data);
+        if (!stripped.ok()) return stripped.error();
+        clean_bytes = stripped.take();
+    }
+
+    const ByteView to_write = clean_bytes.empty() ? data : ByteView(clean_bytes);
+    auto staged_res = writeBufferToBlobStoreUnlocked(*bs, to_write, kind, std::move(mime_res.value()));
+    if (!staged_res.ok()) return staged_res.error();
+    StagedAttachmentInfo staged = std::move(staged_res.value());
+
     std::string file_copy(filename);
     std::string cap_copy(caption);
-
-    return impl_->invokeResult<AttachmentResult>(
-        [this, conv_id, clean_bytes = std::move(clean_bytes), kind,
-         mime_copy = std::move(mime_copy), file_copy = std::move(file_copy),
-         cap_copy = std::move(cap_copy)]() mutable -> Result<AttachmentResult> {
-            ScopedZeroVec zero_clean{clean_bytes};
-            if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
-            return impl_->storeSanitizedAttachmentLocked(conv_id, clean_bytes, kind, mime_copy, file_copy, cap_copy);
+    auto fin_res = impl_->invokeResult<AttachmentResult>(
+        [this, conv_id, staged, file_copy = std::move(file_copy),
+         cap_copy = std::move(cap_copy)]() -> Result<AttachmentResult> {
+            return impl_->finalizeAttachmentMessageLocked(conv_id, staged, file_copy, cap_copy);
         });
+    if (!fin_res.ok()) {
+        (void)bs->removeBlob(staged.blob_id);
+    }
+    return fin_res;
 }
 
 Result<AttachmentResult> ChatServiceV2::importAndSendAttachmentFd(const ConversationId& conv_id, int fd,
@@ -1291,19 +1499,33 @@ Result<AttachmentResult> ChatServiceV2::importAndSendAttachmentFd(const Conversa
     if (!caption.empty() && (caption.size() > kMaxTextMessageBytesV2 || !isAllowedTextV2(caption, false))) {
         return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid attachment caption");
     }
+    if (isClosed()) {
+        return makeError(ErrorCode::Io, "ChatServiceV2: service is closed");
+    }
+    auto bs = impl_->acquireBlobStore();
+    if (!bs) {
+        return makeError(ErrorCode::Io, "ChatServiceV2: blob store unavailable");
+    }
 
-    std::string mime_copy(mime_hint);
+    // Streamovani bloku z FD do BlobStoreV2 probiha MIMO Core Worker vlakno a interni zamky!
+    auto staged_res = streamToBlobStoreUnlocked(
+        *bs,
+        [fd](std::span<uint8_t> dst) { return readFdChunk(fd, dst); },
+        mime_hint);
+    if (!staged_res.ok()) return staged_res.error();
+    StagedAttachmentInfo staged = std::move(staged_res.value());
+
     std::string file_copy(filename);
     std::string cap_copy(caption);
-
-    return impl_->invokeResult<AttachmentResult>(
-        [this, conv_id, fd, mime_copy = std::move(mime_copy),
-         file_copy = std::move(file_copy), cap_copy = std::move(cap_copy)]() -> Result<AttachmentResult> {
-            return impl_->importAndSendAttachmentStreamLocked(
-                conv_id,
-                [fd](std::span<uint8_t> dst) { return readFdChunk(fd, dst); },
-                mime_copy, file_copy, cap_copy);
+    auto fin_res = impl_->invokeResult<AttachmentResult>(
+        [this, conv_id, staged, file_copy = std::move(file_copy),
+         cap_copy = std::move(cap_copy)]() -> Result<AttachmentResult> {
+            return impl_->finalizeAttachmentMessageLocked(conv_id, staged, file_copy, cap_copy);
         });
+    if (!fin_res.ok()) {
+        (void)bs->removeBlob(staged.blob_id);
+    }
+    return fin_res;
 }
 
 Result<AttachmentResult> ChatServiceV2::importAndSendAttachmentHandle(const ConversationId& conv_id,
@@ -1325,33 +1547,47 @@ Result<AttachmentResult> ChatServiceV2::importAndSendAttachmentHandle(const Conv
     if (!caption.empty() && (caption.size() > kMaxTextMessageBytesV2 || !isAllowedTextV2(caption, false))) {
         return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid attachment caption");
     }
+    if (isClosed()) {
+        return makeError(ErrorCode::Io, "ChatServiceV2: service is closed");
+    }
+    auto bs = impl_->acquireBlobStore();
+    if (!bs) {
+        return makeError(ErrorCode::Io, "ChatServiceV2: blob store unavailable");
+    }
 
-    std::string mime_copy(mime_hint);
+    auto staged_res = streamToBlobStoreUnlocked(
+        *bs,
+        [win32_handle](std::span<uint8_t> dst) { return readWin32HandleChunk(win32_handle, dst); },
+        mime_hint);
+    if (!staged_res.ok()) return staged_res.error();
+    StagedAttachmentInfo staged = std::move(staged_res.value());
+
     std::string file_copy(filename);
     std::string cap_copy(caption);
-
-    return impl_->invokeResult<AttachmentResult>(
-        [this, conv_id, win32_handle, mime_copy = std::move(mime_copy),
-         file_copy = std::move(file_copy), cap_copy = std::move(cap_copy)]() -> Result<AttachmentResult> {
-            return impl_->importAndSendAttachmentStreamLocked(
-                conv_id,
-                [win32_handle](std::span<uint8_t> dst) { return readWin32HandleChunk(win32_handle, dst); },
-                mime_copy, file_copy, cap_copy);
+    auto fin_res = impl_->invokeResult<AttachmentResult>(
+        [this, conv_id, staged, file_copy = std::move(file_copy),
+         cap_copy = std::move(cap_copy)]() -> Result<AttachmentResult> {
+            return impl_->finalizeAttachmentMessageLocked(conv_id, staged, file_copy, cap_copy);
         });
+    if (!fin_res.ok()) {
+        (void)bs->removeBlob(staged.blob_id);
+    }
+    return fin_res;
 #endif
 }
 
 Result<bool> ChatServiceV2::hasBlob(const BlobId& blob_id) {
-    return impl_->invokeResult<bool>([this, blob_id]() -> Result<bool> {
-        return impl_->blob_store != nullptr && impl_->blob_store->hasBlob(blob_id);
-    });
+    if (isClosed()) return makeError(ErrorCode::Io, "ChatServiceV2: service is closed");
+    auto bs = impl_->acquireBlobStore();
+    return bs != nullptr && bs->hasBlob(blob_id);
 }
 
 Result<size_t> ChatServiceV2::readBlobAt(const BlobId& blob_id, uint64_t offset, std::span<uint8_t> out) {
+    if (isClosed()) return makeError(ErrorCode::Io, "ChatServiceV2: service is closed");
     if (out.empty()) return size_t{0};
-    return impl_->invokeResult<size_t>([this, blob_id, offset, out]() -> Result<size_t> {
-        return impl_->blob_store->readAt(blob_id, offset, out);
-    });
+    auto bs = impl_->acquireBlobStore();
+    if (!bs) return makeError(ErrorCode::Io, "ChatServiceV2: blob store unavailable");
+    return bs->readAt(blob_id, offset, out);
 }
 
 Result<HistoryPageResult> ChatServiceV2::historyPage(const ConversationId& conv_id, size_t limit,
@@ -1649,13 +1885,16 @@ Result<ScratchpadRecord> ChatServiceV2::commitScratchpadWord(const ConversationI
             }
 
             ScratchpadRecord rec;
-            rec.conv_id       = conv_id;
-            rec.pad_id        = pad_id;
-            rec.title         = state->title;
-            rec.text          = state->text;
-            rec.version       = state->version;
-            rec.updated_at_ms = state->updated_at_ms;
-            rec.deleted       = state->deleted;
+            rec.conv_id         = conv_id;
+            rec.pad_id          = pad_id;
+            rec.title           = state->title;
+            rec.text            = state->text;
+            rec.version         = state->version;
+            rec.title_version   = state->title_version;
+            rec.text_version    = state->text_version;
+            rec.deleted_version = state->deleted_version;
+            rec.updated_at_ms   = state->updated_at_ms;
+            rec.deleted         = state->deleted;
 
             if (const Status st = impl_->store->upsertScratchpad(rec); !st.ok()) return st;
 
@@ -1682,13 +1921,16 @@ Result<std::vector<ScratchpadRecord>> ChatServiceV2::listScratchpads(const Conve
         out.reserve(pads.size());
         for (const auto& p : pads) {
             ScratchpadRecord rec;
-            rec.conv_id       = conv_id;
-            rec.pad_id        = p.pad_id;
-            rec.title         = p.title;
-            rec.text          = p.text;
-            rec.version       = p.version;
-            rec.updated_at_ms = p.updated_at_ms;
-            rec.deleted       = p.deleted;
+            rec.conv_id         = conv_id;
+            rec.pad_id          = p.pad_id;
+            rec.title           = p.title;
+            rec.text            = p.text;
+            rec.version         = p.version;
+            rec.title_version   = p.title_version;
+            rec.text_version    = p.text_version;
+            rec.deleted_version = p.deleted_version;
+            rec.updated_at_ms   = p.updated_at_ms;
+            rec.deleted         = p.deleted;
             out.push_back(std::move(rec));
         }
         return out;
@@ -1710,7 +1952,7 @@ Result<GroupRosterPayload> ChatServiceV2::createGroup(std::string_view name,
         return makeError(ErrorCode::InvalidArgument, "ChatServiceV2: invalid group name");
     }
     std::string name_copy(name);
-    return impl_->invokeResult<GroupRosterPayload>(
+    auto res = impl_->invokeResult<GroupRosterPayload>(
         [this, name_copy = std::move(name_copy),
          members = std::move(initial_members)]() mutable -> Result<GroupRosterPayload> {
             if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
@@ -1792,10 +2034,20 @@ Result<GroupRosterPayload> ChatServiceV2::createGroup(std::string_view name,
             impl_->emitEvent(ConversationUpdatedEvent{group_id});
             return roster;
         });
+
+    if (res.ok()) {
+        std::function<void(const ConversationId&)> grp_cb;
+        {
+            std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+            grp_cb = impl_->group_edges_sync_cb;
+        }
+        if (grp_cb) grp_cb(res.value().group_id);
+    }
+    return res;
 }
 
 Status ChatServiceV2::applyGroupRoster(const GroupRosterPayload& roster) {
-    return impl_->invokeStatus([this, roster]() -> Status {
+    Status st = impl_->invokeStatus([this, roster]() -> Status {
         if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
         if (const Status st = impl_->groups.applyRoster(roster); !st.ok()) return st;
 
@@ -1814,6 +2066,15 @@ Status ChatServiceV2::applyGroupRoster(const GroupRosterPayload& roster) {
         impl_->emitEvent(ConversationUpdatedEvent{roster.group_id});
         return okStatus();
     });
+    if (st.ok()) {
+        std::function<void(const ConversationId&)> grp_cb;
+        {
+            std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+            grp_cb = impl_->group_edges_sync_cb;
+        }
+        if (grp_cb) grp_cb(roster.group_id);
+    }
+    return st;
 }
 
 Result<std::vector<GroupRosterPayload>> ChatServiceV2::listGroups() {
@@ -2010,48 +2271,83 @@ std::string hexLower16(ByteView bytes) {
     return out;
 }
 
-// Vytvori platny podepsany SignedDeviceList pro toto zarizeni, pokud aplikace nepredala vlastni z Device/profilu.
+// Vytvori deterministicky podepsany SignedDeviceList pro toto zarizeni, pokud aplikace nepredala vlastni z Device/profilu.
+// Nikdy negeneruje nahodny efemerni user_pub, aby safetyCode na obou stranach pozvanky 100 % souhlasil!
 Status buildFallbackSelfSignedDeviceList(crypto::DeviceKeys& device_keys, const DeviceId& device_id,
                                          crypto::P256PublicKey& user_pub, bool& has_user_pub,
-                                         crypto::SecretBytes& user_priv,
+                                         const crypto::SecretBytes& user_priv,
+                                         UserFp& self_user_fp,
                                          std::vector<uint8_t>& signed_list) {
     if (!signed_list.empty() && has_user_pub) {
         return okStatus();
     }
-    if (user_priv.size() != 32) {
-        auto kp = crypto::p256GenerateKeyPair();
-        if (!kp.ok()) return kp.error();
-        user_pub     = kp.value().public_key;
-        user_priv    = std::move(kp.value().private_key);
-        has_user_pub = true;
-    } else if (!has_user_pub) {
-        auto kp = crypto::p256KeyPairFromPrivateKey(user_priv.view());
-        if (!kp.ok()) return kp.error();
-        user_pub     = kp.value().public_key;
-        has_user_pub = true;
-    }
 
-    auto ufp = crypto::sha256(user_pub);
-    if (!ufp.ok()) return ufp.error();
-    const std::string user_id = "u_" + hexLower16(ByteView(ufp.value().data(), 16));
-
-    // Podpis key_agreement_signature pres oficialni ithaca::ap::secure::signKeyAgreementKey.
-    (void)device_id;
     auto ka_sig = ithaca::ap::secure::signKeyAgreementKey(device_keys);
     if (!ka_sig.ok()) return ka_sig.error();
 
-    ithaca::ap::identity::NewDevice nd;
-    nd.name                    = "apchat-device";
-    nd.device_class            = ithaca::ap::identity::DeviceClass::Phone;
-    nd.signing_key             = device_keys.signingPublicKey();
-    nd.key_agreement_key       = device_keys.keyAgreementPublicKey();
-    nd.key_agreement_signature = ka_sig.value();
+    if (user_priv.size() == 32) {
+        if (!has_user_pub) {
+            auto kp = crypto::p256KeyPairFromPrivateKey(user_priv.view());
+            if (!kp.ok()) return kp.error();
+            user_pub     = kp.value().public_key;
+            has_user_pub = true;
+        }
+        auto ufp = ithaca::ap::secure::userKeyFingerprint(user_pub);
+        if (!ufp.ok()) return ufp.error();
+        self_user_fp = ufp.value();
+        const std::string user_id = "u_" + hexLower16(ByteView(ufp.value().data(), 16));
 
-    const uint64_t issued_at = std::max<uint64_t>(1, nowUnixMs() / 1000);
-    auto created = ithaca::ap::identity::createFirstDeviceList(
-        user_id, "apchat", nd, issued_at, user_priv.view());
-    if (!created.ok()) return created.error();
-    signed_list = std::move(created.value().signed_device_list);
+        ithaca::ap::identity::NewDevice nd;
+        nd.name                    = "apchat-device";
+        nd.device_class            = ithaca::ap::identity::DeviceClass::Computer;
+        nd.signing_key             = device_keys.signingPublicKey();
+        nd.key_agreement_key       = device_keys.keyAgreementPublicKey();
+        nd.key_agreement_signature = ka_sig.value();
+
+        auto created = ithaca::ap::identity::createFirstDeviceList(
+            user_id, "apchat", nd, 1ull, user_priv.view());
+        if (!created.ok()) return created.error();
+        signed_list = std::move(created.value().signed_device_list);
+        return okStatus();
+    }
+
+    // Deterministicky fallback bez nahodneho efemerniho klice (funguje i nad HW CallbackDeviceKeys!):
+    user_pub     = device_keys.signingPublicKey();
+    has_user_pub = true;
+    auto ufp = ithaca::ap::secure::userKeyFingerprint(user_pub);
+    if (!ufp.ok()) return ufp.error();
+    self_user_fp = ufp.value();
+    const std::string user_id = "u_" + hexLower16(ByteView(ufp.value().data(), 16));
+
+    ithaca::ap::identity::DeviceList dl;
+    dl.realm     = "apchat";
+    dl.user_id   = user_id;
+    dl.version   = 1;
+    dl.issued_at = 1ull;
+
+    ithaca::ap::identity::DeviceEntry entry;
+    entry.name                    = "apchat-device";
+    entry.added_at                = 1ull;
+    entry.device_id               = device_id;
+    entry.signing_key             = device_keys.signingPublicKey();
+    entry.device_class            = ithaca::ap::identity::DeviceClass::Computer;
+    entry.key_agreement_key       = device_keys.keyAgreementPublicKey();
+    entry.key_agreement_signature = ka_sig.value();
+    dl.devices.push_back(std::move(entry));
+
+    auto list_bytes = ithaca::ap::identity::encodeDeviceList(dl);
+    if (!list_bytes.ok()) return list_bytes.error();
+
+    constexpr std::string_view kListDomain = "ap-list/1";
+    std::vector<uint8_t> signed_msg;
+    signed_msg.reserve(kListDomain.size() + list_bytes.value().size());
+    signed_msg.insert(signed_msg.end(), kListDomain.begin(), kListDomain.end());
+    signed_msg.insert(signed_msg.end(), list_bytes.value().begin(), list_bytes.value().end());
+
+    auto list_sig = device_keys.sign(signed_msg);
+    if (!list_sig.ok()) return list_sig.error();
+
+    signed_list = ithaca::ap::identity::encodeSignedDeviceList(list_bytes.value(), list_sig.value());
     return okStatus();
 }
 
@@ -2084,7 +2380,7 @@ Result<CreatedInvite> ChatServiceV2::createInvite(std::string_view display_name,
                 if (const Status st = buildFallbackSelfSignedDeviceList(
                         *impl_->device_keys, impl_->device_id, impl_->self_user_public_key,
                         impl_->has_self_user_public_key, impl_->self_user_private_key,
-                        impl_->self_signed_device_list);
+                        impl_->self_user_fp, impl_->self_signed_device_list);
                     !st.ok()) {
                     return st;
                 }
@@ -2162,9 +2458,11 @@ Result<AcceptedInvite> ChatServiceV2::acceptInvite(std::string_view code, ByteVi
     std::vector<uint8_t> box_a_copy(box_a.begin(), box_a.end());
     std::string name_copy(display_name);
     std::vector<uint8_t> sdl_copy(signed_device_list.begin(), signed_device_list.end());
-    return impl_->invokeResult<AcceptedInvite>(
+    auto res = impl_->invokeResult<AcceptedInvite>(
         [this, code_copy = std::move(code_copy), box_a_copy = std::move(box_a_copy),
          name_copy = std::move(name_copy), sdl_copy = std::move(sdl_copy)]() mutable -> Result<AcceptedInvite> {
+            if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
+
             auto parsed = parseInviteCode(code_copy);
             crypto::secureZero(code_copy.data(), code_copy.size());
             if (!parsed.ok()) return parsed.error();
@@ -2187,7 +2485,7 @@ Result<AcceptedInvite> ChatServiceV2::acceptInvite(std::string_view code, ByteVi
                 if (const Status st = buildFallbackSelfSignedDeviceList(
                         *impl_->device_keys, impl_->device_id, impl_->self_user_public_key,
                         impl_->has_self_user_public_key, impl_->self_user_private_key,
-                        impl_->self_signed_device_list);
+                        impl_->self_user_fp, impl_->self_signed_device_list);
                     !st.ok()) {
                     return st;
                 }
@@ -2201,23 +2499,38 @@ Result<AcceptedInvite> ChatServiceV2::acceptInvite(std::string_view code, ByteVi
             auto box_b_res = sealInviteBoxB(ic.handle, ic.secret_k.view(), box_a_copy, my_bundle);
             if (!box_b_res.ok()) return box_b_res.error();
 
-            const UserFp peer_fp = verified_a.value().user_fp;
-            auto peer_devs = devicesFromDeviceList(peer_fp, verified_a.value().device_list);
-            const SafetyCode sc = safetyCode(impl_->self_user_fp, peer_fp);
-            const std::string sc_fmt = formatSafetyCode(sc);
+            const InviteBundle& peer_b = verified_a.value().bundle;
+            const UserFp peer_fp       = verified_a.value().user_fp;
+            auto peer_devs             = devicesFromDeviceList(peer_fp, verified_a.value().device_list);
+            const SafetyCode sc        = safetyCode(impl_->self_user_fp, peer_fp);
+            const std::string sc_fmt   = formatSafetyCode(sc);
+            const uint64_t now_ms      = nowUnixMs();
+
+            // Ulozime overeny kontakt a jeho zarizeni ihned v acceptInvite, aby prichozi relace od tvurce prosla!
+            ContactRecord contact;
+            contact.user_fp            = peer_fp;
+            contact.display_name       = peer_b.name;
+            contact.visibility         = ContactVisibility::Visible;
+            contact.created_at_ms      = now_ms;
+            contact.updated_at_ms      = now_ms;
+            contact.user_public_key.assign(peer_b.user_public_key.begin(), peer_b.user_public_key.end());
+            contact.signed_device_list = peer_b.signed_device_list;
+
+            if (const Status st = impl_->store->upsertContact(contact); !st.ok()) return st;
+            if (const Status st = impl_->store->setContactDevices(peer_fp, peer_devs); !st.ok()) return st;
 
             Impl::PendingInviteState st;
             st.handle       = ic.handle;
             st.secret_k     = std::move(ic.secret_k);
             st.box_a        = std::move(box_a_copy);
             st.is_creator   = false;
-            st.peer_bundle  = verified_a.value().bundle;
+            st.peer_bundle  = peer_b;
             st.peer_user_fp = peer_fp;
             st.peer_devices = peer_devs;
             impl_->pending_invites[ic.handle] = std::move(st);
 
-            impl_->emitEvent(InviteUpdatedEvent{ic.handle, "accepted", peer_fp,
-                                                verified_a.value().bundle.name, sc_fmt});
+            impl_->emitEvent(ContactUpdatedEvent{peer_fp});
+            impl_->emitEvent(InviteUpdatedEvent{ic.handle, "accepted", peer_fp, peer_b.name, sc_fmt});
 
             AcceptedInvite out;
             out.handle                = ic.handle;
@@ -2225,10 +2538,20 @@ Result<AcceptedInvite> ChatServiceV2::acceptInvite(std::string_view code, ByteVi
             out.peer_user_fp          = peer_fp;
             out.safety_code           = sc;
             out.safety_code_formatted = sc_fmt;
-            out.peer_name             = verified_a.value().bundle.name;
+            out.peer_name             = peer_b.name;
             out.peer_devices          = std::move(peer_devs);
             return out;
         });
+
+    if (res.ok()) {
+        std::function<void()> sync_cb;
+        {
+            std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+            sync_cb = impl_->contact_peers_sync_cb;
+        }
+        if (sync_cb) sync_cb();
+    }
+    return res;
 }
 
 Result<VerifiedInvite> ChatServiceV2::openInviteBoxB(const InviteHandle& handle, ByteView box_b) {
@@ -2382,67 +2705,91 @@ Status ChatServiceV2::removeContact(const UserFp& user_fp) {
 
 Status ChatServiceV2::withStoresForMigration(std::function<Status(ChatStoreV2&, BlobStoreV2&)> fn,
                                              bool rehydrate_after) {
-    return impl_->invokeStatus([this, fn = std::move(fn), rehydrate_after]() -> Status {
-        if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
-        if (!impl_->blob_store) return makeError(ErrorCode::Internal, "ChatServiceV2: blob_store is null");
-        const Status st = fn(*impl_->store, *impl_->blob_store);
-        if (!st.ok()) return st;
+    Status st = impl_->invokeStatus([this, fn = std::move(fn), rehydrate_after]() -> Status {
+        if (const Status req_st = impl_->requireStoreOpen(); !req_st.ok()) return req_st;
+        auto bs = impl_->acquireBlobStore();
+        if (!bs) return makeError(ErrorCode::Internal, "ChatServiceV2: blob_store is null");
+        const Status fn_st = fn(*impl_->store, *bs);
+        if (!fn_st.ok()) return fn_st;
         if (rehydrate_after) {
-            if (auto settings_res = impl_->store->loadAppSettings(); settings_res.ok()) {
-                impl_->app_settings = settings_res.take();
-                if (impl_->app_settings.is_invisible) {
-                    impl_->my_presence.state = PresenceStateV2::Unavailable;
-                } else if (impl_->app_settings.is_sleep) {
-                    impl_->my_presence.state = PresenceStateV2::Sleep;
-                } else {
-                    impl_->my_presence.state = PresenceStateV2::Available;
+            // Vycisteni starych in-memory map a enginu pred rehydrataci nove importovane DB.
+            for (auto& [_, inv] : impl_->pending_invites) {
+                if (!inv.secret_k.empty()) {
+                    crypto::secureZero(inv.secret_k.data(), inv.secret_k.size());
                 }
             }
-            if (auto rem_res = impl_->store->listReminders(); rem_res.ok()) {
-                for (const auto& stored : rem_res.value()) {
-                    impl_->reminders.restoreReminder(stored.conv_id, stored.reminder);
-                    impl_->known_reminder_convs.insert(stored.conv_id);
-                }
-            }
-            if (auto pads_res = impl_->store->listAllScratchpads(); pads_res.ok()) {
-                for (const auto& pad : pads_res.value()) {
-                    ScratchpadState state;
-                    state.pad_id          = pad.pad_id;
-                    state.title           = pad.title;
-                    state.text            = pad.text;
-                    state.version         = pad.version;
-                    state.title_version   = pad.version;
-                    state.text_version    = pad.version;
-                    state.deleted_version = pad.version;
-                    state.updated_at_ms   = pad.updated_at_ms;
-                    state.deleted         = pad.deleted;
-                    if (auto revs = impl_->store->listScratchpadRevisions(pad.conv_id, pad.pad_id); revs.ok()) {
-                        for (auto it = revs.value().rbegin(); it != revs.value().rend(); ++it) {
-                            PadRevision pr;
-                            pr.version              = it->version;
-                            pr.title                = it->title;
-                            pr.text                 = it->text;
-                            pr.updated_at_ms        = it->updated_at_ms;
-                            pr.conflict_overwritten = it->is_conflict_backup;
-                            state.revisions.push_back(std::move(pr));
-                        }
+            impl_->pending_invites.clear();
+            for (auto& q : impl_->qos_queues) {
+                for (auto& item : q) {
+                    if (!item.encoded_wire.empty()) {
+                        crypto::secureZero(item.encoded_wire.data(), item.encoded_wire.size());
                     }
-                    impl_->scratchpads.restorePad(pad.conv_id, std::move(state));
                 }
+                q.clear();
             }
+            impl_->blob_progress.clear();
+            impl_->next_seq.clear();
+            impl_->scratchpads = ScratchpadEngine{};
+            impl_->groups      = GroupRosterKeeper{};
+            impl_->known_groups.clear();
+            impl_->reminders   = ReminderEngine{};
+            impl_->known_reminder_convs.clear();
+            (void)impl_->calls.resetToIdle();
+
+            impl_->rehydrateFromOpenStoreLocked();
         }
         return okStatus();
     });
+
+    if (st.ok() && rehydrate_after) {
+        std::function<void()> sync_cb;
+        {
+            std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+            sync_cb = impl_->contact_peers_sync_cb;
+        }
+        if (sync_cb) sync_cb();
+    }
+    return st;
 }
 
 // ---- Hovory (CallEngine, call.1) ----------------------------------------------------------------
 
 Result<CallSignalPayload> ChatServiceV2::startCall(const ConversationId& conv_id, AudioProfile profile,
                                                    bool video_enabled, bool relay_fallback_allowed,
-                                                   uint8_t music_channels, std::optional<CallId> call_id) {
+                                                   uint8_t music_channels, std::optional<CallId> call_id,
+                                                   std::optional<UserFp> expected_peer_fp) {
     return impl_->invokeResult<CallSignalPayload>(
-        [this, conv_id, profile, video_enabled, relay_fallback_allowed, music_channels, call_id]()
-            -> Result<CallSignalPayload> {
+        [this, conv_id, profile, video_enabled, relay_fallback_allowed,
+         music_channels, call_id, expected_peer_fp]() mutable -> Result<CallSignalPayload> {
+            if (!expected_peer_fp.has_value() && impl_->store && impl_->store->isOpen()) {
+                if (auto conv = impl_->store->getConversation(conv_id);
+                    conv.ok() && conv.value().has_value() && conv.value()->peer_user_fp.has_value()) {
+                    expected_peer_fp = conv.value()->peer_user_fp;
+                }
+                if (!expected_peer_fp.has_value()) {
+                    if (auto contacts = impl_->store->listContacts(); contacts.ok()) {
+                        for (const auto& c : contacts.value()) {
+                            auto cid = contactConversationIdV2(impl_->self_user_fp, c.user_fp);
+                            if (cid.ok() && cid.value() == conv_id) {
+                                expected_peer_fp = c.user_fp;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!expected_peer_fp.has_value()) {
+                for (const auto& [_, pstate] : impl_->connected_peers) {
+                    if (pstate.account_fp.has_value() && *pstate.account_fp != impl_->self_user_fp) {
+                        auto cid = contactConversationIdV2(impl_->self_user_fp, *pstate.account_fp);
+                        if (cid.ok() && cid.value() == conv_id) {
+                            expected_peer_fp = pstate.account_fp;
+                            break;
+                        }
+                    }
+                }
+            }
+
             CallId cid{};
             if (call_id.has_value()) {
                 cid = *call_id;
@@ -2454,7 +2801,8 @@ Result<CallSignalPayload> ChatServiceV2::startCall(const ConversationId& conv_id
 
             const uint64_t ts = nowUnixMs();
             auto sig = impl_->calls.startOutgoingCall(conv_id, cid, profile, video_enabled,
-                                                      relay_fallback_allowed, salt, ts, music_channels);
+                                                      relay_fallback_allowed, salt, ts,
+                                                      music_channels, expected_peer_fp);
             crypto::secureZero(salt.data(), salt.size());
             if (!sig.ok()) return sig.error();
 
@@ -2558,20 +2906,76 @@ Status ChatServiceV2::onPeerConnected(const DeviceId& peer_device, const std::op
 
 Status ChatServiceV2::onPeerFrame(const DeviceId& peer_device, const std::optional<UserFp>& peer_account_fp,
                                   const FrameV2& frame, const std::array<uint8_t, 65>& peer_signing_pub) {
-    return impl_->invokeStatus([this, peer_device, peer_account_fp, frame, peer_signing_pub]() -> Status {
+    std::optional<ConversationId> synced_group_id;
+    Status frame_st = impl_->invokeStatus([this, peer_device, peer_account_fp, frame,
+                                           peer_signing_pub, &synced_group_id]() -> Status {
         if (const Status st = impl_->requireStoreOpen(); !st.ok()) return st;
         const uint64_t now_ms = nowUnixMs();
 
+        // 0. Vzdy (pro VSECHNY typy ramcu vcetne Presence, Ack a Read!) overime vazbu
+        //    deviceIdOf(peer_signing_pub) == peer_device a zkontrolujeme !contact->blocked.
+        auto pub_dev_id = ithaca::ap::secure::deviceIdOf(peer_signing_pub);
+        if (!pub_dev_id.ok() || pub_dev_id.value() != peer_device) {
+            return makeError(ErrorCode::VerificationFailed,
+                             "ChatServiceV2: peer signing key does not match peer_device");
+        }
+
+        UserFp sender_user_fp = impl_->self_user_fp;
+        const bool is_foreign_peer = peer_account_fp.has_value() && (*peer_account_fp != impl_->self_user_fp);
+        if (peer_account_fp.has_value()) {
+            sender_user_fp = *peer_account_fp;
+            auto contact = impl_->store->getContact(*peer_account_fp);
+            if (!contact.ok()) return contact.error();
+            if (contact.value().has_value() && contact.value()->blocked) {
+                return makeError(ErrorCode::VerificationFailed, "ChatServiceV2: peer contact is blocked");
+            }
+            if (auto devs = impl_->store->listAllContactDevices(); devs.ok()) {
+                for (const auto& d : devs.value()) {
+                    if (d.device_id == peer_device && d.user_fp != *peer_account_fp) {
+                        return makeError(ErrorCode::VerificationFailed,
+                                         "ChatServiceV2: peer device belongs to a different contact account");
+                    }
+                }
+            }
+        }
+
+        // Autorizace skupinove konverzace a ochrana proti 1:1 Conversation Squatting.
+        auto authorizeConversation = [&](const ConversationId& conv_id, uint64_t msg_roster_ver,
+                                         bool check_msg_roster_ver) -> Status {
+            if (const auto* cur_roster = impl_->groups.currentRoster(conv_id)) {
+                const uint64_t ver_to_check = check_msg_roster_ver ? msg_roster_ver : cur_roster->version;
+                if (ver_to_check == 0 ||
+                    !impl_->groups.isSenderAuthorized(conv_id, ver_to_check, sender_user_fp)) {
+                    return makeError(ErrorCode::VerificationFailed,
+                                     "ChatServiceV2: sender is not authorized for group conversation");
+                }
+                return okStatus();
+            }
+
+            if (is_foreign_peer) {
+                auto self_conv = selfConversationIdV2(impl_->self_user_fp);
+                if (self_conv.ok() && self_conv.value() == conv_id) {
+                    return makeError(ErrorCode::VerificationFailed,
+                                     "ChatServiceV2: foreign contact cannot target self conversation");
+                }
+                auto expected_1to1 = contactConversationIdV2(impl_->self_user_fp, sender_user_fp);
+                if (!expected_1to1.ok() || conv_id != expected_1to1.value()) {
+                    return makeError(ErrorCode::VerificationFailed,
+                                     "ChatServiceV2: 1:1 conversation_id does not match contactConversationIdV2");
+                }
+            }
+            return okStatus();
+        };
+
         if (const auto* msg = std::get_if<MessageFrameV2>(&frame)) {
-            // 1. Prisne overeni podpisu obalky a vazby peer_signing_pub <-> peer_device <-> origin_device_id.
+            // 1. Prisne overeni podpisu obalky a origin_device_id == peer_device.
+            if (msg->origin_device_id != peer_device) {
+                return makeError(ErrorCode::VerificationFailed,
+                                 "ChatServiceV2: message origin_device_id does not match peer_device");
+            }
             if (const Status st = verifyEnvelopeSignature(*msg, peer_signing_pub); !st.ok()) {
                 return makeError(ErrorCode::VerificationFailed,
                                  "ChatServiceV2: message envelope signature verification failed");
-            }
-            auto pub_hash = crypto::sha256(peer_signing_pub);
-            if (!pub_hash.ok() || pub_hash.value() != peer_device || msg->origin_device_id != peer_device) {
-                return makeError(ErrorCode::VerificationFailed,
-                                 "ChatServiceV2: peer signing key does not match origin_device_id");
             }
 
             // 2. Dekodovani payloadu (je-li neprazdny) a striktni kontrola sender_user_fp.
@@ -2582,47 +2986,6 @@ Status ChatServiceV2::onPeerFrame(const DeviceId& peer_device, const std::option
                 payload_cbor = decoded.take();
             }
 
-            UserFp sender_user_fp = impl_->self_user_fp;
-            if (peer_account_fp.has_value()) {
-                sender_user_fp = *peer_account_fp;
-
-                // Zablokovany kontakt nesmi dorucit zadnou zpravu.
-                auto contact = impl_->store->getContact(*peer_account_fp);
-                if (!contact.ok()) return contact.error();
-                if (contact.value().has_value() && contact.value()->blocked) {
-                    return makeError(ErrorCode::VerificationFailed, "ChatServiceV2: peer contact is blocked");
-                }
-
-                // Cizi kontakt nesmi vkladat zpravy do vlastni Self/Notes konverzace.
-                auto self_conv = selfConversationIdV2(impl_->self_user_fp);
-                if (self_conv.ok() && self_conv.value() == msg->conversation_id) {
-                    return makeError(ErrorCode::VerificationFailed,
-                                     "ChatServiceV2: foreign contact cannot target self conversation");
-                }
-
-                // Pokud je konverzace znama kontaktni konverzace jineho uzivatele, zamitnout.
-                auto existing_conv = impl_->store->getConversation(msg->conversation_id);
-                if (!existing_conv.ok()) return existing_conv.error();
-                if (existing_conv.value().has_value() &&
-                    existing_conv.value()->kind == ConversationKindV2::Contact &&
-                    existing_conv.value()->peer_user_fp.has_value() &&
-                    *existing_conv.value()->peer_user_fp != *peer_account_fp) {
-                    return makeError(ErrorCode::VerificationFailed,
-                                     "ChatServiceV2: conversation belongs to a different contact");
-                }
-
-                // Pokud je zarizeni registrovane v contact_devices pod jinym uctem, zamitnout.
-                if (auto devs = impl_->store->listAllContactDevices(); devs.ok()) {
-                    for (const auto& d : devs.value()) {
-                        if (d.device_id == peer_device && d.user_fp != *peer_account_fp) {
-                            return makeError(ErrorCode::VerificationFailed,
-                                             "ChatServiceV2: peer device belongs to a different contact account");
-                        }
-                    }
-                }
-            }
-
-            // Pokud payload obsahuje pole "sender_user_fp", musi presne odpovidat overenemu uctu.
             if (payload_cbor.has_value() && payload_cbor->isMap()) {
                 if (const CborValue* claimed = payload_cbor->find("sender_user_fp")) {
                     if (!claimed->isBytes() || claimed->asBytes().size() != sender_user_fp.size() ||
@@ -2643,9 +3006,9 @@ Status ChatServiceV2::onPeerFrame(const DeviceId& peer_device, const std::option
                         rec.last_sent_at_ms = now_ms;
                         dirty = true;
                     }
-                    if (peer_account_fp.has_value() && rec.kind == ConversationKindV2::Contact &&
+                    if (is_foreign_peer && rec.kind == ConversationKindV2::Contact &&
                         !rec.peer_user_fp.has_value()) {
-                        rec.peer_user_fp = *peer_account_fp;
+                        rec.peer_user_fp = sender_user_fp;
                         dirty = true;
                     }
                     return dirty ? impl_->store->upsertConversation(rec) : okStatus();
@@ -2662,10 +3025,85 @@ Status ChatServiceV2::onPeerFrame(const DeviceId& peer_device, const std::option
                     rec.title = impl_->groups.currentRoster(msg->conversation_id)->name;
                 } else {
                     rec.kind         = ConversationKindV2::Contact;
-                    rec.peer_user_fp = peer_account_fp;
+                    rec.peer_user_fp = is_foreign_peer ? std::optional<UserFp>(sender_user_fp) : std::nullopt;
                 }
                 return impl_->store->upsertConversation(rec);
             };
+
+            if (msg->kind == "group_roster.1") {
+                if (!payload_cbor.has_value()) {
+                    return makeError(ErrorCode::Format, "ChatServiceV2: empty group_roster.1 payload");
+                }
+                auto roster = decodeGroupRosterPayload(*payload_cbor);
+                if (!roster.ok()) return roster.error();
+                if (roster.value().group_id != msg->conversation_id) {
+                    return makeError(ErrorCode::VerificationFailed,
+                                     "ChatServiceV2: group_roster.1 group_id mismatch with conversation_id");
+                }
+                if (msg->roster_ver != 0 && msg->roster_ver != roster.value().version) {
+                    return makeError(ErrorCode::VerificationFailed,
+                                     "ChatServiceV2: group_roster.1 roster_ver mismatch");
+                }
+
+                // Ochrana proti Conversation Squatting pres podvrzene group_id kolidujici s Self nebo 1:1 konverzaci.
+                auto self_id = selfConversationIdV2(impl_->self_user_fp);
+                if (self_id.ok() && self_id.value() == roster.value().group_id) {
+                    return makeError(ErrorCode::VerificationFailed,
+                                     "ChatServiceV2: group_id collides with self conversation");
+                }
+                auto existing_conv = impl_->store->getConversation(roster.value().group_id);
+                if (!existing_conv.ok()) return existing_conv.error();
+                if (existing_conv.value().has_value() &&
+                    existing_conv.value()->kind != ConversationKindV2::Group) {
+                    return makeError(ErrorCode::VerificationFailed,
+                                     "ChatServiceV2: group_id collides with non-group conversation");
+                }
+
+                // Autorizace odesilatele group_roster.1:
+                // - Pokud skupina uz existuje: odesilatel musi byt autorizovan v predchozi/aktualni verzi.
+                // - Pokud je to verze 1 nove skupiny: odesilatel i tento uzivatel (self_user_fp) musi byt v members!
+                if (const auto* cur = impl_->groups.currentRoster(roster.value().group_id)) {
+                    const uint64_t check_ver = (roster.value().version > 1)
+                                                   ? (roster.value().version - 1)
+                                                   : cur->version;
+                    if (!impl_->groups.isSenderAuthorized(roster.value().group_id, check_ver, sender_user_fp)) {
+                        return makeError(ErrorCode::VerificationFailed,
+                                         "ChatServiceV2: sender is not authorized to update group_roster.1");
+                    }
+                } else {
+                    bool sender_in_roster = false;
+                    bool self_in_roster   = false;
+                    for (const auto& m : roster.value().members) {
+                        if (m.user_fp == sender_user_fp) sender_in_roster = true;
+                        if (m.user_fp == impl_->self_user_fp) self_in_roster = true;
+                    }
+                    if (!sender_in_roster || !self_in_roster) {
+                        return makeError(ErrorCode::VerificationFailed,
+                                         "ChatServiceV2: initial group_roster.1 must include sender and self");
+                    }
+                }
+
+                if (const Status st = impl_->groups.applyRoster(roster.value()); !st.ok()) return st;
+                if (!impl_->groups.isSenderAuthorized(roster.value().group_id, roster.value().version, sender_user_fp) &&
+                    roster.value().admin_user_fp != sender_user_fp) {
+                    return makeError(ErrorCode::VerificationFailed,
+                                     "ChatServiceV2: unauthorized group_roster.1 sender");
+                }
+                if (const Status st = impl_->store->saveGroupRoster(roster.value(), now_ms); !st.ok()) return st;
+                impl_->known_groups.insert(roster.value().group_id);
+                if (const Status st = ensureInboundConv(); !st.ok()) return st;
+                if (auto app = impl_->store->appendMessage(*msg, now_ms); !app.ok()) return app.error();
+                synced_group_id = roster.value().group_id;
+                impl_->emitEvent(GroupUpdatedEvent{roster.value().group_id, roster.value().version});
+                impl_->emitEvent(ConversationUpdatedEvent{msg->conversation_id});
+                return okStatus();
+            }
+
+            // Autorizace konverzace pro vsechny ostatni druhy MessageFrameV2.
+            if (const Status auth_st = authorizeConversation(msg->conversation_id, msg->roster_ver, true);
+                !auth_st.ok()) {
+                return auth_st;
+            }
 
             // 3. Smerovani podle kind.
             if (msg->kind == "text.1" || msg->kind == "text" || msg->kind == "chat") {
@@ -2694,13 +3132,16 @@ Status ChatServiceV2::onPeerFrame(const DeviceId& peer_device, const std::option
 
                 if (const ScratchpadState* state = impl_->scratchpads.findPad(msg->conversation_id, upd.value().pad_id)) {
                     ScratchpadRecord rec;
-                    rec.conv_id       = msg->conversation_id;
-                    rec.pad_id        = upd.value().pad_id;
-                    rec.title         = state->title;
-                    rec.text          = state->text;
-                    rec.version       = state->version;
-                    rec.updated_at_ms = state->updated_at_ms;
-                    rec.deleted       = state->deleted;
+                    rec.conv_id         = msg->conversation_id;
+                    rec.pad_id          = upd.value().pad_id;
+                    rec.title           = state->title;
+                    rec.text            = state->text;
+                    rec.version         = state->version;
+                    rec.title_version   = state->title_version;
+                    rec.text_version    = state->text_version;
+                    rec.deleted_version = state->deleted_version;
+                    rec.updated_at_ms   = state->updated_at_ms;
+                    rec.deleted         = state->deleted;
                     if (const Status st = impl_->store->upsertScratchpad(rec); !st.ok()) return st;
 
                     ScratchpadRevisionRecord rev;
@@ -2760,22 +3201,6 @@ Status ChatServiceV2::onPeerFrame(const DeviceId& peer_device, const std::option
                 return okStatus();
             }
 
-            if (msg->kind == "group_roster.1") {
-                if (!payload_cbor.has_value()) {
-                    return makeError(ErrorCode::Format, "ChatServiceV2: empty group_roster.1 payload");
-                }
-                auto roster = decodeGroupRosterPayload(*payload_cbor);
-                if (!roster.ok()) return roster.error();
-                if (const Status st = impl_->groups.applyRoster(roster.value()); !st.ok()) return st;
-                if (const Status st = impl_->store->saveGroupRoster(roster.value(), now_ms); !st.ok()) return st;
-                impl_->known_groups.insert(roster.value().group_id);
-                if (const Status st = ensureInboundConv(); !st.ok()) return st;
-                if (auto app = impl_->store->appendMessage(*msg, now_ms); !app.ok()) return app.error();
-                impl_->emitEvent(GroupUpdatedEvent{roster.value().group_id, roster.value().version});
-                impl_->emitEvent(ConversationUpdatedEvent{msg->conversation_id});
-                return okStatus();
-            }
-
             // Dopredna kompatibilita pro nezname druhy zprav.
             if (const Status st = ensureInboundConv(); !st.ok()) return st;
             auto appended = impl_->store->appendMessage(*msg, now_ms);
@@ -2801,6 +3226,9 @@ Status ChatServiceV2::onPeerFrame(const DeviceId& peer_device, const std::option
         }
 
         if (const auto* ack = std::get_if<AckFrameV2>(&frame)) {
+            if (const Status auth_st = authorizeConversation(ack->conversation_id, 0, false); !auth_st.ok()) {
+                return auth_st;
+            }
             PeerHaveRecord rec;
             rec.peer_device_id   = peer_device;
             rec.origin_device_id = ack->origin_device_id;
@@ -2810,6 +3238,9 @@ Status ChatServiceV2::onPeerFrame(const DeviceId& peer_device, const std::option
         }
 
         if (const auto* rd = std::get_if<ReadFrameV2>(&frame)) {
+            if (const Status auth_st = authorizeConversation(rd->conversation_id, 0, false); !auth_st.ok()) {
+                return auth_st;
+            }
             PeerHaveRecord rec;
             rec.peer_device_id   = peer_device;
             rec.origin_device_id = rd->origin_device_id;
@@ -2820,8 +3251,34 @@ Status ChatServiceV2::onPeerFrame(const DeviceId& peer_device, const std::option
             return impl_->store->upsertPeerHave(rd->conversation_id, rec);
         }
 
+        if (const auto* typ = std::get_if<TypingFrameV2>(&frame)) {
+            return authorizeConversation(typ->conversation_id, 0, false);
+        }
+
+        if (const auto* syn = std::get_if<SyncFrameV2>(&frame)) {
+            return authorizeConversation(syn->conversation_id, 0, false);
+        }
+
+        if (const auto* br = std::get_if<BlobRequestFrameV2>(&frame)) {
+            return authorizeConversation(br->conversation_id, 0, false);
+        }
+
+        if (const auto* ci = std::get_if<CallInviteFrameV2>(&frame)) {
+            return authorizeConversation(ci->conversation_id, 0, false);
+        }
+
         return okStatus();
     });
+
+    if (frame_st.ok() && synced_group_id.has_value()) {
+        std::function<void(const ConversationId&)> grp_cb;
+        {
+            std::lock_guard<std::mutex> lk(impl_->hooks_mutex);
+            grp_cb = impl_->group_edges_sync_cb;
+        }
+        if (grp_cb) grp_cb(*synced_group_id);
+    }
+    return frame_st;
 }
 
 void ChatServiceV2::onPeerDisconnected(const DeviceId& peer_device) {

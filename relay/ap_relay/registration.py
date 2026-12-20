@@ -18,6 +18,7 @@ import secrets
 from . import broadcast, expiry, hello, keys, limits, mailer, totp
 from .addresses import limit_subject
 from .context import RelayContext
+from .store import TTL_SLACK
 
 #: Prodleva, kterou zarizeni dostane, kdyz se e-mail nepodari odeslat.
 EMAIL_RETRY_SECONDS = 60
@@ -52,11 +53,20 @@ async def start_registration(ctx: RelayContext, session, command) -> dict:
         if refusal:
             return ctx.core.result(refusal)
 
-    # Nova registrace tehoz e-mailu nahradi rozpracovanou (stara -> expired);
-    # zarizeni muze mit rozpracovanou jen jednu operaci.
+    # Nova registrace tehoz e-mailu nahradi rozpracovanou (stara -> expired), pokud jeste
+    # neni potvrzena e-mailem pro jine zarizeni (ochrana potvrzene registrace obeti).
     previous = await ctx.redis.get(keys.registration_email(realm, email))
     if previous is not None:
-        await expiry.discard_registration(ctx, bytes.fromhex(previous.decode()), notify=True)
+        prev_id = bytes.fromhex(previous.decode())
+        prev_record = await ctx.store.load_registration(prev_id)
+        if (prev_record is not None
+                and prev_record["expires_at"] > now
+                and prev_record["state"] in ("waiting_code", "waiting_account_init")
+                and prev_record["device_id"] != session.device_id):
+            retry_after = max(1, int(prev_record["expires_at"]) - now)
+            return ctx.core.result("throttled", retry_after=retry_after,
+                                   limit=limits.REGISTRATION_EMAIL.name)
+        await expiry.discard_registration(ctx, prev_id, notify=True)
     await expiry.drop_device_operation(ctx, session.device_id)
 
     registration_id = secrets.token_bytes(16)
@@ -72,7 +82,7 @@ async def start_registration(ctx: RelayContext, session, command) -> dict:
         "expires_at": expires_at, "reset": int(existing_user is not None),
         "user_id": existing_user or "",
     }, now)
-    ttl = ctx.timing.registration_link_seconds + 60
+    ttl = max(1, expires_at - now) + TTL_SLACK
     await ctx.redis.set(page_key, registration_id.hex(), ex=ttl)
     await ctx.redis.set(keys.registration_email(realm, email), registration_id.hex(), ex=ttl)
     await ctx.store.set_pending(session.device_id, "registration", registration_id)
@@ -128,8 +138,19 @@ async def verify_registration_code(ctx: RelayContext, session, command) -> dict:
             return ctx.core.result(refusal, email=email)
         await ctx.store.set_user(user_id, state="creating")
     expires_at = now + ctx.timing.account_init_seconds
-    await ctx.store.save_record(keys.registration(registration_id),
-                                {"state": "waiting_account_init", "expires_at": expires_at}, now)
+    moved = await ctx.store.transition(
+        keys.registration(registration_id), ("waiting_code",),
+        {"state": "waiting_account_init", "expires_at": expires_at}, now=now,
+    )
+    if not moved:
+        if not record["reset"]:
+            await ctx.store.release_slot(record["realm"], user_id)
+            await ctx.store.delete_user(user_id)
+        return ctx.core.result("expired")
+    ttl = max(1, expires_at - now) + TTL_SLACK
+    if record.get("page_key"):
+        await ctx.redis.expire(record["page_key"], ttl)
+    await ctx.redis.expire(keys.registration_email(record["realm"], email), ttl)
     await ctx.store.schedule(keys.deadline_registration(registration_id), expires_at)
     return ctx.core.result("ok", user_id=user_id, email=email, expires_at=expires_at)
 
@@ -145,17 +166,28 @@ async def create_account(ctx: RelayContext, session, command) -> dict:
     if record["user_id"] != user_id or record["realm"] != command["realm"]:
         return ctx.core.result("not_allowed", email=email)
 
-    revoked: set[bytes] = set()
+    next_list = hello.new_list(ctx, command["signed_device_list"], command["version"], command["list_hash"])
+    if len(next_list.devices) > ctx.config.max_devices_for(realm):
+        return ctx.core.result("not_allowed", email=email)
+
+    outcome, revoked = await ctx.store.create_account(
+        registration_id, user_id, realm, email, command["user_public_key"], next_list,
+        reset=bool(record["reset"]), page_key=record.get("page_key", ""),
+        device_id=session.device_id, now=now,
+    )
+    if outcome == "email_taken":
+        await ctx.store.release_slot(realm, user_id)
+        await ctx.store.delete_user(user_id)
+        await expiry.discard_registration(ctx, registration_id, notify=False, audit=False)
+        return ctx.core.result("not_allowed", email=email)
+    if outcome != "ok":
+        return ctx.core.result(outcome, email=email)
+
     if record["reset"]:
-        revoked = await ctx.store.delete_account_registry(user_id)
-    await ctx.store.set_user(user_id, state="active", user_public_key=command["user_public_key"])
-    await ctx.store.set_email(realm, email, user_id)
-    await ctx.store.store_account_list(
-        user_id, realm, hello.new_list(ctx, command["signed_device_list"], command["version"], command["list_hash"]))
-    await ctx.redis.delete(keys.registration(registration_id), record["page_key"],
-                           keys.registration_email(realm, email))
-    await ctx.store.unschedule(keys.deadline_registration(registration_id))
-    await ctx.store.clear_pending(session.device_id, "registration", registration_id)
+        await ctx.store.remove_all_contact_edges(realm, user_id)
+        await ctx.store.remove_user_from_all_groups(realm, user_id)
+        if revoked:
+            await ctx.store.delete_push_tokens(realm, revoked)
 
     async def afterwards() -> None:
         if record["reset"]:

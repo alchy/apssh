@@ -23,12 +23,12 @@ struct AppViewModelTests {
         let vm = AppViewModel(core: PreviewCoreAdapter())
         vm.selectConversation("conv-klara")
 
-        // Empty draft -> "Mám to ✓"
+        // Prazdny koncept -> rychla odpoved
         vm.draftText = ""
         #expect(vm.composerAction == .quickAck)
         #expect(vm.composerAction.buttonTitle == "Mám to ✓")
 
-        // Whitespace-only draft -> still "Mám to ✓"
+        // Koncept pouze s bilymi znaky -> stale rychla odpoved
         vm.draftText = "   \n  "
         #expect(vm.composerAction == .quickAck)
 
@@ -173,7 +173,7 @@ struct AppViewModelTests {
         let accepted = try #require(vm.reminders.first(where: { $0.id == pending.id }))
         #expect(accepted.state == .accepted)
 
-        // Ringing incoming reminder transitions to acknowledged ("Mám to ✓")
+        // Vyzvanejici prichozi pripominka prejde do stavu acknowledged
         let ringing = try #require(vm.reminders.first(where: { $0.state == .ringing }))
         vm.acknowledgeReminder(ringing.id)
         let acked = try #require(vm.reminders.first(where: { $0.id == ringing.id }))
@@ -251,25 +251,25 @@ struct AppViewModelTests {
         #expect(!vm.isSleep)
         #expect(vm.myPresence == .available)
 
-        // Go invisible (Skrytý)
+        // Prepnuti do rezimu Skryty
         vm.toggleGlobalVisibility()
         #expect(vm.isInvisible)
         #expect(!vm.isSleep)
         #expect(vm.myPresence == .unavailable)
 
-        // Clicking Sleep while Skrytý MUST keep isInvisible == true and myPresence == .unavailable
+        // Kliknuti na Sleep behem rezimu Skryty MUSI zachovat isInvisible == true a myPresence == .unavailable
         vm.toggleSleepMode()
         #expect(vm.isInvisible)
         #expect(vm.isSleep)
         #expect(vm.myPresence == .unavailable)
 
-        // Turning Sleep off while still Skrytý keeps user hidden
+        // Vypnuti Sleep behem rezimu Skryty ponecha uzivatele skryteho
         vm.toggleSleepMode()
         #expect(vm.isInvisible)
         #expect(!vm.isSleep)
         #expect(vm.myPresence == .unavailable)
 
-        // Leaving Skrytý restores Online (.available)
+        // Vypnuti rezimu Skryty obnovi stav Online (.available)
         vm.toggleGlobalVisibility()
         #expect(!vm.isInvisible)
         #expect(vm.myPresence == .available)
@@ -285,7 +285,7 @@ struct AppViewModelTests {
         #expect(first.id == "rem-klara-2")
         #expect(first.state == .ringing)
 
-        // Add an earlier own alarm (fires in 2 minutes) in "Píšu sám sobě"
+        // Pridani drivejsiho vlastniho budiku (za 2 minuty) v konverzaci Pisu sam sobe
         let earlierOwn = try #require(
             vm.sendReminder(
                 fireAt: now.addingTimeInterval(120),
@@ -305,7 +305,7 @@ struct AppViewModelTests {
         #expect(snoozed.fireAt.timeIntervalSince(now) >= 295)
         #expect(vm.nextActiveAlarm?.id == earlierOwn.id)
 
-        // Repeating alarm (Po | St | Pá = 0b0010101): acknowledging reschedules to next matching weekday
+        // Opakovany budik (Po | St | Pa = 0b0010101): potvrzeni preplanuje na dalsi den v tydnu
         let repeatMask: UInt8 = (1 << 0) | (1 << 2) | (1 << 4)
         let repeating = try #require(
             vm.sendReminder(
@@ -346,15 +346,15 @@ struct AppViewModelTests {
 
         // Step 1: rejects invalid host:port (missing port, port 0, port 65536)
         wizard.primaryServiceKeyX25519 = primaryHex
-        wizard.primaryRelayAddress = "relay1.apchat.example"
+        wizard.primaryRelayAddress = "relay.example.test"
         #expect(!wizard.advanceFromStep1())
-        wizard.primaryRelayAddress = "relay1.apchat.example:0"
+        wizard.primaryRelayAddress = "relay.example.test:0"
         #expect(!wizard.advanceFromStep1())
-        wizard.primaryRelayAddress = "relay1.apchat.example:65536"
+        wizard.primaryRelayAddress = "relay.example.test:65536"
         #expect(!wizard.advanceFromStep1())
 
         // Step 1: rejects empty, malformed, short, and all-zero X25519 keys (zero TOFU)
-        wizard.primaryRelayAddress = "relay1.apchat.example:443"
+        wizard.primaryRelayAddress = "relay.example.test:443"
         wizard.primaryServiceKeyX25519 = ""
         #expect(!wizard.advanceFromStep1())
 
@@ -369,7 +369,7 @@ struct AppViewModelTests {
 
         // Step 1: rejects secondary relay reusing primary X25519 key even across hex vs Base64 encoding!
         wizard.primaryServiceKeyX25519 = primaryHex
-        wizard.secondaryRelayAddress = "relay2.apchat.example:443"
+        wizard.secondaryRelayAddress = "relay2.example.test:443"
         wizard.secondaryServiceKeyX25519 = primaryBase64
         #expect(!wizard.advanceFromStep1())
 
@@ -383,8 +383,8 @@ struct AppViewModelTests {
         #expect(wizard.currentStep == 2)
 
         // Step 2: rejects mismatched issuer (apssh != apchat) and wipes sensitive input even on error
-        wizard.accountIdentifier = "alice@apchat.example"
-        wizard.totpSecretOrUriInput = "otpauth://totp/APSSH:alice@apchat.example?secret=JBSWY3DPEHPK3PXP&issuer=APSSH"
+        wizard.accountIdentifier = "alice@relay.example.test"
+        wizard.totpSecretOrUriInput = "otpauth://totp/APSSH:alice@relay.example.test?secret=JBSWY3DPEHPK3PXP&issuer=APSSH"
         #expect(!wizard.provisionTotpDirectlyInEnclave(using: enclave))
         #expect(!wizard.totpProvisioned)
         #expect(wizard.totpSecretOrUriInput.isEmpty) // Wiped even on error!
@@ -398,7 +398,7 @@ struct AppViewModelTests {
         #expect(wizard.enclavePinInput.isEmpty)
 
         // Step 2: provisions otpauth:// URI with matching issuer directly into TotpEnclavePort and wipes input immediately
-        wizard.totpSecretOrUriInput = "otpauth://totp/APChat:alice@apchat.example?secret=JBSWY3DPEHPK3PXP&issuer=APChat"
+        wizard.totpSecretOrUriInput = "otpauth://totp/APChat:alice@relay.example.test?secret=JBSWY3DPEHPK3PXP&issuer=APChat"
         let provisioned = wizard.provisionTotpDirectlyInEnclave(using: enclave)
         #expect(provisioned)
         #expect(wizard.totpProvisioned)
@@ -452,16 +452,57 @@ struct AppViewModelTests {
         let result = APDeviceRegistrationResult(
             deviceIdSha256: validId,
             deviceName: "MacBook Pro Studio",
-            primaryRelayAddress: "relay1.apchat.example:443",
+            primaryRelayAddress: "relay.example.test:443",
             primaryServiceKeyX25519: String(repeating: "1", count: 64),
-            secondaryRelayAddress: "relay2.apchat.example:443",
+            secondaryRelayAddress: "relay2.example.test:443",
             secondaryServiceKeyX25519: String(repeating: "2", count: 64),
-            accountIdentifier: "alice@apchat.example",
+            accountIdentifier: "alice@relay.example.test",
             isHardwareBackedKey: true
         )
         unregisteredVM.completeRegistration(result)
         #expect(unregisteredVM.isRegistered == true)
         #expect(unregisteredVM.registrationResult == result)
         #expect(unregisteredVM.selectedTab == .chats)
+    }
+
+    @Test("R1/R2 wizard mode switch, full 64-hex safetyCode formatter, and non-dismissible pin_mismatch_mitm gateway state")
+    func r1R2WizardModeFull64HexSafetyCodeAndNonDismissibleMitm() {
+        // Full 64-hex safetyCode formatter preserves all 64 nibbles (never truncates to 16 chars)
+        let full64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let formatted = APSafetyCodeFormatter.formatDisplay(full64)
+        #expect(formatted.split(separator: " ").count == 8)
+        #expect(APSafetyCodeFormatter.canonicalHex(formatted) == full64)
+        #expect(APSafetyCodeFormatter.canonicalHex(formatted).count == 64)
+
+        // R2 wizard mode requires account + 6-digit TOTP code without provisioning a new seed
+        let r2Wizard = APDeviceRegistrationWizardModel(realm: "apchat", mode: .r2PairDevice)
+        #expect(r2Wizard.registrationMode == .r2PairDevice)
+        r2Wizard.accountIdentifier = "alice@relay.example.test"
+        #expect(!r2Wizard.canProceedFromStep2)
+        r2Wizard.oneTimeTotpCode = "654321"
+        #expect(r2Wizard.canProceedFromStep2)
+        #expect(r2Wizard.advanceFromStep2())
+        #expect(r2Wizard.currentStep == 3)
+        #expect(r2Wizard.oneTimeTotpCode.isEmpty) // Wiped after step 2
+
+        // 6-state gateway snapshot `pin_mismatch_mitm` raises non-dismissible MITM diagnostic banner
+        let preview = PreviewCoreAdapter()
+        preview.setPreviewGatewaySnapshot(
+            APGatewaySnapshot(
+                gatewayStateCode: .pinMismatchMitm,
+                hasTransport: true,
+                started: true,
+                connected: false,
+                registered: true,
+                registrationState: "registered",
+                relay: "relay.example.test:443"
+            )
+        )
+        let vm = AppViewModel(core: preview)
+        #expect(vm.gatewaySnapshot.gatewayStateCode == .pinMismatchMitm)
+        #expect(vm.diagnosticState == .mitmPinMismatch(relayAddress: "relay.example.test:443", detail: "pin_mismatch_mitm"))
+        #expect(vm.diagnosticState?.canDismissOrIgnore == false)
+        #expect(vm.dismissDiagnosticBanner() == false)
+        #expect(vm.diagnosticState != nil)
     }
 }

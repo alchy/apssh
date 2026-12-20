@@ -10,17 +10,31 @@ import kotlin.concurrent.write
  * BEZPECNOSTNI IZOLACE:
  * - Nacita VYHRADNE `libapchat_jni.so` (ktera linkuje pouze `libapchat_v2.so`).
  * - NIKDY nenacita `libapchat_totp.so` ani `libapchat_totp_jni.so`!
- * - H2: `handle` je chranen `ReentrantReadWriteLock` (`read` u provoznich volani, `write` u `open`/`free`).
+ * - Otevirani sluzby probiha pres `apchat_v2_open_with_keys` s hardwarovym `AndroidKeystoreAdapter("apchat")`
+ *   (dva oddelene EC P-256 klice v StrongBox/TEE: podpisovy + ECDH dohodovy).
+ * - `handle` je chranen `ReentrantReadWriteLock` (`read` u provoznich volani, `write` u `open`/`free`).
  */
-class LiveAPChatCoreAdapter : APChatCorePort {
+class LiveAPChatCoreAdapter(
+    private val defaultKeystoreAdapter: AndroidKeystoreAdapter = AndroidKeystoreAdapter("apchat")
+) : APChatCorePort {
 
     private val handleLock = ReentrantReadWriteLock()
     private var handle: Long = 0L
 
     override fun apiVersion(): Int = nativeApiVersion()
 
-    override fun open(configJsonUtf8: ByteArray): Boolean {
-        val opened = nativeOpen(configJsonUtf8)
+    override fun open(configJsonUtf8: ByteArray): Boolean =
+        openWithHardwareKeys(configJsonUtf8, defaultKeystoreAdapter)
+
+    override fun openWithHardwareKeys(
+        configJsonUtf8: ByteArray,
+        keystoreAdapter: AndroidKeystoreAdapter?
+    ): Boolean {
+        val adapter = keystoreAdapter ?: defaultKeystoreAdapter
+        // Pred otevrenim sluzby zajistime oba HW P-256 klice v Android Keystore (fail-closed).
+        adapter.ensureBothKeysReady()
+
+        val opened = nativeOpenWithKeys(configJsonUtf8, adapter)
         if (opened == 0L) {
             return false
         }
@@ -137,6 +151,12 @@ class LiveAPChatCoreAdapter : APChatCorePort {
 
         @JvmStatic
         private external fun nativeOpen(configJsonUtf8: ByteArray): Long
+
+        @JvmStatic
+        private external fun nativeOpenWithKeys(
+            configJsonUtf8: ByteArray,
+            keystoreAdapter: AndroidKeystoreAdapter?
+        ): Long
 
         @JvmStatic
         private external fun nativeStart(handle: Long): Int

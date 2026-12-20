@@ -45,14 +45,22 @@ class SmtpMailer:
             smtp.send_message(message)
 
     async def send(self, recipient: str, subject: str, body: str) -> bool:
-        message = EmailMessage()
-        message["From"] = self.sender
-        message["To"] = recipient
-        message["Subject"] = subject
-        message.set_content(body)
+        if (not recipient
+                or any(ch in recipient for ch in ("\r", "\n", "\x00"))
+                or any(ch in subject for ch in ("\r", "\n", "\x00"))
+                or any(ch in self.sender for ch in ("\r", "\n", "\x00"))
+                or "\x00" in body):
+            return False
         try:
+            message = EmailMessage()
+            message["From"] = self.sender
+            message["To"] = recipient
+            message["Subject"] = subject
+            if message["To"].defects or message["From"].defects or message["Subject"].defects:
+                return False
+            message.set_content(body)
             await asyncio.to_thread(self._send_blocking, message)
-        except (OSError, smtplib.SMTPException):
+        except (OSError, smtplib.SMTPException, ValueError):
             return False
         return True
 

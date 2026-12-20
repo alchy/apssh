@@ -2,7 +2,7 @@ import APSSHCoreBridge
 import APSSHDesignSystem
 import SwiftUI
 
-// MARK: - Layer 3: Devices Overview
+// MARK: - Vrstva 3: Prehled sparovanych zarizeni
 
 public struct DevicesView: View {
     @Environment(\.apsshTheme) private var theme
@@ -34,7 +34,7 @@ public struct DevicesView: View {
                 Text("Přehled zařízení")
                     .font(APSSHTypography.title)
                     .foregroundStyle(theme.textPrimary)
-                Text("Spárované uzly v realmu \(viewModel.gwState.realm) · automatický upgrade na Direct P2P")
+                Text("Spárované uzly v realmu \(viewModel.gwState.realm) · \(viewModel.gwState.gatewayStatus.label)")
                     .font(APSSHTypography.subheadline)
                     .foregroundStyle(theme.textMuted)
             }
@@ -119,33 +119,60 @@ public struct DevicesView: View {
 
     private var devicesCard: some View {
         VStack(spacing: 0) {
-            // Table header
-            HStack(spacing: theme.spacing.md) {
-                Text("ZAŘÍZENÍ & ENDPOINT")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("SYSTÉM")
-                    .frame(width: 145, alignment: .leading)
-                Text("CESTA")
-                    .frame(width: 118, alignment: .leading)
-                Text("RTT")
-                    .frame(width: 66, alignment: .trailing)
-                Text("OTISK")
-                    .frame(width: 115, alignment: .leading)
-                Text("AKCE")
-                    .frame(width: 186, alignment: .trailing)
-            }
-            .font(APSSHTypography.kicker)
-            .foregroundStyle(theme.textMuted)
-            .padding(.horizontal, theme.spacing.lg)
-            .padding(.vertical, 10)
-            .background(theme.bgSubtle)
+            if viewModel.devices.isEmpty {
+                VStack(spacing: theme.spacing.md) {
+                    Image(systemName: "desktopcomputer.trianglebadge.exclamationmark")
+                        .font(.system(size: 26))
+                        .foregroundStyle(theme.textMuted)
+                    Text("Žádná spárovaná vzdálená zařízení")
+                        .font(APSSHTypography.headline)
+                        .foregroundStyle(theme.textPrimary)
+                    Text("Nastavte X25519 pin relay a dokončete registraci (R1) nebo přidání zařízení (R2) v Průvodci GW.")
+                        .font(APSSHTypography.subheadline)
+                        .foregroundStyle(theme.textMuted)
+                        .multilineTextAlignment(.center)
+                    Button {
+                        viewModel.selectedSection = .gatewayWizard
+                    } label: {
+                        Text("Otevřít Průvodce GW")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(theme.onAccent)
+                            .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.radii.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(theme.spacing.xxl)
+            } else {
+                HStack(spacing: theme.spacing.md) {
+                    Text("ZAŘÍZENÍ & ENDPOINT")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("SYSTÉM")
+                        .frame(width: 145, alignment: .leading)
+                    Text("CESTA")
+                        .frame(width: 118, alignment: .leading)
+                    Text("RTT")
+                        .frame(width: 66, alignment: .trailing)
+                    Text("OTISK")
+                        .frame(width: 115, alignment: .leading)
+                    Text("AKCE")
+                        .frame(width: 186, alignment: .trailing)
+                }
+                .font(APSSHTypography.kicker)
+                .foregroundStyle(theme.textMuted)
+                .padding(.horizontal, theme.spacing.lg)
+                .padding(.vertical, 10)
+                .background(theme.bgSubtle)
 
-            Divider().overlay(theme.borderSubtle)
+                Divider().overlay(theme.borderSubtle)
 
-            ForEach(Array(viewModel.devices.enumerated()), id: \.element.id) { index, device in
-                deviceRow(device)
-                if index < viewModel.devices.count - 1 {
-                    Divider().overlay(theme.borderSubtle)
+                ForEach(Array(viewModel.devices.enumerated()), id: \.element.id) { index, device in
+                    deviceRow(device)
+                    if index < viewModel.devices.count - 1 {
+                        Divider().overlay(theme.borderSubtle)
+                    }
                 }
             }
         }

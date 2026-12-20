@@ -12,6 +12,16 @@ $ErrorActionPreference = 'Stop'
 $SrcDir = Join-Path $script:RepoRoot 'apchat'
 $BuildDir = Join-Path $script:RepoRoot 'build-apchat'
 $LayersJson = Join-Path $SrcDir 'docs\layers.json'
+$CodemapExclude = '3rd-party,vendor,2refactor,.git,.venv,logs,orchestrator_data,node_modules,__pycache__,docs,proposal-eye,proposal-asset-models,.claude,CAPChatTotp,CAPChatV2'
+
+function Invoke-ApchatCodemapLint {
+    $codemap = Join-Path $script:RepoRoot 'deps\ithaca-lib\tools\codemap.py'
+    Write-BuildInfo 'Spoustim codemap.py --lint (apchat)...'
+    & python $codemap --root $SrcDir --lint --layers $LayersJson --exclude $CodemapExclude
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Build 'codemap.py --lint selhal.'
+    }
+}
 
 function Show-Usage {
     @"
@@ -43,7 +53,7 @@ switch ($Target) {
         Invoke-CMakeBuild -Name 'apchat' -SrcDir $SrcDir -BuildDir $BuildDir -Mode 'dev' -ExtraArgs @(
             '-DAPCHAT_BUILD_TESTS=ON'
         )
-        Invoke-CodemapLint -TargetDir $SrcDir -LayersJson $LayersJson
+        Invoke-ApchatCodemapLint
     }
     'build-all-prod' {
         Sync-Submodules
@@ -51,9 +61,12 @@ switch ($Target) {
         Invoke-CMakeBuild -Name 'apchat' -SrcDir $SrcDir -BuildDir $BuildDir -Mode 'prod' -ExtraArgs @(
             '-DAPCHAT_BUILD_TESTS=ON'
         )
-        Invoke-CodemapLint -TargetDir $SrcDir -LayersJson $LayersJson
+        Invoke-ApchatCodemapLint
         Copy-DistFiles -Component 'apchat' -Files @(
             (Join-Path $BuildDir 'apchat.exe'),
+            (Join-Path $BuildDir 'apchat-totp-helper.exe'),
+            (Join-Path $BuildDir 'apchat_v2.dll'),
+            (Join-Path $BuildDir 'apchat_totp.dll'),
             (Join-Path $BuildDir 'apchat.dll')
         )
     }

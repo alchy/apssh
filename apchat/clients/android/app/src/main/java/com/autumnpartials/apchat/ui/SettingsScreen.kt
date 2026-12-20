@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.autumnpartials.apchat.bridge.APChatUiState
 import com.autumnpartials.apchat.bridge.APRegisteredDevice
 import com.autumnpartials.apchat.bridge.APRelayEndpoint
-import com.autumnpartials.apchat.bridge.TotpEnclavePort
+import com.autumnpartials.apchat.bridge.TotpEnclaveStatusPort
 import com.autumnpartials.apchat.design.APActionPillButton
 import com.autumnpartials.apchat.design.APColorPalette
 import com.autumnpartials.apchat.design.APInFrameModal
@@ -93,7 +93,8 @@ private val ANDROID_SETTINGS_CATEGORIES = listOf(
 @Composable
 fun SettingsScreen(
     state: APChatUiState,
-    totpEnclave: TotpEnclavePort?,
+    totpStatusPort: TotpEnclaveStatusPort?,
+    onOpenTotpEnclave: () -> Unit,
     onSetPalette: (APColorPalette) -> Unit,
     onSetThemeMode: (APThemeMode) -> Unit,
     onSetWallpaper: (APWallpaperKind) -> Unit,
@@ -467,7 +468,8 @@ fun SettingsScreen(
     if (showRegistrationWizard) {
         DeviceRegistrationWizard(
             realm = "apchat",
-            totpEnclave = totpEnclave,
+            totpStatusPort = totpStatusPort,
+            onOpenTotpEnclave = onOpenTotpEnclave,
             onSecureScreenChanged = onSecureScreenChanged,
             onDismiss = { showRegistrationWizard = false },
             onCompleted = { device, primary, secondary ->

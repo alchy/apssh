@@ -25,7 +25,7 @@ from test_device import Watch, wait_until
 RELAY, ADDRESS = device_relay.start()
 TRANSPORT = {"test_root": TEST_ROOT_FILE.read_bytes(), "connect_timeout_ms": 5000, "open_timeout_ms": 8000}
 RECONNECT = {"first_delay_ms": 100, "max_delay_ms": 400}
-EMAIL = "tomas@firma.cz"
+EMAIL = "tomas@example.test"
 OPTIONS = {"poll_ms": 100, "retry_first_ms": 200, "retry_max_ms": 1000, "connect_timeout_ms": 10000}
 LIMIT = 40.0   # pod zatezi (1 CPU, soubezne stavby) maji udalosti zpozdeni
 FIXTURE = pathlib.Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "chat-frames.json"

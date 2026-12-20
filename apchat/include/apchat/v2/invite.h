@@ -1,6 +1,6 @@
 // @component apchat_modules
 // @purpose   QR pozvanky (Crockford Base32 + CRC-10, jednosmerne AEAD boxy box_a/box_b) a kod bezpecnosti dvojice.
-// @depends   core, crypto, apchat_protocol_v2
+// @depends   core, crypto, ap_identity, apchat_protocol_v2
 // @thread    any
 #pragma once
 
@@ -26,7 +26,8 @@ inline constexpr size_t kInviteHandleSize         = 8;
 inline constexpr size_t kInviteSecretSize         = 16;
 inline constexpr size_t kInviteCodeChars          = 41;   // 205 bitu = 64 b (h) + 128 b (k) + 10 b (CRC-10) + 3 nulove bity
 inline constexpr size_t kMaxInviteNameBytes       = 64;
-inline constexpr size_t kMaxInviteDeviceListBytes = 16384;   // strop 16 KiB pro SignedDeviceList v pozvance
+inline constexpr size_t kMaxInviteDeviceListBytes = 12288;   // strop 12 KiB pro SignedDeviceList, aby CBOR + AEAD box neprekrocil 16 KiB
+inline constexpr size_t kMaxControlInviteBoxBytes = 16384;   // strop 16 KiB pro box_a / box_b na ridici lince
 
 // Rozparsovana nebo vygenerovana pozvanka (h || k). Tajemstvi k zije jen v SecretBytes.
 struct InviteCode {

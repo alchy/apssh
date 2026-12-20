@@ -24,7 +24,7 @@ enum class EventId : uint8_t {
     SshAuthenticated,             // session_id, peer_device_id, method (password | grant)
     SshAuthenticationFailed,      // session_id, peer_device_id, reason, attempts_left
     AccessGranted,                // peer_device_id
-    AccessEnded,                  // peer_device_id, reason (caller_request | local_revoke)
+    AccessEnded,                  // peer_device_id, reason (caller_request | local_revoke | account_revoked)
     AccessBlocked,                // peer_device_id, blocked_until (sekundy od epochy)
     ChannelOpened,                // session_id, channel, channel_type
     ExecStarted,                  // session_id, channel

@@ -354,6 +354,12 @@ public:
     CallState                 state() const noexcept { return state_; }
     std::optional<CallId>     activeCallId() const noexcept;
     ConversationId            activeConversationId() const noexcept { return active_conv_id_; }
+    std::optional<UserFp>     expectedPeerFp() const noexcept {
+        for (uint8_t b : peer_user_fp_) {
+            if (b != 0) return peer_user_fp_;
+        }
+        return std::nullopt;
+    }
     AudioProfile              activeAudioProfile() const noexcept { return audio_profile_; }
     bool                      videoEnabled() const noexcept { return video_enabled_; }
     bool                      relayFallbackAllowed() const noexcept { return relay_fallback_allowed_; }

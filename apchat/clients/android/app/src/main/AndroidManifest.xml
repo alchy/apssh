@@ -21,7 +21,8 @@
             Hlavni proces APChat:
             - Nacte VYHRADNE libapchat_jni.so (linkujici pouze libapchat_v2.so).
             - NIKDY nesmi nacist libapchat_totp.so ani libapchat_totp_jni.so!
-            - Pri otevrenem TOTP trezoru a QR parovani nastavuje FLAG_SECURE.
+            - Otevira TotpEnclaveActivity v procesu :totp pres explicitni interni Intent
+              a pres ITotpEnclave cte pouze bez-tajemstvi stav nebo zamyka trezor.
         -->
         <activity
             android:name=".MainActivity"
@@ -35,13 +36,27 @@
         </activity>
 
         <!--
-            Fyzicka procesova izolace TOTP enklavy:
-            - Bezi ve vlastnim OS procesu ":totp".
-            - android:exported="false" (nepovoluje cizi aplikace).
-            - android:isolatedProcess="false" (potrebuje pristup k Android Keystore
-              a sifrovanemu souboru trezoru v privatnim ulozisti aplikace).
+            Samostatna UI aktivita TOTP enklavy v izolovanem OS procesu ":totp":
+            - android:process=":totp" (oddeleny adresni prostor, prctl PR_SET_DUMPABLE=0).
+            - android:exported="false" (pristupna vyhradne internim explicitnim Intentem).
+            - android:excludeFromRecents="true" + trvaly WindowManager.LayoutParams.FLAG_SECURE.
+            - Obsahuje VSECHNO TOTP UI (PIN/gesto, BiometricPrompt.CryptoObject, otpauth://,
+              .aptotp export/import, multi-QR karusel a skenovani).
+        -->
+        <activity
+            android:name=".ui.TotpEnclaveActivity"
+            android:process=":totp"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!--
+            Fyzicka procesova izolace sluzby TOTP enklavy:
+            - Bezi ve stejnem vlastnim OS procesu ":totp" jako TotpEnclaveActivity.
+            - android:exported="false" (nepovoluje cizi aplikace + kontrola callingUid == myUid).
+            - Nabizi pouze bez-tajemstvi metody ITotpEnclave (getStatusJson, lockVault, verifyCurrentCode).
             - Nacte VYHRADNE libapchat_totp_jni.so (linkujici pouze libapchat_totp.so).
-            - NIKDY nesmi nacist libapchat_v2.so ani libapchat_jni.so!
         -->
         <service
             android:name=".bridge.TotpEnclaveService"

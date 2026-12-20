@@ -1,3 +1,4 @@
+import CAPChatV2
 import CryptoKit
 import Foundation
 import Security
@@ -38,10 +39,14 @@ public enum APKeyPurpose: String, Sendable, Equatable {
 }
 
 /// Oddeleny par hardwarovych P-256 klicu (signing + agreement) pod spolecnym zakladnim tagem.
-public struct SecureEnclaveKeyPair: Sendable {
+public struct SecureEnclaveKeyPair: Sendable, Equatable {
     public let baseTag: String
     public let signing: SecureEnclaveAdapter
     public let agreement: SecureEnclaveAdapter
+
+    public static func == (lhs: SecureEnclaveKeyPair, rhs: SecureEnclaveKeyPair) -> Bool {
+        lhs.baseTag == rhs.baseTag && lhs.signing === rhs.signing && lhs.agreement === rhs.agreement
+    }
 
     public static func signingTag(for baseTag: String) -> String {
         "\(baseTag).signing"
@@ -107,6 +112,15 @@ public final class SecureEnclaveAdapter: @unchecked Sendable {
         0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
         0xBC, 0xE6, 0xFA, 0xAD, 0xA7, 0x17, 0x9E, 0x84,
         0xF3, 0xB9, 0xCA, 0xC2, 0xFC, 0x63, 0x25, 0x51
+    ]
+
+    /// Polovina radu krivky NIST P-256 `n / 2` (big-endian, 32 B) pro kontrolu Low-S (`s <= n / 2`):
+    /// `7FFFFFFF 80000000 7FFFFFFF FFFFFFFF DE737D56 D38BCF42 79DCE561 7E3192A8`
+    public static let p256HalfCurveOrder: [UInt8] = [
+        0x7F, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x00, 0x00,
+        0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xDE, 0x73, 0x7D, 0x56, 0xD3, 0x8B, 0xCF, 0x42,
+        0x79, 0xDC, 0xE5, 0x61, 0x7E, 0x31, 0x92, 0xA8
     ]
 
     /// Creates a new P-256 key pair under `storagePolicy` (default: `.requireSecureEnclave`, fail-closed).
@@ -383,113 +397,48 @@ public final class SecureEnclaveAdapter: @unchecked Sendable {
         return (error as Error).localizedDescription
     }
 
-    // MARK: - Canonical ASN.1 DER -> Raw 64 B (r || s) ECDSA P-256 Converter
+    // MARK: - Canonical ASN.1 DER -> Raw 64 B (r || s, Low-S) ECDSA P-256 Converter
 
-    /// Converts a canonical ASN.1 DER-encoded ECDSA P-256 signature (`SEQUENCE { INTEGER r, INTEGER s }`)
-    /// into a fixed-length 64-byte raw signature (`r (32 B big-endian) || s (32 B big-endian)`).
-    ///
-    /// Strict canonical DER rules enforced:
-    /// - Short-form lengths only (`(lenByte & 0x80) == 0`; max P-256 SEQUENCE payload is 70 B).
-    /// - Leading `0x00` padding on INTEGER is permitted ONLY when the following byte has MSB set (`>= 0x80`).
-    /// - Rejects negative integers, integers > 32 bytes, trailing bytes, `r == 0`, `s == 0`, `r >= n`, and `s >= n`.
+    /// Prevede kanonicky ASN.1 DER podpis ECDSA-P256 na surovych 64 B `r || s` s vynucenou kanonizaci Low-S (`s <= n/2`)
+    /// primo pres C ABI funkci `apchat_v2_p256_der_to_raw64` a bezpecne uvolni vystupni buffer pres `apchat_v2_buffer_free`.
     public static func derSignatureToRaw64(_ der: Data) throws -> Data {
-        let bytes = [UInt8](der)
-        var offset = 0
-
-        guard offset < bytes.count, bytes[offset] == 0x30 else {
-            throw APSecureEnclaveError.invalidDerSignature("expected SEQUENCE tag 0x30")
+        guard !der.isEmpty else {
+            throw APSecureEnclaveError.invalidDerSignature("empty DER signature")
         }
-        offset += 1
+        var outBuf = ap_buffer(data: nil, size: 0)
+        defer { apchat_v2_buffer_free(&outBuf) }
 
-        let seqLen = try readShortDerLength(bytes, offset: &offset)
-        guard offset + seqLen == bytes.count else {
-            throw APSecureEnclaveError.invalidDerSignature("SEQUENCE length mismatch or trailing bytes")
+        let rc: Int32 = der.withUnsafeBytes { rawBuf in
+            let ptr = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self)
+            return apchat_v2_p256_der_to_raw64(ptr, rawBuf.count, &outBuf)
         }
-
-        let rRaw = try readCanonicalDerInteger32(bytes, offset: &offset)
-        let sRaw = try readCanonicalDerInteger32(bytes, offset: &offset)
-
-        guard offset == bytes.count else {
-            throw APSecureEnclaveError.invalidDerSignature("unexpected trailing data after s integer")
+        guard rc == AP_OK, let dataPtr = outBuf.data, outBuf.size == 64 else {
+            throw APSecureEnclaveError.invalidDerSignature(
+                "apchat_v2_p256_der_to_raw64 rejected DER signature (code \(rc))"
+            )
         }
-
-        var raw = Data(capacity: 64)
-        raw.append(contentsOf: rRaw)
-        raw.append(contentsOf: sRaw)
-        return raw
+        return Data(bytes: dataPtr, count: 64)
     }
 
-    private static func readShortDerLength(_ bytes: [UInt8], offset: inout Int) throws -> Int {
-        guard offset < bytes.count else {
-            throw APSecureEnclaveError.invalidDerSignature("truncated length")
+    /// Overi, ze 64bajtovy surovy podpis `r || s` ma nenulove `r < n` a kanonicke Low-S (`1 <= s <= n / 2`).
+    public static func isLowSSignature(_ raw64: Data) -> Bool {
+        guard raw64.count == 64 else { return false }
+        let r = Array(raw64.prefix(32))
+        let s = Array(raw64.suffix(32))
+        guard r.contains(where: { $0 != 0 }), s.contains(where: { $0 != 0 }) else {
+            return false
         }
-        let first = bytes[offset]
-        offset += 1
-
-        // Canonical DER for P-256 ECDSA (max SEQUENCE body = 70 bytes) MUST use short-form length.
-        guard (first & 0x80) == 0 else {
-            throw APSecureEnclaveError.invalidDerSignature("non-canonical long-form DER length rejected")
+        guard compareBigEndian32(r, p256CurveOrder) < 0 else {
+            return false
         }
-        return Int(first)
+        return compareBigEndian32(s, p256HalfCurveOrder) <= 0
     }
 
-    private static func readCanonicalDerInteger32(_ bytes: [UInt8], offset: inout Int) throws -> [UInt8] {
-        guard offset < bytes.count, bytes[offset] == 0x02 else {
-            throw APSecureEnclaveError.invalidDerSignature("expected INTEGER tag 0x02")
-        }
-        offset += 1
-
-        let intLen = try readShortDerLength(bytes, offset: &offset)
-        guard intLen > 0, offset + intLen <= bytes.count else {
-            throw APSecureEnclaveError.invalidDerSignature("empty or truncated INTEGER")
-        }
-
-        var slice = ArraySlice(bytes[offset..<(offset + intLen)])
-        offset += intLen
-
-        // Negative ASN.1 INTEGER (MSB set without leading 0x00) is invalid for ECDSA (r, s > 0).
-        if let first = slice.first, (first & 0x80) != 0 {
-            throw APSecureEnclaveError.invalidDerSignature("negative INTEGER in ECDSA signature")
-        }
-
-        // Canonical DER: a leading 0x00 byte is allowed ONLY to prevent a positive integer with MSB>=0x80
-        // from being interpreted as negative. Non-canonical leading zeros like [0x00, 0x7F] are rejected.
-        if slice.first == 0x00 && slice.count > 1 {
-            let second = slice[slice.startIndex + 1]
-            guard (second & 0x80) != 0 else {
-                throw APSecureEnclaveError.invalidDerSignature("non-canonical leading zero padding in INTEGER")
-            }
-            slice = slice.dropFirst()
-        }
-
-        guard slice.count <= 32 else {
-            throw APSecureEnclaveError.invalidDerSignature("INTEGER exceeds 32 bytes (\(slice.count) B)")
-        }
-
-        var fixed = [UInt8](repeating: 0, count: 32)
-        let padCount = 32 - slice.count
-        for (i, byte) in slice.enumerated() {
-            fixed[padCount + i] = byte
-        }
-
-        // Reject r == 0 / s == 0
-        guard fixed.contains(where: { $0 != 0 }) else {
-            throw APSecureEnclaveError.invalidDerSignature("zero ECDSA component (r or s == 0)")
-        }
-
-        // Reject r >= n / s >= n (where n is NIST P-256 curve order)
-        guard isStrictlyLessThanP256Order(fixed) else {
-            throw APSecureEnclaveError.invalidDerSignature("ECDSA component >= P-256 curve order n")
-        }
-
-        return fixed
-    }
-
-    private static func isStrictlyLessThanP256Order(_ value: [UInt8]) -> Bool {
+    private static func compareBigEndian32(_ lhs: [UInt8], _ rhs: [UInt8]) -> Int {
         for i in 0..<32 {
-            if value[i] < p256CurveOrder[i] { return true }
-            if value[i] > p256CurveOrder[i] { return false }
+            if lhs[i] < rhs[i] { return -1 }
+            if lhs[i] > rhs[i] { return 1 }
         }
-        return false // equal to n
+        return 0
     }
 }

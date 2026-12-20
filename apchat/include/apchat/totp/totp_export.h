@@ -22,7 +22,9 @@ namespace apchat::totp {
 
 inline constexpr size_t   kAptotpHeaderSize         = 50;
 inline constexpr size_t   kAptotpPaddingBlock       = 4096;
-inline constexpr size_t   kMinExportPassphraseLen   = 12;
+inline constexpr size_t   kMinExportPassphraseLen   = 12;      // min. pocet slozenych Unicode codepointu
+inline constexpr size_t   kMaxExportPassphraseBytes = 1024;
+inline constexpr uint32_t kMinExportArgon2MemKib    = 16384;   // 16 MiB produkcni minimum
 inline constexpr uint32_t kDefaultArgon2MemKib      = 65536;   // 64 MiB
 inline constexpr uint32_t kDefaultArgon2Iterations  = 3;
 inline constexpr uint8_t  kDefaultArgon2Parallelism = 1;
@@ -32,6 +34,7 @@ inline constexpr size_t   kMultiQrPinDigits         = 6;
 inline constexpr size_t   kMaxMultiQrAccounts       = 50;
 inline constexpr size_t   kMaxMultiQrFrames         = 256;
 inline constexpr size_t   kMaxMultiQrPayloadBytes   = 65536;
+inline constexpr size_t   kMaxMultiQrFrameChars     = 8192;
 inline constexpr size_t   kDefaultMultiQrChunkBytes = 200;
 
 using TransferId = std::array<uint8_t, 8>;
@@ -50,18 +53,20 @@ Result<crypto::SecretBytes> argon2idDerive(ByteView password, ByteView salt, con
 // Generuje silnou nahodnou prenosovou frazi (24 znaku Crockford Base32 po 4 znacich, 120 bitu entropie).
 Result<std::string> generateExportPassphrase();
 
-// Normalizuje UTF-8 heslo/frazi do kanonicke formy NFC (napr. macOS NFD ceska diakritika -> NFC)
-// do SecretBytes (automaticke secureZero pri zaniku). Odmita neplatne UTF-8 sekvence.
+// Normalizuje UTF-8 heslo/frazi do kanonicke formy NFC (napr. macOS NFD diakritika / kana -> NFC)
+// do SecretBytes (automaticke secureZero pri zaniku). Odmita > 1024 B a neplatne UTF-8 sekvence.
 Result<crypto::SecretBytes> normalizePassphraseNfc(std::string_view utf8_passphrase);
 
 struct AptotpExportOptions {
     Argon2idParams kdf{};
-    bool           pad_to_4k = true;
+    bool           pad_to_4k                 = true;
+    bool           allow_small_mem_for_tests = false;   // jen pro C++ unit testy (< 16384 KiB)
 };
 
 struct AptotpImportOptions {
-    uint32_t max_mem_kib    = 512u * 1024u;   // DoS limit (512 MiB)
-    uint32_t max_iterations = 64;
+    uint32_t max_mem_kib     = 262144;   // DoS limit (256 MiB)
+    uint32_t max_iterations  = 16;
+    uint8_t  max_parallelism = 4;
 };
 
 // Exportuje polozky TOTP do sifrovaneho binarniho formatu `.aptotp` (50 B AAD hlavicka, Argon2id, AES-256-GCM, 4 KiB padding).

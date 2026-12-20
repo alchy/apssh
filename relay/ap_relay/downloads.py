@@ -47,6 +47,7 @@ MANIFEST = "manifest.json"
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_SHARED_LIB_NAME = re.compile(r"lib[A-Za-z0-9._+-]+\.so(?:\.[0-9]+)*")
 #: Systemy, ktere stranka zna (poradi = poradi na strance).
 SYSTEMS = ("windows-x86_64", "linux-x86_64", "linux-aarch64", "android-arm64")
 #: Programy v baliku (poradi = poradi v baliku a na strance).
@@ -163,11 +164,13 @@ class PackageError(RuntimeError):
 
 @dataclass(frozen=True)
 class Apps:
-    """Zdroje a commit repozitare aplikaci (slozky apssh/ a apchat/) a prelozene programy."""
+    """Zdroje a commit repozitare aplikaci (slozky apssh/ a apchat/), prelozene programy a volitelne sdilene knihovny."""
     source: Path
     commit: str
     apssh_program: Path
     apchat_program: Path
+    shared_libs: tuple[Path, ...] = ()
+    apchat_helper_program: Path | None = None
 
 
 def apchat_version(apps_source: Path) -> str:
@@ -206,6 +209,11 @@ LICENSE_FILES = (
     ("library", "3rd-party/mbedtls/LICENSE", "licenses/mbedtls/LICENSE"),
     ("library", "3rd-party/nlohmann_json/LICENSE.MIT", "licenses/nlohmann_json/LICENSE.MIT"),
     ("library", "3rd-party/kcp/LICENSE", "licenses/kcp/LICENSE"),
+    ("library", "3rd-party/sdl3/LICENSE.txt", "licenses/sdl3/LICENSE.txt"),
+    ("library", "3rd-party/imgui/LICENSE.txt", "licenses/imgui/LICENSE.txt"),
+    ("library", "3rd-party/fonts/OFL-Inter.txt", "licenses/fonts/OFL-Inter.txt"),
+    ("library", "3rd-party/fonts/OFL-JetBrainsMono.txt", "licenses/fonts/OFL-JetBrainsMono.txt"),
+    ("library", "3rd-party/fonts/OFL-BarlowCondensed.txt", "licenses/fonts/OFL-BarlowCondensed.txt"),
 )
 
 
@@ -225,8 +233,8 @@ def license_files(library_source: Path, apps_source: Path) -> list[tuple[str, by
 LINUX_README = {
     "program": "./apssh",
     "apchat": "./apchat",
-    "apchat_start": "./apchat\n   (no command = the window; on a computer without a browser the console\n   prints the link to open)",
-    "apchat_start_cs": "./apchat\n   (bez prikazu = okno; na pocitaci bez prohlizece konzole vypise odkaz)",
+    "apchat_start": "./apchat\n   (no command = native desktop window; apchat-totp-helper runs isolated TOTP)",
+    "apchat_start_cs": "./apchat\n   (bez prikazu = nativni desktopove okno; apchat-totp-helper bezi izolovane)",
     "apchat_cli": "./apchat",
     "profile_apssh": "$XDG_CONFIG_HOME/.ithaca-config/apssh, else ~/.config/.ithaca-config/apssh",
     "profile_apchat": "$XDG_CONFIG_HOME/.ithaca-config/apchat, else ~/.config/.ithaca-config/apchat",
@@ -244,11 +252,17 @@ def readme_text(template: str, *, version: str, system_label: str, commit: str, 
     return text
 
 
-def linux_requirements(glibc: str) -> str:
-    return (f"Linux with glibc {glibc} or newer. apssh also needs the system PAM library\n"
-            "(libpam.so.0 - present in common distributions; it checks the account password for exec).\n"
-            "libstdc++, libgcc and (in apssh) libssh are compiled into the programs; apchat needs\n"
-            "nothing but glibc. The window opens in your browser.")
+def linux_requirements(glibc: str, *, shared_libssh: bool = False) -> str:
+    if shared_libssh:
+        return (f"Linux with glibc {glibc} or newer (X11 + OpenGL for the native desktop window).\n"
+                "apssh also needs the system PAM library (libpam.so.0 - present in common distributions;\n"
+                "it checks the account password for exec). libstdc++ and libgcc are compiled into the\n"
+                "programs; libssh (LGPL-2.1) is bundled as a shared library next to apssh ($ORIGIN RUNPATH)\n"
+                "so it can be replaced with a compatible build; apchat and apchat-totp-helper are standalone.")
+    return (f"Linux with glibc {glibc} or newer (X11 + OpenGL for the native desktop window).\n"
+            "apssh also needs the system PAM library (libpam.so.0 - present in common distributions;\n"
+            "it checks the account password for exec). libstdc++, libgcc and (in apssh) libssh are\n"
+            "compiled into the programs; apchat and apchat-totp-helper are standalone.")
 
 
 def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes, mode: int, mtime: int) -> None:
@@ -261,19 +275,66 @@ def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes, mode: int, mtim
     archive.addfile(info, io.BytesIO(data))
 
 
+def _add_symlink(archive: tarfile.TarFile, name: str, target_name: str, mtime: int) -> None:
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.SYMTYPE
+    info.linkname = target_name
+    info.mode = 0o777
+    info.mtime = mtime
+    info.uid = info.gid = 0
+    info.uname = info.gname = "root"
+    archive.addfile(info)
+
+
+def _validated_shared_libs(shared_libs: tuple[Path, ...]) -> list[Path]:
+    seen: set[str] = set()
+    validated: list[Path] = []
+    for raw_path in shared_libs:
+        lib_path = Path(raw_path)
+        lib_name = lib_path.name
+        if not _SHARED_LIB_NAME.fullmatch(lib_name):
+            raise PackageError(f"neplatne jmeno sdilene knihovny: {lib_name!r}")
+        if lib_name in seen:
+            raise PackageError(f"duplicitni sdilena knihovna: {lib_name!r}")
+        if not lib_path.is_symlink() and not lib_path.is_file():
+            raise PackageError(f"sdilena knihovna neexistuje: {lib_path}")
+        seen.add(lib_name)
+        validated.append(lib_path)
+    for lib_path in validated:
+        if lib_path.is_symlink():
+            link_target = Path(lib_path.readlink())
+            if link_target.parent != Path(".") or link_target.name not in seen:
+                if not lib_path.resolve().is_file():
+                    raise PackageError(f"neplatny odkaz sdilene knihovny: {lib_path}")
+    return validated
+
+
 def package_linux(out: Path, apps: Apps, readme: str, licenses: list[tuple[str, bytes]], *,
                   version: str, commit: str, apchat_version_text: str, arch: str, glibc: str, mtime: int) -> str:
-    """tar.gz: slozka apssh-<verze>-<commit7>-linux-<arch>/ s programy apssh a apchat, README.txt a licencemi."""
+    """tar.gz: slozka apssh-<verze>-<commit7>-linux-<arch>/ s programy apssh a apchat, volitelnou libssh.so*, README.txt a licencemi."""
+    shared = _validated_shared_libs(apps.shared_libs)
+    shared_names = {item.name for item in shared}
+    shared_libssh = any("ssh" in item.name for item in shared)
     stem = f"apssh-{version}-{commit[:7]}-linux-{arch}"
     name = f"{stem}.tar.gz"
     text = readme_text(readme, version=version, system_label=f"Linux {arch}", commit=commit,
-                       requirements=linux_requirements(glibc), apchat_version=apchat_version_text,
-                       apps_commit=apps.commit, values=LINUX_README)
+                       requirements=linux_requirements(glibc, shared_libssh=shared_libssh),
+                       apchat_version=apchat_version_text, apps_commit=apps.commit, values=LINUX_README)
     if re.search(r"\{[a-z_]+\}", text):
         raise PackageError("README.txt: nevyplnene misto " + re.search(r"\{[a-z_]+\}", text).group(0))
     with tarfile.open(out / name, "w:gz", format=tarfile.PAX_FORMAT) as archive:
         _add_bytes(archive, f"{stem}/apssh", Path(apps.apssh_program).read_bytes(), 0o755, mtime)
         _add_bytes(archive, f"{stem}/apchat", Path(apps.apchat_program).read_bytes(), 0o755, mtime)
+        if apps.apchat_helper_program is not None:
+            _add_bytes(archive, f"{stem}/apchat-totp-helper",
+                       Path(apps.apchat_helper_program).read_bytes(), 0o755, mtime)
+        for lib_path in shared:
+            if lib_path.is_symlink():
+                link_target = Path(lib_path.readlink())
+                if link_target.parent == Path(".") and link_target.name in shared_names:
+                    _add_symlink(archive, f"{stem}/{lib_path.name}", link_target.name, mtime)
+                    continue
+            _add_bytes(archive, f"{stem}/{lib_path.name}", lib_path.resolve().read_bytes(), 0o755, mtime)
         _add_bytes(archive, f"{stem}/README.txt", text.encode("utf-8"), 0o644, mtime)
         for target, data in licenses:
             _add_bytes(archive, f"{stem}/{target}", data, 0o644, mtime)
@@ -418,6 +479,10 @@ def main(argv: list[str] | None = None) -> int:
     pack.add_argument("--apps-commit", required=True)
     pack.add_argument("--apssh-program", type=Path, required=True)
     pack.add_argument("--apchat-program", type=Path, required=True)
+    pack.add_argument("--apchat-helper", dest="apchat_helper_program", type=Path, default=None,
+                      help="samostatny izolovany proces apchat-totp-helper vedle apchat")
+    pack.add_argument("--shared-lib", dest="shared_libs", action="append", type=Path, default=[],
+                      help="sdilena knihovna vedle programu (napr. libssh.so* s $ORIGIN RUNPATH)")
     pack.add_argument("--glibc", required=True)
     pack.add_argument("--dist", type=Path)
     arguments = parser.parse_args(argv)
@@ -425,7 +490,9 @@ def main(argv: list[str] | None = None) -> int:
         manifest = package(arguments.out, arguments.readme, arguments.library_source,
                            arguments.library_commit, arguments.glibc, arguments.dist,
                            Apps(arguments.apps_source, arguments.apps_commit,
-                                arguments.apssh_program, arguments.apchat_program))
+                                arguments.apssh_program, arguments.apchat_program,
+                                tuple(arguments.shared_libs),
+                                arguments.apchat_helper_program))
     except PackageError as error:
         print(f"CHYBA: {error}", file=sys.stderr)
         return 1

@@ -24,8 +24,8 @@ zařízení s heslem účtu operačního systému.
   kanálů SSH, dnes server ostatní žádosti odmítá.
 
 SSH dělá knihovna **libssh** (LGPL-2.1) – viz [third_party.md](third_party.md). Linkuje se
-**staticky** (je uvnitř programu `apssh` i sdílené knihovny `apssh`, žádný další soubor vedle nich);
-žádná veřejná hlavička komponenty ji nevkládá.
+**dynamicky (`SHARED`, LGPL-2.1 §6b)** jako samostatná knihovna `libssh.dylib` / `libssh.so` /
+`ssh.dll`; žádná veřejná hlavička komponenty ji nevkládá.
 
 ## Závislosti
 
@@ -164,7 +164,7 @@ Události SSH a vzdáleného přístupu patří aplikaci, ne protokolu ap – ka
 | `ssh_authenticated` | INFO | `session_id`, `peer_device_id`, `method` (`password` · `grant`) |
 | `ssh_authentication_failed` | WARNING | `session_id`, `peer_device_id`, `reason`, `attempts_left` |
 | `access_granted` | INFO | `peer_device_id` |
-| `access_ended` | INFO | `peer_device_id`, `reason` (`caller_request` · `local_revoke`) |
+| `access_ended` | INFO | `peer_device_id`, `reason` (`caller_request` · `local_revoke` · `account_revoked`) |
 | `access_blocked` | WARNING | `peer_device_id`, `blocked_until` |
 | `channel_opened` | INFO | `session_id`, `channel`, `channel_type` |
 | `exec_started` / `channel_closed` | INFO | `session_id`, `channel` |

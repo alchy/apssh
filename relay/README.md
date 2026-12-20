@@ -67,10 +67,13 @@ souboru, neznámý klíč nebo špatný typ = start selže. Ukázka:
 `minimum_client_version`, `redis.socket` / `redis.url`, `redis.username`,
 `smtp.*`, `log.level`, `log.stream_lines`, `audit.retention_days`,
 `admin.realm`, `admin.name`, `realm.<jméno>.slots_total`, `realm.<jméno>.locked`,
-`realm.<jméno>.client_role_applications`,
+`realm.<jméno>.client_role_applications`, `realm.<jméno>.contacts_enabled`,
+`realm.<jméno>.max_devices`, `contacts.max_edges`,
 `download.directory` (výchozí `/opt/ap/download` – složka programů ke stažení v obrazu),
 `connect.client_role_applications` (viz níže). Konfigurace je plochá; hodnota smí být
-seznam, ale jen z textů.
+seznam, ale jen z textů. Číselné meze (`audit.retention_days`, `log.stream_lines`,
+`console.session_minutes`, `smtp.timeout_seconds` >= 1, `smtp.port` 1…65535) se kontrolují
+hned při startu.
 
 **Aplikace pro zařízení s rolí `client`.** Na zařízení s rolí `client` (notebook, telefon) se
 relace otevírat nesmí – kromě aplikací ze seznamu `connect.client_role_applications`
@@ -83,9 +86,21 @@ sám přidá vyhrazenou pomocnou aplikaci protokolu `direct` (domluva přímé c
 jako fasáda zařízení v knihovně (`Device::Options::client_role_applications`); `direct` proto
 v seznamu být nesmí (start selže). Jména aplikací mají tvar `[a-z][a-z0-9]{0,31}`.
 
-**Realmy aplikací.** Každá aplikace má vlastní realm, podle něhož se zařízení registruje:
+**Realmy aplikací, kontakty a limit zařízení.** Každá aplikace má vlastní realm, podle něhož se zařízení registruje:
 apssh `apssh`, apchat `apchat`. Stejný e-mail v obou je dvojí účet; zařízení jednoho realmu
 druhý nevidí a nespojí se s ním. Ukázka má oba realmy se 256 sloty.
+* `realm.<jméno>.contacts_enabled` (výchozí `false` pro každý realm, žádný realm jej nezapíná
+  implicitně jménem): povoluje v daném realmu QR pozvánky kontaktů (`invite_*`), hrany kontaktů
+  (`contact_remove`, strop `contacts.max_edges`, výchozí `512`), směrovací hrany skupin
+  (`group_edges_sync`) a meziúčtové spojení aplikace `chat` mezi spárovanými kontakty či členy
+  společné skupiny. V ukázce `deploy/conf.d/10-relay.json` má `apchat` hodnotu `true` a `apssh`
+  explicitně `false`.
+* `realm.<jméno>.max_devices` (výchozí `64`, rozsah `1…64`): největší povolený počet zařízení na
+  jeden účet v realmu. Politiku realmu (`max_devices`, `allow_phone_user_key`,
+  `cross_account_applications`) předává relay jádru už v `lookup_device` (`realm_policy`) a
+  současně ji vynucuje při uložení seznamu i schválení párování. V ukázce `10-relay.json` má
+  `apchat` nastaveno `"realm.apchat.max_devices": 1` (atomická migrace z telefonu A na telefon B
+  přes `hello` nahradí staré zařízení novým, ale 2 současná zařízení odmítne).
 
 **Realm správce musí být mezi realmy.** `admin.realm` (výchozí `ap`; v ukázce `apssh`) je realm
 účtu konzole `relay-admin` a výchozí realm pohledu na audit; konzole spravuje všechny realmy.
@@ -243,16 +258,16 @@ licence. Stránka má jednu položku ke stažení na systém a krátký návod p
 (`manifest.json`) i JSON sestavení pro Windows uvádějí `programs`, `library_commit` (+ `version`
 = verze knihovny, kterou hlásí `apssh status`), `apps_commit` a `apchat_version`.
 
-**Připnutí zdrojů:** `ARG ITHACA_LIB_COMMIT` = pushnutý commit `ithaca-lib` (`ITHACA_LIB_REPOSITORY`),
-`ARG APPS_COMMIT` = pushnutý commit repozitáře aplikací `apssh` (`APPS_REPOSITORY`) se složkami
-`apssh/` a `apchat/`. Stavba (obraz i skript pro Windows) oba stáhne z repozitářů – ne z pracovní
-kopie, takže kontext obrazu zůstává `relay/` a stavba nezávisí na necommitnutých souborech – a ověří,
-že podmodul `deps/ithaca-lib` v `APPS_COMMIT` ukazuje právě na `ITHACA_LIB_COMMIT` (`git ls-tree`).
-Commit s Containerfile nemůže obsahovat sám sebe, proto `APPS_COMMIT` ukazuje na dřívější commit
-(se stejnými zdroji obou programů); při změně programů: commit a push, pak připnout jeho hash.
-Odkazy na zdroje (stránka, `README.txt`) vedou do repozitáře aplikací na `APPS_COMMIT`
-(`…/tree/<commit>/apssh`, `…/apchat`, dokumentace programu `apssh/docs/program.md`) a do
-`ithaca-lib` na `ITHACA_LIB_COMMIT`.
+**Připnutí zdrojů bez veřejného stahování proprietárních aplikací:** Wrapper `./build-relay.sh`
+(`build-relay.ps1`, `deploy/container-build-ap-relay.sh`) zabalí čistý `git archive HEAD` složek
+`apssh/` a `apchat/` do `.build-src/apps-src.tar.gz` (bez tajemství, `.venv` a build složek) a předá
+přesné `APPS_COMMIT=$(git rev-parse HEAD)` a `ITHACA_LIB_COMMIT=$(git -C deps/ithaca-lib rev-parse HEAD)`
+přes `--build-arg`. Obraz proto **nikdy nedělá neautentizovaný `git fetch` aplikačního repozitáře**
+z veřejného internetu a staví vždy reprodukovatelně nad aktuálním `HEAD`. Veřejnou knihovnu
+`ithaca-lib` vezme obraz z přibaleného `.build-src/ithaca-lib-src.tar.gz`, nebo ji stáhne na přesném
+`ITHACA_LIB_COMMIT` s kontrolou hashe. `Containerfile.ap-relay` i `downloads.py` podporují jak
+přibalení dynamické `libssh.so*` vedle `apssh` s `$ORIGIN` `RUNPATH` (LGPL-2.1 §6b), tak zpětně
+kompatibilní statický režim, a obsahují X11/GL hlavičky ve Stage 1 pro sestavení s `ithaca::gui` (SDL3).
 
 Relay na adrese bez cesty ukáže stránku se stažením programů a základním návodem
 (`register`, `device-add` + `approve`, `listen` + `connect`, `listen --allow-exec` + `exec`) s příkazy pro tento relay

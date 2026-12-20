@@ -90,10 +90,35 @@ def _account_list(raw: Mapping[bytes, bytes]) -> AccountList:
     return AccountList(data["signed_device_list"], data["version"], data["list_hash"], devices)
 
 
-def _write_list(pipe, user_id: str, realm: str, new_list: NewList, old: AccountList | None) -> set[bytes]:
+async def _check_device_ownership(pipe, user_id: str, realm: str,
+                                  new_list: NewList, old: AccountList | None) -> tuple[bool, set[bytes]]:
+    """Sleduj `keys.device(d)` pro vsechna nova i stara zarizeni a over, ze zadne nepatri cizimu uctu/realmu."""
+    old_ids = old.device_ids() if old else set()
+    new_ids = {entry["device_id"] for entry in new_list.devices}
+    all_ids = sorted(new_ids | old_ids)
+    if all_ids:
+        await pipe.watch(*(keys.device(device_id) for device_id in all_ids))
+    for device_id in sorted(new_ids):
+        existing_user, existing_realm = await pipe.hmget(keys.device(device_id), "user_id", "realm")
+        owner = _text(existing_user)
+        owner_realm = _text(existing_realm)
+        if owner and (owner != user_id or owner_realm != realm):
+            return False, set()
+    removable_ids: set[bytes] = set()
+    for device_id in sorted(old_ids - new_ids):
+        owner = _text(await pipe.hget(keys.device(device_id), "user_id"))
+        if owner == user_id:
+            removable_ids.add(device_id)
+    return True, removable_ids
+
+
+def _write_list(pipe, user_id: str, realm: str, new_list: NewList, old: AccountList | None, *,
+                removable_ids: set[bytes] | None = None) -> set[bytes]:
     """Zapis seznamu a prislusnosti zarizeni do transakce; vrat zarizeni, ktera vypadla."""
     old_ids = old.device_ids() if old else set()
     new_ids = {entry["device_id"] for entry in new_list.devices}
+    dropped = old_ids - new_ids
+    to_unassign = dropped if removable_ids is None else (dropped & removable_ids)
     summary = [{"device_id": entry["device_id"].hex(), "name": entry["name"],
                 "device_class": entry["device_class"]} for entry in new_list.devices]
     pipe.hset(keys.account_list(user_id), mapping={
@@ -102,9 +127,9 @@ def _write_list(pipe, user_id: str, realm: str, new_list: NewList, old: AccountL
     })
     for device_id in new_ids:
         pipe.hset(keys.device(device_id), mapping={"user_id": user_id, "realm": realm})
-    for device_id in old_ids - new_ids:
+    for device_id in to_unassign:
         pipe.hdel(keys.device(device_id), "user_id")
-    return old_ids - new_ids
+    return dropped
 
 
 def _pairing_failure(record: dict | None, expected_user: str) -> str | None:
@@ -222,11 +247,12 @@ class Store:
         return _account_list(raw)
 
     async def store_account_list(self, user_id: str, realm: str, new_list: NewList,
-                                 held_list_hash: bytes | None = None) -> set[bytes] | None:
+                                 held_list_hash: bytes | None = None) -> tuple[str, set[bytes]]:
         """Uloz seznam, ktery jadro prijalo, a prepis prislusnost zarizeni.
 
         `held_list_hash` = ulozit jen, kdyz relay stale drzi seznam s timto hashem (atomicky,
-        WATCH); jinak None (`stale_list`). Vraci id zarizeni, ktera z uctu vypadla.
+        WATCH); jinak `stale_list`. Pokud zarizeni v `new_list` patri cizimu uctu/realmu,
+        odmitne s `not_allowed`. Vraci (`ok` | `stale_list` | `not_allowed`, odebrana zarizeni).
         """
         key = keys.account_list(user_id)
         async with self.redis.pipeline(transaction=True) as pipe:
@@ -237,11 +263,15 @@ class Store:
                     old = _account_list(raw) if raw else None
                     if held_list_hash is not None and (old is None or old.list_hash != held_list_hash):
                         await pipe.reset()
-                        return None
+                        return "stale_list", set()
+                    allowed, removable_ids = await _check_device_ownership(pipe, user_id, realm, new_list, old)
+                    if not allowed:
+                        await pipe.reset()
+                        return "not_allowed", set()
                     pipe.multi()
-                    removed = _write_list(pipe, user_id, realm, new_list, old)
+                    removed = _write_list(pipe, user_id, realm, new_list, old, removable_ids=removable_ids)
                     await pipe.execute()
-                    return removed
+                    return "ok", removed
                 except WatchError:
                     continue
 
@@ -262,11 +292,18 @@ class Store:
                     record = decode_hash(raw, PAIRING_BINARY, PAIRING_INTEGERS) if raw else None
                     failure = _pairing_failure(record, expected_user)
                     old = None
+                    removable_ids: set[bytes] = set()
                     if failure is None and list_change is not None:
                         account_raw = await pipe.hgetall(account_key)
                         old = _account_list(account_raw) if account_raw else None
                         if old is None or old.list_hash != list_change[2]:
                             failure = "stale_list"
+                        else:
+                            allowed, removable_ids = await _check_device_ownership(
+                                pipe, expected_user, list_change[0], list_change[1], old,
+                            )
+                            if not allowed:
+                                failure = "not_allowed"
                     if failure is not None:
                         await pipe.reset()
                         return failure, set()
@@ -274,22 +311,105 @@ class Store:
                     pipe.hset(pairing_key, mapping=dict(fields))
                     removed: set[bytes] = set()
                     if list_change is not None:
-                        removed = _write_list(pipe, expected_user, list_change[0], list_change[1], old)
+                        removed = _write_list(
+                            pipe, expected_user, list_change[0], list_change[1], old,
+                            removable_ids=removable_ids,
+                        )
                     await pipe.execute()
                     return "ok", removed
                 except WatchError:
                     continue
 
+    async def create_account(self, registration_id: bytes, user_id: str, realm: str, email: str,
+                             user_public_key: bytes, new_list: NewList, *, reset: bool,
+                             page_key: str, device_id: bytes, now: int) -> tuple[str, set[bytes]]:
+        """Atomicky aktivuj novy (nebo resetovany) ucet, prirad e-mail a uloz prvni seznam zarizeni."""
+        reg_key = keys.registration(registration_id)
+        email_key = keys.email(realm, email)
+        reg_email_key = keys.registration_email(realm, email)
+        user_key = keys.user(user_id)
+        account_key = keys.account_list(user_id)
+        pending_key = keys.pending(device_id)
+        expected_reg_hex = registration_id.hex().encode("utf-8")
+        expected_pending = f"registration:{registration_id.hex()}".encode("utf-8")
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(reg_key, email_key, reg_email_key, user_key, account_key, pending_key)
+                    reg_raw = await pipe.hgetall(reg_key)
+                    if not reg_raw:
+                        await pipe.reset()
+                        return "expired", set()
+                    reg = decode_hash(reg_raw, REGISTRATION_BINARY, REGISTRATION_INTEGERS)
+                    if reg.get("state") != "waiting_account_init" or reg["expires_at"] <= now:
+                        await pipe.reset()
+                        return "expired", set()
+                    user_raw = await pipe.hgetall(user_key)
+                    if not user_raw:
+                        await pipe.reset()
+                        return "expired", set()
+                    email_owner = _text(await pipe.get(email_key))
+                    if not reset:
+                        if email_owner and email_owner != user_id:
+                            await pipe.watch(keys.user(email_owner))
+                            other_state = _text(await pipe.hget(keys.user(email_owner), "state"))
+                            if other_state == "active":
+                                await pipe.reset()
+                                return "email_taken", set()
+                    elif email_owner and email_owner != user_id:
+                        await pipe.reset()
+                        return "not_allowed", set()
+
+                    old_raw = await pipe.hgetall(account_key)
+                    old = _account_list(old_raw) if old_raw else None
+                    allowed, removable_ids = await _check_device_ownership(pipe, user_id, realm, new_list, old)
+                    if not allowed:
+                        await pipe.reset()
+                        return "not_allowed", set()
+
+                    cur_reg_email = await pipe.get(reg_email_key)
+                    cur_pending = await pipe.get(pending_key)
+                    pipe.multi()
+                    pipe.hset(user_key, mapping={"state": "active", "user_public_key": user_public_key})
+                    pipe.set(email_key, user_id)
+                    revoked = _write_list(pipe, user_id, realm, new_list, old, removable_ids=removable_ids)
+                    pipe.delete(reg_key)
+                    if page_key:
+                        pipe.delete(page_key)
+                    if cur_reg_email == expected_reg_hex:
+                        pipe.delete(reg_email_key)
+                    pipe.zrem(keys.DEADLINES, keys.deadline_registration(registration_id))
+                    if cur_pending == expected_pending:
+                        pipe.delete(pending_key)
+                    await pipe.execute()
+                    return "ok", (old.device_ids() if (reset and old is not None) else revoked)
+                except WatchError:
+                    continue
+
     async def delete_account_registry(self, user_id: str) -> set[bytes]:
         """Reset uctu: smaz seznam a odpoj jeho zarizeni; vrat jejich id."""
-        old = await self.get_account_list(user_id)
-        old_ids = old.device_ids() if old else set()
+        account_key = keys.account_list(user_id)
         async with self.redis.pipeline(transaction=True) as pipe:
-            pipe.delete(keys.account_list(user_id))
-            for device_id in old_ids:
-                pipe.hdel(keys.device(device_id), "user_id")
-            await pipe.execute()
-        return old_ids
+            while True:
+                try:
+                    await pipe.watch(account_key)
+                    raw = await pipe.hgetall(account_key)
+                    old = _account_list(raw) if raw else None
+                    old_ids = old.device_ids() if old else set()
+                    if old_ids:
+                        await pipe.watch(*(keys.device(device_id) for device_id in sorted(old_ids)))
+                    removable = [
+                        device_id for device_id in sorted(old_ids)
+                        if _text(await pipe.hget(keys.device(device_id), "user_id")) == user_id
+                    ]
+                    pipe.multi()
+                    pipe.delete(account_key)
+                    for device_id in removable:
+                        pipe.hdel(keys.device(device_id), "user_id")
+                    await pipe.execute()
+                    return old_ids
+                except WatchError:
+                    continue
 
     # == zarizeni ===========================================================
 
@@ -345,9 +465,11 @@ class Store:
         return decode_hash(raw, PAIRING_BINARY, PAIRING_INTEGERS)
 
     async def transition(self, key: str, expected_states: Iterable[str],
-                         fields: Mapping[str, object]) -> bool:
+                         fields: Mapping[str, object], *, now: int | None = None) -> bool:
         """Atomicky prechod stavu zaznamu (plati prvni rozhodnuti)."""
         expected = set(expected_states)
+        clean = {name: (int(value) if isinstance(value, bool) else value)
+                 for name, value in fields.items() if value is not None}
         async with self.redis.pipeline(transaction=True) as pipe:
             while True:
                 try:
@@ -357,7 +479,9 @@ class Store:
                         await pipe.reset()
                         return False
                     pipe.multi()
-                    pipe.hset(key, mapping=dict(fields))
+                    pipe.hset(key, mapping=clean)
+                    if "expires_at" in fields and now is not None:
+                        pipe.expire(key, max(1, int(fields["expires_at"]) - now) + TTL_SLACK)
                     await pipe.execute()
                     return True
                 except WatchError:
@@ -390,10 +514,22 @@ class Store:
         return kind, bytes.fromhex(hex_id)
 
     async def clear_pending(self, device_id: bytes, kind: str, operation_id: bytes) -> None:
-        """Smaz ukazatel rozpracovane operace, jen kdyz stale ukazuje na tuto."""
-        current = await self.get_pending(device_id)
-        if current == (kind, operation_id):
-            await self.redis.delete(keys.pending(device_id))
+        """Smaz ukazatel rozpracovane operace atomicky, jen kdyz stale ukazuje na tuto."""
+        key = keys.pending(device_id)
+        expected = f"{kind}:{operation_id.hex()}".encode("utf-8")
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(key)
+                    if await pipe.get(key) != expected:
+                        await pipe.reset()
+                        return
+                    pipe.multi()
+                    pipe.delete(key)
+                    await pipe.execute()
+                    return
+                except WatchError:
+                    continue
 
     # == relace a tokeny datove nohy ========================================
 
@@ -443,9 +579,21 @@ class Store:
         return expires_at is not None and int(expires_at) > now
 
     async def clear_presence(self, device_id: bytes, connection_id: str) -> None:
-        current = await self.redis.hget(keys.presence(device_id), "connection")
-        if current is not None and current.decode() == connection_id:
-            await self.redis.delete(keys.presence(device_id))
+        key = keys.presence(device_id)
+        expected = connection_id.encode("utf-8")
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(key)
+                    if await pipe.hget(key, "connection") != expected:
+                        await pipe.reset()
+                        return
+                    pipe.multi()
+                    pipe.delete(key)
+                    await pipe.execute()
+                    return
+                except WatchError:
+                    continue
 
     # == pozvanky kontaktu (`invite_*`) =====================================
 
@@ -816,8 +964,11 @@ class Store:
 
     # == smerovaci hrany skupin (`group_edges`) =============================
 
-    async def get_group_edges(self, realm: str, group_id: bytes) -> dict | None:
-        raw = await self.redis.hgetall(keys.group_edges(realm, group_id))
+    async def get_group_edges(self, realm: str, group_id: bytes | str) -> dict | None:
+        token = keys.normalize_group_id(group_id)
+        if token is None:
+            return None
+        raw = await self.redis.hgetall(keys.group_edges_token(realm, token))
         if not raw:
             return None
         data = decode_hash(raw, integers=("updated_at",))
@@ -827,18 +978,23 @@ class Store:
             "updated_at": data["updated_at"],
         }
 
-    async def sync_group_edges(self, realm: str, group_id: bytes, actor_user_id: str,
+    async def sync_group_edges(self, realm: str, group_id: bytes | str, actor_user_id: str,
                                members: set[str], now: int, *,
                                max_members: int = 32, max_groups_per_user: int = 128) -> str | None:
         """Atomicky synchronizuj cleny skupiny (ciste smerovaci brana, max 32 clenu).
 
         Novou skupinu zaklada `actor_user_id` jako admin. Existujici skupinu smi menit
         jeji admin, nebo bezny clen pouze odebranim sama sebe (odchod ze skupiny).
+        Kazdy nove pridavany clen (`member != actor_user_id`) musi mit 1:1 hranu
+        v `contact_edges` s `actor_user_id`.
         """
         if len(members) > max_members:
             return "group_member_limit"
-        group_key = keys.group_edges(realm, group_id)
-        group_hex = group_id.hex()
+        group_token = keys.normalize_group_id(group_id)
+        if group_token is None:
+            return "invalid"
+        group_key = keys.group_edges_token(realm, group_token)
+        actor_contacts_key = keys.contact_edges(realm, actor_user_id)
         async with self.redis.pipeline(transaction=True) as pipe:
             while True:
                 try:
@@ -848,7 +1004,7 @@ class Store:
                         data = decode_hash(raw, integers=("updated_at",))
                         admin_user_id = data["admin_user_id"]
                         old_members = set(json.loads(data["members"]))
-                        is_admin = (actor_user_id == admin_user_id)
+                        is_admin = bool(admin_user_id) and (actor_user_id == admin_user_id)
                         is_self_leave = (actor_user_id in old_members
                                          and members == old_members - {actor_user_id})
                         if not (is_admin or is_self_leave):
@@ -863,9 +1019,16 @@ class Store:
 
                     added = members - old_members
                     removed = old_members - members
+                    added_peers = added - {actor_user_id}
+                    if added_peers:
+                        await pipe.watch(actor_contacts_key)
+                        for peer_id in sorted(added_peers):
+                            if not await pipe.sismember(actor_contacts_key, peer_id):
+                                await pipe.reset()
+                                return "not_allowed"
                     if added:
-                        await pipe.watch(*(keys.user_groups(realm, user_id) for user_id in added))
-                        for user_id in added:
+                        await pipe.watch(*(keys.user_groups(realm, user_id) for user_id in sorted(added)))
+                        for user_id in sorted(added):
                             if await pipe.scard(keys.user_groups(realm, user_id)) >= max_groups_per_user:
                                 await pipe.reset()
                                 return "group_limit"
@@ -880,13 +1043,49 @@ class Store:
                             "updated_at": now,
                         })
                     for user_id in added:
-                        pipe.sadd(keys.user_groups(realm, user_id), group_hex)
+                        pipe.sadd(keys.user_groups(realm, user_id), group_token)
                     for user_id in removed:
-                        pipe.srem(keys.user_groups(realm, user_id), group_hex)
+                        pipe.srem(keys.user_groups(realm, user_id), group_token)
                     await pipe.execute()
                     return None
                 except WatchError:
                     continue
+
+    async def remove_user_from_all_groups(self, realm: str, user_id: str) -> None:
+        """Reset uctu: odeber uzivatele ze vsech `group_edges` v realmu a smaz `user_groups:{realm}:{user_id}`."""
+        user_groups_key = keys.user_groups(realm, user_id)
+        tokens = [item.decode("utf-8") for item in await self.redis.smembers(user_groups_key)]
+        for group_token in tokens:
+            group_key = keys.group_edges_token(realm, group_token)
+            async with self.redis.pipeline(transaction=True) as pipe:
+                while True:
+                    try:
+                        await pipe.watch(group_key)
+                        raw = await pipe.hgetall(group_key)
+                        if not raw:
+                            await pipe.reset()
+                            break
+                        data = decode_hash(raw, integers=("updated_at",))
+                        old_members = set(json.loads(data["members"]))
+                        if user_id not in old_members and data["admin_user_id"] != user_id:
+                            await pipe.reset()
+                            break
+                        remaining = old_members - {user_id}
+                        new_admin = "" if data["admin_user_id"] == user_id else data["admin_user_id"]
+                        pipe.multi()
+                        if not remaining:
+                            pipe.delete(group_key)
+                        else:
+                            pipe.hset(group_key, mapping={
+                                "admin_user_id": new_admin,
+                                "members": json.dumps(sorted(remaining)),
+                            })
+                        pipe.srem(user_groups_key, group_token)
+                        await pipe.execute()
+                        break
+                    except WatchError:
+                        continue
+        await self.redis.delete(user_groups_key)
 
     async def share_group(self, realm: str, user_a: str, user_b: str) -> bool:
         """Sdili oba ucty aspon jednu skupinu v danem realmu?"""
@@ -897,6 +1096,16 @@ class Store:
             keys.user_groups(realm, user_b),
         )
         return bool(common)
+
+    async def accounts_may_connect(self, realm: str, user_a: str, user_b: str) -> bool:
+        """Maji ucty `user_a` a `user_b` v realmu aktivni 1:1 hranu kontaktu nebo spolecnou skupinu?"""
+        if not user_a or not user_b:
+            return False
+        if user_a == user_b:
+            return True
+        if await self.has_contact_edge(realm, user_a, user_b):
+            return True
+        return await self.share_group(realm, user_a, user_b)
 
     # == push registrace a coalescing (`push_tokens`) =======================
 
@@ -916,6 +1125,11 @@ class Store:
 
     async def delete_push_token(self, realm: str, device_id: bytes) -> bool:
         return bool(await self.redis.delete(keys.push_token(realm, device_id)))
+
+    async def delete_push_tokens(self, realm: str, device_ids: Iterable[bytes]) -> None:
+        targets = [keys.push_token(realm, device_id) for device_id in device_ids]
+        if targets:
+            await self.redis.delete(*targets)
 
     async def acquire_push_cooldown(self, realm: str, device_id: bytes, urgency: str,
                                     now: int, cooldown_seconds: int) -> bool:

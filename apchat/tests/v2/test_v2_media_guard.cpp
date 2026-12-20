@@ -149,3 +149,116 @@ TEST_CASE("media_guard: sanitizace nazvu souboru pri exportu") {
     CHECK(sanitizeExportFilename("", "...") == "attachment");
     CHECK(sanitizeExportFilename("foo\x01\x02" "bar:baz?.png") == "foobar_baz_.png");
 }
+
+namespace {
+
+void appendRiffChunk(std::vector<uint8_t>& out, const char (&fourcc)[5], std::span<const uint8_t> payload) {
+    out.insert(out.end(), fourcc, fourcc + 4);
+    const uint32_t sz = static_cast<uint32_t>(payload.size());
+    out.push_back(static_cast<uint8_t>(sz & 0xFFu));
+    out.push_back(static_cast<uint8_t>((sz >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((sz >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((sz >> 24) & 0xFFu));
+    out.insert(out.end(), payload.begin(), payload.end());
+    if ((payload.size() & 1u) != 0u) out.push_back(0x00);
+}
+
+std::vector<uint8_t> makeBmffBox(const char (&fourcc)[5], std::span<const uint8_t> body) {
+    const uint32_t sz = static_cast<uint32_t>(8u + body.size());
+    std::vector<uint8_t> box;
+    box.reserve(sz);
+    box.push_back(static_cast<uint8_t>((sz >> 24) & 0xFFu));
+    box.push_back(static_cast<uint8_t>((sz >> 16) & 0xFFu));
+    box.push_back(static_cast<uint8_t>((sz >> 8) & 0xFFu));
+    box.push_back(static_cast<uint8_t>(sz & 0xFFu));
+    box.insert(box.end(), fourcc, fourcc + 4);
+    box.insert(box.end(), body.begin(), body.end());
+    return box;
+}
+
+}  // namespace
+
+TEST_CASE("media_guard: REV-HIGH-08 normalizace MIME, case-insensitive zakaz SVG/HTML/XHTML a strip WebP + HEIC/MP4") {
+    // 1. Normalizace MIME a odmitnuti SVG / HTML / XHTML bez ohledu na velikost pismen.
+    CHECK(!normalizeAndValidateMime(MediaKind::File, "IMAGE/SVG+XML").ok());
+    CHECK(!normalizeAndValidateMime(MediaKind::File, "  Image/Svg+Xml ; charset=utf-8 ").ok());
+    CHECK(!normalizeAndValidateMime(MediaKind::File, "Text/HTML").ok());
+    CHECK(!normalizeAndValidateMime(MediaKind::File, "Application/XHTML+XML").ok());
+
+    auto pdf_mime = normalizeAndValidateMime(MediaKind::File, "  Application/PDF ; name=x.pdf ");
+    REQUIRE(pdf_mime.ok());
+    CHECK(pdf_mime.value() == "application/pdf");
+
+    auto unknown_mime = normalizeAndValidateMime(MediaKind::File, "application/x-unknown-script");
+    REQUIRE(unknown_mime.ok());
+    CHECK(unknown_mime.value() == "application/octet-stream");
+
+    auto jpeg_mime = normalizeAndValidateMime(MediaKind::Jpeg, "application/octet-stream");
+    REQUIRE(jpeg_mime.ok());
+    CHECK(jpeg_mime.value() == "image/jpeg");
+
+    // 2. RIFF WEBP: odstraneni EXIF a 'XMP ' chunku a vynulovani VP8X EXIF/XMP priznaku.
+    std::vector<uint8_t> webp = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'};
+    std::vector<uint8_t> vp8x = {0x08 | 0x04, 0, 0, 0, 0x0F, 0, 0, 0x0F, 0, 0};  // EXIF + XMP bity nastavene
+    const std::string webp_exif = "Exif\0\0WEBP_GPS_50.0880";
+    const std::string webp_xmp  = "<x:xmpmeta>WEBP_XMP_GPS_14.4207</x:xmpmeta>";
+    const std::vector<uint8_t> vp8_data = {0x9D, 0x01, 0x2A, 0x01, 0x00, 0x01, 0x00, 0x00};
+    appendRiffChunk(webp, "VP8X", vp8x);
+    appendRiffChunk(webp, "VP8 ", vp8_data);
+    appendRiffChunk(webp, "EXIF", std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(webp_exif.data()), webp_exif.size()));
+    appendRiffChunk(webp, "XMP ", std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(webp_xmp.data()), webp_xmp.size()));
+    const uint32_t riff_sz = static_cast<uint32_t>(webp.size() - 8u);
+    webp[4] = static_cast<uint8_t>(riff_sz & 0xFFu);
+    webp[5] = static_cast<uint8_t>((riff_sz >> 8) & 0xFFu);
+    webp[6] = static_cast<uint8_t>((riff_sz >> 16) & 0xFFu);
+    webp[7] = static_cast<uint8_t>((riff_sz >> 24) & 0xFFu);
+
+    auto clean_webp = stripWebpMetadata(webp);
+    REQUIRE(clean_webp.ok());
+    CHECK(classifyMedia(clean_webp.value()) == MediaKind::WebP);
+    CHECK(!containsAscii(clean_webp.value(), "WEBP_GPS_50.0880"));
+    CHECK(!containsAscii(clean_webp.value(), "WEBP_XMP_GPS_14.4207"));
+    // VP8X EXIF (0x08) a XMP (0x04) bity musi byt vynulovany.
+    CHECK((clean_webp.value()[20] & 0x0Cu) == 0u);
+
+    // 3. MP4 / ISO-BMFF: odstraneni/vynulovani ©xyz (Apple GPS) a Exif boxu v moov/udta pri zachovani mdat.
+    const std::vector<uint8_t> ftyp_body = {'i', 's', 'o', 'm', 0, 0, 0, 0, 'i', 's', 'o', 'm'};
+    const std::string gps_str = "+50.0755+014.4378/";
+    const auto xyz_box  = makeBmffBox("\xA9xyz", std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(gps_str.data()), gps_str.size()));
+    const auto udta_box = makeBmffBox("udta", xyz_box);
+    const auto moov_box = makeBmffBox("moov", udta_box);
+    const std::vector<uint8_t> mdat_payload = {0x00, 0x00, 0x01, 0x65, 0xAA, 0xBB};
+    const auto ftyp_box = makeBmffBox("ftyp", ftyp_body);
+    const auto mdat_box = makeBmffBox("mdat", mdat_payload);
+
+    std::vector<uint8_t> mp4;
+    mp4.insert(mp4.end(), ftyp_box.begin(), ftyp_box.end());
+    mp4.insert(mp4.end(), moov_box.begin(), moov_box.end());
+    mp4.insert(mp4.end(), mdat_box.begin(), mdat_box.end());
+
+    auto clean_mp4 = stripIsoBmffMetadata(mp4);
+    REQUIRE(clean_mp4.ok());
+    CHECK(clean_mp4.value().size() == mp4.size());  // offset mdat zustava 100 % zachovan!
+    CHECK(classifyMedia(clean_mp4.value()) == MediaKind::Mp4);
+    CHECK(!containsAscii(clean_mp4.value(), "+50.0755+014.4378/"));
+
+    // 4. HEIC s vnitrim Exif itemem v meta/iinf/infe musi byt odmitnut, aby GPS neprosla v mdat!
+    const std::vector<uint8_t> heic_ftyp_body = {'h', 'e', 'i', 'c', 0, 0, 0, 0, 'm', 'i', 'f', '1'};
+    const auto heic_ftyp = makeBmffBox("ftyp", heic_ftyp_body);
+    // infe fullbox (version=2, flags=0, item_id=2, protection=0, item_type='Exif', name='\0')
+    const std::vector<uint8_t> infe_body = {2, 0, 0, 0, 0x00, 0x02, 0x00, 0x00, 'E', 'x', 'i', 'f', 0x00};
+    const auto infe_box = makeBmffBox("infe", infe_body);
+    // iinf fullbox (version=0, flags=0, entry_count=1) + infe_box
+    std::vector<uint8_t> iinf_body = {0, 0, 0, 0, 0x00, 0x01};
+    iinf_body.insert(iinf_body.end(), infe_box.begin(), infe_box.end());
+    const auto iinf_box = makeBmffBox("iinf", iinf_body);
+    // meta fullbox (version=0, flags=0) + iinf_box
+    std::vector<uint8_t> meta_body = {0, 0, 0, 0};
+    meta_body.insert(meta_body.end(), iinf_box.begin(), iinf_box.end());
+    const auto meta_box = makeBmffBox("meta", meta_body);
+
+    std::vector<uint8_t> heic_with_exif;
+    heic_with_exif.insert(heic_with_exif.end(), heic_ftyp.begin(), heic_ftyp.end());
+    heic_with_exif.insert(heic_with_exif.end(), meta_box.begin(), meta_box.end());
+    CHECK(!stripIsoBmffMetadata(heic_with_exif).ok());
+}

@@ -4,9 +4,9 @@ apssh {version} and apchat {apchat_version} for {system}
 This package holds two programs side by side:
 
   {program}    connects two of your devices (test connection, a command or
-               a terminal on another device, a window in the browser)
-  {apchat}   chat between your devices: notes of your account delivered to
-               all of them (its own window in the browser)
+               a terminal on another device, native desktop GUI window)
+  {apchat}   chat between your devices and verified contacts (native desktop
+               GUI window + isolated apchat-totp-helper enclave process)
 
 Both go through a relay. The relay sees only encrypted data: trust between the
 devices rests on device keys and on the device list signed by your account
@@ -43,9 +43,8 @@ apchat - English
 
 1. Start
    {apchat_start}
-   The window opens in your browser (a local service on 127.0.0.1). The
-   console shows the link; it carries a session token - do not share it.
-   Quit with Ctrl+C or by closing the console.
+   Opens the native desktop GUI window directly (with screen-capture protection
+   where supported by the OS and an isolated apchat-totp-helper process for TOTP).
 
 2. Add this device to your account (or register)
    In the window: enter the relay name (it is on the page you downloaded
@@ -74,9 +73,9 @@ apchat - česky
 
 1. Spuštění
    {apchat_start_cs}
-   Okno se otevře v prohlížeči (místní služba na 127.0.0.1). Konzole ukáže
-   odkaz; nese token sezení - nesdílejte ho. Konec klávesami Ctrl+C nebo
-   zavřením konzole. Česky: přepněte jazyk v nastavení okna, nebo spusťte
+   Otevře přímo nativní desktopové okno (s ochranou proti snímání obrazovky,
+   kde ji systém podporuje, a s fyzicky odděleným procesem apchat-totp-helper
+   pro TOTP trezor). Česky: přepněte jazyk v nastavení okna, nebo spusťte
    s --lang cs.
 
 2. Přidání zařízení k účtu (nebo založení účtu)
@@ -104,11 +103,11 @@ apchat - česky
 apssh
 ==========================================================================
 
-The window in the browser:
+Native desktop GUI window:
   {program} gui
-      starts a local service on 127.0.0.1 and opens your browser; everything
-      below can be done there. Quit with Ctrl+C. The printed link carries a
-      session token - do not share it.
+      opens the native desktop GUI window directly (devices, R1/R2 gateway
+      pairing wizard, interactive remote command terminal, live route map
+      and incoming AccessService control).
 
 Language: English by default; for Czech add --lang cs (remembered in the
 profile) or set APSSH_LANGUAGE=cs.
@@ -152,10 +151,11 @@ Command line (the relay name is on the page you downloaded from):
   {program} --help lists all commands.
 
 Licences
-  apssh contains libssh (LGPL-2.1, compiled in; texts in licenses/libssh:
-  COPYING, BSD, AUTHORS). Both programs contain Mbed TLS (Apache-2.0),
-  nlohmann/json (MIT) and KCP (MIT) - texts in licenses/. apchat does not
-  contain libssh.
+  apssh uses libssh (LGPL-2.1, bundled as a replaceable shared library next
+  to apssh; texts in licenses/libssh: COPYING, BSD, AUTHORS). The programs
+  also contain Mbed TLS (Apache-2.0), nlohmann/json (MIT), KCP (MIT), SDL3
+  (zlib), Dear ImGui (MIT) and SIL OFL fonts - texts in licenses/. apchat
+  and apchat-totp-helper do not contain libssh.
   You can build apssh with your own version of libssh from the sources at
   commit {apps_commit} of the apssh repository:
     git clone https://github.com/alchy/apssh.git
@@ -173,4 +173,4 @@ Licences
   step above):
     cmake -S apchat -B build-apchat -DCMAKE_BUILD_TYPE=Release
           -DAPCHAT_BUILD_TESTS=OFF
-    cmake --build build-apchat --target apchat
+    cmake --build build-apchat --target apchat apchat-totp-helper

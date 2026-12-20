@@ -7,6 +7,7 @@
   "registration.scan": "Scan the QR code with the authenticator app on your phone.",
   "registration.secret_text": "Or type the secret by hand:",
   "registration.enter_code": "Then enter the six-digit code from your phone in the app (apssh or apchat) (within 5 minutes).",
+  "registration.qr_already_shown": "The e-mail is confirmed. The QR code has already been shown once upon confirmation.",
   "registration.reset": "An account already exists for this address. It will be created again: enter the code from your existing authenticator in the app (apssh or apchat) (within 5 minutes). No new QR code is shown.",
   "registration.reset_warning": "After the account is re-created, previous devices no longer belong to it and must be added again.",
   "registration.done": "The e-mail is confirmed. Continue in the app (apssh or apchat).",

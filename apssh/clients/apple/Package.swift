@@ -2,7 +2,32 @@
 import Foundation
 import PackageDescription
 
-// Support running `swift test` on macOS CommandLineTools without full Xcode installed.
+let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+
+// Vyhledani predprelozene sdilene knihovny libapssh.dylib a C ABI hlavicek ithaca-lib + apssh.
+let candidateLibDirs = [
+    packageDir.appendingPathComponent("../../../build-apssh/lib").standardized.path,
+    packageDir.appendingPathComponent("../../build-apssh/lib").standardized.path
+]
+let nativeLibDir = candidateLibDirs.first(where: { FileManager.default.fileExists(atPath: $0) })
+    ?? candidateLibDirs[0]
+let ithacaIncludeDir = packageDir.appendingPathComponent("../../../deps/ithaca-lib/include").standardized.path
+let apsshIncludeDir = packageDir.appendingPathComponent("../../include").standardized.path
+
+let cHeaderSwiftSettings: [SwiftSetting] = [
+    .unsafeFlags(["-Xcc", "-I\(ithacaIncludeDir)", "-Xcc", "-I\(apsshIncludeDir)"])
+]
+
+let apsshLinkerSettings: [LinkerSetting] = [
+    .unsafeFlags([
+        "-L\(nativeLibDir)",
+        "-lapssh",
+        "-Xlinker", "-rpath", "-Xlinker", nativeLibDir
+    ]),
+    .linkedFramework("Security")
+]
+
+// Podpora pro spusteni swift test nad macOS CommandLineTools bez plneho Xcode.
 let cltFrameworks = "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
 let cltUsrLib = "/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
 let hasCltTesting = FileManager.default.fileExists(atPath: "\(cltFrameworks)/Testing.framework")
@@ -22,7 +47,8 @@ let testLinkerSettings: [LinkerSetting] = hasCltTesting
 let package = Package(
     name: "APSSHAppleClient",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v14),
+        .iOS(.v17)
     ],
     products: [
         .library(name: "APSSHDesignSystem", targets: ["APSSHDesignSystem"]),
@@ -31,14 +57,20 @@ let package = Package(
         .executable(name: "APSSHApp", targets: ["APSSHApp"])
     ],
     targets: [
+        .systemLibrary(
+            name: "CAPSSH",
+            path: "Sources/CAPSSH"
+        ),
         .target(
             name: "APSSHDesignSystem",
             path: "Sources/APSSHDesignSystem"
         ),
         .target(
             name: "APSSHCoreBridge",
-            dependencies: ["APSSHDesignSystem"],
-            path: "Sources/APSSHCoreBridge"
+            dependencies: ["CAPSSH", "APSSHDesignSystem"],
+            path: "Sources/APSSHCoreBridge",
+            swiftSettings: cHeaderSwiftSettings,
+            linkerSettings: apsshLinkerSettings
         ),
         .target(
             name: "APSSHLayouts",
@@ -53,9 +85,9 @@ let package = Package(
         ),
         .testTarget(
             name: "APSSHClientTests",
-            dependencies: ["APSSHCoreBridge", "APSSHDesignSystem", "APSSHLayouts"],
+            dependencies: ["CAPSSH", "APSSHCoreBridge", "APSSHDesignSystem", "APSSHLayouts"],
             path: "Tests/APSSHClientTests",
-            swiftSettings: testSwiftSettings,
+            swiftSettings: cHeaderSwiftSettings + testSwiftSettings,
             linkerSettings: testLinkerSettings
         )
     ]

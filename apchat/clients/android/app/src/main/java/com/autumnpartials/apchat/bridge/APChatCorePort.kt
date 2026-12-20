@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -28,7 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Oddeleny stav globalni viditelnosti:
- * Prepnutim `isSleep` ze stavu `Skryty` (`isInvisible == true`) se uzivatel NIKDY neodhalí!
+ * Prepnutim `isSleep` ze stavu `Skryty` (`isInvisible == true`) se uzivatel NIKDY neodhali!
  */
 data class VisibilityState(
     val isInvisible: Boolean = false,
@@ -44,6 +46,13 @@ data class VisibilityState(
         isSleep -> APPresenceMark.Sleep
         else -> APPresenceMark.Online
     }
+
+    /** Kanonicka hodnota pole `state` pro `apchat_v2_dispatch_intent("set_presence", ...)`. */
+    fun toCorePresenceStateName(): String = when {
+        isInvisible -> "invisible"
+        isSleep -> "sleep"
+        else -> "online"
+    }
 }
 
 enum class AlarmState {
@@ -55,7 +64,7 @@ enum class AlarmState {
 
 /**
  * Budicek / pripomenuti sdilene mezi 1:1 chaty, skupinami i `Pisu sam sobe`.
- * `repeatWeekdaysMask`: bity 0..6 = Po..Ne (0x00 = jednorazovy budik, 0x7F = kazdy den).
+ * `id` odpovida 32hex `reminder_id` v `apchat_c_v2.cpp`; `repeatWeekdaysMask`: bity 0..6 = Po..Ne.
  */
 data class APAlarmRecord(
     val id: String,
@@ -154,9 +163,6 @@ object AlarmQueue {
     fun cancel(alarms: List<APAlarmRecord>, alarmId: String): List<APAlarmRecord> =
         alarms.map { if (it.id == alarmId) it.copy(state = AlarmState.Cancelled) else it }
 
-    /**
-     * Vypocita nejblizsi pristi cas buzeni pro `repeatWeekdaysMask` (bit 0 = Po .. bit 6 = Ne).
-     */
     fun nextRepeatFireAtMs(
         currentFireAtMs: Long,
         repeatWeekdaysMask: Int,
@@ -167,7 +173,6 @@ object AlarmQueue {
         val base = ZonedDateTime.ofInstant(Instant.ofEpochMilli(currentFireAtMs), zoneId)
         for (offsetDays in 1L..7L) {
             val candidate = base.plusDays(offsetDays)
-            // java.time.DayOfWeek: MONDAY = 1 .. SUNDAY = 7 -> bit 0..6
             val bit = 1 shl (candidate.dayOfWeek.value - 1)
             if ((mask and bit) != 0) {
                 return candidate.toInstant().toEpochMilli()
@@ -177,6 +182,10 @@ object AlarmQueue {
     }
 }
 
+/**
+ * Kontakt sjednoceny s `contactJson` v `apchat_c_v2.cpp` (`user_fp` 64 hex, `visibility`, `custom_attrs`,
+ * plny 64-hex `safety_code_hex` i formatovany `safety_code_formatted`).
+ */
 data class APContact(
     val id: String,
     val displayName: String,
@@ -190,8 +199,18 @@ data class APContact(
     val isBlocked: Boolean = false,
     val keyVerified: Boolean = true,
     val safetyCode64Hex: String = "",
+    val safetyCodeFormatted: String = "",
+    val signingPublicKeyHex: String = "",
     val customAttributes: Map<String, String> = emptyMap()
-)
+) {
+    val userFpHex: String
+        get() = normalizeOrDeriveHex(id, byteLen = 32)
+
+    fun displaySafetyCode(): String =
+        safetyCodeFormatted.ifBlank {
+            safetyCode64Hex.ifBlank { "0".repeat(64) }.chunked(4).joinToString(" ")
+        }
+}
 
 data class APMessage(
     val id: String,
@@ -214,6 +233,7 @@ data class APConversation(
     val id: String,
     val title: String,
     val isGroup: Boolean = false,
+    val peerUserFp: String = "",
     val presence: APPresenceMark = APPresenceMark.Online,
     val lastMessagePreview: String = "",
     val lastMessageTime: String = "",
@@ -221,7 +241,10 @@ data class APConversation(
     val mutedUntilLabel: String? = null,
     val keyChangedWarning: Boolean = false,
     val members: List<APGroupMember> = emptyList()
-)
+) {
+    val convIdHex: String
+        get() = normalizeOrDeriveHex(id, byteLen = 16)
+}
 
 data class APNotePad(
     val id: String,
@@ -232,19 +255,22 @@ data class APNotePad(
     val isChecklist: Boolean = false,
     val revisionCount: Int = 1,
     val hasConcurrentConflict: Boolean = false
-)
+) {
+    val padIdHex: String
+        get() = normalizeOrDeriveHex(id, byteLen = 16)
+}
 
 data class APRegisteredDevice(
     val deviceIdHex: String,
     val name: String,
     val platform: String,
     val isCurrentDevice: Boolean,
-    val keyAlgorithm: String = "ECDSA P-256 (Android Keystore)",
+    val keyAlgorithm: String = "ECDSA P-256 + ECDH P-256 (Android Keystore)",
     val lastActiveLabel: String
 )
 
 data class APRelayEndpoint(
-    val roleLabel: String, // "Primární" | "Sekundární (Active-Passive)"
+    val roleLabel: String, // "Primarni" | "Sekundarni (Active-Passive)"
     val hostPort: String,
     val pinnedServiceKeyX25519Hex: String
 )
@@ -286,9 +312,9 @@ data class APStructuredError(
 }
 
 /**
- * 6stavova produkcni diagnostika APChat:
+ * 6stavova produkcni diagnosticka brana APChat:
  * 1. DNS/offline (`isOffline`)
- * 2. MITM X25519 pin mismatch (`mitmMismatchMessage` — cerveny banner BEZ tlacitka Ignorovat!)
+ * 2. Nezaviratelny MITM `pin_mismatch_mitm` banner (`mitmMismatchMessage` — cerveny banner BEZ tlacitka Ignorovat!)
  * 3. TOTP lockout odpocet (`totpLockoutUntilMs`)
  * 4. Aktivni sekundarni failover (`secondaryFailoverActive`)
  * 5. Duvod selhani HW Keystore (`keystoreFailureReason`)
@@ -304,9 +330,12 @@ data class APDiagnosticsState(
     val keystoreFailureReason: String? = null,
     val storageErrorReason: String? = null
 ) {
+    val isPinMismatchMitmActive: Boolean
+        get() = !mitmMismatchMessage.isNullOrBlank()
+
     fun hasAnyAlert(nowMs: Long = System.currentTimeMillis()): Boolean =
         isOffline ||
-            !mitmMismatchMessage.isNullOrBlank() ||
+            isPinMismatchMitmActive ||
             totpLockoutUntilMs > nowMs ||
             secondaryFailoverActive ||
             !keystoreFailureReason.isNullOrBlank() ||
@@ -315,14 +344,23 @@ data class APDiagnosticsState(
 
 data class APInviteSession(
     val inviteId: String,
+    val handleHex: String = "",
+    val boxAHex: String = "",
     val base32Token41: String,
     val qrPayload: String,
+    val peerUserFpHex: String = "",
     val safetyCode64Hex: String = "",
+    val safetyCodeFormatted: String = "",
     val peerDisplayName: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
     val expiresAtMs: Long = System.currentTimeMillis() + INVITE_TTL_MS,
     val awaitSafetyConfirm: Boolean = false
 ) {
+    fun displaySafetyCode(): String =
+        safetyCodeFormatted.ifBlank {
+            safetyCode64Hex.chunked(4).joinToString(" ")
+        }
+
     companion object {
         const val INVITE_TTL_MS: Long = 5L * 60L * 1000L // 5 minut
     }
@@ -330,9 +368,11 @@ data class APInviteSession(
 
 data class APCallState(
     val callId: String,
+    val conversationId: String = "",
     val peerId: String,
     val peerName: String,
-    val mode: String = "voice", // voice | music | video
+    val mode: String = "voice_opus", // voice_opus | music_pcm48k
+    val videoEnabled: Boolean = false,
     val statusLabel: String = "Navazování…"
 )
 
@@ -348,6 +388,10 @@ enum class RegistrationMode {
 interface APChatCorePort {
     fun apiVersion(): Int
     fun open(configJsonUtf8: ByteArray): Boolean
+    fun openWithHardwareKeys(
+        configJsonUtf8: ByteArray,
+        keystoreAdapter: AndroidKeystoreAdapter?
+    ): Boolean = open(configJsonUtf8)
     fun start(): Int
     fun setWakeCallback(callback: Runnable?): Int
     fun drainEvents(): ByteArray?
@@ -379,11 +423,15 @@ data class APChatUiState(
     val isRegistered: Boolean = false,
     val isCoreStarting: Boolean = false,
     val isCoreReady: Boolean = false,
+    val selfDeviceIdHex: String = "",
+    val selfUserFpHex: String = "",
+    val selfConversationIdHex: String = "",
     val activeTab: APMainTab = APMainTab.Chats,
     val palette: APColorPalette = APColorPalette.Terracotta,
     val themeMode: APThemeMode = APThemeMode.Dark,
     val wallpaperKind: APWallpaperKind = APWallpaperKind.Outline,
     val surfaceAlpha: Float = APThemeSpec.DEFAULT_SURFACE_ALPHA,
+    val exifStrip: Boolean = true,
     val reducedMotion: Boolean = false,
     val visibility: VisibilityState = VisibilityState(),
     val contacts: List<APContact> = emptyList(),
@@ -405,6 +453,7 @@ data class APChatUiState(
     ),
     val activeInvite: APInviteSession? = null,
     val activeCall: APCallState? = null,
+    val totpStatus: TotpEnclaveStatusSnapshot = TotpEnclaveStatusSnapshot(),
     val diagnostics: APDiagnosticsState = APDiagnosticsState(),
     val ringingAlarmModal: APAlarmRecord? = null,
     val toastMessage: String? = null
@@ -415,6 +464,9 @@ data class APChatUiState(
     companion object {
         fun previewState(): APChatUiState = APChatUiState(
             isRegistered = true,
+            selfDeviceIdHex = "4d8f2a9c1104be7e3f9a1c02887766554433221100ffeeddccbbaa9988776655",
+            selfUserFpHex = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff",
+            selfConversationIdHex = "00112233445566778899aabbccddeeff",
             contacts = defaultContacts(),
             conversations = defaultConversations(),
             messages = defaultMessages(),
@@ -423,12 +475,12 @@ data class APChatUiState(
             devices = defaultDevices(),
             primaryRelay = APRelayEndpoint(
                 roleLabel = "Primární",
-                hostPort = "relay-primary.example.invalid:443",
+                hostPort = "relay.example.test:443",
                 pinnedServiceKeyX25519Hex = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
             ),
             secondaryRelay = APRelayEndpoint(
                 roleLabel = "Sekundární (Active-Passive)",
-                hostPort = "relay-secondary.example.invalid:443",
+                hostPort = "relay2.example.test:443",
                 pinnedServiceKeyX25519Hex = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
             )
         )
@@ -437,9 +489,10 @@ data class APChatUiState(
 
 class APChatViewModel(
     private val corePort: APChatCorePort? = null,
-    private val totpPort: TotpEnclavePort? = null,
+    private val totpStatusPort: TotpEnclaveStatusPort? = null,
     usePreviewData: Boolean = false,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val keystoreAdapter: AndroidKeystoreAdapter? = null
 ) {
     private val _state = MutableStateFlow(
         if (usePreviewData) APChatUiState.previewState() else APChatUiState()
@@ -449,12 +502,8 @@ class APChatViewModel(
     private val wakeCoalescer = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
-    val totpAutoLock: TotpAutoLockController = TotpAutoLockController(
-        onLockRequired = { totpPort?.lock() }
-    )
-
     /**
-     * Asynchronne otevre a spusti nativni jadro APChat (`open` + `start`) na `Dispatchers.IO`.
+     * Asynchronne otevre a spusti nativni jadro APChat (`openWithHardwareKeys` + `start`) na `Dispatchers.IO`.
      * Nikdy neblokuje Main thread; `configJsonUtf8` je po predani okamzite nulovano.
      */
     fun initializeCore(storeDirPath: String, masterKeyHexUtf8: ByteArray) {
@@ -474,7 +523,7 @@ class APChatViewModel(
                     put("master_key_hex", String(keyCopy, Charsets.UTF_8))
                 }
                 configBytes = cfg.toString().toByteArray(Charsets.UTF_8)
-                val opened = port.open(configBytes)
+                val opened = port.openWithHardwareKeys(configBytes, keystoreAdapter)
                 if (!opened) {
                     captureCoreError(port, "Nepodařilo se otevřít šifrované úložiště APChat")
                     _state.update { it.copy(isCoreStarting = false, isCoreReady = false) }
@@ -488,6 +537,11 @@ class APChatViewModel(
                 }
                 _state.update { it.copy(isCoreStarting = false, isCoreReady = true) }
                 refreshSnapshotsLocked(port)
+            } catch (e: SecurityException) {
+                reportKeystoreFailure(
+                    e.message ?: "Fail-closed: zařízení neposkytuje hardwarový Android Keystore P-256."
+                )
+                _state.update { it.copy(isCoreStarting = false, isCoreReady = false) }
             } catch (e: Throwable) {
                 captureCoreError(port, e.message ?: "Neočekávaná chyba startu jádra")
                 _state.update { it.copy(isCoreStarting = false, isCoreReady = false) }
@@ -498,11 +552,43 @@ class APChatViewModel(
         }
     }
 
+    fun refreshTotpEnclaveStatus() {
+        val statusPort = totpStatusPort ?: return
+        scope.launch {
+            try {
+                val snap = statusPort.getStatus()
+                val remSec = snap.remainingLockoutSec()
+                _state.update { cur ->
+                    cur.copy(
+                        totpStatus = snap,
+                        diagnostics = if (remSec > 0) {
+                            cur.diagnostics.copy(totpLockoutUntilMs = snap.lockoutUntilMs)
+                        } else {
+                            cur.diagnostics
+                        }
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun lockTotpEnclave() {
+        val statusPort = totpStatusPort ?: return
+        scope.launch {
+            try {
+                statusPort.lockVault()
+                val snap = statusPort.getStatus()
+                _state.update { it.copy(totpStatus = snap) }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     fun onCoreWake() {
         val port = corePort ?: return
         if (!wakeCoalescer.compareAndSet(false, true)) return
         scope.launch {
-            // Reset pred vyprazdnenim fronty zajisti, ze zadny wake prichazejici behem drainEvents nezanikne.
             wakeCoalescer.set(false)
             try {
                 val raw = port.drainEvents(64)
@@ -511,12 +597,11 @@ class APChatViewModel(
                     processDrainedEventsJson(json, port)
                 }
             } catch (_: Throwable) {
-                // Nekriticka chyba drainu; dalsi wake provede opakovani.
             }
         }
     }
 
-    private fun processDrainedEventsJson(eventsJson: String, port: APChatCorePort) {
+    internal fun processDrainedEventsJson(eventsJson: String, port: APChatCorePort? = corePort) {
         val trimmed = eventsJson.trim()
         if (trimmed.isEmpty() || trimmed == "[]") return
         var needsSnapshotRefresh = false
@@ -524,21 +609,31 @@ class APChatViewModel(
             val arr = JSONArray(trimmed)
             for (i in 0 until arr.length()) {
                 val ev = arr.optJSONObject(i) ?: continue
-                val type = ev.optString("type").lowercase()
+                // apchat_c_v2.cpp emituje pole "event" (s podporou "type" pro diagnosticke obaly).
+                val evName = ev.optString("event").ifBlank { ev.optString("type") }.lowercase()
                 when {
-                    type == "mitm_pin_mismatch" || type == "relay_pin_mismatch" -> {
-                        val host = ev.optString("host", _state.value.primaryRelay.hostPort)
+                    evName == "pin_mismatch_mitm" ||
+                        evName == "mitm_pin_mismatch" ||
+                        evName == "relay_pin_mismatch" ||
+                        evName == "service_key_mismatch" -> {
+                        val host = ev.optString(
+                            "relay",
+                            ev.optString("host", _state.value.primaryRelay.hostPort)
+                        ).ifBlank { "relay" }
                         _state.update { cur ->
                             cur.copy(
                                 diagnostics = cur.diagnostics.copy(
-                                    mitmMismatchMessage = "X25519 service_key serveru $host neodpovídá připnutému pinu (možný MITM útok). Spojení bylo zablokováno."
+                                    mitmMismatchMessage = "X25519 service_key serveru $host neodpovídá připnutému pinu (pin_mismatch_mitm). Spojení bylo trvale zablokováno."
                                 )
                             )
                         }
                     }
-                    type == "relay_failover" || type == "secondary_failover_active" -> {
+                    evName == "relay_failover" || evName == "secondary_failover_active" -> {
                         val active = ev.optBoolean("active", true)
-                        val host = ev.optString("host", _state.value.secondaryRelay.hostPort)
+                        val host = ev.optString(
+                            "relay",
+                            ev.optString("host", _state.value.secondaryRelay.hostPort)
+                        )
                         _state.update { cur ->
                             cur.copy(
                                 diagnostics = cur.diagnostics.copy(
@@ -548,7 +643,7 @@ class APChatViewModel(
                             )
                         }
                     }
-                    type == "network_offline" || type == "dns_error" -> {
+                    evName == "network_offline" || evName == "dns_error" -> {
                         _state.update { cur ->
                             cur.copy(
                                 diagnostics = cur.diagnostics.copy(
@@ -558,7 +653,7 @@ class APChatViewModel(
                             )
                         }
                     }
-                    type == "network_online" || type == "relay_connected" -> {
+                    evName == "network_online" || evName == "relay_connected" -> {
                         _state.update { cur ->
                             cur.copy(
                                 diagnostics = cur.diagnostics.copy(
@@ -568,37 +663,64 @@ class APChatViewModel(
                             )
                         }
                     }
-                    type == "storage_error" || type == "db_corrupt" || type == "disk_full" -> {
+                    evName == "storage_error" || evName == "db_corrupt" || evName == "disk_full" -> {
                         _state.update { cur ->
                             cur.copy(
                                 diagnostics = cur.diagnostics.copy(
                                     storageErrorReason = ev.optString(
-                                        "message",
-                                        "Úložiště je plné nebo lokální šifrovaná databáze je poškozená."
+                                        "detail",
+                                        ev.optString(
+                                            "message",
+                                            "Úložiště je plné nebo lokální šifrovaná databáze je poškozená."
+                                        )
                                     )
                                 )
                             )
                         }
                     }
-                    type == "totp_lockout" -> {
+                    evName == "totp_lockout" -> {
                         val retryAfter = ev.optInt("retry_after_sec", 30)
                         reportTotpLockout(retryAfter)
                     }
-                    type.startsWith("invite_") -> {
-                        val safety = ev.optString("safety_code_hex", ev.optString("safety_code", ""))
-                        val inviteId = ev.optString("invite_id", "")
+                    evName == "presence_changed" -> {
+                        val stateStr = ev.optString("state").lowercase()
+                        _state.update { cur ->
+                            val nextVis = when (stateStr) {
+                                "invisible" -> cur.visibility.copy(isInvisible = true)
+                                "sleep" -> cur.visibility.copy(isInvisible = false, isSleep = true)
+                                "online" -> cur.visibility.copy(isInvisible = false, isSleep = false)
+                                else -> cur.visibility
+                            }
+                            cur.copy(visibility = nextVis)
+                        }
+                    }
+                    evName == "invite_updated" || evName.startsWith("invite_") -> {
+                        val handleHex = ev.optString("handle_hex", ev.optString("invite_id", ""))
+                        val safetyHex = ev.optString("safety_code_hex", ev.optString("safety_code", ""))
+                        val safetyFmt = ev.optString("safety_code_formatted", "")
+                        val peerFp = ev.optString("peer_user_fp", "")
                         val peerName = ev.optString("peer_name", "")
-                        if (safety.isNotBlank()) {
+                        val inviteState = ev.optString("state", "").lowercase()
+                        if (inviteState == "cancelled" || inviteState == "rejected" || inviteState == "completed") {
+                            _state.update { it.copy(activeInvite = null) }
+                        } else if (safetyHex.isNotBlank() || safetyFmt.isNotBlank()) {
                             _state.update { cur ->
                                 val base = cur.activeInvite ?: APInviteSession(
-                                    inviteId = inviteId.ifBlank { "inv-${System.currentTimeMillis()}" },
-                                    base32Token41 = ev.optString("token_base32", ""),
+                                    inviteId = handleHex.ifBlank { "inv-${System.currentTimeMillis()}" },
+                                    handleHex = handleHex,
+                                    base32Token41 = ev.optString("code", ""),
                                     qrPayload = ev.optString("qr_payload", "")
                                 )
+                                val resolvedHex = safetyHex.ifBlank {
+                                    safetyFmt.filter { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }.lowercase()
+                                }
                                 cur.copy(
                                     activeInvite = base.copy(
-                                        inviteId = inviteId.ifBlank { base.inviteId },
-                                        safetyCode64Hex = safety,
+                                        inviteId = handleHex.ifBlank { base.inviteId },
+                                        handleHex = handleHex.ifBlank { base.handleHex },
+                                        peerUserFpHex = peerFp.ifBlank { base.peerUserFpHex },
+                                        safetyCode64Hex = resolvedHex.ifBlank { base.safetyCode64Hex },
+                                        safetyCodeFormatted = safetyFmt.ifBlank { base.safetyCodeFormatted },
                                         peerDisplayName = peerName.ifBlank { base.peerDisplayName },
                                         awaitSafetyConfirm = true
                                     )
@@ -607,8 +729,43 @@ class APChatViewModel(
                         }
                         needsSnapshotRefresh = true
                     }
-                    type.startsWith("call_") -> {
-                        if (type == "call_ended" || type == "call_hangup") {
+                    evName == "message_added" -> {
+                        val convId = ev.optString("conversation_id", ev.optString("conv_id"))
+                        val txt = ev.optString("text")
+                        val seq = ev.optLong("seq", System.currentTimeMillis())
+                        val own = ev.optBoolean("own", false)
+                        val sentAt = ev.optLong("sent_at_ms", System.currentTimeMillis())
+                        if (convId.isNotBlank() && txt.isNotBlank()) {
+                            val msgId = "$convId:$seq"
+                            val timeLabel = formatTimestampMs(sentAt)
+                            _state.update { cur ->
+                                if (cur.messages.any { it.id == msgId }) {
+                                    cur
+                                } else {
+                                    cur.copy(
+                                        messages = cur.messages + APMessage(
+                                            id = msgId,
+                                            conversationId = convId,
+                                            senderName = null,
+                                            text = txt,
+                                            timestampLabel = timeLabel,
+                                            isOutgoing = own,
+                                            delivered = true
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        needsSnapshotRefresh = true
+                    }
+                    evName == "scratchpad_updated" ||
+                        evName == "conversation_updated" ||
+                        evName == "contact_updated" ||
+                        evName == "group_updated" -> {
+                        needsSnapshotRefresh = true
+                    }
+                    evName.startsWith("call_") -> {
+                        if (evName == "call_ended" || evName == "call_hangup") {
                             _state.update { it.copy(activeCall = null) }
                         } else {
                             needsSnapshotRefresh = true
@@ -622,158 +779,383 @@ class APChatViewModel(
         } catch (_: Exception) {
             needsSnapshotRefresh = true
         }
-        if (needsSnapshotRefresh) {
+        if (needsSnapshotRefresh && port != null) {
             refreshSnapshotsLocked(port)
         }
     }
 
     private fun refreshSnapshotsLocked(port: APChatCorePort) {
-        // 1. app_settings & self
+        // 1. self (`device_id`, `user_fp`, `self_conversation_id`, `presence`)
+        var resolvedSelfConvId = _state.value.selfConversationIdHex
         port.snapshot("self")?.let { raw ->
             try {
                 val obj = JSONObject(String(raw, Charsets.UTF_8))
-                val registered = obj.optBoolean("registered", false) ||
-                    obj.optString("device_id_hex").isNotBlank()
-                if (registered) {
-                    _state.update { it.copy(isRegistered = true) }
+                val deviceId = obj.optString("device_id", obj.optString("device_id_hex"))
+                val userFp = obj.optString("user_fp")
+                val selfConv = obj.optString("self_conversation_id")
+                if (selfConv.isNotBlank()) {
+                    resolvedSelfConvId = selfConv
                 }
-            } catch (_: Exception) {
-            }
-        }
-        port.snapshot("app_settings")?.let { raw ->
-            try {
-                val obj = JSONObject(String(raw, Charsets.UTF_8))
-                val primaryHost = obj.optString("primary_relay_host")
-                val primaryPin = obj.optString("primary_relay_pin_hex")
-                val secondaryHost = obj.optString("secondary_relay_host")
-                val secondaryPin = obj.optString("secondary_relay_pin_hex")
-                val paletteId = obj.optString("palette")
-                val themeModeStr = obj.optString("theme_mode")
+                val presObj = obj.optJSONObject("presence")
+                val presState = presObj?.optString("state")?.lowercase().orEmpty()
                 _state.update { cur ->
                     cur.copy(
-                        palette = APColorPalette.entries.find { it.id == paletteId } ?: cur.palette,
-                        themeMode = when (themeModeStr) {
-                            "light" -> APThemeMode.Light
-                            "dark" -> APThemeMode.Dark
-                            else -> cur.themeMode
-                        },
-                        primaryRelay = if (primaryHost.isNotBlank()) {
-                            cur.primaryRelay.copy(
-                                hostPort = primaryHost,
-                                pinnedServiceKeyX25519Hex = primaryPin.ifBlank { cur.primaryRelay.pinnedServiceKeyX25519Hex }
-                            )
-                        } else cur.primaryRelay,
-                        secondaryRelay = if (secondaryHost.isNotBlank()) {
-                            cur.secondaryRelay.copy(
-                                hostPort = secondaryHost,
-                                pinnedServiceKeyX25519Hex = secondaryPin.ifBlank { cur.secondaryRelay.pinnedServiceKeyX25519Hex }
-                            )
-                        } else cur.secondaryRelay
+                        selfDeviceIdHex = deviceId.ifBlank { cur.selfDeviceIdHex },
+                        selfUserFpHex = userFp.ifBlank { cur.selfUserFpHex },
+                        selfConversationIdHex = selfConv.ifBlank { cur.selfConversationIdHex },
+                        isRegistered = cur.isRegistered ||
+                            obj.optBoolean("registered", false) ||
+                            (userFp.length == 64 && userFp.any { it != '0' }),
+                        visibility = when (presState) {
+                            "invisible" -> cur.visibility.copy(isInvisible = true)
+                            "sleep" -> cur.visibility.copy(isInvisible = false, isSleep = true)
+                            "online" -> cur.visibility.copy(isInvisible = false, isSleep = false)
+                            else -> cur.visibility
+                        }
                     )
                 }
             } catch (_: Exception) {
             }
         }
-        // 2. contacts
+
+        // 2. app_settings (`is_invisible`, `is_sleep`, `theme_mode`, `palette`, `wallpaper`, `surface_alpha`, `exif_strip`)
+        port.snapshot("app_settings")?.let { raw ->
+            try {
+                val obj = JSONObject(String(raw, Charsets.UTF_8))
+                val paletteId = obj.optString("palette")
+                val themeModeStr = obj.optString("theme_mode")
+                val wallpaperStr = obj.optString("wallpaper")
+                val alphaVal = obj.optDouble("surface_alpha", Double.NaN)
+                val isInv = if (obj.has("is_invisible")) obj.optBoolean("is_invisible") else null
+                val isSlp = if (obj.has("is_sleep")) obj.optBoolean("is_sleep") else null
+                val exif = if (obj.has("exif_strip")) obj.optBoolean("exif_strip", true) else null
+                _state.update { cur ->
+                    val nextMode = when (themeModeStr) {
+                        "light" -> APThemeMode.Light
+                        "dark" -> APThemeMode.Dark
+                        else -> cur.themeMode
+                    }
+                    cur.copy(
+                        palette = APColorPalette.entries.find { it.id == paletteId } ?: cur.palette,
+                        themeMode = nextMode,
+                        wallpaperKind = APWallpaperKind.entries.find {
+                            it.name.equals(wallpaperStr, ignoreCase = true)
+                        } ?: cur.wallpaperKind,
+                        surfaceAlpha = if (!alphaVal.isNaN()) {
+                            APThemeSpec.clampSurfaceAlpha(alphaVal.toFloat(), nextMode == APThemeMode.Dark)
+                        } else {
+                            cur.surfaceAlpha
+                        },
+                        exifStrip = exif ?: cur.exifStrip,
+                        visibility = cur.visibility.copy(
+                            isInvisible = isInv ?: cur.visibility.isInvisible,
+                            isSleep = isSlp ?: cur.visibility.isSleep
+                        )
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 3. custom_attr_defs (`attr_key`, `label`)
+        port.snapshot("custom_attr_defs")?.let { raw ->
+            try {
+                val arr = JSONArray(String(raw, Charsets.UTF_8))
+                val labels = ArrayList<String>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val label = o.optString("label").ifBlank { o.optString("attr_key") }
+                    if (label.isNotBlank()) labels.add(label)
+                }
+                if (labels.isNotEmpty()) {
+                    _state.update { it.copy(customAttrSchema = labels) }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 4. contacts (`user_fp`, `display_name`, `visibility`, `custom_attrs`)
         port.snapshot("contacts")?.let { raw ->
             try {
                 val arr = JSONArray(String(raw, Charsets.UTF_8))
                 val list = ArrayList<APContact>(arr.length())
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val userFp = o.optString("user_fp").ifBlank { o.optString("id") }
+                    if (userFp.isBlank()) continue
+                    val visStr = o.optString("visibility", "visible").lowercase()
+                    val visibleToContact = if (o.has("visibility")) {
+                        visStr != "hidden" && visStr != "invisible" && visStr != "blocked"
+                    } else {
+                        o.optBoolean("visible_to_contact", true)
+                    }
+                    val attrsMap = LinkedHashMap<String, String>()
+                    o.optJSONObject("custom_attrs")?.let { attrsObj ->
+                        val keys = attrsObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            attrsMap[k] = attrsObj.optString(k, "")
+                        }
+                    }
+                    val lastSeenMs = o.optLong("last_seen_ms", 0L)
+                    val lastSeenLabel = if (lastSeenMs > 0L) {
+                        formatTimestampMs(lastSeenMs)
+                    } else {
+                        o.optString("last_seen").ifBlank { null }
+                    }
+                    val safetyHex = o.optString("safety_code_hex").ifBlank { userFp }
                     list.add(
                         APContact(
-                            id = o.optString("id"),
-                            displayName = o.optString("display_name", o.optString("name")),
+                            id = userFp,
+                            displayName = o.optString("display_name", o.optString("name")).ifBlank {
+                                userFp.take(12)
+                            },
                             nickname = o.optString("nickname"),
                             company = o.optString("company"),
                             email = o.optString("email"),
                             phone = o.optString("phone"),
                             presence = parsePresence(o.optString("presence")),
-                            lastSeen = o.optString("last_seen").ifBlank { null },
-                            visibleToContact = o.optBoolean("visible_to_contact", true),
+                            lastSeen = lastSeenLabel,
+                            visibleToContact = visibleToContact,
                             isBlocked = o.optBoolean("blocked", false),
-                            keyVerified = o.optBoolean("key_verified", true),
-                            safetyCode64Hex = o.optString("safety_code_hex")
+                            keyVerified = o.optBoolean("key_verified", false),
+                            safetyCode64Hex = safetyHex,
+                            safetyCodeFormatted = o.optString("safety_code_formatted"),
+                            signingPublicKeyHex = o.optString("signing_public_key"),
+                            customAttributes = attrsMap
                         )
                     )
                 }
-                if (list.isNotEmpty()) {
-                    _state.update { it.copy(contacts = list) }
+                _state.update { it.copy(contacts = list) }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 5. groups (`group_id`, `name`, `members`)
+        val groupMembersByConv = HashMap<String, List<APGroupMember>>()
+        port.snapshot("groups")?.let { raw ->
+            try {
+                val arr = JSONArray(String(raw, Charsets.UTF_8))
+                val contactsById = _state.value.contacts.associateBy { it.id }
+                for (i in 0 until arr.length()) {
+                    val g = arr.optJSONObject(i) ?: continue
+                    val gid = g.optString("group_id")
+                    val mArr = g.optJSONArray("members") ?: JSONArray()
+                    val members = ArrayList<APGroupMember>(mArr.length())
+                    for (j in 0 until mArr.length()) {
+                        val m = mArr.optJSONObject(j) ?: continue
+                        val fp = m.optString("user_fp")
+                        val name = contactsById[fp]?.displayName ?: fp.take(12)
+                        members.add(
+                            APGroupMember(
+                                contactId = fp,
+                                displayName = name,
+                                isAdmin = m.optString("role").equals("admin", ignoreCase = true)
+                            )
+                        )
+                    }
+                    if (gid.isNotBlank()) {
+                        groupMembersByConv[gid] = members
+                    }
                 }
             } catch (_: Exception) {
             }
         }
-        // 3. conversations
+
+        // 6. conversations (`conversation_id` / `conv_id`, `kind`, `muted_until_ms`, `peer_user_fp`)
+        val loadedConversations = ArrayList<APConversation>()
         port.snapshot("conversations")?.let { raw ->
             try {
                 val arr = JSONArray(String(raw, Charsets.UTF_8))
-                val list = ArrayList<APConversation>(arr.length())
+                val nowMs = System.currentTimeMillis()
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    list.add(
+                    val convId = o.optString("conversation_id")
+                        .ifBlank { o.optString("conv_id", o.optString("id")) }
+                    if (convId.isBlank()) continue
+                    val kind = o.optString("kind").lowercase()
+                    if (kind == "self" || (resolvedSelfConvId.isNotBlank() && convId == resolvedSelfConvId)) {
+                        continue
+                    }
+                    val isGroup = kind == "group" || o.optBoolean("is_group", false)
+                    val mutedUntilMs = o.optLong("muted_until_ms", 0L)
+                    val mutedLabel = when {
+                        mutedUntilMs > nowMs -> formatTimestampMs(mutedUntilMs)
+                        else -> o.optString("muted_until").ifBlank { null }
+                    }
+                    val lastSentMs = o.optLong("last_sent_at_ms", 0L)
+                    val lastTime = if (lastSentMs > 0L) {
+                        formatTimestampMs(lastSentMs)
+                    } else {
+                        o.optString("last_message_time")
+                    }
+                    val peerFp = o.optString("peer_user_fp")
+                    val peerContact = _state.value.contacts.find { it.id == peerFp }
+                    loadedConversations.add(
                         APConversation(
-                            id = o.optString("id"),
-                            title = o.optString("title"),
-                            isGroup = o.optBoolean("is_group", false),
-                            presence = parsePresence(o.optString("presence")),
+                            id = convId,
+                            title = o.optString("title").ifBlank {
+                                peerContact?.displayName ?: convId.take(12)
+                            },
+                            isGroup = isGroup,
+                            peerUserFp = peerFp,
+                            presence = peerContact?.presence ?: parsePresence(o.optString("presence")),
                             lastMessagePreview = o.optString("last_message_preview"),
-                            lastMessageTime = o.optString("last_message_time"),
+                            lastMessageTime = lastTime,
                             unreadCount = o.optInt("unread_count", 0),
-                            mutedUntilLabel = o.optString("muted_until").ifBlank { null },
-                            keyChangedWarning = o.optBoolean("key_changed", false)
+                            mutedUntilLabel = mutedLabel,
+                            keyChangedWarning = peerContact?.let { !it.keyVerified }
+                                ?: o.optBoolean("key_changed", false),
+                            members = groupMembersByConv[convId].orEmpty()
                         )
                     )
                 }
-                if (list.isNotEmpty()) {
-                    _state.update { it.copy(conversations = list) }
-                }
+                _state.update { it.copy(conversations = loadedConversations) }
             } catch (_: Exception) {
             }
         }
-        // 4. reminders
+
+        // 7. history & scratchpads pro konverzace + .self
+        if (loadedConversations.isNotEmpty() || resolvedSelfConvId.isNotBlank()) {
+            val allMessages = ArrayList<APMessage>()
+            val allPads = ArrayList<APNotePad>()
+
+            val convIdsForPads = buildList {
+                if (resolvedSelfConvId.length == 32) add(resolvedSelfConvId to true)
+                loadedConversations.forEach { conv ->
+                    if (conv.id.length == 32) add(conv.id to false)
+                }
+            }
+
+            loadedConversations.forEach { conv ->
+                if (conv.id.length == 32) {
+                    val histParams = JSONObject().apply {
+                        put("conversation_id", conv.id)
+                        put("limit", 50)
+                    }.toString().toByteArray(Charsets.UTF_8)
+                    port.snapshot("history", histParams)?.let { raw ->
+                        try {
+                            val page = JSONObject(String(raw, Charsets.UTF_8))
+                            val mArr = page.optJSONArray("messages") ?: JSONArray()
+                            for (i in 0 until mArr.length()) {
+                                val m = mArr.optJSONObject(i) ?: continue
+                                val txt = m.optString("text")
+                                if (txt.isBlank()) continue
+                                val originDev = m.optString("origin_device_id")
+                                val seq = m.optLong("seq", i.toLong())
+                                val sentAt = m.optLong("sent_at_ms", 0L)
+                                val isOut = _state.value.selfDeviceIdHex.isNotBlank() &&
+                                    originDev.equals(_state.value.selfDeviceIdHex, ignoreCase = true)
+                                allMessages.add(
+                                    APMessage(
+                                        id = "${conv.id}:$originDev:$seq",
+                                        conversationId = conv.id,
+                                        senderName = if (isOut) null else originDev.take(8),
+                                        text = txt,
+                                        timestampLabel = if (sentAt > 0L) formatTimestampMs(sentAt) else "",
+                                        isOutgoing = isOut,
+                                        delivered = true
+                                    )
+                                )
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+            if (allMessages.isNotEmpty()) {
+                _state.update { it.copy(messages = allMessages) }
+            }
+
+            convIdsForPads.forEach { (cid, isSelf) ->
+                val padParams = JSONObject().apply {
+                    put("conversation_id", cid)
+                }.toString().toByteArray(Charsets.UTF_8)
+                port.snapshot("scratchpads", padParams)?.let { raw ->
+                    try {
+                        val pArr = JSONArray(String(raw, Charsets.UTF_8))
+                        for (i in 0 until pArr.length()) {
+                            val p = pArr.optJSONObject(i) ?: continue
+                            if (p.optBoolean("deleted", false)) continue
+                            val padId = p.optString("pad_id")
+                            if (padId.isBlank()) continue
+                            val updatedAt = p.optLong("updated_at_ms", 0L)
+                            allPads.add(
+                                APNotePad(
+                                    id = padId,
+                                    scopeConversationId = if (isSelf) null else cid,
+                                    title = p.optString("title"),
+                                    body = p.optString("text"),
+                                    updatedLabel = if (updatedAt > 0L) formatTimestampMs(updatedAt) else "",
+                                    revisionCount = p.optInt("counter", 1).coerceAtLeast(1)
+                                )
+                            )
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            if (allPads.isNotEmpty()) {
+                _state.update { it.copy(notes = allPads) }
+            }
+        }
+
+        // 8. reminders (`{"reminders":[...],"next_active_reminder":...}` v apchat_c_v2.cpp)
         port.snapshot("reminders")?.let { raw ->
             try {
-                val arr = JSONArray(String(raw, Charsets.UTF_8))
+                val str = String(raw, Charsets.UTF_8).trim()
+                val arr = if (str.startsWith("{")) {
+                    JSONObject(str).optJSONArray("reminders") ?: JSONArray()
+                } else {
+                    JSONArray(str)
+                }
                 val list = ArrayList<APAlarmRecord>(arr.length())
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val rid = o.optString("reminder_id").ifBlank { o.optString("id") }
+                    if (rid.isBlank()) continue
                     list.add(
                         APAlarmRecord(
-                            id = o.optString("id"),
-                            title = o.optString("title", "Připomenutí"),
+                            id = rid,
+                            title = o.optString("text", o.optString("title", "Připomenutí")),
                             fireAtMs = o.optLong("fire_at_ms", System.currentTimeMillis()),
                             repeatWeekdaysMask = o.optInt("repeat_weekdays_mask", 0),
                             state = when (o.optString("state").lowercase()) {
                                 "ringing" -> AlarmState.Ringing
-                                "acknowledged" -> AlarmState.Acknowledged
-                                "cancelled" -> AlarmState.Cancelled
+                                "acknowledged", "acked" -> AlarmState.Acknowledged
+                                "cancelled", "declined" -> AlarmState.Cancelled
                                 else -> AlarmState.Accepted
                             },
-                            conversationId = o.optString("conversation_id").ifBlank { null }
+                            conversationId = o.optString("conversation_id")
+                                .ifBlank { o.optString("conv_id") }
+                                .ifBlank { null }
                         )
                     )
                 }
-                if (list.isNotEmpty()) {
-                    _state.update { it.copy(alarms = list) }
-                }
+                _state.update { it.copy(alarms = list) }
             } catch (_: Exception) {
             }
         }
-        // 5. call_state
+
+        // 9. call_state (`call_id`, `conversation_id`, `audio_profile`, `video_enabled`, `state`)
         port.snapshot("call_state")?.let { raw ->
             try {
                 val o = JSONObject(String(raw, Charsets.UTF_8))
-                val callId = o.optString("call_id")
-                if (callId.isNotBlank() && o.optString("state") != "idle") {
+                val callState = o.optString("state", "idle").lowercase()
+                val callId = if (o.isNull("call_id")) "" else o.optString("call_id")
+                if (callId.isNotBlank() && callState != "idle" && callState != "ended") {
+                    val convId = o.optString("conversation_id", o.optString("conv_id"))
+                    val convTitle = _state.value.conversations.find { it.id == convId }?.title ?: "Hovor"
                     _state.update {
                         it.copy(
                             activeCall = APCallState(
                                 callId = callId,
-                                peerId = o.optString("peer_id"),
-                                peerName = o.optString("peer_name", "Hovor"),
-                                mode = o.optString("mode", "voice"),
-                                statusLabel = o.optString("status_label", "Aktivní hovor")
+                                conversationId = convId,
+                                peerId = o.optString("peer_id", convId),
+                                peerName = o.optString("peer_name", convTitle),
+                                mode = o.optString("audio_profile", o.optString("mode", "voice_opus")),
+                                videoEnabled = o.optBoolean("video_enabled", false),
+                                statusLabel = callState
                             )
                         )
                     }
@@ -789,6 +1171,21 @@ class APChatViewModel(
         "online" -> APPresenceMark.Online
         "sleep" -> APPresenceMark.Sleep
         else -> APPresenceMark.Offline
+    }
+
+    private fun formatTimestampMs(epochMs: Long): String = try {
+        val dt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(epochMs), ZoneId.systemDefault())
+        dt.format(DateTimeFormatter.ofPattern("HH:mm"))
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun resolveSelfOrFallbackConvIdHex(): String {
+        val selfConv = _state.value.selfConversationIdHex
+        if (selfConv.length == 32) return selfConv
+        val firstConv = _state.value.conversations.firstOrNull()?.convIdHex
+        if (firstConv != null && firstConv.length == 32) return firstConv
+        return normalizeOrDeriveHex(".self", byteLen = 16)
     }
 
     private fun dispatchCoreIntentAsync(
@@ -818,7 +1215,7 @@ class APChatViewModel(
 
     private fun captureCoreError(port: APChatCorePort, fallbackMessage: String?) {
         val structured = APStructuredError.parseJson(port.lastErrorJson())
-        if (structured != null) {
+        if (structured != null && structured.code != "ok") {
             applyStructuredError(structured)
             return
         }
@@ -830,15 +1227,19 @@ class APChatViewModel(
 
     fun applyStructuredError(error: APStructuredError) {
         val detail = error.relayError.ifBlank { error.code }
-        when (error.category.lowercase()) {
-            "mitm" -> _state.update { cur ->
-                cur.copy(
-                    diagnostics = cur.diagnostics.copy(
-                        mitmMismatchMessage = "X25519 service_key serveru neodpovídá připnutému pinu ($detail). Spojení bylo zablokováno."
+        val cat = error.category.lowercase()
+        val codeLower = error.code.lowercase()
+        when {
+            cat == "mitm" || codeLower == "pin_mismatch_mitm" || codeLower.contains("pin_mismatch") -> {
+                _state.update { cur ->
+                    cur.copy(
+                        diagnostics = cur.diagnostics.copy(
+                            mitmMismatchMessage = "X25519 service_key serveru neodpovídá připnutému pinu ($detail · pin_mismatch_mitm). Spojení bylo zablokováno."
+                        )
                     )
-                )
+                }
             }
-            "network" -> _state.update { cur ->
+            cat == "network" -> _state.update { cur ->
                 cur.copy(
                     diagnostics = cur.diagnostics.copy(
                         isOffline = true,
@@ -846,9 +1247,9 @@ class APChatViewModel(
                     )
                 )
             }
-            "totp_lockout" -> reportTotpLockout(error.retryAfterSec.coerceAtLeast(1))
-            "keystore" -> reportKeystoreFailure(detail.ifBlank { "Hardwarový Android Keystore selhal (fail-closed)." })
-            "storage" -> _state.update { cur ->
+            cat == "totp_lockout" -> reportTotpLockout(error.retryAfterSec.coerceAtLeast(1))
+            cat == "keystore" -> reportKeystoreFailure(detail.ifBlank { "Hardwarový Android Keystore selhal (fail-closed)." })
+            cat == "storage" -> _state.update { cur ->
                 cur.copy(
                     diagnostics = cur.diagnostics.copy(
                         storageErrorReason = detail.ifBlank { "Lokální šifrovaná databáze je poškozená nebo je plný disk." }
@@ -901,45 +1302,42 @@ class APChatViewModel(
     }
 
     fun selectTab(tab: APMainTab) {
-        val prev = _state.value.activeTab
-        if (prev == APMainTab.Totp && tab != APMainTab.Totp) {
-            // Okamzite zamknuti TOTP enklavy pri odchodu ze zalozky TOTP
-            totpAutoLock.onLeaveTotpTab()
-        }
         _state.update { it.copy(activeTab = tab) }
+        if (tab == APMainTab.Totp) {
+            refreshTotpEnclaveStatus()
+        }
     }
 
     fun onAppForeground() {
         corePort?.onForeground()
+        refreshTotpEnclaveStatus()
     }
 
     fun onAppBackground() {
-        totpAutoLock.onAppBackground()
+        lockTotpEnclave()
         corePort?.onBackground()
     }
 
     fun toggleInvisible() {
         _state.update { it.copy(visibility = it.visibility.toggleInvisible()) }
-        val v = _state.value.visibility
-        dispatchCoreIntentAsync(
-            "set_presence",
-            JSONObject().apply {
-                put("invisible", v.isInvisible)
-                put("sleep", v.isSleep)
-            }
-        )
+        syncVisibilityAndSettingsToCore()
     }
 
     fun toggleSleep() {
         _state.update { it.copy(visibility = it.visibility.toggleSleep()) }
+        syncVisibilityAndSettingsToCore()
+    }
+
+    private fun syncVisibilityAndSettingsToCore() {
         val v = _state.value.visibility
         dispatchCoreIntentAsync(
             "set_presence",
             JSONObject().apply {
-                put("invisible", v.isInvisible)
-                put("sleep", v.isSleep)
+                put("state", v.toCorePresenceStateName())
+                put("note", "")
             }
         )
+        saveAppSettingsToCore()
     }
 
     fun setPalette(palette: APColorPalette) {
@@ -970,55 +1368,61 @@ class APChatViewModel(
         dispatchCoreIntentAsync(
             "save_app_settings",
             JSONObject().apply {
+                put("is_invisible", s.visibility.isInvisible)
+                put("is_sleep", s.visibility.isSleep)
                 put("palette", s.palette.id)
                 put("theme_mode", if (s.themeMode == APThemeMode.Dark) "dark" else "light")
                 put("wallpaper", s.wallpaperKind.name.lowercase())
                 put("surface_alpha", s.surfaceAlpha.toDouble())
-                put("primary_relay_host", s.primaryRelay.hostPort)
-                put("primary_relay_pin_hex", s.primaryRelay.pinnedServiceKeyX25519Hex)
-                put("secondary_relay_host", s.secondaryRelay.hostPort)
-                put("secondary_relay_pin_hex", s.secondaryRelay.pinnedServiceKeyX25519Hex)
+                put("exif_strip", s.exifStrip)
             }
         )
     }
 
     fun upsertContact(contact: APContact) {
+        val normalizedContact = contact.copy(id = contact.userFpHex)
         _state.update { current ->
-            val existing = current.contacts.any { it.id == contact.id }
+            val existing = current.contacts.any { it.id == normalizedContact.id }
             val updated = if (existing) {
-                current.contacts.map { if (it.id == contact.id) contact else it }
+                current.contacts.map { if (it.id == normalizedContact.id) normalizedContact else it }
             } else {
-                current.contacts + contact
+                current.contacts + normalizedContact
             }
             current.copy(contacts = updated)
         }
         dispatchCoreIntentAsync(
             "upsert_contact",
             JSONObject().apply {
-                put("id", contact.id)
-                put("display_name", contact.displayName)
-                put("nickname", contact.nickname)
-                put("company", contact.company)
-                put("email", contact.email)
-                put("phone", contact.phone)
-                put("visible_to_contact", contact.visibleToContact)
-                put("blocked", contact.isBlocked)
+                put("user_fp", normalizedContact.userFpHex)
+                put("display_name", normalizedContact.displayName)
+                put("nickname", normalizedContact.nickname)
+                put("company", normalizedContact.company)
+                put("email", normalizedContact.email)
+                put("phone", normalizedContact.phone)
+                put("key_verified", normalizedContact.keyVerified)
+                put("visibility", if (normalizedContact.visibleToContact) "visible" else "hidden")
+                put("blocked", normalizedContact.isBlocked)
             }
         )
     }
 
     fun removeContact(contactId: String) {
-        _state.update { it.copy(contacts = it.contacts.filterNot { c -> c.id == contactId }) }
-        dispatchCoreIntentAsync("contact_remove", JSONObject().apply { put("contact_id", contactId) })
+        val userFp = normalizeOrDeriveHex(contactId, byteLen = 32)
+        _state.update {
+            it.copy(contacts = it.contacts.filterNot { c -> c.id == contactId || c.userFpHex == userFp })
+        }
+        dispatchCoreIntentAsync("contact_remove", JSONObject().apply { put("user_fp", userFp) })
     }
 
-    // ---- Osobni QR parovani (invite_*) ----
+    // ---- Osobni QR parovani (invite_* dle apchat_c_v2.cpp) ----
 
     fun createPersonalInvite() {
         val now = System.currentTimeMillis()
         val fallbackToken = generateLocalBase32Token41()
+        val fallbackHandle = randomHex(byteLen = 8)
         val fallbackSession = APInviteSession(
-            inviteId = "inv-$now",
+            inviteId = fallbackHandle,
+            handleHex = fallbackHandle,
             base32Token41 = fallbackToken,
             qrPayload = "apchat://invite/v2/$fallbackToken",
             createdAtMs = now,
@@ -1028,21 +1432,26 @@ class APChatViewModel(
 
         dispatchCoreIntentAsync("invite_create", JSONObject()) { res ->
             if (res != null) {
-                val token = res.optString("token_base32", fallbackToken)
-                val inviteId = res.optString("invite_id", fallbackSession.inviteId)
-                val qrPayload = res.optString("qr_payload", "apchat://invite/v2/$token")
+                val code = res.optString("code", res.optString("token_base32", fallbackToken))
+                val handleHex = res.optString("handle_hex", res.optString("invite_id", fallbackHandle))
+                val boxAHex = res.optString("box_a_hex", "")
+                val qrPayload = res.optString("qr_payload", "apchat://invite/v2/$code")
                 val ttlMs = res.optLong("ttl_ms", APInviteSession.INVITE_TTL_MS)
-                val safety = res.optString("safety_code_hex", "")
+                val safetyHex = res.optString("safety_code_hex", "")
+                val safetyFmt = res.optString("safety_code_formatted", "")
                 _state.update { cur ->
                     cur.copy(
                         activeInvite = APInviteSession(
-                            inviteId = inviteId,
-                            base32Token41 = token,
+                            inviteId = handleHex,
+                            handleHex = handleHex,
+                            boxAHex = boxAHex,
+                            base32Token41 = code,
                             qrPayload = qrPayload,
-                            safetyCode64Hex = safety,
+                            safetyCode64Hex = safetyHex,
+                            safetyCodeFormatted = safetyFmt,
                             createdAtMs = System.currentTimeMillis(),
                             expiresAtMs = System.currentTimeMillis() + ttlMs,
-                            awaitSafetyConfirm = safety.isNotBlank()
+                            awaitSafetyConfirm = safetyHex.isNotBlank() || safetyFmt.isNotBlank()
                         )
                     )
                 }
@@ -1057,11 +1466,13 @@ class APChatViewModel(
             return
         }
         val derivedSafety = deriveDeterministicPreviewSafetyHex(normalized)
+        val derivedHandle = normalizeOrDeriveHex(normalized, byteLen = 8)
         val now = System.currentTimeMillis()
         _state.update { cur ->
             cur.copy(
                 activeInvite = APInviteSession(
-                    inviteId = "inv-fetch-$now",
+                    inviteId = derivedHandle,
+                    handleHex = derivedHandle,
                     base32Token41 = normalized,
                     qrPayload = "apchat://invite/v2/$normalized",
                     safetyCode64Hex = derivedSafety,
@@ -1074,21 +1485,28 @@ class APChatViewModel(
         }
         dispatchCoreIntentAsync(
             "invite_fetch",
-            JSONObject().apply { put("token_base32", normalized) }
+            JSONObject().apply { put("code", normalized) }
         ) { res ->
             if (res != null) {
-                val inviteId = res.optString("invite_id", "inv-fetch-$now")
-                val safety = res.optString("safety_code_hex", derivedSafety)
-                val peerName = res.optString("peer_name", "Nový kontakt")
+                val handleHex = res.optString("handle_hex", derivedHandle)
+                val peerFp = res.optString("peer_user_fp", "")
+                val safetyHex = res.optString("safety_code_hex", derivedSafety)
+                val safetyFmt = res.optString("safety_code_formatted", "")
+                val peerName = res.optString("name", res.optString("peer_name", "Nový kontakt"))
                 _state.update { cur ->
+                    val base = cur.activeInvite ?: APInviteSession(
+                        inviteId = handleHex,
+                        handleHex = handleHex,
+                        base32Token41 = normalized,
+                        qrPayload = "apchat://invite/v2/$normalized"
+                    )
                     cur.copy(
-                        activeInvite = (cur.activeInvite ?: APInviteSession(
-                            inviteId = inviteId,
-                            base32Token41 = normalized,
-                            qrPayload = "apchat://invite/v2/$normalized"
-                        )).copy(
-                            inviteId = inviteId,
-                            safetyCode64Hex = safety,
+                        activeInvite = base.copy(
+                            inviteId = handleHex,
+                            handleHex = handleHex,
+                            peerUserFpHex = peerFp,
+                            safetyCode64Hex = safetyHex,
+                            safetyCodeFormatted = safetyFmt,
                             peerDisplayName = peerName,
                             awaitSafetyConfirm = true
                         )
@@ -1101,19 +1519,33 @@ class APChatViewModel(
     fun confirmInviteSafetyCode(displayNameOverride: String = "") {
         val invite = _state.value.activeInvite ?: return
         val name = displayNameOverride.trim().ifBlank { invite.peerDisplayName.ifBlank { "Ověřený kontakt" } }
-        dispatchCoreIntentAsync(
-            "invite_accept",
-            JSONObject().apply {
-                put("invite_id", invite.inviteId)
-                put("safety_code_hex", invite.safetyCode64Hex)
-            }
-        )
+        if (invite.boxAHex.isNotBlank()) {
+            dispatchCoreIntentAsync(
+                "invite_accept",
+                JSONObject().apply {
+                    put("code", invite.base32Token41)
+                    put("box_a_hex", invite.boxAHex)
+                    put("name", name)
+                }
+            )
+        } else {
+            val handleHex = normalizeOrDeriveHex(invite.handleHex.ifBlank { invite.inviteId }, byteLen = 8)
+            dispatchCoreIntentAsync(
+                "invite_done",
+                JSONObject().apply {
+                    put("handle_hex", handleHex)
+                }
+            )
+        }
+        val contactFp = invite.peerUserFpHex.takeIf { it.length == 64 }
+            ?: normalizeOrDeriveHex(invite.safetyCode64Hex.ifBlank { name }, byteLen = 32)
         upsertContact(
             APContact(
-                id = "c-${System.currentTimeMillis()}",
+                id = contactFp,
                 displayName = name,
                 keyVerified = true,
-                safetyCode64Hex = invite.safetyCode64Hex
+                safetyCode64Hex = invite.safetyCode64Hex,
+                safetyCodeFormatted = invite.safetyCodeFormatted
             )
         )
         _state.update { it.copy(activeInvite = null) }
@@ -1123,11 +1555,11 @@ class APChatViewModel(
     fun rejectInviteSafetyCode() {
         val invite = _state.value.activeInvite
         if (invite != null) {
+            val handleHex = normalizeOrDeriveHex(invite.handleHex.ifBlank { invite.inviteId }, byteLen = 8)
             dispatchCoreIntentAsync(
                 "invite_reject",
                 JSONObject().apply {
-                    put("invite_id", invite.inviteId)
-                    put("reason", "safety_code_mismatch")
+                    put("handle_hex", handleHex)
                 }
             )
         }
@@ -1138,25 +1570,37 @@ class APChatViewModel(
     fun cancelPersonalInvite() {
         val invite = _state.value.activeInvite
         if (invite != null) {
+            val handleHex = normalizeOrDeriveHex(invite.handleHex.ifBlank { invite.inviteId }, byteLen = 8)
             dispatchCoreIntentAsync(
                 "invite_cancel",
-                JSONObject().apply { put("invite_id", invite.inviteId) }
+                JSONObject().apply { put("handle_hex", handleHex) }
             )
         }
         _state.update { it.copy(activeInvite = null) }
     }
 
-    // ---- Hovory (call_*) ----
+    // ---- Hovory (call_* dle apchat_c_v2.cpp) ----
 
-    fun startCall(contact: APContact, mode: String = "voice") {
-        val callId = "call-${System.currentTimeMillis()}"
+    fun startCall(contact: APContact, mode: String = "voice_opus") {
+        val callId = randomHex(byteLen = 16)
+        val convId = _state.value.conversations
+            .find { it.peerUserFp == contact.userFpHex || it.title == contact.displayName }
+            ?.convIdHex
+            ?: normalizeOrDeriveHex("conv:${contact.userFpHex}", byteLen = 16)
+        val audioProfile = when (mode.lowercase()) {
+            "music", "music_pcm48k" -> "music_pcm48k"
+            else -> "voice_opus"
+        }
+        val videoEnabled = mode.equals("video", ignoreCase = true)
         _state.update {
             it.copy(
                 activeCall = APCallState(
                     callId = callId,
-                    peerId = contact.id,
+                    conversationId = convId,
+                    peerId = contact.userFpHex,
                     peerName = contact.displayName,
-                    mode = mode,
+                    mode = audioProfile,
+                    videoEnabled = videoEnabled,
                     statusLabel = "Volání…"
                 )
             )
@@ -1164,8 +1608,10 @@ class APChatViewModel(
         dispatchCoreIntentAsync(
             "call_start",
             JSONObject().apply {
-                put("peer_id", contact.id)
-                put("mode", mode)
+                put("conversation_id", convId)
+                put("call_id", callId)
+                put("audio_profile", audioProfile)
+                put("video_enabled", videoEnabled)
             }
         )
         showToast("Navazování E2EE hovoru s ${contact.displayName}…")
@@ -1173,7 +1619,12 @@ class APChatViewModel(
 
     fun hangupCall() {
         val current = _state.value.activeCall ?: return
-        dispatchCoreIntentAsync("call_hangup", JSONObject().apply { put("call_id", current.callId) })
+        val params = JSONObject().apply {
+            if (current.callId.length == 32) {
+                put("call_id", current.callId)
+            }
+        }
+        dispatchCoreIntentAsync("call_hangup", params)
         _state.update { it.copy(activeCall = null) }
         showToast("Hovor ukončen")
     }
@@ -1181,6 +1632,7 @@ class APChatViewModel(
     fun sendMessage(conversationId: String, text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
+        val convHex = normalizeOrDeriveHex(conversationId, byteLen = 16)
         val msg = APMessage(
             id = "msg-${System.currentTimeMillis()}",
             conversationId = conversationId,
@@ -1194,7 +1646,7 @@ class APChatViewModel(
             current.copy(
                 messages = current.messages + msg,
                 conversations = current.conversations.map { conv ->
-                    if (conv.id == conversationId) {
+                    if (conv.id == conversationId || conv.convIdHex == convHex) {
                         conv.copy(lastMessagePreview = trimmed, lastMessageTime = "teď")
                     } else {
                         conv
@@ -1205,25 +1657,35 @@ class APChatViewModel(
         dispatchCoreIntentAsync(
             "send_text",
             JSONObject().apply {
-                put("conversation_id", conversationId)
+                put("conversation_id", convHex)
                 put("text", trimmed)
             }
         )
     }
 
     fun setConversationMute(conversationId: String, muteLabel: String?) {
+        val convHex = normalizeOrDeriveHex(conversationId, byteLen = 16)
+        val mutedUntilMs = if (muteLabel != null) {
+            System.currentTimeMillis() + 8L * 3600L * 1000L
+        } else {
+            0L
+        }
         _state.update { current ->
             current.copy(
                 conversations = current.conversations.map { conv ->
-                    if (conv.id == conversationId) conv.copy(mutedUntilLabel = muteLabel) else conv
+                    if (conv.id == conversationId || conv.convIdHex == convHex) {
+                        conv.copy(mutedUntilLabel = muteLabel)
+                    } else {
+                        conv
+                    }
                 }
             )
         }
         dispatchCoreIntentAsync(
             "set_conversation_muted",
             JSONObject().apply {
-                put("conversation_id", conversationId)
-                put("muted", muteLabel != null)
+                put("conversation_id", convHex)
+                put("muted_until_ms", mutedUntilMs)
             }
         )
     }
@@ -1233,13 +1695,14 @@ class APChatViewModel(
         val members = limited.mapIndexed { index, id ->
             val contact = _state.value.contacts.find { it.id == id }
             APGroupMember(
-                contactId = id,
+                contactId = contact?.userFpHex ?: normalizeOrDeriveHex(id, byteLen = 32),
                 displayName = contact?.displayName ?: id,
                 isAdmin = index == 0
             )
         }
+        val groupIdHex = randomHex(byteLen = 16)
         val group = APConversation(
-            id = "grp-${System.currentTimeMillis()}",
+            id = groupIdHex,
             title = name.ifBlank { "Nová skupina" },
             isGroup = true,
             presence = APPresenceMark.Online,
@@ -1248,32 +1711,52 @@ class APChatViewModel(
             members = members
         )
         _state.update { it.copy(conversations = listOf(group) + it.conversations) }
+
+        val coreMembers = JSONArray()
+        limited.forEachIndexed { index, id ->
+            val contact = _state.value.contacts.find { it.id == id }
+            if (contact != null && contact.signingPublicKeyHex.length == 130) {
+                coreMembers.put(
+                    JSONObject().apply {
+                        put("user_fp", contact.userFpHex)
+                        put("signing_public_key", contact.signingPublicKeyHex)
+                        put("role", if (index == 0) "admin" else "member")
+                    }
+                )
+            }
+        }
         dispatchCoreIntentAsync(
             "create_group",
             JSONObject().apply {
-                put("title", group.title)
-                put("member_ids", JSONArray(limited))
+                put("name", group.title)
+                put("members", coreMembers)
             }
         )
     }
 
     fun upsertNote(note: APNotePad) {
+        val padHex = note.padIdHex
+        val normalizedNote = note.copy(id = padHex)
         _state.update { current ->
-            val exists = current.notes.any { it.id == note.id }
+            val exists = current.notes.any { it.id == note.id || it.padIdHex == padHex }
             val updated = if (exists) {
-                current.notes.map { if (it.id == note.id) note else it }
+                current.notes.map {
+                    if (it.id == note.id || it.padIdHex == padHex) normalizedNote else it
+                }
             } else {
-                listOf(note) + current.notes
+                listOf(normalizedNote) + current.notes
             }
             current.copy(notes = updated)
         }
+        val convHex = note.scopeConversationId?.let { normalizeOrDeriveHex(it, byteLen = 16) }
+            ?: resolveSelfOrFallbackConvIdHex()
         dispatchCoreIntentAsync(
             "scratchpad_commit",
             JSONObject().apply {
-                put("id", note.id)
-                put("scope_conversation_id", note.scopeConversationId ?: ".self")
-                put("title", note.title)
-                put("body", note.body)
+                put("conversation_id", convHex)
+                put("pad_id", padHex)
+                put("title", normalizedNote.title)
+                put("body", normalizedNote.body)
             }
         )
     }
@@ -1283,23 +1766,27 @@ class APChatViewModel(
     }
 
     fun addAlarm(title: String, fireAtMs: Long, repeatWeekdaysMask: Int, conversationId: String? = null) {
+        val reminderIdHex = randomHex(byteLen = 16)
+        val convHex = conversationId?.let { normalizeOrDeriveHex(it, byteLen = 16) }
+            ?: resolveSelfOrFallbackConvIdHex()
         val alarm = APAlarmRecord(
-            id = "alm-${System.currentTimeMillis()}",
+            id = reminderIdHex,
             title = title.ifBlank { "Připomenutí" },
             fireAtMs = fireAtMs,
             repeatWeekdaysMask = repeatWeekdaysMask and 0x7F,
             state = AlarmState.Accepted,
-            conversationId = conversationId
+            conversationId = convHex
         )
         _state.update { it.copy(alarms = it.alarms + alarm) }
         dispatchCoreIntentAsync(
             "reminder_offer",
             JSONObject().apply {
-                put("id", alarm.id)
-                put("title", alarm.title)
+                put("conversation_id", convHex)
+                put("reminder_id", reminderIdHex)
+                put("text", alarm.title)
                 put("fire_at_ms", alarm.fireAtMs)
                 put("repeat_weekdays_mask", alarm.repeatWeekdaysMask)
-                if (conversationId != null) put("conversation_id", conversationId)
+                put("now_ms", System.currentTimeMillis())
             }
         )
     }
@@ -1325,33 +1812,60 @@ class APChatViewModel(
     }
 
     fun acknowledgeAlarm(alarmId: String) {
+        val existing = _state.value.alarms.find { it.id == alarmId }
         _state.update { current ->
             val updated = AlarmQueue.acknowledge(current.alarms, alarmId)
             current.copy(alarms = updated, ringingAlarmModal = null)
         }
-        dispatchCoreIntentAsync("reminder_ack", JSONObject().apply { put("id", alarmId) })
+        val ridHex = normalizeOrDeriveHex(alarmId, byteLen = 16)
+        val convHex = existing?.conversationId?.let { normalizeOrDeriveHex(it, byteLen = 16) }
+            ?: resolveSelfOrFallbackConvIdHex()
+        dispatchCoreIntentAsync(
+            "reminder_ack",
+            JSONObject().apply {
+                put("conversation_id", convHex)
+                put("reminder_id", ridHex)
+                put("now_ms", System.currentTimeMillis())
+            }
+        )
     }
 
     fun snoozeAlarm(alarmId: String, nowMs: Long = System.currentTimeMillis()) {
+        val existing = _state.value.alarms.find { it.id == alarmId }
         _state.update { current ->
             val updated = AlarmQueue.snooze(current.alarms, alarmId, nowMs)
             current.copy(alarms = updated, ringingAlarmModal = null)
         }
+        val ridHex = normalizeOrDeriveHex(alarmId, byteLen = 16)
+        val convHex = existing?.conversationId?.let { normalizeOrDeriveHex(it, byteLen = 16) }
+            ?: resolveSelfOrFallbackConvIdHex()
         dispatchCoreIntentAsync(
             "reminder_snooze",
             JSONObject().apply {
-                put("id", alarmId)
+                put("reminder_id", ridHex)
+                put("conversation_id", convHex)
                 put("now_ms", nowMs)
             }
         )
     }
 
     fun cancelAlarm(alarmId: String) {
+        val existing = _state.value.alarms.find { it.id == alarmId }
         _state.update { current ->
             val updated = AlarmQueue.cancel(current.alarms, alarmId)
             current.copy(alarms = updated, ringingAlarmModal = null)
         }
-        dispatchCoreIntentAsync("reminder_cancel", JSONObject().apply { put("id", alarmId) })
+        val ridHex = normalizeOrDeriveHex(alarmId, byteLen = 16)
+        val convHex = existing?.conversationId?.let { normalizeOrDeriveHex(it, byteLen = 16) }
+            ?: resolveSelfOrFallbackConvIdHex()
+        dispatchCoreIntentAsync(
+            "reminder_cancel",
+            JSONObject().apply {
+                put("conversation_id", convHex)
+                put("reminder_id", ridHex)
+                put("now_ms", System.currentTimeMillis())
+            }
+        )
     }
 
     fun registerDevice(
@@ -1363,6 +1877,7 @@ class APChatViewModel(
         _state.update { current ->
             current.copy(
                 isRegistered = true,
+                selfDeviceIdHex = device.deviceIdHex.ifBlank { current.selfDeviceIdHex },
                 activeTab = APMainTab.Chats,
                 devices = listOf(device) + current.devices.filterNot { it.deviceIdHex == device.deviceIdHex },
                 primaryRelay = primary,
@@ -1373,20 +1888,7 @@ class APChatViewModel(
                 )
             )
         }
-        dispatchCoreIntentAsync(
-            "save_app_settings",
-            JSONObject().apply {
-                put("registration_mode", if (mode == RegistrationMode.R1NewAccount) "r1_new_account" else "r2_add_device")
-                put("device_id_hex", device.deviceIdHex)
-                put("device_name", device.name)
-                put("primary_relay_host", primary.hostPort)
-                put("primary_relay_pin_hex", primary.pinnedServiceKeyX25519Hex)
-                if (secondary != null) {
-                    put("secondary_relay_host", secondary.hostPort)
-                    put("secondary_relay_pin_hex", secondary.pinnedServiceKeyX25519Hex)
-                }
-            }
-        )
+        saveAppSettingsToCore()
     }
 
     fun revokeDevice(deviceIdHex: String) {
@@ -1397,10 +1899,9 @@ class APChatViewModel(
 
     /**
      * Bezpecne smazani zarizeni (crypto-shred DB + odpojeni + zamknuti :totp + smazani HW klicu).
-     * Volano vyhradne po potvrzovacim modalu nebo z Kroku 5 Zero-Brick migrace Telefon A -> Telefon B.
      */
     fun wipeDevice(onCleanupHardwareKeys: (() -> Unit)? = null) {
-        totpAutoLock.lockNow()
+        lockTotpEnclave()
         scope.launch {
             try {
                 corePort?.wipeDevice()
@@ -1443,7 +1944,7 @@ class APChatViewModel(
             token41.chunked(5).joinToString("-")
 
         private fun generateLocalBase32Token41(): String {
-            val rng = java.security.SecureRandom()
+            val rng = SecureRandom()
             val sb = StringBuilder(41)
             repeat(41) {
                 sb.append(CROCKFORD_ALPHABET[rng.nextInt(CROCKFORD_ALPHABET.length)])
@@ -1452,36 +1953,53 @@ class APChatViewModel(
         }
 
         private fun deriveDeterministicPreviewSafetyHex(token41: String): String {
-            val md = java.security.MessageDigest.getInstance("SHA-256")
+            val md = MessageDigest.getInstance("SHA-256")
             val digest = md.digest(("apchat-safety/v2:" + token41).toByteArray(Charsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
         }
     }
 }
 
+internal fun randomHex(byteLen: Int): String {
+    val bytes = ByteArray(byteLen)
+    SecureRandom().nextBytes(bytes)
+    return bytes.joinToString("") { "%02x".format(it) }
+}
+
+internal fun normalizeOrDeriveHex(raw: String, byteLen: Int): String {
+    val expectedChars = byteLen * 2
+    val trimmed = raw.trim().lowercase()
+    if (trimmed.length == expectedChars && trimmed.all { it in '0'..'9' || it in 'a'..'f' }) {
+        return trimmed
+    }
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest(trimmed.toByteArray(Charsets.UTF_8))
+    return digest.take(byteLen).joinToString("") { "%02x".format(it) }
+}
+
 private fun defaultContacts(): List<APContact> = listOf(
     APContact(
-        id = "c-eva",
+        id = "7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069",
         displayName = "Eva Nováková",
         nickname = "@eva",
         company = "Nordic Lab",
-        email = "eva@example.invalid",
+        email = "eva@example.test",
         phone = "+420 601 000 101",
         presence = APPresenceMark.Online,
         safetyCode64Hex = "7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069",
         customAttributes = mapOf("Oddělení" to "Kryptografie", "Kancelář" to "3B")
     ),
     APContact(
-        id = "c-tomas",
+        id = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         displayName = "Tomáš Dvořák",
         nickname = "@tomas",
         company = "Studio AP",
-        email = "tomas@example.invalid",
+        email = "tomas@example.test",
         presence = APPresenceMark.Sleep,
         safetyCode64Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     ),
     APContact(
-        id = "c-klara",
+        id = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
         displayName = "Klára Svobodová",
         nickname = "@klara",
         presence = APPresenceMark.Offline,
@@ -1492,15 +2010,16 @@ private fun defaultContacts(): List<APContact> = listOf(
 
 private fun defaultConversations(): List<APConversation> = listOf(
     APConversation(
-        id = "conv-eva",
+        id = "a0b1c2d3e4f5061728394a5b6c7d8e9f",
         title = "Eva Nováková",
+        peerUserFp = "7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069",
         presence = APPresenceMark.Online,
         lastMessagePreview = "Pošlu ti krátké testovací video z labu.",
         lastMessageTime = "14:22",
         unreadCount = 1
     ),
     APConversation(
-        id = "conv-team",
+        id = "b1c2d3e4f5061728394a5b6c7d8e9f00",
         title = "AP Core Tým",
         isGroup = true,
         presence = APPresenceMark.Online,
@@ -1508,9 +2027,9 @@ private fun defaultConversations(): List<APConversation> = listOf(
         lastMessageTime = "13:05",
         unreadCount = 0,
         members = listOf(
-            APGroupMember("self", "Já", isAdmin = true),
-            APGroupMember("c-eva", "Eva Nováková", isAdmin = true),
-            APGroupMember("c-tomas", "Tomáš Dvořák", isAdmin = false)
+            APGroupMember("11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff", "Já", isAdmin = true),
+            APGroupMember("7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069", "Eva Nováková", isAdmin = true),
+            APGroupMember("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "Tomáš Dvořák", isAdmin = false)
         )
     )
 )
@@ -1518,7 +2037,7 @@ private fun defaultConversations(): List<APConversation> = listOf(
 private fun defaultMessages(): List<APMessage> = listOf(
     APMessage(
         id = "m-1",
-        conversationId = "conv-eva",
+        conversationId = "a0b1c2d3e4f5061728394a5b6c7d8e9f",
         senderName = "Eva Nováková",
         text = "Ahoj, krátké video z testu je připravené.",
         timestampLabel = "14:21",
@@ -1535,7 +2054,7 @@ private fun defaultMessages(): List<APMessage> = listOf(
     ),
     APMessage(
         id = "m-2",
-        conversationId = "conv-eva",
+        conversationId = "a0b1c2d3e4f5061728394a5b6c7d8e9f",
         senderName = null,
         text = "Super, právě odesílám zpětnou vazbu (čeká na doručení).",
         timestampLabel = "14:22",
@@ -1546,7 +2065,7 @@ private fun defaultMessages(): List<APMessage> = listOf(
 
 private fun defaultNotes(): List<APNotePad> = listOf(
     APNotePad(
-        id = "note-self-1",
+        id = "0102030405060708090a0b0c0d0e0f10",
         scopeConversationId = null,
         title = "Poznámky k revizi protokolu",
         body = "- Ověřit X25519 piny primárního a sekundárního relay\n- Zkontrolovat 90s auto-lock TOTP",
@@ -1554,8 +2073,8 @@ private fun defaultNotes(): List<APNotePad> = listOf(
         isChecklist = true
     ),
     APNotePad(
-        id = "note-shared-1",
-        scopeConversationId = "conv-team",
+        id = "102030405060708090a0b0c0d0e0f001",
+        scopeConversationId = "b1c2d3e4f5061728394a5b6c7d8e9f00",
         title = "Release checklist v2",
         body = "1. ABI parita Android / Apple\n2. Fyzická izolace :totp procesu",
         updatedLabel = "dnes 13:05",
@@ -1566,10 +2085,10 @@ private fun defaultNotes(): List<APNotePad> = listOf(
 
 private fun defaultAlarms(): List<APAlarmRecord> = listOf(
     APAlarmRecord(
-        id = "alm-1",
+        id = "aa11bb22cc33dd44ee55ff6677889900",
         title = "Stand-up APChat",
         fireAtMs = System.currentTimeMillis() + 45L * 60L * 1000L,
-        repeatWeekdaysMask = 0b0010101, // Po · St · Pá
+        repeatWeekdaysMask = 0b0010101, // Po · St · Pa
         state = AlarmState.Accepted
     )
 )

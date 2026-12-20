@@ -1,30 +1,38 @@
-# `apssh` – nativní klient pro Apple (macOS / iOS)
+# `apssh` – nativní klient pro Apple (macOS 14+ / iOS 17+)
 
-Tento adresář je připravený pro budoucí nativní desktopový (a mobilní) klient `apssh` ve SwiftUI.
-Sdílí stejnou 3vrstvou architekturu rozhraní a vizuální identitu s nativním klientem aplikace `apchat`.
+Nativní klient `apssh` ve SwiftUI pro macOS 14+ a iOS 17+ napojený přímo na společné C++20 jádro
+`libapssh.dylib` přes C-interop modul `CAPSSH` (`<ithaca/ap/ap_c.h>` + `<apssh/apssh_access_c.h>`).
 
-## 3vrstvá GUI abstrakce nad C API
+## 3vrstvá GUI abstrakce nad živým C ABI
 
-Klient neobsahuje žádnou logiku protokolu ani SSH – vše deleguje do společného C++ jádra přes ploché
-C API (`apssh_shared` / `libapssh.dylib`: `ithaca/ap/ap_c.h` + `apssh/apssh_access_c.h`, souhrnně
-rozhraní `apssh_c.h`).
+Klient neobsahuje duplicitní implementaci protokolu ani SSH – vše deleguje do společného C++ jádra
+přes ploché C ABI (`libapssh.dylib`).
 
-1. **`CoreBridge/`**
-   - Tenký Swift wrapper nad C API (`ap_*` a `apssh_*`), správa životního cyklu handle zařízení,
-     překlad událostí a chybových kódů do typovaných Swift modelů a `AsyncStream` / `@Observable` stavu.
-   - Bezpečná práce s tajemstvími (hesla a párovací kódy neukládá do logů ani trvalého úložiště;
-     citlivé buffery nuluje).
-2. **`DesignSystem/`**
-   - Sdílené vizuální tokeny (barvy, typografie, rozestupy, stavy připojení, odznaky) a znovupoužitelné
-     komponenty sjednocené s `apchat`.
-   - Zdrojové podklady loga a značky jsou ve sdílené složce repozitáře `assets/brand/`
-     (`ap-logo-final-color.svg`, `ap-logo-final-outline.svg`).
-3. **`Layouts/`**
-   - Obrazovky a navigační toky nad `CoreBridge` a `DesignSystem` (Připojení a průvodce registrací,
-     Zařízení, Příkazy / Terminál, Příchozí žádosti, Mapa cest, Nastavení) podle stejného toku
-     jako lokální webové rozhraní v `clients/web_local/` (viz `docs/gui-flow.md`).
+1. **`CAPSSH` + `APSSHCoreBridge/`**
+   - `CAPSSH` (`module.modulemap` + `shim.h`): systémový C-interop modul zpřístupňující `ap_*` a `apssh_*`.
+   - `APSSHSecureEnclaveKeys`: dvojice oddělených EC P-256 klíčů (`.signing` a `.agreement`) nad Apple
+     `Security.framework` (`.requireSecureEnclave` v produkci, explicitní `.allowSoftwareFallback` pro
+     nepodepsané CLI `swift test`), převod ASN.1 DER podpisu na kanonický 64B Low-S podpis přes C ABI
+     `ap_p256_der_to_raw64` a napojení na `ap_device_keys_callbacks` → `ap_device_open_with_keys`.
+   - `LiveAPSSHAdapter`: živý adaptér (`role = "client"`, `device_class = "phone"` na iOS / `"computer"`
+     na macOS) pokrývající 6stavovou bránu včetně trvalého `pin_mismatch_mitm`, R1 registraci, R2 párování
+     i R2 schvalování cizího zařízení (plný 64-hex i formátovaný párovací kód), správu a okamžité odvolání
+     zařízení, primární/sekundární X25519 relay piny a vzdálené spuštění SSH příkazu přes E2EE relaci
+     (`apssh_device_exec`, `apssh_device_end_access`) s okamžitým nulováním bajtů hesla přes `memset_s`.
+2. **`APSSHDesignSystem/`**
+   - Sdílené vizuální tokeny (výchozí Deep Graphite Dark `#121316` + Terakota `#B8643B`, 4 klidné palety,
+     světlý režim se stropem `<= #EEEEEE` a nulou `#FFFFFF`).
+3. **`APSSHLayouts/` + `APSSHApp/`**
+   - Produkční `@main APSSHApp` otevírá výhradně živý `LiveAPSSHAdapter` v `Application Support/APSSH`
+     s fail-closed chybovou obrazovkou (`APSSHFailClosedErrorView`) při selhání inicializace (žádná falešná
+     demo zařízení v produkci) a s `APSSHPrivacyOverlayView` na iOS při `scenePhase != .active`.
 
-## Stav
+## Spuštění testů (macOS CommandLineTools)
 
-Kostra adresáře; aktuálním grafickým rozhraním pro vývoj a produkci je lokální webové rozhraní
-`apssh gui` (`clients/web_local/`) a řádkový klient `apssh` (`clients/cli/`).
+```bash
+cd apssh/clients/apple && swift test \
+  -Xswiftc -F -Xswiftc /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
+  -Xlinker -F -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
+  -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
+  -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/usr/lib
+```

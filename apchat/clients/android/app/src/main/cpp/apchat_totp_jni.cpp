@@ -1,4 +1,8 @@
-// JNI bridge pro fyzicky izolovany proces `:totp` (libapchat_totp_jni.so).
+// @component apchat_totp_c
+// @purpose   JNI most pro fyzicky izolovany proces :totp Android klienta APChat (libapchat_totp_jni.so) s HW KeyPortem.
+// @depends   ap_c
+// @thread    any
+//
 // Linkuje VYHRADNE libapchat_totp.so — nikdy nesmi linkovat libapchat_v2.so ani sitovou vrstvu!
 
 #define __STDC_WANT_LIB_EXT1__ 1
@@ -6,15 +10,20 @@
 #include <apchat/totp/totp_c.h>
 #include <jni.h>
 
+#ifdef __linux__
+#  include <sys/prctl.h>
+#endif
+
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace {
 
-// Explicitni bezpecne nulovani citlivych bufferu (PIN, otpauth:// URI, docasne kopie).
+// Explicitni bezpecne nulovani citlivych bufferu (PIN, otpauth:// URI, rozbalene klice, docasne kopie).
 void secureZeroMem(void* ptr, size_t len) noexcept {
     if (ptr == nullptr || len == 0) {
         return;
@@ -29,6 +38,63 @@ void secureZeroMem(void* ptr, size_t len) noexcept {
     asm volatile("" ::: "memory");
 #endif
 }
+
+void wipeJavaByteArray(JNIEnv* env, jbyteArray array) noexcept {
+    if (env == nullptr || array == nullptr) {
+        return;
+    }
+    const jsize len = env->GetArrayLength(array);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return;
+    }
+    if (len > 0) {
+        std::vector<jbyte> zeros(static_cast<size_t>(len), 0);
+        env->SetByteArrayRegion(array, 0, len, zeros.data());
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+    }
+}
+
+struct JniThreadEnv {
+    JavaVM* vm = nullptr;
+    JNIEnv* env = nullptr;
+    bool didAttach = false;
+
+    explicit JniThreadEnv(JavaVM* javaVm) noexcept : vm(javaVm) {
+        if (vm == nullptr) {
+            return;
+        }
+        const jint status = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+        if (status == JNI_EDETACHED) {
+#if defined(__ANDROID__)
+            if (vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+                didAttach = true;
+            } else {
+                env = nullptr;
+            }
+#else
+            if (vm->AttachCurrentThread(reinterpret_cast<void**>(&env), nullptr) == JNI_OK) {
+                didAttach = true;
+            } else {
+                env = nullptr;
+            }
+#endif
+        } else if (status != JNI_OK) {
+            env = nullptr;
+        }
+    }
+
+    ~JniThreadEnv() {
+        if (didAttach && vm != nullptr) {
+            vm->DetachCurrentThread();
+        }
+    }
+
+    JniThreadEnv(const JniThreadEnv&) = delete;
+    JniThreadEnv& operator=(const JniThreadEnv&) = delete;
+};
 
 // RAII obal nad ap_buffer zajistujici 100% uvolneni pres apchat_totp_buffer_free na vsech vetvich.
 struct ScopedTotpBuffer {
@@ -48,7 +114,7 @@ struct ScopedTotpBuffer {
         }
     }
 
-    // Vraci UTF-8 bajty jako jbyteArray (bez NewStringUTF) s INT32_MAX guardem.
+    // Vraci UTF-8 / binarni bajty jako jbyteArray (bez NewStringUTF) s INT32_MAX guardem.
     jbyteArray toJavaByteArray(JNIEnv* env) const {
         if (buf.data == nullptr && buf.size == 0) {
             jbyteArray empty = env->NewByteArray(0);
@@ -109,13 +175,7 @@ struct ScopedSecretBytes {
             ok = false;
             return;
         }
-
-        // Vynulujeme i vstupni Java byte[] pole, aby PIN/seed nezustal na JVM heapu.
-        std::vector<jbyte> zeros(static_cast<size_t>(len), 0);
-        env->SetByteArrayRegion(array, 0, len, zeros.data());
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-        }
+        wipeJavaByteArray(env, array);
     }
 
     ~ScopedSecretBytes() {
@@ -159,14 +219,6 @@ struct ScopedUtfChars {
     const char* c_str() const noexcept { return chars; }
 };
 
-apchat_totp_vault* toVaultHandle(jlong handle) noexcept {
-    return reinterpret_cast<apchat_totp_vault*>(static_cast<uintptr_t>(handle));
-}
-
-apchat_totp_multi_qr* toMultiQrHandle(jlong handle) noexcept {
-    return reinterpret_cast<apchat_totp_multi_qr*>(static_cast<uintptr_t>(handle));
-}
-
 // Bezpecna NUL-terminovana kopie citliveho jbyteArray (napr. qr_key_hex) bez pouziti Java String.
 struct ScopedSecretCString {
     std::vector<char> data;
@@ -197,12 +249,7 @@ struct ScopedSecretCString {
             return;
         }
         data[static_cast<size_t>(len)] = '\0';
-
-        std::vector<jbyte> zeros(static_cast<size_t>(len), 0);
-        env->SetByteArrayRegion(array, 0, len, zeros.data());
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-        }
+        wipeJavaByteArray(env, array);
     }
 
     ~ScopedSecretCString() {
@@ -245,9 +292,220 @@ struct ScopedBinaryBytes {
     size_t size() const noexcept { return data.size(); }
 };
 
+// JNI callback kontext pro TotpKeystoreKeyPort (AES-256-GCM wrap/unwrap v Android Keystore + monotonni epoch).
+struct JniTotpKeyPortContext {
+    JavaVM* vm = nullptr;
+    jobject globalKeyPort = nullptr;
+    jmethodID wrapMid = nullptr;
+    jmethodID unwrapMid = nullptr;
+    jmethodID readEpochMid = nullptr;
+    jmethodID writeEpochMid = nullptr;
+
+    void releaseGlobalRef(JNIEnv* env) noexcept {
+        if (globalKeyPort != nullptr && env != nullptr) {
+            env->DeleteGlobalRef(globalKeyPort);
+            globalKeyPort = nullptr;
+        }
+    }
+};
+
+int32_t jniTotpWrapKey(void* userData, const uint8_t* plainKey, size_t plainLen,
+                       uint8_t* outWrapped, size_t outCapacity, size_t* outWrappedLen) {
+    if (outWrappedLen != nullptr) {
+        *outWrappedLen = 0;
+    }
+    auto* ctx = static_cast<JniTotpKeyPortContext*>(userData);
+    if (ctx == nullptr || plainKey == nullptr || plainLen == 0 ||
+        outWrapped == nullptr || outWrappedLen == nullptr ||
+        plainLen > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+        return AP_INVALID_ARGUMENT;
+    }
+    JniThreadEnv attached(ctx->vm);
+    JNIEnv* env = attached.env;
+    if (env == nullptr) {
+        return AP_DEVICE;
+    }
+
+    const jsize jPlainLen = static_cast<jsize>(plainLen);
+    jbyteArray jPlain = env->NewByteArray(jPlainLen);
+    if (jPlain == nullptr || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return AP_INTERNAL;
+    }
+    env->SetByteArrayRegion(jPlain, 0, jPlainLen, reinterpret_cast<const jbyte*>(plainKey));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        wipeJavaByteArray(env, jPlain);
+        env->DeleteLocalRef(jPlain);
+        return AP_INTERNAL;
+    }
+
+    auto jWrapped = static_cast<jbyteArray>(
+        env->CallObjectMethod(ctx->globalKeyPort, ctx->wrapMid, jPlain));
+    wipeJavaByteArray(env, jPlain);
+    env->DeleteLocalRef(jPlain);
+
+    if (env->ExceptionCheck() || jWrapped == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (jWrapped != nullptr) env->DeleteLocalRef(jWrapped);
+        return AP_DEVICE;
+    }
+
+    const jsize wrappedLen = env->GetArrayLength(jWrapped);
+    if (env->ExceptionCheck() || wrappedLen <= 0 || static_cast<size_t>(wrappedLen) > outCapacity) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(jWrapped);
+        return AP_FORMAT;
+    }
+
+    env->GetByteArrayRegion(jWrapped, 0, wrappedLen, reinterpret_cast<jbyte*>(outWrapped));
+    const bool copyFailed = env->ExceptionCheck();
+    if (copyFailed) {
+        env->ExceptionClear();
+    }
+    env->DeleteLocalRef(jWrapped);
+    if (copyFailed) {
+        secureZeroMem(outWrapped, static_cast<size_t>(wrappedLen));
+        return AP_INTERNAL;
+    }
+    *outWrappedLen = static_cast<size_t>(wrappedLen);
+    return AP_OK;
+}
+
+int32_t jniTotpUnwrapKey(void* userData, const uint8_t* wrappedKey, size_t wrappedLen,
+                         uint8_t* outPlain, size_t outCapacity) {
+    auto* ctx = static_cast<JniTotpKeyPortContext*>(userData);
+    if (ctx == nullptr || wrappedKey == nullptr || wrappedLen == 0 ||
+        outPlain == nullptr || outCapacity == 0 ||
+        wrappedLen > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+        return AP_INVALID_ARGUMENT;
+    }
+    JniThreadEnv attached(ctx->vm);
+    JNIEnv* env = attached.env;
+    if (env == nullptr) {
+        return AP_DEVICE;
+    }
+
+    const jsize jWrappedLen = static_cast<jsize>(wrappedLen);
+    jbyteArray jWrapped = env->NewByteArray(jWrappedLen);
+    if (jWrapped == nullptr || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return AP_INTERNAL;
+    }
+    env->SetByteArrayRegion(jWrapped, 0, jWrappedLen, reinterpret_cast<const jbyte*>(wrappedKey));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(jWrapped);
+        return AP_INTERNAL;
+    }
+
+    auto jPlain = static_cast<jbyteArray>(
+        env->CallObjectMethod(ctx->globalKeyPort, ctx->unwrapMid, jWrapped));
+    env->DeleteLocalRef(jWrapped);
+
+    if (env->ExceptionCheck() || jPlain == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (jPlain != nullptr) {
+            wipeJavaByteArray(env, jPlain);
+            env->DeleteLocalRef(jPlain);
+        }
+        return AP_VERIFICATION_FAILED;
+    }
+
+    const jsize plainLen = env->GetArrayLength(jPlain);
+    if (env->ExceptionCheck() || plainLen <= 0 || static_cast<size_t>(plainLen) != outCapacity) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        wipeJavaByteArray(env, jPlain);
+        env->DeleteLocalRef(jPlain);
+        return AP_FORMAT;
+    }
+
+    env->GetByteArrayRegion(jPlain, 0, plainLen, reinterpret_cast<jbyte*>(outPlain));
+    const bool copyFailed = env->ExceptionCheck();
+    if (copyFailed) {
+        env->ExceptionClear();
+    }
+    wipeJavaByteArray(env, jPlain);
+    env->DeleteLocalRef(jPlain);
+    if (copyFailed) {
+        secureZeroMem(outPlain, outCapacity);
+        return AP_INTERNAL;
+    }
+    return AP_OK;
+}
+
+int32_t jniTotpReadEpoch(void* userData, uint64_t* outEpoch) {
+    if (outEpoch == nullptr) {
+        return AP_INVALID_ARGUMENT;
+    }
+    *outEpoch = 0;
+    auto* ctx = static_cast<JniTotpKeyPortContext*>(userData);
+    if (ctx == nullptr) {
+        return AP_INVALID_ARGUMENT;
+    }
+    JniThreadEnv attached(ctx->vm);
+    JNIEnv* env = attached.env;
+    if (env == nullptr) {
+        return AP_DEVICE;
+    }
+    const jlong epoch = env->CallLongMethod(ctx->globalKeyPort, ctx->readEpochMid);
+    if (env->ExceptionCheck() || epoch < 0) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return AP_IO;
+    }
+    *outEpoch = static_cast<uint64_t>(epoch);
+    return AP_OK;
+}
+
+int32_t jniTotpWriteEpoch(void* userData, uint64_t epoch) {
+    auto* ctx = static_cast<JniTotpKeyPortContext*>(userData);
+    if (ctx == nullptr || epoch > static_cast<uint64_t>(std::numeric_limits<jlong>::max())) {
+        return AP_INVALID_ARGUMENT;
+    }
+    JniThreadEnv attached(ctx->vm);
+    JNIEnv* env = attached.env;
+    if (env == nullptr) {
+        return AP_DEVICE;
+    }
+    const jint rc = env->CallIntMethod(ctx->globalKeyPort, ctx->writeEpochMid, static_cast<jlong>(epoch));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return AP_IO;
+    }
+    return static_cast<int32_t>(rc);
+}
+
+void jniTotpDestroyKeyPort(void* userData) {
+    auto* ctx = static_cast<JniTotpKeyPortContext*>(userData);
+    if (ctx == nullptr) {
+        return;
+    }
+    {
+        JniThreadEnv attached(ctx->vm);
+        ctx->releaseGlobalRef(attached.env);
+    }
+    delete ctx;
+}
+
+apchat_totp_vault* toVaultHandle(jlong handle) noexcept {
+    return reinterpret_cast<apchat_totp_vault*>(static_cast<uintptr_t>(handle));
+}
+
+apchat_totp_multi_qr* toMultiQrHandle(jlong handle) noexcept {
+    return reinterpret_cast<apchat_totp_multi_qr*>(static_cast<uintptr_t>(handle));
+}
+
 }  // namespace
 
 extern "C" {
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) {
+#ifdef __linux__
+    // Zakaze ptrace / core-dump procesu :totp s citlivym TOTP trezorem v RAM.
+    (void)prctl(PR_SET_DUMPABLE, 0);
+#endif
+    return JNI_VERSION_1_6;
+}
 
 JNIEXPORT jint JNICALL
 Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeApiVersion(JNIEnv*, jclass) {
@@ -259,22 +517,86 @@ Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeApiVersion(JNIEnv
 }
 
 JNIEXPORT jlong JNICALL
-Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeOpen(
-    JNIEnv* env, jclass, jstring vaultPath, jint kdfIterations) {
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeOpenWithKeyPort(
+    JNIEnv* env, jclass, jstring vaultPath, jint kdfIterations, jobject keyPort) {
     try {
         ScopedUtfChars path(env, vaultPath);
-        if (!path.ok) {
+        if (!path.ok || path.c_str() == nullptr) {
             return 0L;
         }
         const uint32_t iters = kdfIterations > 0 ? static_cast<uint32_t>(kdfIterations) : 0U;
+
+        std::unique_ptr<JniTotpKeyPortContext> ctx;
+        apchat_totp_key_port_callbacks callbacks{};
+        const apchat_totp_key_port_callbacks* callbacksPtr = nullptr;
+
+        if (keyPort != nullptr) {
+            JavaVM* vm = nullptr;
+            if (env->GetJavaVM(&vm) != JNI_OK || vm == nullptr) {
+                return 0L;
+            }
+            jclass kpClass = env->GetObjectClass(keyPort);
+            if (kpClass == nullptr || env->ExceptionCheck()) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                return 0L;
+            }
+            const jmethodID wrapMid = env->GetMethodID(kpClass, "wrapKey", "([B)[B");
+            const jmethodID unwrapMid = env->GetMethodID(kpClass, "unwrapKey", "([B)[B");
+            const jmethodID readEpochMid = env->GetMethodID(kpClass, "readEpoch", "()J");
+            const jmethodID writeEpochMid = env->GetMethodID(kpClass, "writeEpoch", "(J)I");
+            env->DeleteLocalRef(kpClass);
+            if (env->ExceptionCheck() || wrapMid == nullptr || unwrapMid == nullptr ||
+                readEpochMid == nullptr || writeEpochMid == nullptr) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                return 0L;
+            }
+
+            jobject globalRef = env->NewGlobalRef(keyPort);
+            if (globalRef == nullptr || env->ExceptionCheck()) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                return 0L;
+            }
+
+            ctx = std::make_unique<JniTotpKeyPortContext>();
+            ctx->vm = vm;
+            ctx->globalKeyPort = globalRef;
+            ctx->wrapMid = wrapMid;
+            ctx->unwrapMid = unwrapMid;
+            ctx->readEpochMid = readEpochMid;
+            ctx->writeEpochMid = writeEpochMid;
+
+            callbacks.wrap_key = &jniTotpWrapKey;
+            callbacks.unwrap_key = &jniTotpUnwrapKey;
+            callbacks.read_epoch = &jniTotpReadEpoch;
+            callbacks.write_epoch = &jniTotpWriteEpoch;
+            callbacks.user_data = ctx.get();
+            callbacks.destroy = &jniTotpDestroyKeyPort;
+            callbacksPtr = &callbacks;
+        }
+
         apchat_totp_vault* vault = nullptr;
-        const int rc = apchat_totp_open(path.c_str(), iters, &vault);
+        const int rc = apchat_totp_open_with_key_port(path.c_str(), iters, callbacksPtr, &vault);
         if (rc != AP_OK || vault == nullptr) {
+            if (ctx) {
+                ctx->releaseGlobalRef(env);
+            }
             return 0L;
         }
+        // Pri AP_OK prebira vlastnictvi user_data objekt apchat_totp_vault (zavola destroy v apchat_totp_free).
+        (void)ctx.release();
         return static_cast<jlong>(reinterpret_cast<uintptr_t>(vault));
     } catch (...) {
         return 0L;
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeResetVault(
+    JNIEnv*, jclass, jlong handle) {
+    try {
+        return static_cast<jint>(apchat_totp_reset_vault(toVaultHandle(handle)));
+    } catch (...) {
+        return static_cast<jint>(AP_INTERNAL);
     }
 }
 
@@ -293,15 +615,14 @@ Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeCreatePin(
 }
 
 JNIEXPORT jint JNICALL
-Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeUnlockPin(
-    JNIEnv* env, jclass, jlong handle, jbyteArray pinUtf8, jlong nowMs) {
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeUnlockPinNow(
+    JNIEnv* env, jclass, jlong handle, jbyteArray pinUtf8) {
     try {
         ScopedSecretBytes pin(env, pinUtf8);
         if (!pin.ok) {
             return static_cast<jint>(AP_INVALID_ARGUMENT);
         }
-        const uint64_t ts = nowMs >= 0 ? static_cast<uint64_t>(nowMs) : 0ULL;
-        return static_cast<jint>(apchat_totp_unlock_pin(toVaultHandle(handle), pin.ptr(), pin.size(), ts));
+        return static_cast<jint>(apchat_totp_unlock_pin_now(toVaultHandle(handle), pin.ptr(), pin.size()));
     } catch (...) {
         return static_cast<jint>(AP_INTERNAL);
     }
@@ -363,18 +684,35 @@ Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeRemoveEntry(
 }
 
 JNIEXPORT jbyteArray JNICALL
-Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeListCodes(
-    JNIEnv* env, jclass, jlong handle, jlong nowSec) {
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeListCodesNow(
+    JNIEnv* env, jclass, jlong handle) {
     try {
         ScopedTotpBuffer out;
-        const uint64_t ts = nowSec >= 0 ? static_cast<uint64_t>(nowSec) : 0ULL;
-        const int rc = apchat_totp_list_codes(toVaultHandle(handle), ts, &out.buf);
+        const int rc = apchat_totp_list_codes_now(toVaultHandle(handle), &out.buf);
         if (rc != AP_OK) {
             return nullptr;
         }
         return out.toJavaByteArray(env);
     } catch (...) {
         return nullptr;
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_autumnpartials_apchat_bridge_TotpEnclaveService_nativeVerifyCurrentCode(
+    JNIEnv* env, jclass, jlong handle, jstring entryIdHex, jstring code6) {
+    try {
+        ScopedUtfChars entryId(env, entryIdHex);
+        ScopedUtfChars codeStr(env, code6);
+        if (!entryId.ok || !codeStr.ok || codeStr.c_str() == nullptr) {
+            return JNI_FALSE;
+        }
+        int matched = 0;
+        const int rc = apchat_totp_verify_current_code(
+            toVaultHandle(handle), entryId.c_str(), codeStr.c_str(), &matched);
+        return (rc == AP_OK && matched != 0) ? JNI_TRUE : JNI_FALSE;
+    } catch (...) {
+        return JNI_FALSE;
     }
 }
 

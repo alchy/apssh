@@ -126,3 +126,55 @@ async def test_realm_slots_and_lock(relay):
 async def test_open_redirect_blocked(relay):
     response = await relay.console.get("/lang?to=cs&next=//evil.example.org", allow_redirects=False)
     assert response.headers["Location"] == "/"
+
+
+async def test_console_sec_fetch_site_headers_unknown_admin_throttle_and_used_slots(relay):
+    from fake_device import Identity
+    from ap_relay.admin_console import CONSOLE_SESSIONS
+
+    secret = await _admin(relay)
+
+    # 1. Sec-Fetch-Site ochrana proti cross-site POST vč. POST /login (Login-DoS CSRF pres SSH tunel)
+    cross_login = await relay.console.post("/login", data={
+        "name": "relay-admin", "code1": "000000", "code2": "000001",
+    }, headers={"Sec-Fetch-Site": "cross-site"}, allow_redirects=False)
+    assert cross_login.status == 403
+    assert "frame-ancestors 'none'" in cross_login.headers["Content-Security-Policy"]
+    assert cross_login.headers["X-Frame-Options"] == "DENY"
+    assert cross_login.headers["X-Content-Type-Options"] == "nosniff"
+    assert cross_login.headers["Referrer-Policy"] == "no-referrer"
+
+    # 2. Sjednoceny admin_throttle i pro nezname jmeno spravce
+    for index in range(5):
+        await relay.console.post("/login", data={
+            "name": f"neznamy-{index}", "code1": "000000", "code2": "000001",
+        })
+    mark = relay.mark()
+    throttled_resp = await _login(relay, secret)
+    assert throttled_resp.status == 200 and "nepodařilo" in await throttled_resp.text()
+    assert relay.events(mark) == ["admin_login throttled"]
+
+    # Po vyprseni zamku prihlaseni s `Sec-Fetch-Site: same-origin` projde a uklidi expirovane session
+    relay.clock.advance(61)
+    sessions = relay.console.app[CONSOLE_SESSIONS]
+    stale_token = sessions.create("relay-admin", "cs", relay.clock.now() - 7200, 3600)
+    assert stale_token in sessions._sessions
+    now = relay.clock.now()
+    totp = pyotp.TOTP(secret)
+    ok_login = await relay.console.post("/login", data={
+        "name": "relay-admin", "code1": totp.at(now), "code2": totp.at(now + 30),
+    }, headers={"Sec-Fetch-Site": "same-origin"}, allow_redirects=False)
+    assert ok_login.status == 302
+    assert stale_token not in sessions._sessions
+
+    # 3. Ochrana realm_change pred `new_total < used`
+    await relay.register(Identity("pc", "PC-pracovna"), realm="firma")
+    assert await relay.ctx.store.realm_state("firma") == (1, False, 1)
+    page = await relay.console.get("/realms")
+    assert "Content-Security-Policy" in page.headers
+    csrf = _csrf(await page.text())
+
+    too_low = await relay.console.post("/realms/firma", data={"csrf": csrf, "slots_total": "0"},
+                                       headers={"Sec-Fetch-Site": "same-origin"}, allow_redirects=False)
+    assert too_low.status == 302 and too_low.headers["Location"] == "/realms?failed=1"
+    assert await relay.ctx.store.realm_state("firma") == (1, False, 1)

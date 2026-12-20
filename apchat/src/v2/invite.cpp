@@ -1,11 +1,12 @@
 // @component apchat_modules
 // @purpose   Implementace QR pozvanek (Crockford Base32, CRC-10, HKDF/AES-256-GCM boxy) a kodu bezpecnosti.
-// @depends   core, crypto, ap_codec
+// @depends   core, crypto, ap_codec, ap_secure
 // @thread    any
 #include <apchat/v2/invite.h>
 
 #include <ithaca/ap/codec/cbor.h>
 #include <ithaca/ap/codec/text.h>
+#include <ithaca/ap/secure/fingerprint.h>
 #include <ithaca/crypto/aead.h>
 #include <ithaca/crypto/hash.h>
 #include <ithaca/crypto/random.h>
@@ -86,12 +87,16 @@ Result<std::vector<uint8_t>> sealBoxWithKey(ByteView key, const InviteBundle& bu
     box.reserve(nonce.size() + ct.value().size());
     box.insert(box.end(), nonce.begin(), nonce.end());
     box.insert(box.end(), ct.value().begin(), ct.value().end());
+    if (box.size() > kMaxControlInviteBoxBytes) {
+        return makeError(ErrorCode::Format, "invite: encrypted box exceeds 16 KiB control limit");
+    }
     return box;
 }
 
 Result<InviteBundle> openBoxWithKey(ByteView key, ByteView box) {
-    if (box.size() < crypto::kAeadNonceSize + crypto::kAeadTagSize) {
-        return makeError(ErrorCode::Format, "invite: box too short");
+    if (box.size() < crypto::kAeadNonceSize + crypto::kAeadTagSize ||
+        box.size() > kMaxControlInviteBoxBytes) {
+        return makeError(ErrorCode::Format, "invite: box size out of bounds");
     }
     const ByteView nonce = box.subspan(0, crypto::kAeadNonceSize);
     const ByteView ct    = box.subspan(crypto::kAeadNonceSize);
@@ -242,7 +247,7 @@ Result<std::vector<uint8_t>> encodeInviteBundle(const InviteBundle& bundle) {
     if (const Status st = validateBundle(bundle); !st.ok()) return st;
 
     codec::CborValue m = codec::CborValue::map();
-    m.set("v", codec::CborValue::unsignedInteger(bundle.version));
+    m.set("version", codec::CborValue::unsignedInteger(bundle.version));
     m.set("user_public_key", codec::CborValue::bytes(bundle.user_public_key));
     m.set("signed_device_list", codec::CborValue::bytes(bundle.signed_device_list));
     m.set("name", codec::CborValue::text(bundle.name));
@@ -254,11 +259,16 @@ Result<InviteBundle> decodeInviteBundle(ByteView cbor_bytes) {
     if (!val.ok()) return val.error();
 
     const codec::CborValue& m = val.value();
-    if (!m.isMap() || !m.hasExactKeys({"v", "user_public_key", "signed_device_list", "name"})) {
+    if (!m.isMap()) {
+        return makeError(ErrorCode::Format, "invite: bundle is not a CBOR map");
+    }
+    const bool has_full_ver = m.hasExactKeys({"version", "user_public_key", "signed_device_list", "name"});
+    const bool has_legacy_v = !has_full_ver && m.hasExactKeys({"v", "user_public_key", "signed_device_list", "name"});
+    if (!has_full_ver && !has_legacy_v) {
         return makeError(ErrorCode::Format, "invite: invalid bundle keys");
     }
 
-    const auto* v_v    = m.find("v");
+    const auto* v_v    = m.find(has_full_ver ? "version" : "v");
     const auto* pk_v   = m.find("user_public_key");
     const auto* sdl_v  = m.find("signed_device_list");
     const auto* name_v = m.find("name");
@@ -307,7 +317,7 @@ Result<InviteBundle> openInviteBoxB(const InviteHandle& handle, ByteView secret_
 Result<ithaca::ap::identity::DeviceList> verifyInviteBundle(const InviteBundle& bundle) {
     if (const Status st = validateBundle(bundle); !st.ok()) return st;
     if (bundle.signed_device_list.size() > kMaxInviteDeviceListBytes) {
-        return makeError(ErrorCode::Format, "invite: signed_device_list exceeds 16 KiB limit");
+        return makeError(ErrorCode::Format, "invite: signed_device_list exceeds 12 KiB limit");
     }
 
     auto decoded = ithaca::ap::identity::decodeSignedDeviceList(bundle.signed_device_list);
@@ -339,7 +349,7 @@ Result<VerifiedInviteBox> openAndVerifyInviteBoxA(const InviteHandle& handle, By
     if (!bundle_res.ok()) return bundle_res.error();
     auto list_res = verifyInviteBundle(bundle_res.value());
     if (!list_res.ok()) return list_res.error();
-    auto fp_res = crypto::sha256(bundle_res.value().user_public_key);
+    auto fp_res = ithaca::ap::secure::userKeyFingerprint(bundle_res.value().user_public_key);
     if (!fp_res.ok()) return fp_res.error();
 
     VerifiedInviteBox out;
@@ -355,7 +365,7 @@ Result<VerifiedInviteBox> openAndVerifyInviteBoxB(const InviteHandle& handle, By
     if (!bundle_res.ok()) return bundle_res.error();
     auto list_res = verifyInviteBundle(bundle_res.value());
     if (!list_res.ok()) return list_res.error();
-    auto fp_res = crypto::sha256(bundle_res.value().user_public_key);
+    auto fp_res = ithaca::ap::secure::userKeyFingerprint(bundle_res.value().user_public_key);
     if (!fp_res.ok()) return fp_res.error();
 
     VerifiedInviteBox out;

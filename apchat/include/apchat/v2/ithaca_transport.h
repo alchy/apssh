@@ -1,6 +1,6 @@
 // @component apchat_transport_v2
-// @purpose   Cisty adapter spojujici ChatServiceV2 s ithaca::ap::device::Device, ContactDirectoryBridge, anti-HoL watermarkem a UDP datagramy hovoru.
-// @depends   core, crypto, net, ap_device, ap_transport, apchat_service_v2
+// @purpose   Cisty adapter spojujici ChatServiceV2 s ithaca::ap::device::Device, ContactDirectoryBridge, GroupEdgesSync, anti-HoL watermarkem a UDP datagramy hovoru.
+// @depends   core, net, ap_device, ap_transport, apchat_modules, apchat_protocol_v2, apchat_service_v2
 // @thread    any
 #pragma once
 
@@ -22,11 +22,12 @@
 namespace apchat::v2 {
 
 inline constexpr size_t           kAntiHolBacklogWatermarkBytes = 65536;  // 64 KiB
-inline constexpr std::string_view kApchatApplicationName        = "apchat";
+inline constexpr std::string_view kApchatApplicationName        = "chat";
+inline constexpr std::string_view kApchatDefaultRealm           = "apchat";
 
 struct IthacaTransportConfig {
     std::string                                           profile_dir;
-    std::string                                           default_realm;
+    std::string                                           default_realm{kApchatDefaultRealm};
     bool                                                  create_profile = true;
     bool                                                  log_to_profile = false;
     ithaca::log::Logger*                                  logger         = nullptr;
@@ -39,12 +40,16 @@ struct IthacaTransportConfig {
 };
 
 // Adapter spojujici Single-Actor jadro ChatServiceV2 s fasadou ithaca::ap::device::Device.
-// - Konfiguruje Device::Options s contact_applications = {"apchat"}, secondary_relay a failover_policy.
+// - Konfiguruje Device::Options s contact_applications = {"chat"}, default_realm = "apchat",
+//   secondary_relay a failover_policy.
 // - Synchronizuje overena zarizeni kontaktu z ChatStoreV2::listAllContactDevices() do Device::setContactPeers().
+// - Synchronizuje skupinove hrany do relay pres Device::syncGroupEdges().
 // - Cte prichozi ramce z Session pres FrameReaderV2 -> ChatServiceV2::onPeerFrame().
 // - Odesila odchozi ramce z ChatServiceV2::takeNextOutboundFrame() s anti-HoL watermarkem (P3/P4 jen kdyz
 //   session.sendBacklogBytes() < watermark a fronty P0..P2 jsou prazdne).
-// - Propaguje onNetworkChanged() -> Device::reconnectNow().
+// - Propaguje onNetworkChanged() -> Device::reconnectNow() a wipeDevice() -> smazani profilu.
+Result<std::shared_ptr<crypto::DeviceKeys>> loadOrCreateProfileSoftwareDeviceKeys(const std::string& profile_dir);
+
 class IthacaTransportAdapter {
 public:
     static ithaca::ap::device::Device::Options buildDeviceOptions(const ChatServiceV2& service,
@@ -60,9 +65,15 @@ public:
     // Synchronizuje vsechna overena neblokovana zarizeni kontaktu z ChatStoreV2 do Device::setContactPeers().
     Status syncContactPeers();
 
+    // Synchronizuje hrany skupiny (nebo vsech znamych skupin) do relay pres Device::syncGroupEdges(), je-li pripojeno.
+    Status syncGroupEdges(const ConversationId& group_id);
+    Status syncAllGroupEdges();
+
     // Nastavi primarni relay (je-li zadan), synchronizuje kontakty a spusti Device::connect().
     Status connect();
     void   disconnect();
+    // Odpoji Device, uvolni zamek profilu a bezpecne skartuje slozku profilu (volano z wipeDevice()).
+    void   wipeProfileAndDisconnect();
 
     // Mobilni/sitova zmena: oznami ChatServiceV2 a ihned vyvola Device::reconnectNow().
     Status onNetworkChanged();
@@ -89,6 +100,7 @@ public:
         return session.sendBacklogBytes() < config_.anti_hol_watermark_bytes;
     }
 
+    bool                              hasDevice() const noexcept { return device_ != nullptr; }
     ithaca::ap::device::Device&       device() noexcept { return *device_; }
     const ithaca::ap::device::Device& device() const noexcept { return *device_; }
     size_t                            antiHolWatermarkBytes() const noexcept { return config_.anti_hol_watermark_bytes; }

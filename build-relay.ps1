@@ -122,51 +122,88 @@ function Invoke-RelayTests {
     Invoke-CodemapLint -TargetDir $SrcDir -LayersJson $LayersJson
 }
 
+function Initialize-RelayBuildSources {
+    $buildSrc = Join-Path $SrcDir '.build-src'
+    if (Test-Path $buildSrc) { Remove-Item -Recurse -Force $buildSrc }
+    New-Item -ItemType Directory -Force -Path $buildSrc | Out-Null
+
+    $appsCommit = (& git.exe -C $script:RepoRoot rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $appsCommit -notmatch '^[0-9a-f]{40}$') {
+        Stop-Build "Neplatny APPS_COMMIT: $appsCommit"
+    }
+    $libDir = Join-Path $script:RepoRoot 'deps\ithaca-lib'
+    $libCommit = (& git.exe -C $libDir rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $libCommit -notmatch '^[0-9a-f]{40}$') {
+        Stop-Build "Neplatny ITHACA_LIB_COMMIT: $libCommit"
+    }
+
+    Write-Info "Balim cisty git archive HEAD pro apssh/ + apchat/ ($appsCommit) a ithaca-lib ($libCommit)..."
+    $appsArchive = Join-Path $buildSrc 'apps-src.tar.gz'
+    & git.exe -C $script:RepoRoot archive --format=tar.gz -o $appsArchive $appsCommit apssh apchat
+    if ($LASTEXITCODE -ne 0) { Stop-Build "git archive aplikaci selhal." }
+
+    $libArchive = Join-Path $buildSrc 'ithaca-lib-src.tar.gz'
+    & git.exe -C $libDir archive --format=tar.gz -o $libArchive $libCommit
+    if ($LASTEXITCODE -ne 0) { Stop-Build "git archive ithaca-lib selhal." }
+
+    return @{ AppsCommit = $appsCommit; LibCommit = $libCommit; BuildSrc = $buildSrc }
+}
+
 function Invoke-RemoteContainerBuild {
     if ($ImageTag -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$') { Stop-Build "Neplatny tvar tagu kontejneru: $ImageTag" }
     if ($RemoteHost -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._@:-]*$') { Stop-Build "Neplatny tvar vzdaleneho hostu: $RemoteHost" }
 
+    $srcInfo = Initialize-RelayBuildSources
     $tmpTar = Join-Path $BuildDir 'relay-context.tar.gz'
     if (Test-Path $tmpTar) { Remove-Item -Force $tmpTar }
-    Write-Info "Balim cisty kontext relay\ (bez tajemstvi)..."
-    & tar.exe -C $SrcDir -czf $tmpTar `
-        --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' `
-        --exclude='.env*' --exclude='*.env' --exclude='secrets' --exclude='*secret*.conf' --exclude='*.key' `
-        --exclude='*.pem' --exclude='.git' --exclude='tests' .
-    if ($LASTEXITCODE -ne 0) { Stop-Build "tar selhal." }
-
-    $sshArgs = @('-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new')
-    if ($SshKey) { $sshArgs += @('-i', $SshKey) }
-
-    $remoteTmp = "/tmp/ap-relay-context-$([Guid]::NewGuid().ToString('N')).tar.gz"
     try {
+        Write-Info "Balim cisty kontext relay\ + git archive zdroju (bez tajemstvi)..."
+        & tar.exe -C $SrcDir -czf $tmpTar `
+            --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' `
+            --exclude='.env*' --exclude='*.env' --exclude='secrets' --exclude='*secret*.conf' --exclude='*.key' `
+            --exclude='*.pem' --exclude='.git' --exclude='tests' .
+        if ($LASTEXITCODE -ne 0) { Stop-Build "tar selhal." }
+
+        $sshArgs = @('-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new')
+        if ($SshKey) { $sshArgs += @('-i', $SshKey) }
+
+        $remoteTmp = "/tmp/ap-relay-context-$([Guid]::NewGuid().ToString('N')).tar.gz"
         Write-Info "Prenasim cisty kontext na $RemoteHost..."
         & scp.exe @sshArgs -- $tmpTar "${RemoteHost}:${remoteTmp}"
         if ($LASTEXITCODE -ne 0) { Stop-Build "scp na $RemoteHost selhal." }
 
         Write-Info "Stavim kontejner $ImageTag na $RemoteHost..."
-        $remoteCmd = "set -euo pipefail; WORK=`$(mktemp -d /tmp/ap-relay-build.XXXXXX); trap 'rm -rf `"`$WORK`" `"$remoteTmp`"' EXIT; tar -xzf `"$remoteTmp`" -C `"`$WORK`"; mkdir -p `"`$WORK/dist`"; podman build --format docker -t '$ImageTag' -f `"`$WORK/deploy/Containerfile.ap-relay`" `"`$WORK`""
+        $remoteCmd = "set -euo pipefail; WORK=`$(mktemp -d /tmp/ap-relay-build.XXXXXX); trap 'rm -rf `"`$WORK`" `"$remoteTmp`"' EXIT; tar -xzf `"$remoteTmp`" -C `"`$WORK`"; mkdir -p `"`$WORK/dist`" `"`$WORK/.build-src`"; podman build --format docker --build-arg ITHACA_LIB_COMMIT=$($srcInfo.LibCommit) --build-arg APPS_COMMIT=$($srcInfo.AppsCommit) -t '$ImageTag' -f `"`$WORK/deploy/Containerfile.ap-relay`" `"`$WORK`""
         & ssh.exe @sshArgs -- $RemoteHost $remoteCmd
         if ($LASTEXITCODE -ne 0) { Stop-Build "Vzdalena stavba kontejneru na $RemoteHost selhala." }
     } finally {
         if (Test-Path $tmpTar) { Remove-Item -Force $tmpTar }
+        if (Test-Path $srcInfo.BuildSrc) { Remove-Item -Recurse -Force $srcInfo.BuildSrc }
     }
 
     $outDir = Join-Path $script:RepoRoot 'dist\relay'
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-    Set-Content -Path (Join-Path $outDir 'build-info.txt') -Value "image=$ImageTag`nmode=remote`nhost=$RemoteHost"
+    Set-Content -Path (Join-Path $outDir 'build-info.txt') -Value "image=$ImageTag`nmode=remote`nhost=$RemoteHost`napps_commit=$($srcInfo.AppsCommit)`nithaca_lib_commit=$($srcInfo.LibCommit)"
     Write-Info "Kontejner $ImageTag sestaven na $RemoteHost (info v $outDir\build-info.txt)."
 }
 
 function Invoke-LocalContainerBuild {
     $distDir = Join-Path $SrcDir 'dist'
     New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-    Write-Info "Stavim kontejner $ImageTag lokalne..."
-    & podman.exe build --format docker -t $ImageTag -f (Join-Path $SrcDir 'deploy\Containerfile.ap-relay') $SrcDir
-    if ($LASTEXITCODE -ne 0) { Stop-Build "podman build selhal." }
+    $srcInfo = Initialize-RelayBuildSources
+    try {
+        Write-Info "Stavim kontejner $ImageTag lokalne..."
+        & podman.exe build --format docker `
+            --build-arg "ITHACA_LIB_COMMIT=$($srcInfo.LibCommit)" `
+            --build-arg "APPS_COMMIT=$($srcInfo.AppsCommit)" `
+            -t $ImageTag -f (Join-Path $SrcDir 'deploy\Containerfile.ap-relay') $SrcDir
+        if ($LASTEXITCODE -ne 0) { Stop-Build "podman build selhal." }
+    } finally {
+        if (Test-Path $srcInfo.BuildSrc) { Remove-Item -Recurse -Force $srcInfo.BuildSrc }
+    }
     $outDir = Join-Path $script:RepoRoot 'dist\relay'
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-    Set-Content -Path (Join-Path $outDir 'build-info.txt') -Value "image=$ImageTag`nmode=local"
+    Set-Content -Path (Join-Path $outDir 'build-info.txt') -Value "image=$ImageTag`nmode=local`napps_commit=$($srcInfo.AppsCommit)`nithaca_lib_commit=$($srcInfo.LibCommit)"
     Write-Info "Kontejner $ImageTag sestaven lokalne (info v $outDir\build-info.txt)."
 }
 

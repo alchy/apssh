@@ -36,19 +36,46 @@ extern "C" {
 typedef struct apchat_totp_vault    apchat_totp_vault;
 typedef struct apchat_totp_multi_qr apchat_totp_multi_qr;
 
+// Cista C vtable pro vnejsi/HW uloziste klicu a monotonni epochu TOTP trezoru
+// (Secure Enclave / Keychain / StrongBox / TPM).
+// wrap_key a unwrap_key jsou povinne; read_epoch a write_epoch jsou volitelne (musi byt bud oba NULL,
+// nebo oba vyplnene); destroy je volitelny (NULL = bez uvolneni).
+// Zivotnost destroy(user_data): pokud apchat_totp_open_with_key_port vrati chybu != AP_OK,
+// destroy se NESMI zavolat; pri uspechu se zavola prave jednou v apchat_totp_free.
+typedef struct apchat_totp_key_port_callbacks {
+    int32_t (*wrap_key)(void* user_data, const uint8_t* plain_key, size_t plain_len,
+                        uint8_t* out_wrapped, size_t out_capacity, size_t* out_wrapped_len);
+    int32_t (*unwrap_key)(void* user_data, const uint8_t* wrapped_key, size_t wrapped_len,
+                          uint8_t* out_plain, size_t out_capacity);
+    int32_t (*read_epoch)(void* user_data, uint64_t* out_epoch);
+    int32_t (*write_epoch)(void* user_data, uint64_t epoch);
+    void* user_data;
+    void (*destroy)(void* user_data);
+} apchat_totp_key_port_callbacks;
+
 APCHAT_TOTP_API uint32_t apchat_totp_api_version(void);
 APCHAT_TOTP_API void     apchat_totp_buffer_free(ap_buffer* buffer);
 APCHAT_TOTP_API int      apchat_totp_last_error(ap_buffer* out_text);
 
 // Otevre handle pro TOTP trezor na ceste `vault_path`.
-// `kdf_iterations == 0` pouzije produkcni vychozi hodnotu OWASP (600 000 PBKDF2-HMAC-SHA256).
+// `kdf_iterations == 0` pouzije produkcni vychozi hodnotu OWASP (600 000 PBKDF2-HMAC-SHA256);
+// nenulove hodnoty mimo [600 000, 2 000 000] okamzite selzou s AP_INVALID_ARGUMENT.
 APCHAT_TOTP_API int  apchat_totp_open(const char* vault_path, uint32_t kdf_iterations, apchat_totp_vault** out);
+APCHAT_TOTP_API int  apchat_totp_open_with_key_port(const char* vault_path, uint32_t kdf_iterations,
+                                                    const apchat_totp_key_port_callbacks* key_port,
+                                                    apchat_totp_vault** out);
 APCHAT_TOTP_API void apchat_totp_free(apchat_totp_vault* vault);
 
+// Zamkne trezor v RAM, vynuluje tajemstvi a bezpecne prepise a smaze soubor trezoru i .keyport.
+APCHAT_TOTP_API int apchat_totp_reset_vault(apchat_totp_vault* vault);
+
 // Vytvori novy trezor chraneny PINem (>= 6 cislic) a ulozi ho na disk.
+// Selze, pokud soubor trezoru jiz existuje (vyzaduje explicitni apchat_totp_reset_vault).
 APCHAT_TOTP_API int apchat_totp_create_pin(apchat_totp_vault* vault, const char* pin, size_t pin_len);
 // Odemkne trezor PINem s vynucenim exponencialniho backoffu.
 APCHAT_TOTP_API int apchat_totp_unlock_pin(apchat_totp_vault* vault, const char* pin, size_t pin_len, uint64_t now_ms);
+// Odemkne trezor PINem s casem ctenym primo ze system_clock uvnitr enklavy.
+APCHAT_TOTP_API int apchat_totp_unlock_pin_now(apchat_totp_vault* vault, const char* pin, size_t pin_len);
 // Okamzite vynuluje vsechny seedy i master klic v RAM a zamkne trezor.
 APCHAT_TOTP_API int apchat_totp_lock(apchat_totp_vault* vault);
 // *out_unlocked = 1 pokud odemceno, 0 pokud zamceno.
@@ -62,9 +89,17 @@ APCHAT_TOTP_API int apchat_totp_add_uri(apchat_totp_vault* vault, const char* ot
 APCHAT_TOTP_API int apchat_totp_remove_entry(apchat_totp_vault* vault, const char* entry_id_hex);
 
 // Vraci JSON pole aktualnich TOTP kodu pro cas `now_sec` (vyzaduje odemceny trezor):
-// [{"id":"<32 hex>","issuer":"...","account":"...","algorithm":"sha1|sha256|sha512",
+// [{"id":"<32 hex>","issuer":"...","account":"...","algorithm":"SHA1|SHA256|SHA512",
 //   "digits":6,"period":30,"code":"123456","remaining_sec":17}]
 APCHAT_TOTP_API int apchat_totp_list_codes(const apchat_totp_vault* vault, uint64_t now_sec, ap_buffer* out_json);
+// Totez s casem `now_sec` ctenym primo ze system_clock uvnitr enklavy.
+APCHAT_TOTP_API int apchat_totp_list_codes_now(const apchat_totp_vault* vault, ap_buffer* out_json);
+
+// Overi 6 ASCII cislic `code6` v konstantnim case proti aktualnimu oknu system_clock u `entry_id_hex`
+// (nebo u vsech polozek, pokud entry_id_hex == NULL nebo "") bez exportu jakehokoli seedu.
+// Vyzaduje odemceny trezor; nastavi *out_matched = 1 nebo 0.
+APCHAT_TOTP_API int apchat_totp_verify_current_code(const apchat_totp_vault* vault, const char* entry_id_hex,
+                                                    const char* code6, int* out_matched);
 
 // Exportuje vsechny polozky odemceneho trezoru do sifrovaneho binarniho formatu `.aptotp` (Argon2id + AES-256-GCM).
 APCHAT_TOTP_API int apchat_totp_export_aptotp(const apchat_totp_vault* vault,

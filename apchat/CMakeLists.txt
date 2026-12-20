@@ -9,9 +9,15 @@
 cmake_minimum_required(VERSION 3.22)
 project(apchat VERSION 0.1.0 LANGUAGES C CXX)
 
-# Knihovna: jen protokol, bez okna, zvuku a MIDI.
+# Knihovna: protokol ap + volitelne desktopove GUI (vypnute na Android NDK a iOS).
+if(ANDROID OR IOS)
+    set(_apchat_default_gui OFF)
+else()
+    set(_apchat_default_gui ON)
+endif()
+option(APCHAT_WITH_GUI "Stavet desktopove GUI nad ithaca::gui" ${_apchat_default_gui})
+set(ITHACA_LIB_WITH_GUI ${APCHAT_WITH_GUI} CACHE BOOL "" FORCE)
 set(ITHACA_LIB_WITH_AP ON CACHE BOOL "" FORCE)
-set(ITHACA_LIB_WITH_GUI OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_AUDIO OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_MIDI OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_VIEW3D OFF CACHE BOOL "")
@@ -99,7 +105,7 @@ target_compile_features(apchat_store_v2 PUBLIC cxx_std_20)
 target_include_directories(apchat_store_v2 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(apchat_store_v2
     PUBLIC  apchat_protocol_v2 apchat_modules ithaca::core ithaca::crypto ithaca::io ithaca::ap_secure
-    PRIVATE ithaca::ap_codec ithaca::3p_mbedtls ${APCHAT_SQLITE3_TARGET})
+    PRIVATE ithaca::ap_codec ${APCHAT_SQLITE3_TARGET})
 
 # Staticka pojistka izolace apchat_store_v2 (nikdy apchat_totp ani net/ap_device).
 get_target_property(_store_v2_links apchat_store_v2 LINK_LIBRARIES)
@@ -119,7 +125,7 @@ target_compile_features(apchat_service_v2 PUBLIC cxx_std_20)
 target_include_directories(apchat_service_v2 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(apchat_service_v2
     PUBLIC  apchat_store_v2 apchat_modules apchat_protocol_v2 ithaca::core ithaca::crypto ithaca::ap_secure
-    PRIVATE ithaca::ap_codec ithaca::3p_mbedtls)
+    PRIVATE ithaca::ap_codec)
 
 # --- apchat_transport_v2: adapter ChatServiceV2 <-> ithaca::ap::device::Device + UDP datagramy ----
 add_library(apchat_transport_v2 STATIC
@@ -148,7 +154,7 @@ set_target_properties(apchat_v2_shared PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib"
     ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib")
 target_link_libraries(apchat_v2_shared
-    PRIVATE apchat_service_v2 ithaca::ap_codec ithaca::json)
+    PRIVATE apchat_transport_v2 ithaca::ap_codec ithaca::json)
 if(APPLE)
     target_link_options(apchat_v2_shared PRIVATE
         "LINKER:-exported_symbol,_apchat_v2_*")
@@ -257,23 +263,87 @@ elseif(UNIX)
     target_link_options(apchat_shared PRIVATE "LINKER:--exclude-libs,ALL" "LINKER:--version-script=${_apchat_exports}")
 endif()
 
-# --- program apchat ---------------------------------------------------------------------------------
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp")
-    set(_ui_static "${CMAKE_CURRENT_SOURCE_DIR}/ui")
-    set(_ui_assets "${CMAKE_CURRENT_BINARY_DIR}/apchat_ui_assets.cpp")
-    add_custom_command(
-        OUTPUT "${_ui_assets}"
-        COMMAND "${CMAKE_COMMAND}" "-DASSET_DIR=${_ui_static}" "-DOUTPUT=${_ui_assets}" "-DNAMESPACE=apchat::ui"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/cmake/ApLocalUiAssets.cmake"
-        DEPENDS "${_ui_static}/index.html" "${_ui_static}/app.css" "${_ui_static}/app.js"
-                "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/cmake/ApLocalUiAssets.cmake"
-        COMMENT "apchat: vlozeni stranky okna"
-        VERBATIM)
-    ithaca_add_executable(apchat
-        SOURCES app/main.cpp app/chat_backend.cpp "${_ui_assets}"
-        DEPS apchat_core ithaca::ap_local_web ithaca::ap_device ithaca::ap_codec ithaca::crypto ithaca::json
-        OUTPUT_DIR "${PROJECT_BINARY_DIR}")
-    target_include_directories(apchat PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
+# Rekurzivni sber vsech primych i tranzitivnich linkovanych knihoven pro staticke bezpecnostni pojistky.
+function(_apchat_collect_transitive_links _out_var _root_target)
+    set(_visited "")
+    set(_queue "${_root_target}")
+    while(_queue)
+        list(POP_FRONT _queue _cur)
+        if(_cur IN_LIST _visited)
+            continue()
+        endif()
+        list(APPEND _visited "${_cur}")
+        if(TARGET "${_cur}")
+            get_target_property(_type "${_cur}" TYPE)
+            if(_type STREQUAL "ALIAS")
+                get_target_property(_aliased "${_cur}" ALIASED_TARGET)
+                if(_aliased AND NOT _aliased IN_LIST _visited)
+                    list(APPEND _queue "${_aliased}")
+                endif()
+            else()
+                foreach(_prop IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+                    get_target_property(_deps "${_cur}" ${_prop})
+                    if(_deps)
+                        foreach(_dep IN LISTS _deps)
+                            string(REGEX REPLACE "^\\$<LINK_ONLY:(.+)>$" "\\1" _clean_dep "${_dep}")
+                            if( NOT _clean_dep MATCHES "^\\$<" AND NOT _clean_dep IN_LIST _visited)
+                                list(APPEND _queue "${_clean_dep}")
+                            endif()
+                        endforeach()
+                    endif()
+                endforeach()
+            endif()
+        endif()
+    endwhile()
+    list(REMOVE_ITEM _visited "${_root_target}")
+    set(${_out_var} "${_visited}" PARENT_SCOPE)
+endfunction()
+
+# --- desktopove programy apchat a apchat-totp-helper (staticke linkovani bez externich .so/.dylib) ---
+if(NOT ANDROID AND NOT IOS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp")
+    if(APCHAT_WITH_GUI)
+        ithaca_add_executable(apchat
+            SOURCES app/main.cpp app/chat_gui_app.cpp
+            DEPS apchat_transport_v2 apchat_core ithaca::gui ithaca::view ithaca::process
+                 ithaca::ap_device ithaca::ap_codec ithaca::crypto ithaca::json ithaca::core
+            OUTPUT_DIR "${PROJECT_BINARY_DIR}")
+        target_compile_definitions(apchat PRIVATE APCHAT_HAS_GUI=1)
+        target_include_directories(apchat PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
+
+        ithaca_add_executable(apchat-totp-helper
+            SOURCES app/totp_helper_main.cpp app/totp_helper_app.cpp
+            DEPS apchat_totp ithaca::gui ithaca::view ithaca::process ithaca::json ithaca::core
+            OUTPUT_DIR "${PROJECT_BINARY_DIR}")
+        target_include_directories(apchat-totp-helper PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
+
+        # Staticka pojistka izolace apchat-totp-helper: NULA SQLite, NULA chat/v2, NULA site!
+        _apchat_collect_transitive_links(_totp_helper_all_links apchat-totp-helper)
+        foreach(_forbidden IN ITEMS apchat_totp_shared apchat_core apchat_shared
+                                    apchat_protocol_v2 apchat_modules apchat_store_v2
+                                    apchat_service_v2 apchat_transport_v2 apchat_v2_shared
+                                    apchat_sqlite3 ${APCHAT_SQLITE3_TARGET} SQLite3::SQLite3 SQLite::SQLite3
+                                    ithaca::net ithaca_net ithaca::ap_device ithaca_ap_device
+                                    ithaca::ap_transport ithaca_ap_transport ithaca_ap_c)
+            if(_forbidden IN_LIST _totp_helper_all_links)
+                message(FATAL_ERROR "Bezpecnostni poruseni: apchat-totp-helper nesmi (ani tranzitivne) linkovat ${_forbidden}!")
+            endif()
+        endforeach()
+    else()
+        ithaca_add_executable(apchat
+            SOURCES app/main.cpp
+            DEPS apchat_transport_v2 apchat_core ithaca::ap_device ithaca::ap_codec ithaca::crypto ithaca::json ithaca::core
+            OUTPUT_DIR "${PROJECT_BINARY_DIR}")
+        target_compile_definitions(apchat PRIVATE APCHAT_HAS_GUI=0)
+        target_include_directories(apchat PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app")
+    endif()
+
+    # Staticka pojistka izolace programu apchat: NIKDY apchat_totp* ani sdilene apchat_v2_shared/apchat_shared!
+    _apchat_collect_transitive_links(_apchat_exe_all_links apchat)
+    foreach(_forbidden IN ITEMS apchat_totp apchat_totp_c apchat_totp_shared apchat_v2_shared apchat_shared)
+        if(_forbidden IN_LIST _apchat_exe_all_links)
+            message(FATAL_ERROR "Bezpecnostni poruseni: program apchat nesmi linkovat ${_forbidden}!")
+        endif()
+    endforeach()
 endif()
 
 # --- testy ------------------------------------------------------------------------------------------
@@ -325,7 +395,7 @@ if(APCHAT_BUILD_TESTS)
         apchat_transport_v2 ithaca::ap_codec ithaca::crypto ithaca::io ithaca::ap_connection)
     ithaca_add_test(test_apchat_v2_c_api
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/v2/test_v2_c_api.cpp"
-        apchat_v2_shared ithaca::json)
+        apchat_v2_shared ithaca::crypto ithaca::json)
     target_include_directories(test_apchat_v2_c_api PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include")
     ithaca_add_test(test_apchat_v2_persistence_and_migration
@@ -361,16 +431,47 @@ if(APCHAT_BUILD_TESTS)
             message(FATAL_ERROR "Bezpecnostni poruseni: apchat_shared nesmi linkovat ${_forbidden}!")
         endif()
     endforeach()
+    if(APCHAT_WITH_GUI)
+        ithaca_add_test(test_apchat_gui
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/gui/test_apchat_gui.cpp"
+            apchat_transport_v2 apchat_totp ithaca::gui ithaca::view ithaca::process ithaca::json ithaca::core)
+        target_sources(test_apchat_gui PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/app/chat_gui_app.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/app/totp_helper_app.cpp")
+        target_include_directories(test_apchat_gui PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/app"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    endif()
+
     ithaca_find_python(APCHAT_PYTHON)
     if(APCHAT_PYTHON)
         add_test(NAME test_apchat_fixture_generated
             COMMAND "${APCHAT_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_chat_fixture.py" --check)
+        add_test(NAME test_apchat_layers
+            COMMAND "${APCHAT_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/tools/codemap.py"
+                    --root "${CMAKE_CURRENT_SOURCE_DIR}" --lint
+                    --layers "${CMAKE_CURRENT_SOURCE_DIR}/docs/layers.json"
+                    --exclude "3rd-party,vendor,2refactor,.git,.venv,logs,orchestrator_data,node_modules,__pycache__,docs,proposal-eye,proposal-asset-models,.claude,CAPChatTotp,CAPChatV2")
     endif()
     if(APCHAT_PYTHON AND TARGET apchat)
+        set(_apchat_py_env
+            "APCHAT_LIBRARY=$<TARGET_FILE:apchat_shared>"
+            "AP_LIBRARY=$<TARGET_FILE:apchat_shared>"
+            "APCHAT_V2_LIBRARY=$<TARGET_FILE:apchat_v2_shared>"
+            "APCHAT_TOTP_LIBRARY=$<TARGET_FILE:apchat_totp_shared>"
+            "APCHAT_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apchat/apchat_c.h"
+            "APCHAT_V2_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apchat/v2/apchat_c_v2.h"
+            "APCHAT_TOTP_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apchat/totp/totp_c.h"
+            "AP_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include/ithaca/ap/ap_c.h"
+            "ITHACA_LIB_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib"
+            "APCHAT_PROGRAM=$<TARGET_FILE:apchat>")
+        if(TARGET apchat-totp-helper)
+            list(APPEND _apchat_py_env "APCHAT_TOTP_HELPER_PROGRAM=$<TARGET_FILE:apchat-totp-helper>")
+        endif()
         add_test(NAME test_apchat_python
             COMMAND "${APCHAT_PYTHON}" -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -t "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -v)
         set_tests_properties(test_apchat_python PROPERTIES TIMEOUT 900
-            ENVIRONMENT "APCHAT_LIBRARY=$<TARGET_FILE:apchat_shared>;AP_LIBRARY=$<TARGET_FILE:apchat_shared>;APCHAT_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/include/apchat/apchat_c.h;AP_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/include/ithaca/ap/ap_c.h;ITHACA_LIB_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib;APCHAT_PROGRAM=$<TARGET_FILE:apchat>"
+            ENVIRONMENT "${_apchat_py_env}"
             ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/python;PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/python;PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib/python/tests/ap_api")
     endif()
 endif()

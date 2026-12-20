@@ -1,10 +1,11 @@
 // @component apchat_modules
 // @purpose   Implementace GroupRosterKeeper (group_roster.1): validace, retezeni prev_hash, admin_sig a kontrola gossipu.
-// @depends   core, crypto, ap_codec
+// @depends   core, crypto, ap_codec, ap_secure
 // @thread    any
 #include <apchat/v2/group_roster.h>
 
 #include <ithaca/ap/codec/text.h>
+#include <ithaca/ap/secure/fingerprint.h>
 
 #include <algorithm>
 #include <cstring>
@@ -48,11 +49,11 @@ Status validateRosterStructure(const GroupRosterPayload& r) {
         if (!pub_ok.ok()) {
             return makeError(ErrorCode::InvalidArgument, "group_roster: invalid member public key");
         }
-        // Vazba user_fp == SHA-256(signing_public_key) a unikatnost klicu.
-        auto expected_fp = crypto::sha256(r.members[i].signing_public_key);
+        // Vazba user_fp == userKeyFingerprint(signing_public_key) a unikatnost klicu.
+        auto expected_fp = ithaca::ap::secure::userKeyFingerprint(r.members[i].signing_public_key);
         if (!expected_fp.ok()) return expected_fp.error();
         if (expected_fp.value() != r.members[i].user_fp) {
-            return makeError(ErrorCode::VerificationFailed, "group_roster: user_fp does not match sha256(pub)");
+            return makeError(ErrorCode::VerificationFailed, "group_roster: user_fp does not match userKeyFingerprint(pub)");
         }
         for (size_t j = 0; j < i; ++j) {
             if (r.members[j].signing_public_key == r.members[i].signing_public_key) {

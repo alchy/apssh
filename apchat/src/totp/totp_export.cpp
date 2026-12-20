@@ -12,17 +12,18 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstring>
 #include <set>
 
 namespace apchat::totp {
 namespace {
 
-constexpr uint8_t kAptotpMagic[8] = {'A', 'P', 'T', 'O', 'T', 'P', 0x00, 0x01};
-constexpr uint8_t kKdfIdArgon2id  = 0x01;
-constexpr uint8_t kAeadIdAes256Gcm = 0x01;
+constexpr uint8_t kAptotpMagic[8]   = {'A', 'P', 'T', 'O', 'T', 'P', 0x00, 0x01};
+constexpr uint8_t kKdfIdArgon2id    = 0x01;
+constexpr uint8_t kAeadIdAes256Gcm  = 0x01;
 constexpr uint8_t kAptotpFlagPadded = 0x01;
-constexpr uint8_t kMultiQrMagic[3] = {'A', 'Q', '1'};
+constexpr uint8_t kMultiQrMagic[3]  = {'A', 'Q', '1'};
 constexpr char    kBase45Alphabet[46] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
 constexpr char    kCrockfordAlpha[33] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -305,35 +306,61 @@ void nextAddressBlock(Argon2Block& input_block, Argon2Block& address_block) noex
 // Prisny deterministicky mini-CBOR kodek pro TOTP export (uvnitr izolovane enklavy bez ap_codec)
 // =================================================================================================
 
-void cborAppendHead(std::vector<uint8_t>& out, uint8_t major, uint64_t val) {
+constexpr size_t cborHeadSize(uint64_t val) noexcept {
+    if (val < 24) return 1;
+    if (val <= 0xFFu) return 2;
+    if (val <= 0xFFFFu) return 3;
+    if (val <= 0xFFFFFFFFull) return 5;
+    return 9;
+}
+
+constexpr size_t cborTextSize(std::string_view s) noexcept {
+    return cborHeadSize(s.size()) + s.size();
+}
+
+constexpr size_t cborBytesSize(size_t len) noexcept {
+    return cborHeadSize(len) + len;
+}
+
+void cborWriteHead(std::span<uint8_t> dst, size_t& pos, uint8_t major, uint64_t val) noexcept {
     const uint8_t m = static_cast<uint8_t>(major << 5);
     if (val < 24) {
-        out.push_back(static_cast<uint8_t>(m | val));
+        dst[pos++] = static_cast<uint8_t>(m | val);
     } else if (val <= 0xFFu) {
-        out.push_back(static_cast<uint8_t>(m | 24u));
-        out.push_back(static_cast<uint8_t>(val));
+        dst[pos++] = static_cast<uint8_t>(m | 24u);
+        dst[pos++] = static_cast<uint8_t>(val);
     } else if (val <= 0xFFFFu) {
-        out.push_back(static_cast<uint8_t>(m | 25u));
-        appendBe16(out, static_cast<uint16_t>(val));
+        dst[pos++] = static_cast<uint8_t>(m | 25u);
+        dst[pos++] = static_cast<uint8_t>((val >> 8) & 0xFFu);
+        dst[pos++] = static_cast<uint8_t>(val & 0xFFu);
     } else if (val <= 0xFFFFFFFFull) {
-        out.push_back(static_cast<uint8_t>(m | 26u));
-        appendBe32(out, static_cast<uint32_t>(val));
+        dst[pos++] = static_cast<uint8_t>(m | 26u);
+        dst[pos++] = static_cast<uint8_t>((val >> 24) & 0xFFu);
+        dst[pos++] = static_cast<uint8_t>((val >> 16) & 0xFFu);
+        dst[pos++] = static_cast<uint8_t>((val >> 8) & 0xFFu);
+        dst[pos++] = static_cast<uint8_t>(val & 0xFFu);
     } else {
-        out.push_back(static_cast<uint8_t>(m | 27u));
+        dst[pos++] = static_cast<uint8_t>(m | 27u);
         for (int shift = 56; shift >= 0; shift -= 8) {
-            out.push_back(static_cast<uint8_t>((val >> shift) & 0xFFu));
+            dst[pos++] = static_cast<uint8_t>((val >> shift) & 0xFFu);
         }
     }
 }
 
-void cborAppendText(std::vector<uint8_t>& out, std::string_view s) {
-    cborAppendHead(out, 3, s.size());
-    out.insert(out.end(), s.begin(), s.end());
+void cborWriteText(std::span<uint8_t> dst, size_t& pos, std::string_view s) noexcept {
+    cborWriteHead(dst, pos, 3, s.size());
+    if (!s.empty()) {
+        std::memcpy(dst.data() + pos, s.data(), s.size());
+        pos += s.size();
+    }
 }
 
-void cborAppendBytes(std::vector<uint8_t>& out, ByteView b) {
-    cborAppendHead(out, 2, b.size());
-    out.insert(out.end(), b.begin(), b.end());
+void cborWriteBytes(std::span<uint8_t> dst, size_t& pos, ByteView b) noexcept {
+    cborWriteHead(dst, pos, 2, b.size());
+    if (!b.empty()) {
+        std::memcpy(dst.data() + pos, b.data(), b.size());
+        pos += b.size();
+    }
 }
 
 bool cborReadHead(ByteView data, size_t& pos, uint8_t& major, uint64_t& val) noexcept {
@@ -417,10 +444,10 @@ Status validateExportEntry(const TotpEntry& e) {
     return okStatus();
 }
 
-// Deterministicke CBOR pro TOTP export (klice serazene dle RFC 8949: nejdriv delka, pak lexikograficky):
+// Deterministicke CBOR pro TOTP export (dvoupruduchove do SecretBytes presne velikosti - 0 realokaci):
 // Top-level mapa: {"v": 1, "entries": [...]}  (delka 1 < delka 7)
 // Entry mapa (7 klicu): "id"(2), "alg"(3), "digits"(6), "issuer"(6), "period"(6), "secret"(6), "account"(7).
-Result<std::vector<uint8_t>> encodeEntriesCbor(const std::vector<TotpEntry>& entries) {
+Result<crypto::SecretBytes> encodeEntriesCbor(const std::vector<TotpEntry>& entries) {
     if (entries.size() > kMaxVaultEntries) {
         return makeError(ErrorCode::InvalidArgument, "totp_export: too many entries");
     }
@@ -428,31 +455,48 @@ Result<std::vector<uint8_t>> encodeEntriesCbor(const std::vector<TotpEntry>& ent
         if (const Status st = validateExportEntry(e); !st.ok()) return st;
     }
 
-    std::vector<uint8_t> out;
-    out.reserve(64 + entries.size() * 128);
-    cborAppendHead(out, 5, 2);   // mapa 2 klice
-    cborAppendText(out, "v");
-    cborAppendHead(out, 0, 1);
-    cborAppendText(out, "entries");
-    cborAppendHead(out, 4, entries.size());
+    size_t total_size = cborHeadSize(2) + cborTextSize("v") + cborHeadSize(1) +
+                        cborTextSize("entries") + cborHeadSize(entries.size());
+    for (const auto& e : entries) {
+        const std::string_view alg_name = totpAlgorithmName(e.algorithm);
+        total_size += cborHeadSize(7)
+                    + cborTextSize("id")      + cborBytesSize(e.id.size())
+                    + cborTextSize("alg")     + cborTextSize(alg_name)
+                    + cborTextSize("digits")  + cborHeadSize(e.digits)
+                    + cborTextSize("issuer")  + cborTextSize(e.issuer)
+                    + cborTextSize("period")  + cborHeadSize(e.period)
+                    + cborTextSize("secret")  + cborBytesSize(e.secret.size())
+                    + cborTextSize("account") + cborTextSize(e.account);
+    }
+
+    crypto::SecretBytes out(total_size);
+    std::span<uint8_t> dst = out.mutableView();
+    size_t pos = 0;
+
+    cborWriteHead(dst, pos, 5, 2);   // mapa 2 klice
+    cborWriteText(dst, pos, "v");
+    cborWriteHead(dst, pos, 0, 1);
+    cborWriteText(dst, pos, "entries");
+    cborWriteHead(dst, pos, 4, entries.size());
 
     for (const auto& e : entries) {
-        cborAppendHead(out, 5, 7);   // mapa 7 klicu v kanonickem poradi
-        cborAppendText(out, "id");
-        cborAppendBytes(out, e.id);
-        cborAppendText(out, "alg");
-        cborAppendText(out, totpAlgorithmName(e.algorithm));
-        cborAppendText(out, "digits");
-        cborAppendHead(out, 0, e.digits);
-        cborAppendText(out, "issuer");
-        cborAppendText(out, e.issuer);
-        cborAppendText(out, "period");
-        cborAppendHead(out, 0, e.period);
-        cborAppendText(out, "secret");
-        cborAppendBytes(out, e.secret.view());
-        cborAppendText(out, "account");
-        cborAppendText(out, e.account);
+        cborWriteHead(dst, pos, 5, 7);   // mapa 7 klicu v kanonickem poradi
+        cborWriteText(dst, pos, "id");
+        cborWriteBytes(dst, pos, e.id);
+        cborWriteText(dst, pos, "alg");
+        cborWriteText(dst, pos, totpAlgorithmName(e.algorithm));
+        cborWriteText(dst, pos, "digits");
+        cborWriteHead(dst, pos, 0, e.digits);
+        cborWriteText(dst, pos, "issuer");
+        cborWriteText(dst, pos, e.issuer);
+        cborWriteText(dst, pos, "period");
+        cborWriteHead(dst, pos, 0, e.period);
+        cborWriteText(dst, pos, "secret");
+        cborWriteBytes(dst, pos, e.secret.view());
+        cborWriteText(dst, pos, "account");
+        cborWriteText(dst, pos, e.account);
     }
+    assert(pos == total_size);
     return out;
 }
 
@@ -649,6 +693,9 @@ uint8_t combiningClass(char32_t cp) noexcept {
     if (cp >= 0x0300 && cp <= 0x036F) {
         return detail::kCombiningClass0300[static_cast<size_t>(cp - 0x0300)];
     }
+    if (cp == 0x3099 || cp == 0x309A) {
+        return 8;
+    }
     return 0;
 }
 
@@ -699,22 +746,37 @@ bool decodeUtf8(std::string_view input, std::vector<char32_t>& out) {
     return true;
 }
 
-void appendUtf8(std::vector<uint8_t>& out, char32_t cp) {
+size_t utf8CodepointLength(char32_t cp) noexcept {
+    if (cp < 0x80u) return 1;
+    if (cp < 0x800u) return 2;
+    if (cp < 0x10000u) return 3;
+    return 4;
+}
+
+void writeUtf8Codepoint(std::span<uint8_t> dst, size_t& pos, char32_t cp) noexcept {
     if (cp < 0x80u) {
-        out.push_back(static_cast<uint8_t>(cp));
+        dst[pos++] = static_cast<uint8_t>(cp);
     } else if (cp < 0x800u) {
-        out.push_back(static_cast<uint8_t>(0xC0u | (cp >> 6)));
-        out.push_back(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+        dst[pos++] = static_cast<uint8_t>(0xC0u | (cp >> 6));
+        dst[pos++] = static_cast<uint8_t>(0x80u | (cp & 0x3Fu));
     } else if (cp < 0x10000u) {
-        out.push_back(static_cast<uint8_t>(0xE0u | (cp >> 12)));
-        out.push_back(static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+        dst[pos++] = static_cast<uint8_t>(0xE0u | (cp >> 12));
+        dst[pos++] = static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu));
+        dst[pos++] = static_cast<uint8_t>(0x80u | (cp & 0x3Fu));
     } else {
-        out.push_back(static_cast<uint8_t>(0xF0u | (cp >> 18)));
-        out.push_back(static_cast<uint8_t>(0x80u | ((cp >> 12) & 0x3Fu)));
-        out.push_back(static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+        dst[pos++] = static_cast<uint8_t>(0xF0u | (cp >> 18));
+        dst[pos++] = static_cast<uint8_t>(0x80u | ((cp >> 12) & 0x3Fu));
+        dst[pos++] = static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu));
+        dst[pos++] = static_cast<uint8_t>(0x80u | (cp & 0x3Fu));
     }
+}
+
+size_t countUtf8Codepoints(ByteView valid_utf8) noexcept {
+    size_t count = 0;
+    for (const uint8_t b : valid_utf8) {
+        count += static_cast<size_t>(((b & 0xC0u) ^ 0x80u) != 0);
+    }
+    return count;
 }
 
 void decomposeCanonical(char32_t cp, std::vector<char32_t>& out) {
@@ -733,7 +795,9 @@ void decomposeCanonical(char32_t cp, std::vector<char32_t>& out) {
                                          [](const detail::CanonicalPair& p, uint16_t k) { return p.composite < k; });
         if (it != tbl.end() && it->composite == key) {
             decomposeCanonical(it->first, out);
-            decomposeCanonical(it->second, out);
+            if (it->second != 0) {
+                decomposeCanonical(it->second, out);
+            }
             return;
         }
     }
@@ -957,6 +1021,10 @@ Result<std::string> generateExportPassphrase() {
 }
 
 Result<crypto::SecretBytes> normalizePassphraseNfc(std::string_view utf8_passphrase) {
+    if (utf8_passphrase.size() > kMaxExportPassphraseBytes) {
+        return makeError(ErrorCode::InvalidArgument, "aptotp: passphrase exceeds 1024 bytes");
+    }
+
     std::vector<char32_t> codepoints;
     VectorWiper<char32_t> cp_wiper{codepoints};
     if (!decodeUtf8(utf8_passphrase, codepoints)) {
@@ -966,7 +1034,7 @@ Result<crypto::SecretBytes> normalizePassphraseNfc(std::string_view utf8_passphr
     // 1. Kanonicky rozklad (NFD).
     std::vector<char32_t> decomposed;
     VectorWiper<char32_t> dec_wiper{decomposed};
-    decomposed.reserve(codepoints.size());
+    decomposed.reserve(codepoints.size() * 2);
     for (const char32_t cp : codepoints) {
         decomposeCanonical(cp, decomposed);
     }
@@ -1014,45 +1082,44 @@ Result<crypto::SecretBytes> normalizePassphraseNfc(std::string_view utf8_passphr
         composed.push_back(ch);
     }
 
-    // 4. Zakodovani zpet do UTF-8 uvnitr SecretBytes.
-    std::vector<uint8_t> utf8_out;
-    VectorWiper<uint8_t> utf8_wiper{utf8_out};
-    utf8_out.reserve(utf8_passphrase.size());
+    // 4. Zakodovani zpet do UTF-8 primo do SecretBytes presne velikosti (0 realokaci).
+    size_t total_utf8_len = 0;
     for (const char32_t cp : composed) {
-        appendUtf8(utf8_out, cp);
+        total_utf8_len += utf8CodepointLength(cp);
     }
-
-    return crypto::SecretBytes(utf8_out);
+    crypto::SecretBytes utf8_out(total_utf8_len);
+    std::span<uint8_t> dst = utf8_out.mutableView();
+    size_t pos = 0;
+    for (const char32_t cp : composed) {
+        writeUtf8Codepoint(dst, pos, cp);
+    }
+    assert(pos == total_utf8_len);
+    return utf8_out;
 }
 
 Result<std::vector<uint8_t>> exportAptotp(const std::vector<TotpEntry>& entries, std::string_view passphrase,
                                           const AptotpExportOptions& options) {
+    if (!options.allow_small_mem_for_tests && options.kdf.mem_kib < kMinExportArgon2MemKib) {
+        return makeError(ErrorCode::InvalidArgument, "aptotp: mem_kib must be at least 16384 KiB");
+    }
+
     auto norm_pass = normalizePassphraseNfc(passphrase);
     if (!norm_pass.ok()) return norm_pass.error();
-    if (norm_pass.value().size() < kMinExportPassphraseLen) {
-        return makeError(ErrorCode::InvalidArgument, "aptotp: passphrase must be at least 12 characters");
+    if (countUtf8Codepoints(norm_pass.value().view()) < kMinExportPassphraseLen) {
+        return makeError(ErrorCode::InvalidArgument, "aptotp: passphrase must be at least 12 Unicode characters");
     }
 
     auto cbor_res = encodeEntriesCbor(entries);
     if (!cbor_res.ok()) return cbor_res.error();
-    auto& cbor = cbor_res.value();
+    const crypto::SecretBytes& cbor = cbor_res.value();
 
     std::array<uint8_t, 16> salt{};
     std::array<uint8_t, 12> nonce{};
-    if (const Status st = crypto::randomBytes(salt); !st.ok()) {
-        crypto::secureZero(cbor.data(), cbor.size());
-        return st;
-    }
-    if (const Status st = crypto::randomBytes(nonce); !st.ok()) {
-        crypto::secureZero(cbor.data(), cbor.size());
-        return st;
-    }
+    if (const Status st = crypto::randomBytes(salt); !st.ok()) return st;
+    if (const Status st = crypto::randomBytes(nonce); !st.ok()) return st;
 
     auto key_res = argon2idDerive(norm_pass.value().view(), salt, options.kdf, crypto::kAeadKeySize);
-    if (!key_res.ok()) {
-        crypto::secureZero(cbor.data(), cbor.size());
-        return key_res.error();
-    }
+    if (!key_res.ok()) return key_res.error();
 
     // 50 B hlavicka (cela slouzi jako AAD pro AES-256-GCM).
     std::vector<uint8_t> header;
@@ -1069,7 +1136,7 @@ Result<std::vector<uint8_t>> exportAptotp(const std::vector<TotpEntry>& entries,
     header.insert(header.end(), salt.begin(), salt.end());                           // 16 B
     header.insert(header.end(), nonce.begin(), nonce.end());                         // 12 B
 
-    // Plaintext = uint32_be(cbor_len) || cbor || nahodny padding na nasobek 4 KiB.
+    // Plaintext = uint32_be(cbor_len) || cbor || nahodny padding na nasobek 4 KiB (primo v SecretBytes).
     const size_t raw_len = 4 + cbor.size();
     size_t padded_len = raw_len;
     if (options.pad_to_4k) {
@@ -1077,24 +1144,23 @@ Result<std::vector<uint8_t>> exportAptotp(const std::vector<TotpEntry>& entries,
         if (padded_len == 0) padded_len = kAptotpPaddingBlock;
     }
 
-    std::vector<uint8_t> plaintext(padded_len);
-    plaintext[0] = static_cast<uint8_t>((cbor.size() >> 24) & 0xFFu);
-    plaintext[1] = static_cast<uint8_t>((cbor.size() >> 16) & 0xFFu);
-    plaintext[2] = static_cast<uint8_t>((cbor.size() >> 8) & 0xFFu);
-    plaintext[3] = static_cast<uint8_t>(cbor.size() & 0xFFu);
-    std::memcpy(plaintext.data() + 4, cbor.data(), cbor.size());
-    crypto::secureZero(cbor.data(), cbor.size());
+    crypto::SecretBytes plaintext(padded_len);
+    std::span<uint8_t> pt_dst = plaintext.mutableView();
+    pt_dst[0] = static_cast<uint8_t>((cbor.size() >> 24) & 0xFFu);
+    pt_dst[1] = static_cast<uint8_t>((cbor.size() >> 16) & 0xFFu);
+    pt_dst[2] = static_cast<uint8_t>((cbor.size() >> 8) & 0xFFu);
+    pt_dst[3] = static_cast<uint8_t>(cbor.size() & 0xFFu);
+    if (!cbor.empty()) {
+        std::memcpy(pt_dst.data() + 4, cbor.data(), cbor.size());
+    }
 
     if (padded_len > raw_len) {
-        if (const Status st = crypto::randomBytes(std::span<uint8_t>(plaintext.data() + raw_len, padded_len - raw_len));
-            !st.ok()) {
-            crypto::secureZero(plaintext.data(), plaintext.size());
+        if (const Status st = crypto::randomBytes(pt_dst.subspan(raw_len, padded_len - raw_len)); !st.ok()) {
             return st;
         }
     }
 
-    auto ct = crypto::aeadSeal(crypto::AeadAlgorithm::Aes256Gcm, key_res.value().view(), nonce, header, plaintext);
-    crypto::secureZero(plaintext.data(), plaintext.size());
+    auto ct = crypto::aeadSeal(crypto::AeadAlgorithm::Aes256Gcm, key_res.value().view(), nonce, header, plaintext.view());
     if (!ct.ok()) return ct.error();
 
     std::vector<uint8_t> file;
@@ -1108,8 +1174,8 @@ Result<std::vector<TotpEntry>> importAptotp(ByteView aptotp_bytes, std::string_v
                                             const AptotpImportOptions& options) {
     auto norm_pass = normalizePassphraseNfc(passphrase);
     if (!norm_pass.ok()) return norm_pass.error();
-    if (norm_pass.value().size() < kMinExportPassphraseLen) {
-        return makeError(ErrorCode::InvalidArgument, "aptotp: passphrase must be at least 12 characters");
+    if (countUtf8Codepoints(norm_pass.value().view()) < kMinExportPassphraseLen) {
+        return makeError(ErrorCode::InvalidArgument, "aptotp: passphrase must be at least 12 Unicode characters");
     }
     if (aptotp_bytes.size() < kAptotpHeaderSize + crypto::kAeadTagSize + 4) {
         return makeError(ErrorCode::Format, "aptotp: file too short");
@@ -1131,7 +1197,7 @@ Result<std::vector<TotpEntry>> importAptotp(ByteView aptotp_bytes, std::string_v
     if (header[20] != 0 || header[21] != 0 || (flags & ~kAptotpFlagPadded) != 0) {
         return makeError(ErrorCode::Format, "aptotp: invalid flags or reserved bytes");
     }
-    if (params.parallelism == 0 || params.parallelism > 16 ||
+    if (params.parallelism == 0 || params.parallelism > options.max_parallelism ||
         params.mem_kib < 8u * params.parallelism || params.mem_kib > options.max_mem_kib ||
         params.iterations == 0 || params.iterations > options.max_iterations) {
         return makeError(ErrorCode::Format, "aptotp: KDF parameters out of allowed bounds");
@@ -1273,38 +1339,26 @@ Result<MultiQrExport> exportMultiQr(const std::vector<TotpEntry>& entries, std::
 
     auto cbor_res = encodeEntriesCbor(entries);
     if (!cbor_res.ok()) return cbor_res.error();
-    auto& cbor = cbor_res.value();
+    const crypto::SecretBytes& cbor = cbor_res.value();
     if (cbor.size() > kMaxMultiQrPayloadBytes) {
-        crypto::secureZero(cbor.data(), cbor.size());
         return makeError(ErrorCode::InvalidArgument, "totp_qr: payload exceeds 64 KiB limit");
     }
 
     MultiQrExport out;
-    if (const Status st = crypto::randomBytes(out.transfer_id); !st.ok()) {
-        crypto::secureZero(cbor.data(), cbor.size());
-        return st;
-    }
+    if (const Status st = crypto::randomBytes(out.transfer_id); !st.ok()) return st;
+
     auto qr_key_res = crypto::randomSecret(crypto::kAeadKeySize);
-    if (!qr_key_res.ok()) {
-        crypto::secureZero(cbor.data(), cbor.size());
-        return qr_key_res.error();
-    }
+    if (!qr_key_res.ok()) return qr_key_res.error();
     out.qr_key = std::move(qr_key_res.value());
 
     auto k_final = deriveMultiQrKey(out.qr_key.view(), out.transfer_id, pin6);
-    if (!k_final.ok()) {
-        crypto::secureZero(cbor.data(), cbor.size());
-        return k_final.error();
-    }
+    if (!k_final.ok()) return k_final.error();
 
     std::array<uint8_t, crypto::kAeadNonceSize> nonce{};
-    if (const Status st = crypto::randomBytes(nonce); !st.ok()) {
-        crypto::secureZero(cbor.data(), cbor.size());
-        return st;
-    }
+    if (const Status st = crypto::randomBytes(nonce); !st.ok()) return st;
+
     const auto aad = buildMultiQrAad(out.transfer_id);
-    auto ct_res = crypto::aeadSeal(crypto::AeadAlgorithm::Aes256Gcm, k_final.value().view(), nonce, aad, cbor);
-    crypto::secureZero(cbor.data(), cbor.size());
+    auto ct_res = crypto::aeadSeal(crypto::AeadAlgorithm::Aes256Gcm, k_final.value().view(), nonce, aad, cbor.view());
     if (!ct_res.ok()) return ct_res.error();
 
     std::vector<uint8_t> encrypted_blob;
@@ -1341,6 +1395,9 @@ Result<MultiQrExport> exportMultiQr(const std::vector<TotpEntry>& entries, std::
 }
 
 Status MultiQrAssembler::addFrame(std::string_view base45_frame) {
+    if (base45_frame.size() > kMaxMultiQrFrameChars) {
+        return makeError(ErrorCode::Format, "totp_qr: base45 frame exceeds 8192 characters");
+    }
     auto raw_res = decodeBase45(base45_frame);
     if (!raw_res.ok()) return raw_res.error();
     const auto& raw = raw_res.value();

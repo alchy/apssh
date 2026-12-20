@@ -114,15 +114,20 @@ async def test_lookup_account_for_migration_and_foreign_realm_rejected():
     }) == {"status": "not_allowed"}
     assert not sess_a.close_reasons
 
-    # 2. Vlastni realm (`apchat`): Telefon B neni v `get_device`, `lookup_device` najde ucet pres migraci
+    # 2. Vlastni realm (`apchat`): Telefon B neni v `get_device`, `lookup_device` najde ucet pres `hint_user_id`
     sess_b = DummySession(user_id="", realm="apchat", device_id=phone_b)
-    lookup = await hello.lookup_device(ctx, sess_b, {"realm": "apchat", "user_id": "u_alice"})
+    lookup = await hello.lookup_device(ctx, sess_b, {"realm": "apchat", "hint_user_id": "u_alice"})
     assert lookup["status"] == "ok"
+    assert lookup["realm_policy"] == {
+        "allow_phone_user_key": True,
+        "max_devices": 1,
+        "cross_account_applications": ["chat"],
+    }
+    assert "device_list_hash" not in lookup["account"]
     assert lookup["account"] == {
         "user_id": "u_alice",
         "user_public_key": user_pk,
         "signed_device_list": list_v1,
-        "device_list_hash": hash_v1,
     }
 
     # 3. Spatny held_list_hash -> `stale_list`, Telefon A zustava aktivni

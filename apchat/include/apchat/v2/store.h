@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -158,6 +159,9 @@ struct ScratchpadRecord {
     std::string    title;
     std::string    text;
     LamportVersion version;
+    LamportVersion title_version;
+    LamportVersion text_version;
+    LamportVersion deleted_version;
     uint64_t       updated_at_ms = 0;
     bool           deleted       = false;
     bool operator==(const ScratchpadRecord&) const = default;
@@ -262,21 +266,43 @@ public:
     // --- Pripominky / budiky ---
     Status                                        upsertReminder(const StoredReminderRecord& rec);
     Result<std::vector<StoredReminderRecord>>     listReminders(std::optional<ConversationId> conv_id = std::nullopt);
-    Status                                        deleteReminder(const ReminderId& id);
+    Status                                        deleteReminder(const ReminderId& id,
+                                                                 std::optional<ConversationId> conv_id = std::nullopt);
 
     // --- Nastaveni aplikace (singleton radek id=1) ---
     Result<AppSettingsRecord>                     loadAppSettings();
     Status                                        saveAppSettings(const AppSettingsRecord& settings);
 
     // --- Atomicky WAL/SQLite snapshot pro migraci (bez plaintextu na disku) a crypto-shred ---
+    struct StagedDbSnapshotInfo {
+        uint64_t             db_size = 0;
+        crypto::Sha256Digest db_sha256{};
+    };
     Result<crypto::SecretBytes>                   exportPlaintextBackup();
     Status                                        importPlaintextBackup(ByteView sqlite_bytes);
+    Result<StagedDbSnapshotInfo>                  exportToEncryptedStagingDb(const std::string& staging_db_path,
+                                                                             ByteView staging_key);
+    static Status                                 streamFromEncryptedStagingDb(
+                                                      const std::string& staging_db_path,
+                                                      ByteView staging_key,
+                                                      uint64_t expected_db_size,
+                                                      const std::function<Status(ByteView)>& on_chunk);
+    static Status                                 writeEncryptedStagingDbFromStream(
+                                                      const std::string& staging_db_path,
+                                                      ByteView staging_key,
+                                                      uint64_t db_size,
+                                                      const crypto::Sha256Digest& expected_sha256,
+                                                      const std::function<Status(uint8_t* dst, size_t len)>& read_exact);
+    Status                                        replaceFromEncryptedStagingDb(const std::string& staging_db_path,
+                                                                                ByteView staging_key);
+    static void                                   cryptoShredPath(const std::string& path) noexcept;
     Status                                        cryptoShredAndClose();
     const std::string&                            dbPath() const noexcept;
 
     // --- Skupiny a historie rosteru ---
     Status                                      saveGroupRoster(const GroupRosterPayload& roster, uint64_t updated_at_ms);
     Result<std::optional<GroupRecord>>          getGroup(const ConversationId& group_id);
+    Result<std::vector<GroupRecord>>            listAllGroups();
     Result<std::optional<GroupRosterPayload>>   getGroupRoster(const ConversationId& group_id, uint64_t version);
 
     // --- Metadata priloh (blobs_meta) ---

@@ -1,6 +1,6 @@
 // @component apchat_modules
 // @purpose   Implementace CallModule (call.1): stavovy automat, CBOR kodek, PCM pass-through, EWMA hystereze a NAL fragmentace/reassembly.
-// @depends   core, crypto, ap_codec, apchat_protocol_v2
+// @depends   core, crypto, ap_codec
 // @thread    any
 #include <apchat/v2/call.h>
 

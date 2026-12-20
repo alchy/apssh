@@ -1,22 +1,20 @@
-# apssh - aplikace nad protokolem ap (ithaca-lib): program `apssh` (radkovy program a `apssh gui`),
-# vzdaleny pristup (SSH uvnitr relace mezi zarizenimi), sdilena knihovna `apssh` pro balicek Pythonu
-# apssh_app a testy. Samostatny projekt nad knihovnou (stejne jako apchat/):
+# apssh - aplikace nad protokolem ap (ithaca-lib): program `apssh` (radkovy program a nativni okno
+# `apssh gui` nad ithaca::gui), vzdaleny pristup (SSH uvnitr relace mezi zarizenimi), sdilena knihovna
+# `apssh` pro balicek Pythonu apssh_app a testy. Samostatny projekt nad knihovnou (stejne jako apchat/):
 #
 #   cmake -S apssh -B build-apssh -G Ninja -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build-apssh && ctest --test-dir build-apssh
 #
-# Knihovna ithaca-lib drzi jen protokol (kodek, udalosti, bezpecny kanal, identita, rizeni, transport,
-# spojeni, profil, fasada Device, obecne mistni webove rozhrani apssh_local_web a ploche C API).
-# Tady je, co patri jen aplikaci apssh (jmena cilu se pri presunu nezmenila):
+# Tady je, co patri jen aplikaci apssh:
 #
 #   ithaca::osauth          overeni hesla uctu operacniho systemu (Windows LogonUser, jinde PAM)
-#   ithaca::3p_libssh       libssh 0.12 nad mbedTLS knihovny (LGPL-2.1, staticky)     [APSSH_WITH_SSH]
-#   ithaca::apssh_ssh       L3: klient a server SSH nad relaci (ByteStream)            [APSSH_WITH_SSH]
-#   ithaca::apssh_access    L6: sluzba cile a prikaz na jinem zarizeni                 [APSSH_WITH_SSH]
-#   ithaca::apssh_local_ui  L6: sluzba a stranka `apssh gui` nad apssh_local_web
+#   ithaca::3p_libssh       libssh 0.12 nad mbedTLS knihovny (LGPL-2.1, SHARED §6b)     [APSSH_WITH_SSH]
+#   ithaca::apssh_ssh       L3: klient a server SSH nad relaci (ByteStream)             [APSSH_WITH_SSH]
+#   ithaca::apssh_access    L6: sluzba cile a prikaz na jinem zarizeni                  [APSSH_WITH_SSH]
+#   ithaca::apssh_gui       L6: sjednocene nativni desktopove okno nad ithaca::gui      [APSSH_WITH_GUI]
 #   ithaca_apssh_c_access   objekty C API vzdaleneho pristupu (include/apssh/apssh_access_c.h)
 #   apssh_shared            sdilena knihovna `apssh`: C API knihovny + vzdaleny pristup
-#   apssh                   program
+#   apssh                   program (CLI + `apssh gui`)
 cmake_minimum_required(VERSION 3.22)
 project(apssh LANGUAGES C CXX)
 
@@ -24,22 +22,27 @@ set(APSSH_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 set(APSSH_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../deps/ithaca-lib")
 
 # Vzdaleny pristup (prikazy exec, shell, listen --allow-exec; apssh_access_* v C API). Potrebuje libssh
-# (LGPL-2.1), ktera se linkuje staticky do programu a do sdilene knihovny a sdili s komponentou crypto
-# knihovny jednu kopii mbedTLS (co z licence plyne: docs/third_party.md). Bez SSH program prikazy
-# na jinem zarizeni hlasi jako nedostupne a apssh_access_* vraceji AP_UNSUPPORTED.
-option(APSSH_WITH_SSH "Vzdaleny pristup: SSH nad relaci (libssh, LGPL-2.1, staticky)" ON)
+# (LGPL-2.1), ktera se linkuje dynamicky (SHARED, §6b) k programu i ke sdilene knihovne (docs/third_party.md).
+option(APSSH_WITH_SSH "Vzdaleny pristup: SSH nad relaci (libssh, LGPL-2.1, SHARED)" ON)
 option(APSSH_BUILD_TESTS "Stavet testy apssh" ${PROJECT_IS_TOP_LEVEL})
 option(APSSH_ENABLE_TEST_HOOKS "Povolit testovaci promenne prostredi a testovaci C API (nikdy v produkci)" OFF)
 
-# Knihovna: jen protokol, bez okna, zvuku a MIDI.
+if(ANDROID OR IOS)
+    set(_apssh_default_gui OFF)
+else()
+    set(_apssh_default_gui ON)
+endif()
+option(APSSH_WITH_GUI "Stavet desktopove GUI nad ithaca::gui" ${_apssh_default_gui})
+set(ITHACA_LIB_WITH_GUI ${APSSH_WITH_GUI} CACHE BOOL "" FORCE)
+
+# Knihovna: protokol + volitelne nativni GUI, bez zvuku, MIDI a 3D.
 set(ITHACA_LIB_WITH_AP ON CACHE BOOL "" FORCE)
-set(ITHACA_LIB_WITH_GUI OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_AUDIO OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_MIDI OFF CACHE BOOL "")
 set(ITHACA_LIB_WITH_VIEW3D OFF CACHE BOOL "")
 set(ITHACA_LIB_BUILD_TESTS OFF CACHE BOOL "")
 set(ITHACA_LIB_POSITION_INDEPENDENT_CODE ON CACHE BOOL "")
-# Vse, co jde do sdilene knihovny apssh, musi byt -fPIC (Linux, macOS).
+# Vse, co jde do sdilenych knihoven, musi byt -fPIC (Linux, macOS).
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # libssh potrebuje v mbedTLS moduly navic (hlavne zamky vlaken); knihovna je prida z doplnku konfigurace.
 if(APSSH_WITH_SSH)
@@ -49,6 +52,26 @@ else()
 endif()
 # EXCLUDE_FROM_ALL: stavi se jen cile, ktere apssh pouzije (ne priklady knihovny).
 add_subdirectory("${APSSH_LIB_DIR}" ithaca-lib EXCLUDE_FROM_ALL)
+
+# Relativni RPATH pro nalezeni dynamicke libssh (a libapssh) jak v build-apssh/, tak v dist/apssh/
+# bez nastavovani DYLD_LIBRARY_PATH / LD_LIBRARY_PATH.
+if(APPLE)
+    set(_apssh_rpath "@loader_path" "@loader_path/lib")
+elseif(UNIX AND NOT ANDROID)
+    set(_apssh_rpath "$ORIGIN" "$ORIGIN/lib")
+else()
+    set(_apssh_rpath "")
+endif()
+
+function(apssh_apply_rpath target_name)
+    if(_apssh_rpath)
+        set_target_properties(${target_name} PROPERTIES
+            MACOSX_RPATH ON
+            BUILD_WITH_INSTALL_RPATH ON
+            BUILD_RPATH "${_apssh_rpath}"
+            INSTALL_RPATH "${_apssh_rpath}")
+    endif()
+endfunction()
 
 # Hardening priznaky prekladace a linkeru pro Release buildy.
 if(MSVC)
@@ -66,8 +89,8 @@ endif()
 set(_apssh_include "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 # --- osauth: overeni hesla uctu operacniho systemu ---------------------------------------------------
-# Windows: LogonUserW (advapi32). Linux a macOS: PAM, kdyz jsou pri konfiguraci hlavicky
-# (security/pam_appl.h) a knihovna pam; jinak adapter, ktery overit neumi. Viz docs/osauth.md.
+# Windows: LogonUserW (advapi32). Android a iOS: vzdy verifier_none (aby pri cross-kompilaci na macOS
+# nikdy nenasel hostitelske /usr/include/security/pam_appl.h). Desktop Linux/macOS: PAM, pokud je.
 add_library(ithaca_osauth STATIC
     src/osauth/password_verifier.cpp)
 add_library(ithaca::osauth ALIAS ithaca_osauth)
@@ -78,6 +101,9 @@ target_link_libraries(ithaca_osauth PUBLIC ithaca::core ithaca::crypto)
 if(WIN32)
     target_sources(ithaca_osauth PRIVATE src/osauth/verifier_windows.cpp)
     target_link_libraries(ithaca_osauth PRIVATE advapi32 secur32)
+elseif(ANDROID OR IOS)
+    target_sources(ithaca_osauth PRIVATE src/osauth/verifier_none.cpp)
+    message(STATUS "apssh: osauth pro mobilni platformu ANDROID/IOS (verifier_none)")
 else()
     find_path(ITHACA_LIB_PAM_INCLUDE_DIR security/pam_appl.h)
     find_library(ITHACA_LIB_PAM_LIBRARY pam)
@@ -97,8 +123,8 @@ if(APSSH_WITH_SSH)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Libssh.cmake")
 
     # --- apssh_ssh (L3): SSH nad relaci mezi zarizenimi -----------------------------------------
-    # Klient a server SSH (libssh) nad portem ByteStream, klic hostitele z uvodni vymeny, povoleni
-    # a pocitani pokusu, `exec` pres komponentu process. Zadna verejna hlavicka libssh nevklada.
+    # Klient a server SSH (dynamicka libssh) nad portem ByteStream, klic hostitele z uvodni vymeny,
+    # povoleni a pocitani pokusu, `exec` pres komponentu process. Zadna verejna hlavicka libssh nevklada.
     add_library(ithaca_apssh_ssh STATIC
         src/ssh/access_control.cpp
         src/ssh/bridge.cpp
@@ -111,14 +137,13 @@ if(APSSH_WITH_SSH)
     add_library(ithaca::apssh_ssh ALIAS ithaca_apssh_ssh)
     ithaca_target_defaults(ithaca_apssh_ssh)
     target_compile_features(ithaca_apssh_ssh PUBLIC cxx_std_20)
+    target_compile_definitions(ithaca_apssh_ssh PRIVATE SSH_SUPPRESS_DEPRECATED)
     target_include_directories(ithaca_apssh_ssh PUBLIC "${_apssh_include}")
     target_link_libraries(ithaca_apssh_ssh
         PUBLIC  ithaca::core ithaca::crypto ithaca::osauth ithaca::process ithaca::ap_secure
         PRIVATE ithaca::net ithaca::ap_events ithaca::ap_codec ithaca::json ithaca::3p_libssh)
 
     # --- apssh_access (L6): vzdaleny pristup nad fasadou zarizeni ------------------------------
-    # Sluzba cile (klic hostitele a pokusy v profilu, vlakno na prichozi relaci) a spojeni
-    # volajiciho: relace "apssh" fasady + SSH nad ni.
     add_library(ithaca_apssh_access STATIC
         src/access/remote_access.cpp)
     add_library(ithaca::apssh_access ALIAS ithaca_apssh_access)
@@ -130,42 +155,28 @@ if(APSSH_WITH_SSH)
         PRIVATE ithaca::ap_events ithaca::io)
 endif()
 
-# --- apssh_local_ui (L6): webove rozhrani `apssh gui` ---------------------------------------------
-# Sluzba nad fasadou Device (snimek stavu, akce, zkouska spojeni) za obecnym webovym rozhranim
-# knihovny (apssh_local_web) a stranka vlozena do programu: index.html, app.css a app.js ze slozky
-# clients/web_local/static prevadi pri prekladu cmake/ApLocalUiAssets.cmake knihovny na zdroj C++.
-# S APSSH_WITH_SSH umi i prikazy na jinem zarizeni (apssh_access); bez nej je hlasi jako nedostupne.
-set(_local_ui_static "${CMAKE_CURRENT_SOURCE_DIR}/clients/web_local/static")
-set(_local_ui_assets "${CMAKE_CURRENT_BINARY_DIR}/local_ui_assets.cpp")
-add_custom_command(
-    OUTPUT "${_local_ui_assets}"
-    COMMAND "${CMAKE_COMMAND}" "-DASSET_DIR=${_local_ui_static}" "-DOUTPUT=${_local_ui_assets}"
-            "-DNAMESPACE=ithaca::apssh::local_ui::detail"
-            -P "${ITHACA_LIB_SOURCE_DIR}/cmake/ApLocalUiAssets.cmake"
-    DEPENDS "${_local_ui_static}/index.html" "${_local_ui_static}/app.css" "${_local_ui_static}/app.js"
-            "${ITHACA_LIB_SOURCE_DIR}/cmake/ApLocalUiAssets.cmake"
-    COMMENT "apssh_local_ui: vlozeni stranky (index.html, app.css, app.js)"
-    VERBATIM)
-add_library(ithaca_apssh_local_ui STATIC
-    clients/web_local/apssh_page.cpp
-    clients/web_local/local_service.cpp
-    "${_local_ui_assets}")
-add_library(ithaca::apssh_local_ui ALIAS ithaca_apssh_local_ui)
-ithaca_target_defaults(ithaca_apssh_local_ui)
-target_compile_features(ithaca_apssh_local_ui PUBLIC cxx_std_20)
-target_include_directories(ithaca_apssh_local_ui PUBLIC "${_apssh_include}")
-target_link_libraries(ithaca_apssh_local_ui
-    PUBLIC  ithaca::core ithaca::ap_device ithaca::ap_local_web
-    PRIVATE ithaca::net ithaca::crypto ithaca::ap_codec ithaca::ap_identity ithaca::ap_control ithaca::json)
-if(APSSH_WITH_SSH)
-    target_compile_definitions(ithaca_apssh_local_ui PRIVATE APSSH_WITH_SSH)
-    target_link_libraries(ithaca_apssh_local_ui PRIVATE ithaca::apssh_access ithaca::apssh_ssh ithaca::osauth)
+# --- apssh_gui (L6): sjednocene nativni C++20 desktopove GUI nad ithaca::gui a ithaca::view ---------
+if(APSSH_WITH_GUI)
+    add_library(ithaca_apssh_gui STATIC
+        clients/gui/controller.cpp
+        clients/gui/gui_app.cpp)
+    add_library(ithaca::apssh_gui ALIAS ithaca_apssh_gui)
+    ithaca_target_defaults(ithaca_apssh_gui)
+    target_compile_features(ithaca_apssh_gui PUBLIC cxx_std_20)
+    target_include_directories(ithaca_apssh_gui PUBLIC "${_apssh_include}")
+    target_link_libraries(ithaca_apssh_gui
+        PUBLIC  ithaca::core ithaca::crypto ithaca::net ithaca::gui ithaca::view ithaca::ap_device
+        PRIVATE ithaca::ap_codec ithaca::ap_identity ithaca::ap_control ithaca::ap_secure)
+    if(APSSH_WITH_SSH)
+        target_compile_definitions(ithaca_apssh_gui PUBLIC APSSH_WITH_SSH)
+        target_link_libraries(ithaca_apssh_gui PUBLIC ithaca::apssh_access ithaca::apssh_ssh ithaca::osauth)
+    endif()
+    if(APSSH_ENABLE_TEST_HOOKS)
+        target_compile_definitions(ithaca_apssh_gui PRIVATE APSSH_ENABLE_TEST_HOOKS=1)
+    endif()
 endif()
 
 # --- C API vzdaleneho pristupu a sdilena knihovna `apssh` --------------------------------------------
-# Objekty C API knihovny (ithaca_ap_c, cele ap_* protokolu) + apssh_access_* / apssh_device_exec
-# (include/apssh/apssh_access_c.h). Bez SSH funkce vzdaleneho pristupu vraceji AP_UNSUPPORTED.
-# apssh_c_access.cpp stavi jen na verejne hlavicce rozsireni knihovny (ithaca/ap/ap_c_extension.h).
 add_library(ithaca_apssh_c_access OBJECT src/c_api/apssh_c_access.cpp)
 ithaca_target_defaults(ithaca_apssh_c_access)
 set_target_properties(ithaca_apssh_c_access PROPERTIES
@@ -175,7 +186,6 @@ set_target_properties(ithaca_apssh_c_access PROPERTIES
 target_include_directories(ithaca_apssh_c_access PUBLIC "${_apssh_include}")
 target_link_libraries(ithaca_apssh_c_access PUBLIC ithaca_ap_c)
 if(APSSH_WITH_SSH)
-    # libssh je staticky uvnitr knihovny `apssh`; jeji symboly (ani symboly mbedTLS) se neexportuji.
     target_compile_definitions(ithaca_apssh_c_access PRIVATE APSSH_WITH_SSH)
     target_link_libraries(ithaca_apssh_c_access PUBLIC ithaca::apssh_access ithaca::apssh_ssh ithaca::osauth)
 endif()
@@ -184,7 +194,7 @@ if(APSSH_ENABLE_TEST_HOOKS)
 endif()
 
 # Sdilena knihovna `apssh` aplikace (apssh.dll / libapssh.so / libapssh.dylib) pro balicek Pythonu
-# apssh_app (a ithaca.ap). Exportuji se jen ap_* (C API knihovny) a apssh_* (vzdaleny pristup aplikace).
+# apssh_app (a mobilni mosty). Exportuji se jen ap_* (C API knihovny) a apssh_* (vzdaleny pristup).
 add_library(apssh_shared SHARED)
 ithaca_target_defaults(apssh_shared)
 target_include_directories(apssh_shared PUBLIC "${_apssh_include}" "${ITHACA_LIB_SOURCE_DIR}/include")
@@ -193,7 +203,7 @@ set_target_properties(apssh_shared PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"   # dll vedle programu a testu
     LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib"
     ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib")
-# Objekty primo pripojenych objektovych knihoven jdou do knihovny prave jednou (CMake >= 3.12).
+apssh_apply_rpath(apssh_shared)
 target_link_libraries(apssh_shared PRIVATE ithaca_ap_c ithaca_apssh_c_access)
 if(APPLE)
     target_link_options(apssh_shared PRIVATE "LINKER:-exported_symbol,_ap_*" "LINKER:-exported_symbol,_apssh_*")
@@ -205,34 +215,30 @@ elseif(UNIX)
 endif()
 
 # --- program apssh -------------------------------------------------------------------------------------
-# Cely prubeh zarizeni proti skutecnemu relay nad fasadou ithaca::ap_device (profil na disku,
-# registrace, pridani zarizeni, seznam, spojeni s merenim, naslouchani), `apssh gui` a s SSH prikazy
-# na jinem zarizeni. Program vznikne v koreni slozky sestaveni. Pouziti: clients/cli/main.cpp, docs/program.md.
-ithaca_add_executable(apssh
-    SOURCES clients/cli/main.cpp clients/cli/console.cpp
-    DEPS ithaca::ap_device ithaca::apssh_local_ui ithaca::ap_transport ithaca::net
-    OUTPUT_DIR "${PROJECT_BINARY_DIR}")
-if(WIN32)
-    target_link_libraries(apssh PRIVATE shell32)   # ShellExecuteW (otevreni prohlizece)
-endif()
-if(APSSH_WITH_SSH)
-    # Prikazy exec, shell a listen --allow-exec (SSH nad relaci). libssh je staticky uvnitr programu
-    # (jeden soubor, zadna dalsi knihovna vedle nej).
-    target_compile_definitions(apssh PRIVATE APSSH_WITH_SSH)
-    target_link_libraries(apssh PRIVATE ithaca::apssh_access ithaca::apssh_ssh)
-    # Text licence libssh (LGPL-2.1) vedle programu - siri se spolu s nim (docs/third_party.md).
-    add_custom_command(TARGET apssh POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/3rd-party/libssh/COPYING" "$<TARGET_FILE_DIR:apssh>/LICENSE-libssh.txt"
-        VERBATIM)
-endif()
-if(APSSH_ENABLE_TEST_HOOKS)
-    target_compile_definitions(apssh PRIVATE APSSH_ENABLE_TEST_HOOKS=1)
+if(NOT (ANDROID OR IOS))
+    ithaca_add_executable(apssh
+        SOURCES clients/cli/main.cpp clients/cli/console.cpp
+        DEPS ithaca::ap_device ithaca::ap_transport ithaca::net
+        OUTPUT_DIR "${PROJECT_BINARY_DIR}")
+    apssh_apply_rpath(apssh)
+    if(APSSH_WITH_GUI)
+        target_compile_definitions(apssh PRIVATE APSSH_WITH_GUI)
+        target_link_libraries(apssh PRIVATE ithaca::apssh_gui ithaca::gui)
+    endif()
+    if(APSSH_WITH_SSH)
+        target_compile_definitions(apssh PRIVATE APSSH_WITH_SSH)
+        target_link_libraries(apssh PRIVATE ithaca::apssh_access ithaca::apssh_ssh)
+        add_custom_command(TARGET apssh POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/3rd-party/libssh/COPYING" "$<TARGET_FILE_DIR:apssh>/LICENSE-libssh.txt"
+            VERBATIM)
+    endif()
+    if(APSSH_ENABLE_TEST_HOOKS)
+        target_compile_definitions(apssh PRIVATE APSSH_ENABLE_TEST_HOOKS=1)
+    endif()
 endif()
 
 # --- testy ----------------------------------------------------------------------------------------------
-# C++ testy (doctest) maji stejna jmena jako driv v knihovne; pomocne hlavicky testu (ap_test_util.h,
-# io_test_dir.h) a zlate vektory (tests/fixtures/ap) bere ze slozky tests/ knihovny (jen cteni).
 if(APSSH_BUILD_TESTS)
     enable_testing()
     set(_lib_tests "${ITHACA_LIB_SOURCE_DIR}/tests")
@@ -240,39 +246,41 @@ if(APSSH_BUILD_TESTS)
     set(_apssh_all ithaca::ap_identity ithaca::ap_secure ithaca::ap_events ithaca::ap_codec
                    ithaca::crypto ithaca::io)
 
-    # osauth: skutecne heslo uctu se v testech NIKDY nepouziva a adapter systemu se s heslem nevola
-    # (kazdy pokus by se pocital do zamykani uctu): zkousi se jen ucet procesu, prazdne heslo
-    # a testovaci overovac.
+    # osauth: skutecne heslo uctu se v testech NIKDY nepouziva.
     ithaca_add_tests(osauth "${CMAKE_CURRENT_SOURCE_DIR}/tests/osauth" ithaca::osauth)
     ithaca_add_test(test_osauth_example "${CMAKE_CURRENT_SOURCE_DIR}/tests/osauth/example_osauth.cpp" ithaca::osauth)
 
-    # Sluzba a stranka `apssh gui` bez relay (LocalService, apsshPage); obecnou cast weboveho rozhrani
-    # zkousi knihovna. Pise jen do docasnych slozek.
-    ithaca_add_tests(apssh_local_ui "${CMAKE_CURRENT_SOURCE_DIR}/tests/local_ui"
-        ithaca::apssh_local_ui ithaca::ap_device ithaca::net ${_apssh_all})
-    target_include_directories(test_apssh_local_ui_local_service PRIVATE "${_lib_tests}")
+    # Bezokenni C++ UI testy apssh_gui nad ithaca::gui::AppHost (spec.headless = true).
+    if(APSSH_WITH_GUI)
+        ithaca_add_tests(apssh_gui "${CMAKE_CURRENT_SOURCE_DIR}/tests/gui"
+            ithaca::apssh_gui ithaca::gui ithaca::view ithaca::ap_device ${_apssh_all})
+        apssh_apply_rpath(test_apssh_gui_gui_app)
+    endif()
 
-    # SSH nad proudem v pameti: klient i server v jednom procesu, heslo overuje testovaci overovac.
+    # SSH nad proudem v pameti a okamzite odvolani relaci (REV-HIGH-11).
     if(APSSH_WITH_SSH)
         ithaca_add_tests(apssh_ssh "${CMAKE_CURRENT_SOURCE_DIR}/tests/ssh"
-            ithaca::apssh_ssh ithaca::osauth ithaca::process ${_apssh_all})
+            ithaca::apssh_access ithaca::apssh_ssh ithaca::ap_device ithaca::osauth ithaca::process ${_apssh_all})
         file(GLOB _ssh_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/ssh/test_*.cpp")
         foreach(_source IN LISTS _ssh_sources)
             get_filename_component(_stem "${_source}" NAME_WE)
             string(REGEX REPLACE "^test_" "" _short "${_stem}")
             target_compile_definitions(test_apssh_ssh_${_short} PRIVATE AP_TEST_FIXTURE_DIR="${_apssh_fixtures}")
             target_include_directories(test_apssh_ssh_${_short} PRIVATE "${_lib_tests}/ap")
+            apssh_apply_rpath(test_apssh_ssh_${_short})
             set_tests_properties(test_apssh_ssh_${_short} PROPERTIES TIMEOUT 120)
         endforeach()
         # Test mezi serveru mluvi s cilem primo pres libssh a vnitrni most (src/ssh/bridge.h).
         target_link_libraries(test_apssh_ssh_server_limits PRIVATE ithaca::3p_libssh ithaca::net)
         # Prekladany priklad ze stranky docs/apssh_ssh.md.
         ithaca_add_test(test_apssh_ssh_example "${CMAKE_CURRENT_SOURCE_DIR}/tests/ssh/example_apssh_ssh.cpp" ithaca::apssh_ssh ithaca::osauth)
+        apssh_apply_rpath(test_apssh_ssh_example)
         set_tests_properties(test_apssh_ssh_example PROPERTIES TIMEOUT 120)
     endif()
 
-    # C API vzdaleneho pristupu proti sdilene knihovne apssh (dll vedle testu, pro jistotu i v PATH).
+    # C API vzdaleneho pristupu proti sdilene knihovne apssh.
     ithaca_add_test(test_apssh_c_access "${CMAKE_CURRENT_SOURCE_DIR}/tests/c_api/test_apssh_c_access.cpp" apssh_shared)
+    apssh_apply_rpath(test_apssh_c_access)
     if(APSSH_ENABLE_TEST_HOOKS)
         target_compile_definitions(test_apssh_c_access PRIVATE APSSH_ENABLE_TEST_HOOKS=1)
     endif()
@@ -280,11 +288,9 @@ if(APSSH_BUILD_TESTS)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:apssh_shared>")
 
     # Testy Pythonu (balicek apssh_app nad ithaca.ap knihovny): vzdaleny pristup, `apssh gui` a program.
-    # Bez balicku cffi se test preskoci (kod 77). Pomocny relay a testovaci server jsou v testech
-    # Pythonu knihovny (python/tests/ap_api; jen cteni). End-to-end testy vyzaduji APSSH_ENABLE_TEST_HOOKS=ON.
     ithaca_find_python(APSSH_PYTHON)
     if(APSSH_PYTHON)
-        if(APSSH_ENABLE_TEST_HOOKS)
+        if(APSSH_ENABLE_TEST_HOOKS AND TARGET apssh)
             add_test(NAME test_apssh_app_python
                 COMMAND "${APSSH_PYTHON}" "${ITHACA_LIB_SOURCE_DIR}/python/tests/run_with_python.py" -m unittest discover -v
                         -s "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -t "${CMAKE_CURRENT_SOURCE_DIR}/python/tests" -p "test_*.py")
@@ -304,4 +310,4 @@ if(APSSH_BUILD_TESTS)
     endif()
 endif()
 
-message(STATUS "apssh: SSH=${APSSH_WITH_SSH} TESTS=${APSSH_BUILD_TESTS} TEST_HOOKS=${APSSH_ENABLE_TEST_HOOKS}")
+message(STATUS "apssh: SSH=${APSSH_WITH_SSH} GUI=${APSSH_WITH_GUI} TESTS=${APSSH_BUILD_TESTS} TEST_HOOKS=${APSSH_ENABLE_TEST_HOOKS}")

@@ -1,8 +1,7 @@
 import Foundation
 
-// MARK: - Layer 1: Core Port & Domain Models
-// Clean Swift boundary ready to bridge to the C++ core (`apssh_c_access.h` + `ap_c.h`)
-// packaged as an XCFramework. Event-driven via AsyncStream (zero polling).
+// MARK: - Vrstva 1: Kontrakt jadra a domenove modely
+// Cista hranice Swiftu napojena na C ABI sdilene knihovny libapssh.dylib (`ap_c.h` + `apssh_access_c.h`).
 
 public enum APSSHSection: String, CaseIterable, Identifiable, Sendable {
     case devices
@@ -52,10 +51,50 @@ public enum DeviceStatus: String, Sendable, Equatable {
     case offline
 }
 
+/// 6stavova brana dle C++ fasady `ithaca::ap::device::GatewayState`.
+public enum APSSHGatewayStatus: String, CaseIterable, Sendable, Equatable {
+    case unconfigured = "unconfigured"
+    case connecting = "connecting"
+    case connectedPrimary = "connected_primary"
+    case connectedSecondary = "connected_secondary"
+    case offlineRetrying = "offline_retrying"
+    case pinMismatchMitm = "pin_mismatch_mitm"
+
+    public var isConnected: Bool {
+        switch self {
+        case .connectedPrimary, .connectedSecondary:
+            return true
+        case .unconfigured, .connecting, .offlineRetrying, .pinMismatchMitm:
+            return false
+        }
+    }
+
+    public var isStickyMitm: Bool {
+        self == .pinMismatchMitm
+    }
+
+    public var label: String {
+        switch self {
+        case .unconfigured:
+            return "Nenastaveno"
+        case .connecting:
+            return "Připojování…"
+        case .connectedPrimary:
+            return "Připojeno (primární relay)"
+        case .connectedSecondary:
+            return "Připojeno (sekundární failover)"
+        case .offlineRetrying:
+            return "Offline · opakování spojení"
+        case .pinMismatchMitm:
+            return "Zablokováno · neshoda X25519 pinu (MITM)"
+        }
+    }
+}
+
 /// 6stavova R1/R2 diagnostika pro APSSH (shodny kontrakt s APChat).
 public enum APSSHDiagnosticState: Sendable, Equatable {
     case dnsOffline(detail: String)
-    /// Cerveny MITM banner pri X25519 pin mismatch — NIKDY nema tlacitko "Ignorovat".
+    /// Nezaviratelny cerveny MITM banner pri X25519 pin mismatch — NIKDY nema tlacitko Ignorovat ani zavreni.
     case mitmPinMismatch(relayAddress: String, detail: String)
     case totpLockout(retryAfterSeconds: Int, detail: String)
     case secondaryRelayFailover(primaryRelay: String, secondaryRelay: String)
@@ -208,6 +247,10 @@ public struct ExecResult: Sendable, Equatable {
     public let stdout: String
     public let stderr: String
     public let durationMs: Int
+    public let usedPassword: Bool
+    public let hostKeyFingerprint: String
+    public let requiresPassword: Bool
+    public let errorDetail: String?
 
     public init(
         deviceId: String,
@@ -215,7 +258,11 @@ public struct ExecResult: Sendable, Equatable {
         exitCode: Int32,
         stdout: String,
         stderr: String = "",
-        durationMs: Int
+        durationMs: Int,
+        usedPassword: Bool = false,
+        hostKeyFingerprint: String = "",
+        requiresPassword: Bool = false,
+        errorDetail: String? = nil
     ) {
         self.deviceId = deviceId
         self.command = command
@@ -223,6 +270,10 @@ public struct ExecResult: Sendable, Equatable {
         self.stdout = stdout
         self.stderr = stderr
         self.durationMs = durationMs
+        self.usedPassword = usedPassword
+        self.hostKeyFingerprint = hostKeyFingerprint
+        self.requiresPassword = requiresPassword
+        self.errorDetail = errorDetail
     }
 }
 
@@ -230,6 +281,8 @@ public struct GatewayConnectionState: Sendable, Equatable {
     public var address: String
     public var serverFingerprint: String
     public var isConnected: Bool
+    public var gatewayStatus: APSSHGatewayStatus
+    public var secondaryRelayAddress: String
     public var tlsVersion: String
     public var cipherSuite: String
     public var natType: String
@@ -237,22 +290,46 @@ public struct GatewayConnectionState: Sendable, Equatable {
     public var realm: String
     public var enclaveReady: Bool
     public var gatewayRttMs: Int
+    public var registrationState: String
+    public var pendingOperation: String
+    public var deviceIdHex: String
+    public var userId: String
+    public var safetyCodeHex: String
+    public var safetyCodeDisplay: String
+    public var pairingCodeHex: String
+    public var pairingCodeDisplay: String
+    public var registrationCode: String
+    public var keyStoreName: String
 
     public init(
         address: String,
         serverFingerprint: String,
         isConnected: Bool,
+        gatewayStatus: APSSHGatewayStatus? = nil,
+        secondaryRelayAddress: String = "",
         tlsVersion: String,
         cipherSuite: String,
         natType: String,
         stunPassed: Bool,
         realm: String = "apssh",
         enclaveReady: Bool = true,
-        gatewayRttMs: Int = 18
+        gatewayRttMs: Int = 18,
+        registrationState: String = "unregistered",
+        pendingOperation: String = "none",
+        deviceIdHex: String = "",
+        userId: String = "",
+        safetyCodeHex: String = "",
+        safetyCodeDisplay: String = "",
+        pairingCodeHex: String = "",
+        pairingCodeDisplay: String = "",
+        registrationCode: String = "",
+        keyStoreName: String = "secure_enclave"
     ) {
         self.address = address
         self.serverFingerprint = serverFingerprint
         self.isConnected = isConnected
+        self.gatewayStatus = gatewayStatus ?? (isConnected ? .connectedPrimary : (address.isEmpty ? .unconfigured : .offlineRetrying))
+        self.secondaryRelayAddress = secondaryRelayAddress
         self.tlsVersion = tlsVersion
         self.cipherSuite = cipherSuite
         self.natType = natType
@@ -260,6 +337,16 @@ public struct GatewayConnectionState: Sendable, Equatable {
         self.realm = realm
         self.enclaveReady = enclaveReady
         self.gatewayRttMs = gatewayRttMs
+        self.registrationState = registrationState
+        self.pendingOperation = pendingOperation
+        self.deviceIdHex = deviceIdHex
+        self.userId = userId
+        self.safetyCodeHex = safetyCodeHex
+        self.safetyCodeDisplay = safetyCodeDisplay
+        self.pairingCodeHex = pairingCodeHex
+        self.pairingCodeDisplay = pairingCodeDisplay
+        self.registrationCode = registrationCode
+        self.keyStoreName = keyStoreName
     }
 }
 
@@ -291,6 +378,46 @@ public struct AuthorizedDevice: Identifiable, Sendable, Equatable {
     }
 }
 
+/// Cekajici R2 zadost o pridani noveho zarizeni ke schvaleni nebo zamitnuti schvalovatelem.
+public struct PendingDeviceAddRequest: Identifiable, Sendable, Equatable {
+    public var id: String { pairingIdHex }
+    /// 16B identifikator zadosti (32 hex znaku).
+    public let pairingIdHex: String
+    public let deviceName: String
+    public let deviceClass: String
+    /// 32B device_id noveho zarizeni (64 hex znaku).
+    public let newDeviceIdHex: String
+    public let clientAddress: String
+    public let expiresAt: Int64
+    /// Plny 32B parovaci kod jako 64 malych hex znaku.
+    public let pairingCodeHex: String
+    /// Formatovany parovaci kod ve skupinach pro prime vizualni srovnani uzivatelem.
+    public let pairingCodeDisplay: String
+    public let replacesDeviceIdHex: String?
+
+    public init(
+        pairingIdHex: String,
+        deviceName: String,
+        deviceClass: String,
+        newDeviceIdHex: String,
+        clientAddress: String,
+        expiresAt: Int64,
+        pairingCodeHex: String,
+        pairingCodeDisplay: String,
+        replacesDeviceIdHex: String? = nil
+    ) {
+        self.pairingIdHex = pairingIdHex
+        self.deviceName = deviceName
+        self.deviceClass = deviceClass
+        self.newDeviceIdHex = newDeviceIdHex
+        self.clientAddress = clientAddress
+        self.expiresAt = expiresAt
+        self.pairingCodeHex = pairingCodeHex
+        self.pairingCodeDisplay = pairingCodeDisplay
+        self.replacesDeviceIdHex = replacesDeviceIdHex
+    }
+}
+
 public struct DirectP2PPolicy: Sendable, Equatable {
     public var allowDirectP2P: Bool
     public var preferDirectOverRelay: Bool
@@ -313,36 +440,80 @@ public enum APSSHCoreEvent: Sendable, Equatable {
     case terminalOutput(TerminalLine)
     case gatewayStateChanged(GatewayConnectionState)
     case authorizedDevicesUpdated([AuthorizedDevice])
+    case pendingRequestsUpdated([PendingDeviceAddRequest])
+    case diagnosticChanged(APSSHDiagnosticState?)
     case policyChanged(DirectP2PPolicy)
 }
 
-// MARK: - Core Port Protocol
+// MARK: - Core Port Protokol
 
 public protocol APSSHCorePort: Sendable {
+    var isPreviewSimulation: Bool { get }
+
     func events() async -> AsyncStream<APSSHCoreEvent>
     func fetchDevices() async -> [APSSHDevice]
     func fetchRoutes() async -> [RouteInfo]
     func fetchGatewayState() async -> GatewayConnectionState
     func fetchAuthorizedDevices() async -> [AuthorizedDevice]
+    func fetchPendingRequests() async -> [PendingDeviceAddRequest]
     func fetchDirectPolicy() async -> DirectP2PPolicy
 
-    func runShellCommand(_ command: String, on deviceId: String) async -> [TerminalLine]
-    func runExec(_ command: String, on deviceId: String) async -> ExecResult
+    func runShellCommand(_ command: String, on deviceId: String, password: String?) async -> [TerminalLine]
+    func runExec(_ command: String, on deviceId: String, password: String?) async -> ExecResult
+    func endRemoteAccess(on deviceId: String) async throws
+
     func measureRoute(for deviceId: String) async -> RouteInfo?
     func toggleRouteMode(for deviceId: String) async -> RouteInfo?
     func revokeDevice(_ authorizedDeviceId: String) async -> Bool
     func setDirectPolicy(_ policy: DirectP2PPolicy) async -> DirectP2PPolicy
     func configureGateway(address: String, totpCode: String) async -> GatewayConnectionState
     func runStunNatTest() async -> GatewayConnectionState
+
+    // Zero-TOFU primarni a sekundarni relay piny a rizeni spojeni
+    func setPrimaryRelayPin(relayAddress: String, serviceKeyPin: Data?) async throws -> GatewayConnectionState
+    func setSecondaryRelay(relayAddress: String?, serviceKeyPin: Data?) async throws -> GatewayConnectionState
+    func connectGateway() async throws -> GatewayConnectionState
+    func disconnectGateway() async -> GatewayConnectionState
+    func forgetServiceKeyPin() async throws -> GatewayConnectionState
+
+    // R1 registrace noveho uctu
+    func registerAccount(email: String) async throws -> GatewayConnectionState
+    func completeRegistration(totpCode: String) async throws -> GatewayConnectionState
+    func cancelRegistration() async throws -> GatewayConnectionState
+
+    // R2 pridani tohoto zarizeni
+    func requestDeviceAdd(email: String) async throws -> GatewayConnectionState
+    func confirmDeviceAdd(totpCode: String) async throws -> GatewayConnectionState
+    func confirmPairingCode() async throws -> GatewayConnectionState
+    func discardDeviceAdd() async throws -> GatewayConnectionState
+
+    // R2 schvaleni / zamitnuti ciziho zarizeni jako schvalovatel
+    func approveDeviceAdd(pairingIdHex: String) async throws -> Bool
+    func rejectDeviceAdd(pairingIdHex: String) async throws -> Bool
 }
 
-// MARK: - Preview / Local Simulation Adapter
+public extension APSSHCorePort {
+    var isPreviewSimulation: Bool { false }
+
+    func runShellCommand(_ command: String, on deviceId: String) async -> [TerminalLine] {
+        await runShellCommand(command, on: deviceId, password: nil)
+    }
+
+    func runExec(_ command: String, on deviceId: String) async -> ExecResult {
+        await runExec(command, on: deviceId, password: nil)
+    }
+}
+
+// MARK: - Preview / Lokalni simulacni adapter (vyhradne pro #Preview a unit testy UI)
 
 public actor PreviewAPSSHAdapter: APSSHCorePort {
+    public nonisolated var isPreviewSimulation: Bool { true }
+
     private var devices: [APSSHDevice]
     private var routes: [String: RouteInfo]
     private var gatewayState: GatewayConnectionState
     private var authorizedDevices: [AuthorizedDevice]
+    private var pendingRequests: [PendingDeviceAddRequest]
     private var policy: DirectP2PPolicy
     private var continuations: [UUID: AsyncStream<APSSHCoreEvent>.Continuation] = [:]
 
@@ -352,7 +523,7 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
                 id: "prod-eu-west-01",
                 name: "prod-eu-west-01",
                 os: "Linux 6.8 · x86_64",
-                endpoint: "185.42.19.104:41641",
+                endpoint: "198.51.100.104:41641",
                 routeMode: .directP2P,
                 rttMs: 11,
                 relayRttMs: 46,
@@ -365,12 +536,12 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
                 id: "mac-studio-lab",
                 name: "mac-studio-lab",
                 os: "macOS 15 · arm64",
-                endpoint: "192.168.1.48:41641",
+                endpoint: "192.0.2.48:41641",
                 routeMode: .directP2P,
                 rttMs: 4,
                 relayRttMs: 22,
                 directCapable: true,
-                natDescription: "LAN Direct (mDNS + STUN)",
+                natDescription: "LAN Direct (STUN)",
                 fingerprint: "91:04:bb:71:3a",
                 status: .online
             ),
@@ -378,7 +549,7 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
                 id: "rpi5-home-gw",
                 name: "rpi5-home-gw",
                 os: "Debian 12 · arm64",
-                endpoint: "relay://eu-central.ap.local/rpi5",
+                endpoint: "relay://relay.example.test/rpi5",
                 routeMode: .relay,
                 rttMs: 48,
                 relayRttMs: 48,
@@ -391,7 +562,7 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
                 id: "build-linux-arm64",
                 name: "build-linux-arm64",
                 os: "Ubuntu 24.04 · arm64",
-                endpoint: "91.208.14.77:41641",
+                endpoint: "203.0.113.77:41641",
                 routeMode: .directP2P,
                 rttMs: 19,
                 relayRttMs: 54,
@@ -404,7 +575,7 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
                 id: "nas-backup-02",
                 name: "nas-backup-02",
                 os: "FreeBSD 14 · x86_64",
-                endpoint: "relay://eu-central.ap.local/nas02",
+                endpoint: "relay://relay.example.test/nas02",
                 routeMode: .relay,
                 rttMs: 61,
                 relayRttMs: 61,
@@ -417,16 +588,18 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
 
         self.devices = initialDevices
         self.gatewayState = GatewayConnectionState(
-            address: "eu-central.ap.local:443",
+            address: "relay.example.test:443",
             serverFingerprint: "SHA256:8f9c:22a1:4d0e:77b3:19c0:aa41",
             isConnected: true,
+            gatewayStatus: .connectedPrimary,
             tlsVersion: "TLS 1.3",
-            cipherSuite: "Noise_IK_25519_ChaChaPoly_BLAKE2s",
+            cipherSuite: "Noise_NK_25519_ChaChaPoly_SHA256",
             natType: "Port-Restricted Cone",
             stunPassed: true,
             realm: "apssh",
             enclaveReady: true,
-            gatewayRttMs: 18
+            gatewayRttMs: 18,
+            registrationState: "registered"
         )
         self.authorizedDevices = [
             AuthorizedDevice(
@@ -457,11 +630,12 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
                 lastSeen: "Dnes 11:20"
             )
         ]
+        self.pendingRequests = []
         self.policy = DirectP2PPolicy()
 
         var builtRoutes: [String: RouteInfo] = [:]
         for dev in initialDevices {
-            builtRoutes[dev.id] = Self.buildRouteInfo(for: dev, gatewayAddress: "eu-central.ap.local:443")
+            builtRoutes[dev.id] = Self.buildRouteInfo(for: dev, gatewayAddress: "relay.example.test:443")
         }
         self.routes = builtRoutes
     }
@@ -502,14 +676,24 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
         authorizedDevices
     }
 
+    public func fetchPendingRequests() async -> [PendingDeviceAddRequest] {
+        pendingRequests
+    }
+
     public func fetchDirectPolicy() async -> DirectP2PPolicy {
         policy
     }
 
-    public func runShellCommand(_ command: String, on deviceId: String) async -> [TerminalLine] {
+    public func runShellCommand(_ command: String, on deviceId: String, password: String?) async -> [TerminalLine] {
+        if let password {
+            var pwBytes = Array(password.utf8)
+            apsshSecureZeroBytes(&pwBytes)
+        }
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let host = devices.first(where: { $0.id == deviceId }) ?? devices[0]
+        guard let host = devices.first(where: { $0.id == deviceId }) ?? devices.first else {
+            return [TerminalLine(kind: .error, text: "Žádné cílové zařízení není dostupné.")]
+        }
 
         let outputText: String
         let kind: TerminalLineKind
@@ -559,9 +743,23 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
         return [line]
     }
 
-    public func runExec(_ command: String, on deviceId: String) async -> ExecResult {
+    public func runExec(_ command: String, on deviceId: String, password: String?) async -> ExecResult {
+        if let password {
+            var pwBytes = Array(password.utf8)
+            apsshSecureZeroBytes(&pwBytes)
+        }
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        let host = devices.first(where: { $0.id == deviceId }) ?? devices[0]
+        guard let host = devices.first(where: { $0.id == deviceId }) ?? devices.first else {
+            return ExecResult(
+                deviceId: deviceId,
+                command: trimmed,
+                exitCode: -1,
+                stdout: "",
+                stderr: "Zařízení není dostupné.",
+                durationMs: 0,
+                errorDetail: "not_found"
+            )
+        }
 
         switch trimmed {
         case "df -h /":
@@ -598,6 +796,8 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
             )
         }
     }
+
+    public func endRemoteAccess(on deviceId: String) async throws {}
 
     public func measureRoute(for deviceId: String) async -> RouteInfo? {
         guard let idx = devices.firstIndex(where: { $0.id == deviceId }) else { return nil }
@@ -668,11 +868,15 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
     }
 
     public func configureGateway(address: String, totpCode: String) async -> GatewayConnectionState {
+        var codeBytes = Array(totpCode.utf8)
+        defer { apsshSecureZeroBytes(&codeBytes) }
         let sanitizedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sanitizedAddress.isEmpty {
             gatewayState.address = sanitizedAddress
         }
-        gatewayState.isConnected = !totpCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let connected = !totpCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        gatewayState.isConnected = connected
+        gatewayState.gatewayStatus = connected ? .connectedPrimary : .offlineRetrying
         broadcast(.gatewayStateChanged(gatewayState))
         return gatewayState
     }
@@ -685,21 +889,119 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
         return gatewayState
     }
 
-    private static func buildRouteInfo(for device: APSSHDevice, gatewayAddress: String) -> RouteInfo {
+    public func setPrimaryRelayPin(relayAddress: String, serviceKeyPin: Data?) async throws -> GatewayConnectionState {
+        gatewayState.address = relayAddress
+        if let serviceKeyPin {
+            gatewayState.serverFingerprint = APSSHCABIHelpers.encodeHex(serviceKeyPin)
+        }
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func setSecondaryRelay(relayAddress: String?, serviceKeyPin: Data?) async throws -> GatewayConnectionState {
+        gatewayState.secondaryRelayAddress = relayAddress ?? ""
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func connectGateway() async throws -> GatewayConnectionState {
+        gatewayState.isConnected = true
+        gatewayState.gatewayStatus = .connectedPrimary
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func disconnectGateway() async -> GatewayConnectionState {
+        gatewayState.isConnected = false
+        gatewayState.gatewayStatus = gatewayState.address.isEmpty ? .unconfigured : .offlineRetrying
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func forgetServiceKeyPin() async throws -> GatewayConnectionState {
+        gatewayState.serverFingerprint = ""
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func registerAccount(email: String) async throws -> GatewayConnectionState {
+        gatewayState.pendingOperation = "registration_waiting_email"
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func completeRegistration(totpCode: String) async throws -> GatewayConnectionState {
+        var bytes = Array(totpCode.utf8)
+        defer { apsshSecureZeroBytes(&bytes) }
+        gatewayState.pendingOperation = "none"
+        gatewayState.registrationState = "registered"
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func cancelRegistration() async throws -> GatewayConnectionState {
+        gatewayState.pendingOperation = "none"
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func requestDeviceAdd(email: String) async throws -> GatewayConnectionState {
+        gatewayState.pendingOperation = "device_add_waiting_code"
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func confirmDeviceAdd(totpCode: String) async throws -> GatewayConnectionState {
+        var bytes = Array(totpCode.utf8)
+        defer { apsshSecureZeroBytes(&bytes) }
+        gatewayState.pendingOperation = "device_add_waiting_pairing"
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func confirmPairingCode() async throws -> GatewayConnectionState {
+        gatewayState.pendingOperation = "device_add_waiting_approval"
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func discardDeviceAdd() async throws -> GatewayConnectionState {
+        gatewayState.pendingOperation = "none"
+        broadcast(.gatewayStateChanged(gatewayState))
+        return gatewayState
+    }
+
+    public func approveDeviceAdd(pairingIdHex: String) async throws -> Bool {
+        pendingRequests.removeAll { $0.pairingIdHex == pairingIdHex }
+        broadcast(.pendingRequestsUpdated(pendingRequests))
+        return true
+    }
+
+    public func rejectDeviceAdd(pairingIdHex: String) async throws -> Bool {
+        pendingRequests.removeAll { $0.pairingIdHex == pairingIdHex }
+        broadcast(.pendingRequestsUpdated(pendingRequests))
+        return true
+    }
+
+    internal static func buildRouteInfo(
+        for device: APSSHDevice,
+        gatewayAddress: String,
+        localNodeLabel: String = "Tento klient"
+    ) -> RouteInfo {
         let relayHalf = max(6, device.relayRttMs / 2)
         let relayHops: [RouteHop] = [
             RouteHop(
                 id: "\(device.id)-relay-1",
-                label: "Tento Mac",
+                label: localNodeLabel,
                 role: "Local Client",
-                address: "192.168.1.24 · Secure Enclave",
+                address: "Secure Enclave · P-256",
                 rttMs: 0
             ),
             RouteHop(
                 id: "\(device.id)-relay-2",
-                label: "AP Relay (\(gatewayAddress))",
+                label: "AP Relay (\(gatewayAddress.isEmpty ? "nenastaven" : gatewayAddress))",
                 role: "Zero-Knowledge Relay",
-                address: "\(gatewayAddress) · TLS 1.3",
+                address: "\(gatewayAddress.isEmpty ? "relay.example.test:443" : gatewayAddress) · TLS 1.3",
                 rttMs: relayHalf
             ),
             RouteHop(
@@ -720,9 +1022,9 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
             directHops = [
                 RouteHop(
                     id: "\(device.id)-p2p-1",
-                    label: "Tento Mac",
+                    label: localNodeLabel,
                     role: "Local Client",
-                    address: "192.168.1.24 · UDP 41641",
+                    address: "Direct UDP · Noise",
                     rttMs: 0
                 ),
                 RouteHop(
@@ -744,7 +1046,7 @@ public actor PreviewAPSSHAdapter: APSSHCorePort {
             directRttMs: directRtt,
             relayRttMs: device.relayRttMs,
             natDescription: device.natDescription,
-            protocolSummary: "Noise IK · E2E · KCP",
+            protocolSummary: "Noise · E2E · SSH over AP",
             relayHops: relayHops,
             directHops: directHops
         )

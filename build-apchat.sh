@@ -9,6 +9,13 @@ source "$SCRIPT_DIR/tools/build/common.sh"
 SRC_DIR="$REPO_ROOT/apchat"
 BUILD_DIR="$REPO_ROOT/build-apchat"
 LAYERS_JSON="$SRC_DIR/docs/layers.json"
+CODEMAP_EXCLUDE="3rd-party,vendor,2refactor,.git,.venv,logs,orchestrator_data,node_modules,__pycache__,docs,proposal-eye,proposal-asset-models,.claude,CAPChatTotp,CAPChatV2"
+
+run_apchat_codemap_lint() {
+    local codemap="$REPO_ROOT/deps/ithaca-lib/tools/codemap.py"
+    info "Spoustim codemap.py --lint (apchat)..."
+    python3 "$codemap" --root "$SRC_DIR" --lint --layers "$LAYERS_JSON" --exclude "$CODEMAP_EXCLUDE"
+}
 
 usage() {
     cat <<'EOF'
@@ -27,11 +34,16 @@ stage_apchat_prod() {
     local files=(
         "$BUILD_DIR/apchat"
     )
-    if [[ -f "$BUILD_DIR/lib/libapchat.dylib" ]]; then
-        files+=("$BUILD_DIR/lib/libapchat.dylib")
-    elif [[ -f "$BUILD_DIR/lib/libapchat.so" ]]; then
-        files+=("$BUILD_DIR/lib/libapchat.so")
+    if [[ -f "$BUILD_DIR/apchat-totp-helper" ]]; then
+        files+=("$BUILD_DIR/apchat-totp-helper")
     fi
+    for lib_stem in libapchat_v2 libapchat_totp libapchat; do
+        if [[ -f "$BUILD_DIR/lib/${lib_stem}.dylib" ]]; then
+            files+=("$BUILD_DIR/lib/${lib_stem}.dylib")
+        elif [[ -f "$BUILD_DIR/lib/${lib_stem}.so" ]]; then
+            files+=("$BUILD_DIR/lib/${lib_stem}.so")
+        fi
+    done
     stage_dist_files "apchat" "${files[@]}"
 }
 
@@ -53,14 +65,14 @@ case "$cmd" in
         check_cmake_env
         run_cmake_build "apchat" "$SRC_DIR" "$BUILD_DIR" "dev" \
             -DAPCHAT_BUILD_TESTS=ON
-        run_codemap_lint "$SRC_DIR" "$LAYERS_JSON"
+        run_apchat_codemap_lint
         ;;
     build-all-prod)
         ensure_submodules
         check_cmake_env
         run_cmake_build "apchat" "$SRC_DIR" "$BUILD_DIR" "prod" \
             -DAPCHAT_BUILD_TESTS=ON
-        run_codemap_lint "$SRC_DIR" "$LAYERS_JSON"
+        run_apchat_codemap_lint
         stage_apchat_prod
         ;;
     help|-h|--help)
